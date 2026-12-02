@@ -137,8 +137,7 @@ unsafe fn start() -> Option<()> {
         set_queue(monitor, queue);
         set_update_handler(monitor, RcBlock::as_ptr(&handler).cast());
         start_monitor(monitor);
-        // The monitor copied the block; it, its queue and the framework stay for the process's
-        // life, so nothing of them is released.
+        // The monitor copies the block; the monitor, queue, and framework remain alive for the process lifetime.
         std::mem::forget(handler);
         std::mem::forget(lib);
         Some(())

@@ -46,7 +46,7 @@ mod autotest_generated {
 
     use super::*;
 
-    // ---- helpers ---------------------------------------------------------
+    // Helpers
 
     /// Canonical token for every flag, in field-declaration order.
     const CANONICAL: [&str; 6] = ["memory", "cpu", "cascade", "heap", "jsonl", "detail"];
@@ -133,7 +133,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- parser: empty / whitespace / separators -------------------------
+    // Parser: empty / whitespace / separators
 
     #[test]
     fn parse_empty_input_is_all_off() {
@@ -175,7 +175,7 @@ mod autotest_generated {
         assert!(!ProfileFlags::parse(",,,,").cpu);
     }
 
-    // ---- parser: garbage / junk ------------------------------------------
+    // Parser: garbage / junk
 
     #[test]
     fn parse_garbage_never_panics_and_sets_nothing() {
@@ -230,7 +230,7 @@ mod autotest_generated {
         assert!(!f.memory && !f.cascade && !f.jsonl && !f.detail);
     }
 
-    // ---- parser: numeric boundaries --------------------------------------
+    // Parser: numeric boundaries
 
     #[test]
     fn parse_boundary_numeric_strings_are_ignored() {
@@ -275,7 +275,7 @@ mod autotest_generated {
         assert!(!f.memory && !f.cascade && !f.jsonl && !f.detail);
     }
 
-    // ---- parser: size / nesting limits -----------------------------------
+    // Parser: size / nesting limits
 
     #[test]
     fn parse_extremely_long_single_token_does_not_panic_or_hang() {
@@ -343,7 +343,7 @@ mod autotest_generated {
         assert!(!f.cpu && !f.memory && !f.cascade && !f.heap && !f.jsonl);
     }
 
-    // ---- parser: unicode --------------------------------------------------
+    // Parser: unicode
 
     #[test]
     fn parse_unicode_does_not_panic_and_matches_exactly() {
@@ -373,8 +373,8 @@ mod autotest_generated {
 
     #[test]
     fn parse_trims_unicode_whitespace_around_ascii_tokens() {
-        // `str::trim` uses the Unicode White_Space property, so NBSP / EM SPACE
-        // / IDEOGRAPHIC SPACE are stripped just like ASCII spaces.
+        // `str::trim` uses Unicode `White_Space`, so NBSP, em space,
+        // and ideographic space are stripped like ASCII spaces.
         assert!(ProfileFlags::parse("\u{a0}cpu\u{a0}").cpu);
         assert!(ProfileFlags::parse("\u{2003}heap\u{2003}").heap);
         assert!(ProfileFlags::parse("\u{3000}jsonl").jsonl);
@@ -387,7 +387,7 @@ mod autotest_generated {
         assert!(!f.memory && !f.cascade && !f.jsonl && !f.detail);
     }
 
-    // ---- parser: positive controls & invariants ---------------------------
+    // Parser: positive controls & invariants
 
     #[test]
     fn parse_each_canonical_token_sets_exactly_one_flag() {
@@ -460,7 +460,7 @@ mod autotest_generated {
         assert!(!d.heap);
     }
 
-    // ---- round-trip: encode == decode ------------------------------------
+    // Round-trip: encode == decode
 
     #[test]
     fn round_trip_all_64_flag_combinations() {
@@ -509,7 +509,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- deterministic pseudo-random fuzz --------------------------------
+    // Deterministic pseudo-random fuzz
 
     #[test]
     fn parse_fuzz_is_deterministic_and_never_invents_flags() {
@@ -574,7 +574,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- flags() / out_path() / predicates --------------------------------
+    // flags() / out_path() / predicates
 
     #[test]
     fn default_flags_are_all_off() {
@@ -585,9 +585,8 @@ mod autotest_generated {
 
     #[test]
     fn flags_is_cached_and_stable_across_calls() {
-        // NOTE: the env var is deliberately *not* mutated here — `flags()` is a
-        // process-wide `OnceLock` and tests run in parallel threads, so any
-        // `set_var` would be both racy and useless after first access.
+        // The env var is deliberately not mutated here because `flags()` is cached
+        // in a process-wide `OnceLock` and tests run in parallel.
         let first = flags();
         for _ in 0..1_000 {
             assert_eq!(flags(), first, "flags() is not stable across calls");
@@ -644,9 +643,8 @@ mod autotest_generated {
         assert!(!detail_enabled());
     }
 
-    /// Under `std`, `flags()` must agree with whatever `AZ_PROFILE` said at
-    /// first access — and, crucially, must keep agreeing even if the env var is
-    /// later changed by some other part of the process (it is cached forever).
+    /// Under `std`, `flags()` matches the initial `AZ_PROFILE` value and stays cached
+    /// even if the env var changes later in the process.
     #[cfg(feature = "std")]
     #[test]
     fn std_flags_match_env_or_default_and_never_change() {

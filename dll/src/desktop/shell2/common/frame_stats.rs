@@ -1,20 +1,17 @@
-//! Frame times measured inside the engine: how often a window presents while it is being drawn continuously, and
-//! how long the draw takes. Pure: the shell gives it the clock.
+//! Engine-internal frame-presentation and draw-time statistics driven by shell clocks.
 //!
-//! A phone has no outside source for this on the iOS Simulator (and none that tells the CPU renderer's frames from
-//! the GPU's anywhere), so the window reports its own: while frames come one after another a summary line goes
-//! to the log once a second, and when a burst ends (the UI went idle) the part of it that was not reported yet:
+//! Emits a summary line every second during continuous bursts (and any remaining partial
+//! burst when idle, detected after gaps longer than [`IDLE_GAP_US`]):
 //!
 //! `[render] frames n=62 over_ms=1003 interval_ms median=16.7 p95=17.9 max=33.4 draw_ms median=4.1 p95=7.9`
 //!
-//! The QA harness reads those lines for the median and the 95th percentile over a scripted scroll. An idle window
-//! writes nothing: a gap of more than [`IDLE_GAP_US`] ends a burst, it is not an interval.
+//! The QA harness reads these lines for median and p95 metrics; idle windows emit no log lines.
 
 /// A gap between two presents longer than this is the UI being idle, not a slow frame.
 pub const IDLE_GAP_US: u64 = 250_000;
 /// A burst is reported once it is this long.
 pub const REPORT_AFTER_US: u64 = 1_000_000;
-/// A burst of fewer frames than this says nothing worth a line.
+/// Minimum frame count required before emitting a burst summary.
 pub const MIN_FRAMES: usize = 8;
 /// The most samples one summary keeps (a second of frames at 120 Hz is 120).
 pub const MAX_SAMPLES: usize = 1_000;
@@ -65,9 +62,8 @@ impl FrameStats {
         self.intervals_us.len() + usize::from(self.last_at_us.is_some())
     }
 
-    /// A frame was presented at `at_us` (the shell's clock, microseconds); `draw_us` is how long its draw took, when
-    /// it is known. Returns the summary line when this frame completes one: the burst has run for a second, or this
-    /// frame comes after an idle gap that ended a burst long enough to report.
+    /// Records a presented frame at `at_us` (microseconds) with optional `draw_us`.
+    /// Returns a summary line when a 1 s burst completes or an idle gap ends a reportable burst.
     pub fn record(&mut self, at_us: u64, draw_us: Option<u64>) -> Option<String> {
         let mut line = None;
         if let Some(last) = self.last_at_us {

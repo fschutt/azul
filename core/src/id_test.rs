@@ -13,7 +13,7 @@ mod audit_tests {
 
     #[test]
     fn parents_by_depth_single_childless_root() {
-        // A single-node DOM: the root is a LEAF, not a parent.
+        // A single-node DOM: the root is a leaf, not a parent.
         let h = NodeHierarchy::new(vec![Node::ROOT]);
         assert!(h.as_ref().get_parents_sorted_by_depth().is_empty());
     }
@@ -80,17 +80,15 @@ mod autotest_generated {
     use super::*;
     use crate::styled_dom::NodeHierarchyItem;
 
-    // ---------------------------------------------------------------------
-    // helpers
-    // ---------------------------------------------------------------------
+    // Helpers
 
-    /// A well-formed 5-node tree (children are always contiguous after the
-    /// parent, as the `first_child = parent + 1` design requires):
+    /// A well-formed 5-node tree (children are contiguous after the parent,
+    /// matching `first_child = parent + 1`):
     ///
     /// ```text
-    /// 0 ── 1 ── 2
-    ///  │    └── 3
-    ///  └── 4
+    /// 0 -- 1 -- 2
+    /// |    +-- 3
+    /// +-- 4
     /// ```
     fn tree_5() -> Vec<Node> {
         vec![
@@ -131,9 +129,7 @@ mod autotest_generated {
         nodes.iter().copied().map(NodeHierarchyItem::from).collect()
     }
 
-    // ---------------------------------------------------------------------
-    // NodeId::new / index / ZERO  (constructor + getter)
-    // ---------------------------------------------------------------------
+    // NodeId::new / index / ZERO (constructor + getter)
 
     #[test]
     fn node_id_new_roundtrips_index_at_boundaries() {
@@ -164,16 +160,14 @@ mod autotest_generated {
         assert_eq!(NodeId::new(3), NodeId::new(3));
     }
 
-    // ---------------------------------------------------------------------
-    // NodeId::from_usize / into_raw  (1-based FFI encoding round-trip)
-    // ---------------------------------------------------------------------
+    // NodeId::from_usize / into_raw (1-based FFI encoding round-trip)
 
     #[test]
     fn from_usize_zero_is_none_and_shifts_by_one() {
         assert_eq!(NodeId::from_usize(0), None);
         assert_eq!(NodeId::from_usize(1), Some(NodeId::new(0)));
         assert_eq!(NodeId::from_usize(2), Some(NodeId::new(1)));
-        // usize::MAX must NOT overflow the `i - 1` decode.
+        // usize::MAX must not overflow the `i - 1` decode.
         assert_eq!(
             NodeId::from_usize(usize::MAX),
             Some(NodeId::new(usize::MAX - 1))
@@ -218,12 +212,8 @@ mod autotest_generated {
         }
     }
 
-    /// BOUNDARY: `NodeId::new(usize::MAX)` is the one index that cannot be
-    /// encoded — `into_raw` computes `inner + 1`, which overflows. Unlike the
-    /// `Add`/`AddAssign` impls (which were deliberately made saturating), this
-    /// add is unchecked: debug builds panic, release builds wrap to `0`, i.e.
-    /// the `None` encoding. Either way the node is lost; assert that it never
-    /// silently produces some *other* valid-looking node id.
+    /// `NodeId::new(usize::MAX)` cannot be encoded via `into_raw` (`inner + 1` overflows:
+    /// panics in debug, wraps to `0`/`None` in release) and never produces another valid id.
     #[cfg(feature = "std")]
     #[test]
     fn into_raw_at_usize_max_never_yields_a_bogus_node() {
@@ -239,9 +229,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // NodeId Display / Debug  (serializer)
-    // ---------------------------------------------------------------------
+    // NodeId Display / Debug (serializer)
 
     #[test]
     fn node_id_display_and_debug_are_well_formed() {
@@ -258,9 +246,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
     // Node predicates + get_first_child
-    // ---------------------------------------------------------------------
 
     #[test]
     fn node_root_and_default_have_no_relations() {
@@ -290,8 +276,7 @@ mod autotest_generated {
         assert!(full.has_last_child());
     }
 
-    /// INVARIANT: `has_first_child()` and `has_last_child()` read the same
-    /// field, so they can never disagree — child-presence is all-or-nothing.
+    /// `has_first_child()` and `has_last_child()` read the same field and always agree.
     #[test]
     fn has_first_child_always_agrees_with_has_last_child() {
         for last_child in [None, Some(NodeId::new(0)), Some(NodeId::new(usize::MAX))] {
@@ -322,9 +307,7 @@ mod autotest_generated {
         assert_eq!(Node::ROOT.get_first_child(NodeId::new(usize::MAX)), None);
     }
 
-    // ---------------------------------------------------------------------
     // NodeHierarchy / NodeHierarchyRef
-    // ---------------------------------------------------------------------
 
     #[test]
     fn hierarchy_new_preserves_len_and_contents() {
@@ -422,9 +405,7 @@ mod autotest_generated {
         assert!(parents.windows(2).all(|w| w[0].0 <= w[1].0));
     }
 
-    // ---------------------------------------------------------------------
-    // NodeId::children / preceding_siblings  (NodeHierarchyRef iterators)
-    // ---------------------------------------------------------------------
+    // NodeId::children / preceding_siblings (NodeHierarchyRef iterators)
 
     #[test]
     fn children_yields_direct_children_only() {
@@ -469,10 +450,8 @@ mod autotest_generated {
         );
     }
 
-    /// ADVERSARIAL: a corrupt hierarchy whose `previous_sibling` points at the
-    /// node itself makes the iterator cycle forever. It must not panic — but a
-    /// caller that `collect()`s it would hang, so only ever take a bounded
-    /// prefix from an untrusted hierarchy.
+    /// Corrupt `previous_sibling` self-cycles must not panic; take only a bounded prefix
+    /// because `collect()` would hang.
     #[test]
     fn preceding_siblings_on_self_cycle_repeats_without_panicking() {
         let nodes = vec![
@@ -489,9 +468,7 @@ mod autotest_generated {
         assert_eq!(first_4, vec![NodeId::new(1); 4]);
     }
 
-    // ---------------------------------------------------------------------
     // NodeDataContainer / Ref / RefMut
-    // ---------------------------------------------------------------------
 
     #[test]
     fn data_container_new_and_len_track_the_vec() {
@@ -573,9 +550,7 @@ mod autotest_generated {
         let _ = &m[NodeId::new(2)];
     }
 
-    // ---------------------------------------------------------------------
     // transform_nodeid_optional
-    // ---------------------------------------------------------------------
 
     #[test]
     fn transform_nodeid_optional_maps_every_index() {
@@ -599,11 +574,8 @@ mod autotest_generated {
         assert!(out.is_empty());
     }
 
-    /// CONTRACT TRAP: `None` results are *filtered out*, so the output is
-    /// COMPACTED — it is shorter than the input and its positions no longer
-    /// line up with the `NodeId`s that produced them. Indexing the result by a
-    /// `NodeId` therefore reads the wrong element (or goes out of bounds).
-    /// Pinned here so the aliasing behaviour can't change silently.
+    /// `None` results are filtered out and compacted, so output indices no longer align
+    /// with input `NodeId`s (pinned behavior).
     #[test]
     fn transform_nodeid_optional_compacts_and_breaks_nodeid_alignment() {
         let data = [0_u32; 5];
@@ -631,9 +603,7 @@ mod autotest_generated {
         assert!(none_out.is_empty());
     }
 
-    // ---------------------------------------------------------------------
     // NodeId::az_children / az_reverse_children / az_children_collect
-    // ---------------------------------------------------------------------
 
     #[test]
     fn az_children_walks_forwards_and_reverse_walks_backwards() {
@@ -654,7 +624,7 @@ mod autotest_generated {
             vec![NodeId::new(3), NodeId::new(2)],
             "reverse iteration starts at last_child and walks previous_sibling"
         );
-        // Leaves yield nothing in either direction.
+        // Leaves yield no items in either direction.
         assert_eq!(NodeId::new(2).az_children(&h).count(), 0);
         assert_eq!(NodeId::new(2).az_reverse_children(&h).count(), 0);
         assert!(NodeId::new(3).az_children_collect(&h).is_empty());
@@ -669,10 +639,8 @@ mod autotest_generated {
         let _ = NodeId::new(5).az_children(&h);
     }
 
-    /// ADVERSARIAL: a `next_sibling` that points back at the node itself makes
-    /// `az_children` an infinite iterator. It must not panic, but
-    /// `az_children_collect` on such a hierarchy would allocate until OOM —
-    /// so only a bounded prefix is taken here.
+    /// Corrupt `next_sibling` self-cycles must not panic; take only a bounded prefix
+    /// to avoid OOM in `az_children_collect`.
     #[test]
     fn az_children_on_sibling_cycle_repeats_without_panicking() {
         let nodes = vec![
@@ -693,9 +661,7 @@ mod autotest_generated {
         assert_eq!(prefix, vec![NodeId::new(1); 5]);
     }
 
-    // ---------------------------------------------------------------------
     // NodeId::get_nearest_matching_parent
-    // ---------------------------------------------------------------------
 
     #[test]
     fn nearest_matching_parent_skips_non_matching_ancestors() {
@@ -716,7 +682,7 @@ mod autotest_generated {
             NodeId::new(0).get_nearest_matching_parent(&h, |_| true),
             None
         );
-        // Nothing matches -> None, and the walk terminates.
+        // No matching ancestor returns `None` and terminates.
         assert_eq!(
             NodeId::new(3).get_nearest_matching_parent(&h, |_| false),
             None
@@ -756,11 +722,8 @@ mod autotest_generated {
         );
     }
 
-    /// ADVERSARIAL: a corrupt `parent` index that points past the end of the
-    /// arena. The lookup must not panic. Note the predicate is still called
-    /// with that out-of-bounds id, so a permissive predicate hands the caller
-    /// back an id that will panic when used to index the arena — callers must
-    /// bounds-check the returned id, not assume it is valid.
+    /// Corrupt out-of-bounds `parent` indices must not panic; callers must still
+    /// bounds-check the returned id if the predicate accepts an invalid index.
     #[test]
     fn nearest_matching_parent_out_of_bounds_ancestor_does_not_panic() {
         let nodes = vec![

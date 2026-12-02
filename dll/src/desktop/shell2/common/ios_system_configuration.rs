@@ -1,27 +1,10 @@
-//! The SystemConfiguration symbols that iOS's SDK marks "unavailable" and that the networking dependencies of the `iroh`
-//! feature still reference when they are built for iOS (engine ledger E63: AzMeet and AzCompanion did not build for iOS
-//! because `scripts/ci/ios_symbol_gate.py` found 23 of them in the binary). Host-compiled and tested like `ios_logic`;
-//! `shell2/ios/system_configuration.rs` defines every symbol of the table.
+//! Metadata table of macOS `SystemConfiguration` symbols marked unavailable in the iOS SDK
+//! (`API_UNAVAILABLE(ios)`) that networking dependencies (`n0-dns-resolver`, `netdev <= 0.46`) still
+//! reference; `shell2/ios/system_configuration.rs` defines the corresponding shims.
 //!
-//! WHO REFERENCES THEM. Two dependencies, and both only to read the network configuration of a Mac:
-//!
-//! * `n0-dns-resolver` (0.1.x, the DNS resolver of `iroh-dns`) reads the system's DNS servers through the `system-configuration`
-//!   crate on EVERY Apple target: `SCDynamicStoreCreateWithOptions`, `SCDynamicStoreCopyValue`, the option key
-//!   `kSCDynamicStoreUseSessionKeys`. When it cannot read them it logs a warning and uses public resolvers (its own fallback,
-//!   `read_system` in its `system_config.rs`).
-//! * `netdev` up to 0.46 (the interface lister of `netwatch` 0.19, iroh 1.2) has an iOS module that lists interfaces and DNS
-//!   servers with the dynamic store and the network preferences: 20 more symbols. netdev 0.47 (netwatch 0.20, iroh 1.4 and later)
-//!   drops them on iOS: once the lock file moves there, only the three of `n0-dns-resolver` remain and the rest of the table can go.
-//!
-//! WHAT iOS DOES. The dynamic store and the network preferences are macOS API (`API_UNAVAILABLE(ios)` in the headers): an app on
-//! iOS has no way to read them, and Apple's review looks for exactly such symbols. So the answer that is true on iOS is "nothing is
-//! configured here": no store, no value, no interfaces, no services. The dependencies handle that answer on their own error path.
-//!
-//! WHAT THE SHIM ANSWERS (`ShimKind`): NULL where the Rust bindings accept NULL; where they `expect` an object (the interface list
-//! of `SCNetworkInterface::all`, the key builders of the dynamic store) an empty array or an empty string; the constants hold
-//! `kCFNull`, the one immortal CoreFoundation object that can be retained, released, hashed and compared without ever being read as
-//! text (`system-configuration` wraps `kSCDynamicStoreUseSessionKeys` under the create rule and releases it each time it builds a
-//! store: a string made at start-up would be freed by the second call, the immortal object cannot be).
+//! Shimmed functions return `NULL`, empty `CFArray`/`CFString` (when Rust bindings `expect` non-null),
+//! or `kCFNull` for `const CFStringRef` keys (immortal CoreFoundation singleton safe against retain/release
+//! by `system-configuration`), causing callers to fall back to public resolvers.
 
 /// What a shimmed symbol answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +37,7 @@ const fn symbol(name: &'static str, kind: ShimKind, user: &'static str) -> Shimm
     ShimmedSymbol { name, kind, user }
 }
 
-/// Every symbol the symbol gate listed for AzMeet and AzCompanion (QA run 46089359452), sorted by name.
+/// Sorted table of the 23 shimmed `SystemConfiguration` symbols referenced on iOS.
 pub static SHIMMED: [ShimmedSymbol; 23] = [
     symbol("SCDynamicStoreCopyValue", ShimKind::Null, DNS),
     symbol("SCDynamicStoreCreate", ShimKind::Null, NETDEV),

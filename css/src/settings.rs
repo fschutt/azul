@@ -1,10 +1,7 @@
-//! The settings of azul-css that come from the environment, and the one place of the crate that
-//! names their variables.
+//! Environment-backed configuration for `azul-css` (`AZ_RICING`, `AZ_THEME`, `AZ_MODE`).
 //!
-//! Nothing here reads the process: every constructor takes a `&dyn EnvSource`
-//! ([`crate::env`]). The dll builds them once at the start from its process reader and installs
-//! what the library asks for without a context ([`CssSettings::install`]); a library user who
-//! never does gets [`CssSettings::default`], which is the behaviour of an EMPTY environment.
+//! Constructors read from `&dyn EnvSource` ([`crate::env`]); `CssSettings::install` publishes
+//! the theme environment globally, falling back to `CssSettings::default` when uninstalled.
 
 use alloc::{string::String, vec::Vec};
 
@@ -21,7 +18,7 @@ pub struct CssSettings {
 }
 
 impl CssSettings {
-    /// What the environment `env` asks for; an empty one asks for nothing.
+    /// Reads `azul-css` settings from `env`, defaulting when variables are unset.
     #[must_use]
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
         Self {
@@ -30,10 +27,8 @@ impl CssSettings {
         }
     }
 
-    /// Puts the theme and mode pins where style resolution finds them.
-    ///
-    /// That is [`crate::theme_chain::install_env`]; the first install of a process wins. The
-    /// rice is installed apart ([`crate::rice::install`]), because it also needs the user's home.
+    /// Installs the theme and mode pins globally via [`crate::theme_chain::install_env`]
+    /// (first install wins; ricing is installed separately via [`crate::rice::install`]).
     pub fn install(&self) {
         crate::theme_chain::install_env(self.theme.clone());
     }

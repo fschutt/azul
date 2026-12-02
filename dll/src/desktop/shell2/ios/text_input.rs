@@ -1,49 +1,13 @@
-//! `UITextInput` conformance — marked text, the edit menu and dictation.
+//! `UITextInput` conformance for iOS IME composition, selection handles, edit menu, and dictation.
 //!
-//! # Why this exists when `UIKeyInput` already worked
+//! Models the focused document as `committed[..caret] + preedit + committed[caret..]` with
+//! UTF-16 offsets in `AzulTextPosition` / `AzulTextRange` (matching `NSString` and `NSRange`),
+//! bridging to engine UTF-8 byte offsets via `azul_layout::window::{utf16_offset_to_byte,
+//! byte_offset_to_utf16, utf16_range_to_bytes}`.
 //!
-//! `UIKeyInput` has three methods and no concept of a POSITION. It can accept
-//! committed text and delete backwards, and that is all. Everything the system
-//! does on top of a text field — an IME's marked text (the underlined preedit
-//! the user is still choosing candidates for), the selection handles, the edit
-//! menu, dictation, "Scan Text from Camera", the caret rectangle VoiceOver
-//! reads — is routed through `UITextInput`, which is a 27-member protocol over
-//! two object graphs.
-//!
-//! So on iOS a Japanese or Chinese user could type only what their IME had
-//! already committed: the candidate bar arrived as finished text with no
-//! preedit ever shown in the app. That is what "including IME" means here.
-//!
-//! # The document model
-//!
-//! UIKit addresses text by opaque `UITextPosition` objects. This maps them to
-//! UTF-16 OFFSETS into one flat string (the unit every `UITextInput` offset is measured in: an
-//! `NSString`'s `length`, `offset(from:to:)`, the `NSRange` of `setMarkedText:`):
-//!
-//! ```text
-//!   committed[..caret] + preedit + committed[caret..]
-//! ```
-//!
-//! The ENGINE measures in bytes of that same string; `azul_layout::window::{utf16_offset_to_byte,
-//! byte_offset_to_utf16, utf16_range_to_bytes}` are the bridge macOS's `NSTextInputClient` already
-//! uses, and every method below converts at the seam. The shell used to store BYTES: on the first
-//! non-ASCII character (an umlaut is 2 bytes for 1 unit, a kana 3, an emoji 4 for 2) every
-//! question was answered wrongly and a step of one character landed inside the next one.
-//!
-//! The preedit is spliced in at the caret rather than kept beside the document,
-//! because UIKit requires `textInRange:` to return marked text — it asks for
-//! the range it was just given by `markedTextRange` and compares. A model that
-//! hid the preedit would answer its own questions inconsistently, and UIKit
-//! responds to that by asking again with a wider range until it gives up.
-//!
-//! # Why every method must be total
-//!
-//! UIKit probes for the protocol and then CALLS it. Returning nil where the
-//! header says non-null crashes inside UIKit rather than degrading, which is
-//! exactly why `10b` shipped `UIKeyInput` and left this for later. Every
-//! position returned here is clamped into `0..=len`, every range is ordered,
-//! and every accessor has a defined answer when nothing is focused (an empty
-//! document at position 0) rather than a nil.
+//! Preedit is spliced inline so `textInRange:` agrees with `markedTextRange`. All positions are
+//! clamped into `0..=len`, ranges are normalized on construction, and non-null protocol methods
+//! never return nil when unfocused because UIKit treats unexpected nil as fatal.
 
 use objc::{
     class,
@@ -65,13 +29,8 @@ use crate::{
     log_debug,
 };
 
-/// `NSRange`. Not declared anywhere else in the iOS shell - `setMarkedText:
-/// selectedRange:` is the first place it crosses the boundary.
-///
-/// Both fields are `NSUInteger`, which is 64-bit on every iOS device azul
-/// targets. The encoding string must match exactly or the ObjC runtime
-/// marshals the argument wrongly and the selected range comes through as
-/// garbage.
+/// `NSRange` (`NSUInteger` = 64-bit on iOS targets); `Encode` must match `{_NSRange=QQ}` so the
+/// ObjC runtime marshals `setMarkedText:selectedRange:` properly.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NSRange {
@@ -85,7 +44,7 @@ unsafe impl Encode for NSRange {
     }
 }
 
-/// A zero rect, for the "nothing is focused" answers.
+/// Fallback zero rectangle when no editable node is focused.
 const ZERO_RECT: CGRect = CGRect {
     origin: CGPoint { x: 0.0, y: 0.0 },
     size: CGSize {
@@ -94,9 +53,7 @@ const ZERO_RECT: CGRect = CGRect {
     },
 };
 
-/// `NSString` from a Rust string. The iOS shell has two private copies of this
-/// already (accessibility, clipboard); this is a third rather than a refactor
-/// that would touch two working modules for no behaviour change.
+/// Allocates an autoreleased `NSString` from a UTF-8 Rust `&str`.
 unsafe fn ns_string(s: &str) -> *mut Object {
     let bytes = s.as_bytes();
     let cls = class!(NSString);
@@ -118,7 +75,7 @@ const ORDERED_ASCENDING: i64 = -1;
 const ORDERED_SAME: i64 = 0;
 const ORDERED_DESCENDING: i64 = 1;
 
-/// `UITextLayoutDirection` — the first four alias `UITextStorageDirection`.
+/// `UITextLayoutDirection` -- the first four values alias `UITextStorageDirection`.
 const DIRECTION_RIGHT: i64 = 0;
 const DIRECTION_LEFT: i64 = 1;
 const DIRECTION_UP: i64 = 2;
@@ -127,15 +84,11 @@ const DIRECTION_DOWN: i64 = 3;
 /// `NSWritingDirection.natural`.
 const WRITING_DIRECTION_NATURAL: i64 = -1;
 
-// ─── The document ─────────────────────────────────────────────────────
+// Document state
 
-/// The focused node's text with the preedit spliced in at the caret.
-///
-/// Returns `(text, preedit_range)`. `preedit_range` is `None` when no
-/// composition is open.
+/// Returns the focused node's text with preedit spliced at the caret and its optional byte range.
 fn document(window: &IOSWindow) -> (String, Option<(usize, usize)>) {
-    // The assembly lives in the engine since 10b-i-b-i, so macOS asks the same
-    // questions of the same string.
+    // Shared engine document layout matching macOS NSTextInputClient.
     window
         .common
         .layout_window
@@ -147,11 +100,9 @@ fn document_len(window: &IOSWindow) -> usize {
     document(window).0.len()
 }
 
-// ─── AzulTextPosition / AzulTextRange ─────────────────────────────────
+// AzulTextPosition / AzulTextRange
 
-/// `None` when the class could not be declared (a panic here was an abort in a phone app, and a
-/// name that is taken is handled by [`super::declare_class`]): the text-input queries then answer
-/// "nothing" instead of an object of a class that is not there.
+/// Returns `None` if class registration failed (unique name resolution is handled by [`super::declare_class`]).
 fn position_class() -> Option<&'static Class> {
     use std::sync::Once;
     static ONCE: Once = Once::new();
@@ -198,13 +149,7 @@ fn range_class() -> Option<&'static Class> {
     unsafe { CLS.as_ref() }
 }
 
-/// Build an `AzulTextPosition`. Always non-nil: UIKit treats a nil where the
-/// header promises an object as a programmer error and crashes.
-///
-/// AUTORELEASED: these answers go back to UIKit from methods that are not `alloc`/`new`/`copy`,
-/// so the caller does not own them (the convention every Cocoa caller follows, ARC or not). The
-/// objects used to leave `alloc`/`init` at +1 and never be released: UIKit asks for positions and
-/// ranges on every selection change and every keystroke, one leaked object per question.
+/// Allocates an autoreleased `AzulTextPosition` (always non-nil when registration succeeded, as UIKit requires).
 fn make_position(offset: usize) -> *mut Object {
     unsafe {
         let Some(cls) = position_class() else {
@@ -221,7 +166,7 @@ fn make_position(offset: usize) -> *mut Object {
     }
 }
 
-/// A range between two BYTE offsets of `text`, stored in UTF-16 units.
+/// Creates a UTF-16 `AzulTextRange` from UTF-8 byte offsets in `text`.
 fn make_range_at_bytes(text: &str, start: usize, end: usize) -> *mut Object {
     make_range(
         byte_offset_to_utf16(text, start),
@@ -231,8 +176,7 @@ fn make_range_at_bytes(text: &str, start: usize, end: usize) -> *mut Object {
 
 /// `make_range` in UTF-16 units.
 fn make_range(start: usize, end: usize) -> *mut Object {
-    // Ordered on construction, so nothing downstream has to wonder. UIKit
-    // does hand out reversed pairs while dragging a selection backwards.
+    // Normalize reversed selection bounds from backward UIKit drags.
     let (start, end) = if start <= end {
         (start, end)
     } else {
@@ -255,9 +199,7 @@ fn make_range(start: usize, end: usize) -> *mut Object {
     }
 }
 
-/// Read a position's offset (UTF-16 units). `None` for nil or a foreign class — UIKit is
-/// documented to pass only our own objects back, but a wrong assumption here
-/// would be a wild read rather than a miss.
+/// Reads a position's UTF-16 offset (`None` for nil or foreign objects to prevent invalid ivar reads).
 unsafe fn position_offset(pos: *mut Object) -> Option<usize> {
     if pos.is_null() {
         return None;
@@ -304,7 +246,7 @@ extern "C" fn range_is_empty(this: &Object, _cmd: Sel) -> bool {
     }
 }
 
-// ─── UITextInput: reading and writing text ────────────────────────────
+// UITextInput: reading and writing text
 
 extern "C" fn text_in_range(_this: &Object, _cmd: Sel, range: *mut Object) -> *mut Object {
     let Some(window) = (unsafe { azul_ios_window() }) else {
@@ -340,21 +282,12 @@ extern "C" fn replace_range_with_text(
     let end = utf16_offset_to_byte(&document_text, end16).max(start);
     if let Some(lw) = window.common.layout_window.as_mut() {
         if start == end {
-            // A pure INSERT at a point. The engine inserts at its own caret,
-            // which is the end of the document in this offset space, so this
-            // is exact for the common case (typing, dictation appending).
+            // Pure insert at the engine caret.
             if !replacement.is_empty() {
                 let _ = lw.record_text_input(&replacement);
             }
         } else if lw.set_focused_selection_from_byte_range(start, end) {
-            // A REPLACE of a range: autocorrect swapping a word, a dictation fix-up. It used to
-            // be DROPPED because there was no way to say "select this range" - and falling
-            // through to an insert would have appended the correction instead of replacing it,
-            // silently duplicating text on every autocorrect.
-            //
-            // The same two steps the editor itself performs for a selection: delete what is
-            // selected, then insert. Ordering matters - inserting first would put the new text
-            // beside the old and then delete the wrong span.
+            // Replace range (autocorrect/dictation): delete selection before inserting so new text does not shift spans.
             if let Some(focused) = lw.focus_manager.get_focused_node().copied() {
                 lw.delete_selection(focused, false);
                 if !replacement.is_empty() {
@@ -362,10 +295,7 @@ extern "C" fn replace_range_with_text(
                 }
             }
         } else if end >= doc_len && start <= doc_len {
-            // The selection could not be set, but the range reaches the END of the document
-            // (autocorrect swapping the word being typed): expressible as delete-back then
-            // insert, which is what the engine models. One delete per CHARACTER of the range -
-            // the loop counted BYTES, so replacing an umlaut (2 bytes) ate two characters.
+            // Fallback when selection fails on a trailing range: delete one Unicode scalar per character, then insert.
             if let Some(focused) = lw.focus_manager.get_focused_node().copied() {
                 for _ in 0..document_text[start..end].chars().count() {
                     lw.delete_selection(focused, false);
@@ -389,7 +319,7 @@ extern "C" fn replace_range_with_text(
     settle(window, result);
 }
 
-// ─── Selection and marked text ────────────────────────────────────────
+// Selection and marked text
 
 extern "C" fn selected_text_range(_this: &Object, _cmd: Sel) -> *mut Object {
     let Some(window) = (unsafe { azul_ios_window() }) else {
@@ -399,19 +329,11 @@ extern "C" fn selected_text_range(_this: &Object, _cmd: Sel) -> *mut Object {
     let Some(lw) = window.common.layout_window.as_ref() else {
         return core::ptr::null_mut();
     };
-    // nil is LEGAL here (the header marks it nullable) and means "no
-    // selection", which is the honest answer with nothing focused.
+    // Return nil when unfocused per UITextInput nullability contract.
     if lw.focus_manager.get_focused_node().is_none() {
         return core::ptr::null_mut();
     }
-    // THE REAL SELECTION (10b-i-b). This used to answer "a caret at the end of
-    // the document" because nothing could express the true insertion point in
-    // this offset space - so an IME that asked where the user was typing was
-    // told "at the end", wherever they actually were.
-    //
-    // The end of the document remains the FALLBACK, and it has to be a real
-    // insertion point rather than nil: macOS pins `(0, 0)` for the same
-    // reason, because an unanswerable selection stops the IME talking.
+    // Return the live selection range, falling back to a caret at document end so IME queries stay active.
     match lw.focused_selection_byte_range() {
         Some((start, end)) => make_range_at_bytes(&text, start, end),
         None => {
@@ -425,12 +347,7 @@ extern "C" fn set_selected_text_range(_this: &Object, _cmd: Sel, range: *mut Obj
     let Some(window) = (unsafe { azul_ios_window() }) else {
         return;
     };
-    // APPLIED (10b-i-b). This used to be accepted and ignored, so a dragged
-    // selection handle sprang back - the engine had no seam that selects from
-    // a byte range, and fabricating one by counting characters would land
-    // between the bytes of a multi-byte grapheme.
-    // `set_focused_selection_from_byte_range` resolves each end against the
-    // shaped layout instead.
+    // Resolve byte offsets against the shaped layout via set_focused_selection_from_byte_range.
     let Some((start16, end16)) = (unsafe { range_bounds(range) }) else {
         return;
     };
@@ -470,9 +387,7 @@ extern "C" fn marked_text_style(_this: &Object, _cmd: Sel) -> *mut Object {
 
 extern "C" fn set_marked_text_style(_this: &Object, _cmd: Sel, _style: *mut Object) {}
 
-/// `setMarkedText:selectedRange:` — THE method this whole conformance exists
-/// for. UIKit calls it on every keystroke while an IME candidate is being
-/// composed, and `UIKeyInput` has no equivalent at all.
+/// Updates the active IME composition (`setMarkedText:selectedRange:`).
 extern "C" fn set_marked_text(
     _this: &Object,
     _cmd: Sel,
@@ -487,10 +402,7 @@ extern "C" fn set_marked_text(
         if text.is_empty() {
             lw.text_edit_manager.clear_preedit();
         } else {
-            // `selectedRange` is relative to the MARKED TEXT, not the document, and in UTF-16
-            // UNITS; `set_preedit` wants BYTES within the preedit. On ASCII the two agree, which
-            // is how passing units as bytes survived: on the first kana it put the composition
-            // caret in the wrong syllable (macOS fixed the same line, `setMarkedText:` there).
+            // `selectedRange` is relative to the marked text in UTF-16 units; convert to bytes for `set_preedit`.
             let location = usize::try_from(selected_range.location).unwrap_or(usize::MAX);
             let length = usize::try_from(selected_range.length).unwrap_or(0);
             let (begin, end) = utf16_range_to_bytes(&text, location, length);
@@ -510,9 +422,7 @@ extern "C" fn unmark_text(_this: &Object, _cmd: Sel) {
         return;
     };
     if let Some(lw) = window.common.layout_window.as_mut() {
-        // COMMIT, not discard. `unmarkText` means "the composition is
-        // finished, accept it" - throwing the preedit away here would delete
-        // whatever the user had just chosen.
+        // `unmarkText` commits the active composition rather than discarding it.
         let preedit = lw
             .text_edit_manager
             .preedit_text
@@ -529,7 +439,7 @@ extern "C" fn unmark_text(_this: &Object, _cmd: Sel) {
     settle(window, result);
 }
 
-// ─── Positions and ranges ─────────────────────────────────────────────
+// Positions and ranges
 
 extern "C" fn beginning_of_document(_this: &Object, _cmd: Sel) -> *mut Object {
     make_position(0)
@@ -583,10 +493,7 @@ extern "C" fn position_from_position_in_direction_offset(
     direction: i64,
     offset: i64,
 ) -> *mut Object {
-    // Left/right are the storage directions; up/down are line motion, which
-    // this flat model cannot express, so they are treated as line-sized
-    // horizontal motion rather than answered wrongly with nil (nil here makes
-    // UIKit think the document ends at the caret).
+    // Treat vertical directions as horizontal moves so UIKit does not mistake nil for end-of-document.
     let signed = match direction {
         DIRECTION_LEFT | DIRECTION_UP => -offset,
         DIRECTION_RIGHT | DIRECTION_DOWN => offset,
@@ -652,18 +559,14 @@ extern "C" fn character_range_by_extending_position_in_direction(
         return core::ptr::null_mut();
     };
     let (text, _) = document(window);
-    // One CHARACTER, not one unit or one byte: extending by one would split a multi-byte scalar
-    // and every subsequent slice would panic. `base` (UTF-16 units) came from UIKit, from a
-    // position handed out before the text last changed, so it becomes a byte offset on a
-    // character boundary first (a slice inside a character is a panic, in an `extern "C"`
-    // callback an abort).
+    // Step by one Unicode scalar from a clamped char boundary (UIKit may pass stale offsets after edits).
     let toward_start = matches!(direction, DIRECTION_LEFT | DIRECTION_UP);
     let base_byte = utf16_offset_to_byte(&text, base);
     let (start, end) = one_character_around(&text, base_byte, toward_start);
     make_range_at_bytes(&text, start, end)
 }
 
-// ─── Writing direction ────────────────────────────────────────────────
+// Writing direction
 
 extern "C" fn base_writing_direction_for_position(
     _this: &Object,
@@ -683,23 +586,13 @@ extern "C" fn set_base_writing_direction_for_range(
     _direction: i64,
     _range: *mut Object,
 ) {
-    // The engine has no per-range direction override; ignoring the request is
-    // the documented behaviour for a view that does not support one.
+    // No per-range writing-direction override; ignoring is valid per UITextInput.
 }
 
-// ─── Geometry ─────────────────────────────────────────────────────────
-//
-// UIKit uses these to place the caret, the selection handles, the magnifier
-// and the candidate window. They are answered from the FOCUSED NODE's rect
-// rather than per-glyph: the engine's per-character rects are not reachable
-// from here without a layout query the shell has no seam for, and a plausible
-// box puts the IME candidate window in the right region instead of at the
-// screen origin. Refining them to real glyph rects is 10b-i-a.
+// Geometry queries (caret, selection, candidate window, hit testing)
 
 extern "C" fn first_rect_for_range(_this: &Object, _cmd: Sel, range: *mut Object) -> CGRect {
-    // PER-GLYPH now (10b-i-a). `firstRectForRange:` places the IME candidate
-    // window, so the node box put it beside the field rather than under the
-    // text being composed.
+    // Resolve per-glyph bounds for IME candidate window placement.
     let bounds = unsafe { range_bounds(range) };
     let rect = bounds.and_then(|(start16, end16)| {
         let window = unsafe { azul_ios_window() }?;
@@ -712,10 +605,7 @@ extern "C" fn first_rect_for_range(_this: &Object, _cmd: Sel, range: *mut Object
     });
     match rect {
         Some(r) => to_cgrect(r),
-        // The node box is still the FALLBACK, and a deliberate one: a field
-        // with no live text layout (empty, or not yet laid out) has no glyph
-        // to point at, and answering zero would put the candidate window in
-        // the screen corner.
+        // Fall back to the focused node rect when no text layout exists yet so the candidate window stays anchored near the field.
         None => focused_node_rect().unwrap_or(ZERO_RECT),
     }
 }
@@ -732,9 +622,7 @@ extern "C" fn caret_rect_for_position(_this: &Object, _cmd: Sel, position: *mut 
         Some(r) => to_cgrect(r),
         None => focused_node_rect().unwrap_or(ZERO_RECT),
     };
-    // Zero WIDTH, never zero height: the engine's caret rect is already a thin
-    // bar, but a fallback node box is not - and a zero-HEIGHT rect makes UIKit
-    // place the magnifier off-screen.
+    // Keep a thin caret width and non-zero height (UIKit hides the magnifier on zero-height rects).
     r.size.width = 2.0;
     if r.size.height <= 0.0 {
         r.size.height = 1.0;
@@ -747,14 +635,12 @@ extern "C" fn selection_rects_for_range(
     _cmd: Sel,
     _range: *mut Object,
 ) -> *mut Object {
-    // An EMPTY array, not nil: UIKit enumerates the result unconditionally.
+    // Return an empty NSArray rather than nil (UIKit enumerates unconditionally).
     unsafe { msg_send![class!(NSArray), array] }
 }
 
 extern "C" fn closest_position_to_point(_this: &Object, _cmd: Sel, point: CGPoint) -> *mut Object {
-    // A REAL HIT TEST now (10b-i-a). This drives the loupe and tap-to-place:
-    // answering "the end of the document" for every point, as this used to,
-    // meant a tap anywhere put the caret at the end.
+    // Hit-test via layout for loupe and tap-to-place.
     let hit = (|| {
         let window = unsafe { azul_ios_window() }?;
         let lw = window.common.layout_window.as_ref()?;
@@ -785,10 +671,7 @@ extern "C" fn closest_position_to_point_within_range(
     let Some((start, end)) = (unsafe { range_bounds(range) }) else {
         return core::ptr::null_mut();
     };
-    // The real hit test, then CLAMPED to the range - which is the whole
-    // difference from `closestPositionToPoint:`. Returning the range's end
-    // unconditionally, as this used to, made a drag inside a selection jump to
-    // its far edge.
+    // Hit-test and clamp within the requested range.
     let hit = (|| {
         let window = unsafe { azul_ios_window() }?;
         let lw = window.common.layout_window.as_ref()?;
@@ -810,11 +693,7 @@ extern "C" fn character_range_at_point(_this: &Object, _cmd: Sel, _point: CGPoin
     core::ptr::null_mut()
 }
 
-/// An engine rect as a `CGRect`.
-///
-/// Both are already in LOGICAL points and in view coordinates, so this is a
-/// widening cast and nothing else - a scale factor here would be the classic
-/// double-application bug, since UIKit works in points too.
+/// Widens an Azul `LogicalRect` to `CGRect` without rescaling (UIKit already uses logical points).
 fn to_cgrect(r: azul_core::geom::LogicalRect) -> CGRect {
     CGRect {
         origin: CGPoint {
@@ -849,15 +728,14 @@ fn focused_node_rect() -> Option<CGRect> {
     })
 }
 
-// ─── Delegate + tokenizer ─────────────────────────────────────────────
+// Delegate and tokenizer
 
 extern "C" fn input_delegate(_this: &Object, _cmd: Sel) -> *mut Object {
     unsafe { INPUT_DELEGATE }
 }
 
 extern "C" fn set_input_delegate(_this: &Object, _cmd: Sel, delegate: *mut Object) {
-    // Stored WEAK per the header: UIKit owns the delegate and retaining it
-    // here would be a cycle that outlives the keyboard session.
+    // Store weak reference per UITextInput contract to avoid a retain cycle with the UIKit delegate.
     unsafe { INPUT_DELEGATE = delegate };
 }
 
@@ -867,11 +745,7 @@ static mut TOKENIZER: *mut Object = core::ptr::null_mut();
 extern "C" fn tokenizer(this: &Object, _cmd: Sel) -> *mut Object {
     unsafe {
         if TOKENIZER.is_null() {
-            // `UITextInputStringTokenizer` is Apple's own concrete
-            // implementation of the 4-method tokenizer protocol. Using it is
-            // what the documentation recommends and saves reimplementing word
-            // and paragraph boundaries - which would be WRONG for most
-            // languages if hand-rolled here.
+            // Use Apple's UITextInputStringTokenizer for locale-aware word and paragraph boundaries.
             let Some(cls) = Class::get("UITextInputStringTokenizer") else {
                 return core::ptr::null_mut();
             };
@@ -883,26 +757,9 @@ extern "C" fn tokenizer(this: &Object, _cmd: Sel) -> *mut Object {
     }
 }
 
-// ─── UIResponderStandardEditActions - the edit menu (U2) ──────────────
-//
-// UIKit's selection toolbar ("Cut | Copy | Paste | Select All") is not a
-// widget an app builds. It is UIKit asking the FIRST RESPONDER, by selector,
-// which of the standard editing actions it can perform, and then sending the
-// ones it said yes to. A responder that implements none of them gets no menu -
-// which is why a long-press on azul text on iOS offered nothing at all.
-//
-// Android had the MIRROR-IMAGE gap: its `ActionMode.Callback2` was complete
-// in Java and `startSelectionToolbar` had NO CALLER, so its bar never
-// appeared either. Both halves are wired in the same change, and both route
-// to the SAME `SystemChange` variants rather than growing a second clipboard
-// path that could drift.
+// UIResponderStandardEditActions (selection edit menu routed through SystemChange)
 
-/// `canPerformAction:withSender:` - which menu items UIKit should show.
-///
-/// The answer decides the MENU, so a blanket `true` would offer Copy on an
-/// empty document and Paste with an empty pasteboard. Each action is answered
-/// from real state: copy and cut need a selection, paste needs something on
-/// the pasteboard, select-all needs text that is not already all selected.
+/// Returns which standard edit actions (`copy:`, `cut:`, `paste:`, `select:`, `selectAll:`) are valid for current state.
 extern "C" fn can_perform_action(
     _this: &Object,
     _cmd: Sel,
@@ -946,9 +803,7 @@ extern "C" fn edit_copy(_this: &Object, _cmd: Sel, _sender: *mut Object) {
 }
 
 extern "C" fn edit_cut(_this: &Object, _cmd: Sel, _sender: *mut Object) {
-    // CUT NAMES ITS TARGET, unlike the others: it deletes, and the engine has
-    // to know from which node. Without a focused node there is nothing to cut,
-    // so this does nothing rather than inventing a target.
+    // Cut requires a focused target node; ignore when unfocused.
     let target = unsafe { azul_ios_window() }
         .and_then(|w| w.common.layout_window.as_ref())
         .and_then(|lw| lw.focus_manager.get_focused_node().copied());
@@ -965,12 +820,7 @@ extern "C" fn edit_select_all(_this: &Object, _cmd: Sel, _sender: *mut Object) {
     perform_edit_action(azul_core::events::SystemChange::SelectAllText);
 }
 
-/// `select:` is "select the word under the caret", not "select everything".
-///
-/// UIKit sends it for the first long-press on unselected text, and answering
-/// it with select-all is the wrong gesture entirely - the user asked for a
-/// word and would get the document. Routed to the same word-selection the
-/// double-click path uses.
+/// Handles `select:` (long-press word selection at caret via `select_word_at_caret`, not `selectAll:`).
 extern "C" fn edit_select(_this: &Object, _cmd: Sel, _sender: *mut Object) {
     let Some(window) = (unsafe { azul_ios_window() }) else {
         return;
@@ -985,18 +835,12 @@ extern "C" fn edit_select(_this: &Object, _cmd: Sel, _sender: *mut Object) {
     settle(window, result);
 }
 
-// ─── Registration ─────────────────────────────────────────────────────
+// Registration
 
-/// Add every `UITextInput` member to the view class.
-///
-/// Called from `get_or_create_view_class` BEFORE `decl.register()`. Protocol
-/// conformance is declared separately and last, so that a class missing a
-/// method can never be advertised as conforming.
+/// Registers all `UITextInput` and edit-menu selectors before `decl.register()` declares protocol conformance.
 pub(super) fn register(decl: &mut ClassDecl) {
     unsafe {
-        // The edit menu (U2). Registered on the same class as the
-        // `UITextInput` members because UIKit sends both to the FIRST
-        // RESPONDER, and that is this view.
+        // Edit menu actions share the first-responder view class with `UITextInput`.
         decl.add_method(
             sel!(canPerformAction:withSender:),
             can_perform_action as extern "C" fn(&Object, Sel, Sel, *mut Object) -> bool,

@@ -1,14 +1,7 @@
-//! Menu system for context menus, dropdown menus, and application menus.
+//! Cross-platform model for context menus, dropdown menus, and application menus.
 //!
-//! This module provides a cross-platform menu abstraction modeled after the Windows API,
-//! supporting hierarchical menus with separators, icons, keyboard accelerators, and callbacks.
-//!
-//! # Core vs Layout Types
-//!
-//! This module uses `CoreMenuCallback` with `usize` placeholders instead of function pointers
-//! to avoid circular dependencies between `azul-core` and `azul-layout`. The actual function
-//! pointers are stored in `azul-layout` and converted via unsafe code with identical memory
-//! layout.
+//! Uses `usize` placeholders in [`CoreMenuCallback`] to avoid circular crate dependencies;
+//! `azul-layout` converts them to concrete function pointers with matching layout.
 
 extern crate alloc;
 
@@ -27,22 +20,16 @@ use crate::{
     },
 };
 
-/// Does `combo` describe the chord the keyboard is in, with `pressed` as the
-/// key that just went down?
+/// Returns `true` if `combo` matches `keyboard`'s held modifiers and `pressed` key.
 ///
-/// THE shared accelerator rule, used by every platform that dispatches menu
-/// accelerators itself (Windows, X11, Wayland, headless; macOS's menu bar
-/// uses `AppKit` key equivalents, its context menus this).
+/// Used by platforms that dispatch menu accelerators directly (Windows, X11, Wayland,
+/// headless, and macOS context menus; the macOS menu bar uses `AppKit` key equivalents).
 ///
-/// * The combo names its modifiers with the modifier keys (`LControl`, `LShift`, `LAlt`, `LWin`;
-///   the right-hand twins are equivalent) and exactly ONE non-modifier key, which must be
-///   `pressed`.
-/// * `LWin` / `RWin` mean the platform's PRIMARY shortcut modifier — Cmd on macOS, Ctrl everywhere
-///   else — so `[LWin, S]` is Cmd+S on a Mac and Ctrl+S on Windows/Linux from one definition (the
-///   MWA-A2 rule behind `KeyboardState::primary_down`). `LControl` stays the Control key on every
-///   platform.
-/// * The match is EXACT: `Ctrl+S` does not fire while Shift is also held, so `Ctrl+S` and
-///   `Ctrl+Shift+S` can coexist in one menu.
+/// - `combo` must contain modifier keys (`LControl`, `LShift`, `LAlt`, `LWin` or right-hand
+///   equivalents) and one non-modifier key matching `pressed`.
+/// - `LWin` / `RWin` represent the platform primary shortcut modifier (Cmd on macOS, Ctrl
+///   elsewhere, via `KeyboardState::primary_down`); `LControl` always means Control.
+/// - Matches are exact: extra held modifiers prevent a match.
 #[must_use]
 pub fn accelerator_matches(
     combo: &VirtualKeyCodeCombo,
@@ -80,7 +67,7 @@ pub fn accelerator_matches(
     if crate::window::mac_shortcut_conventions() {
         want_ctrl == keyboard.ctrl_down() && want_primary == keyboard.super_down()
     } else {
-        // Ctrl IS the primary modifier here; the Super/Windows key never
+        // Ctrl is the primary modifier here; the Super/Windows key never
         // takes part in an application chord.
         (want_ctrl || want_primary) == keyboard.ctrl_down() && !keyboard.super_down()
     }
@@ -111,22 +98,15 @@ fn find_accelerated_in<'a>(
     None
 }
 
-/// Represents a menu (context menu, dropdown menu, or application menu).
-///
-/// A menu consists of a list of items that can be displayed as a popup or
-/// attached to a window's menu bar. Modeled after the Windows API for
-/// cross-platform consistency.
-///
-/// # Fields
-///
-/// * `items` - The menu items to display
-/// * `position` - Where the menu should appear (for popups)
-/// * `context_mouse_btn` - Which mouse button triggers the context menu
+/// Menu definition containing items, popup positioning, and trigger mouse button for context menus, dropdowns, or window menu bars.
 #[derive(Debug, Default, Clone, PartialEq, PartialOrd, Hash, Eq, Ord)]
 #[repr(C)]
 pub struct Menu {
+    /// Ordered top-level items displayed in this menu.
     pub items: MenuItemVec,
+    /// Popup positioning rule relative to the triggering cursor or node.
     pub position: MenuPopupPosition,
+    /// Mouse button configured to trigger this menu when attached as a context menu.
     pub context_mouse_btn: ContextMenuMouseButton,
 }
 
@@ -138,9 +118,8 @@ impl_option!(
 );
 
 impl Menu {
-    /// The first enabled item anywhere in this menu whose accelerator
-    /// matches the chord the keyboard is in, `pressed` being the key that
-    /// just went down. Greyed / disabled items never match.
+    /// Returns the first enabled item in this menu whose accelerator matches `keyboard` and
+    /// `pressed` (excluding grayed and disabled items).
     #[must_use]
     pub fn find_accelerated_item<'a>(
         &'a self,
@@ -153,6 +132,14 @@ impl Menu {
     /// Creates a new menu with the given items.
     ///
     /// Uses default position (`AutoCursor`) and right mouse button for context menus.
+    ///
+    /// # Arguments
+    ///
+    /// * `items` - Items parameter (`MenuItemVec`, passed as `MenuItemVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Menu` instance ready for configuration or use.
     #[must_use]
     pub const fn create(items: MenuItemVec) -> Self {
         Self {
@@ -169,9 +156,7 @@ impl Menu {
         self
     }
 
-    /// Computes a 64-bit hash of this menu using the `HighwayHash` algorithm.
-    ///
-    /// This is used to detect changes in menu structure for caching and optimization.
+    /// Computes a 64-bit `HighwayHash` of the full menu, including callback data.
     #[must_use]
     pub fn get_hash(&self) -> u64 {
         use core::hash::Hasher;
@@ -180,15 +165,11 @@ impl Menu {
         hasher.finish()
     }
 
-    /// A hash of what a platform menu SHOWS: labels, shortcuts, states,
-    /// icons and the shape of the tree - not the data the callbacks carry.
+    /// Computes a 64-bit hash of the visible menu structure (labels, shortcuts, states, icons,
+    /// and tree shape), excluding callback `RefAny` data.
     ///
-    /// An app builds its menu bar again in every layout pass, usually with a
-    /// fresh `RefAny` per item, and that data's identity is part of
-    /// [`Self::get_hash`]. A shell that reinstalled its native menu whenever
-    /// that hash moved did so on every DOM rebuild, and the menu bar
-    /// flickered while a slider was dragged. Equal here means only the
-    /// callbacks changed: hand them over in place ([`Self::leaf_callbacks`]).
+    /// Shells compare this hash across DOM rebuilds to rebind [`Self::leaf_callbacks`] in place
+    /// instead of rebuilding native menus when only callback data changed.
     #[must_use]
     pub fn get_structure_hash(&self) -> u64 {
         use core::hash::Hasher;
@@ -209,15 +190,11 @@ impl Menu {
         leaves
     }
 
-    /// This menu's callbacks bound to the commands a native bar built from a
-    /// menu of the same structure already has: `ids` holds each leaf's
-    /// native id in [`Self::leaf_callbacks`] order, `None` for a leaf the bar
-    /// gave no command (Win32 numbers only the leaves with a callback).
+    /// Binds this menu's leaf callbacks to existing native menu command IDs.
     ///
-    /// `None` when the bar cannot take them in place and must be built
-    /// again: another number of leaves, or a leaf that gained a callback but
-    /// has no command to run it. Compare [`Self::get_structure_hash`] first:
-    /// equal leaves can still carry other labels.
+    /// `ids` must match [`Self::leaf_callbacks`] order, with `None` for leaves that have no
+    /// native command ID. Returns `None` if the leaf count differs or a leaf with a callback
+    /// lacks a command ID; callers must check [`Self::get_structure_hash`] first.
     #[must_use]
     pub fn rebind_leaf_callbacks<K: Copy>(
         &self,
@@ -271,10 +248,7 @@ fn collect_leaf_callbacks<'a>(items: &'a [MenuItem], out: &mut Vec<Option<&'a Co
     }
 }
 
-/// Specifies where a popup menu should appear relative to the cursor or clicked element.
-///
-/// This positioning information is ignored for application-level menus (menu bars)
-/// and only applies to context menus and dropdowns.
+/// Placement for popup context menus and dropdowns relative to the cursor or anchor element (ignored for window menu bars).
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Hash, Eq, Ord, Default)]
 #[repr(C)]
 pub enum MenuPopupPosition {
@@ -301,30 +275,21 @@ pub enum MenuPopupPosition {
     AutoHitRect,
 }
 
-/// Describes the interactive state of a menu item.
-///
-/// Menu items can be in different states that affect their appearance and behavior:
-///
-/// - Normal items are clickable and render normally
-/// - Greyed items are visually disabled (greyed out) and non-clickable
-/// - Disabled items are non-clickable but retain normal appearance
+/// Interactive state of a menu item: clickable (`Normal`), disabled and greyed out (`Greyed`), or disabled with normal appearance (`Disabled`).
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Hash, Eq, Ord)]
 #[repr(C)]
 pub enum MenuItemState {
     /// Normal menu item (default)
     Normal,
-    /// Menu item is greyed out and clicking it does nothing
+    /// Menu item is disabled (greyed out) and ignores clicks.
     Greyed,
-    /// Menu item is disabled, but NOT greyed out
+    /// Menu item is non-clickable while keeping its normal appearance.
     Disabled,
 }
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
-/// Represents a single item in a menu.
-///
-/// Menu items can be regular text items with labels and callbacks,
-/// visual separators, or line breaks for horizontal menu layouts.
+/// Represents a single item in a menu. Menu items can be regular text items with labels and callbacks, visual separators, or line breaks for horizontal menu layouts.
 #[derive(Debug, Clone, PartialEq, PartialOrd, Hash, Eq, Ord)]
 #[repr(C, u8)]
 #[allow(clippy::large_enum_variant)] // #[repr(C,u8)] FFI enum: boxing a variant changes the C
@@ -361,24 +326,14 @@ impl_vec_hash!(MenuItem, MenuItemVec);
 impl_vec_eq!(MenuItem, MenuItemVec);
 impl_vec_ord!(MenuItem, MenuItemVec);
 
-/// A menu item with a text label and optional features.
-///
-/// `StringMenuItem` represents a clickable menu entry that can have:
-///
-/// - A text label
-/// - An optional keyboard accelerator (e.g., Ctrl+C)
-/// - An optional callback function
-/// - An optional icon (checkbox or image)
-/// - A state (normal, greyed, or disabled)
-/// - Child menu items (for sub-menus)
+/// Clickable menu item with a label and optional keyboard accelerator, callback, icon, state, and submenu children.
 #[derive(Debug, Clone, PartialEq, PartialOrd, Hash, Eq, Ord)]
 #[repr(C)]
 pub struct StringMenuItem {
     /// Label of the menu
     /// (ex. "File", "Edit", "View")
     pub label: AzString,
-    /// Optional accelerator combination
-    /// (ex. "CTRL + X" = [`VirtualKeyCode::Ctrl`, `VirtualKeyCode::X`]) for keyboard shortcut
+    /// Optional keyboard shortcut accelerator (for example, "Ctrl + X" as `[VirtualKeyCode::Ctrl, VirtualKeyCode::X]`).
     pub accelerator: OptionVirtualKeyCodeCombo,
     /// Optional callback to call
     pub callback: OptionCoreMenuCallback,
@@ -393,6 +348,14 @@ pub struct StringMenuItem {
 impl StringMenuItem {
     /// Creates a new menu item with the given label.
     /// All optional fields default to `None` / `Normal`.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `StringMenuItem` instance ready for configuration or use.
     #[must_use]
     pub const fn create(label: AzString) -> Self {
         Self {
@@ -406,13 +369,29 @@ impl StringMenuItem {
     }
 
     /// Sets the child menu items for this item, creating a sub-menu.
+    ///
+    /// # Arguments
+    ///
+    /// * `children` - Children parameter (`MenuItemVec`, passed as `MenuItemVec`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `StringMenuItem` with `children` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_children(mut self, children: MenuItemVec) -> Self {
         self.children = children;
         self
     }
 
-    /// Adds a single child menu item to this item.
+    /// Add a single sub-menu item (builder).
+    ///
+    /// # Arguments
+    ///
+    /// * `child` - Child parameter (`MenuItem`, passed as `MenuItem`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `StringMenuItem` with `child` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_child(mut self, child: MenuItem) -> Self {
         let mut children = self.children.into_library_owned_vec();
@@ -432,6 +411,10 @@ impl StringMenuItem {
     ///
     /// This uses `CoreCallbackType` (usize) instead of a real function pointer
     /// to avoid circular dependencies. The conversion happens in azul-layout.
+    ///
+    /// # Returns
+    ///
+    /// Updated `StringMenuItem` with `callback` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_callback<I: Into<CoreCallback>>(mut self, data: RefAny, callback: I) -> Self {
         self.callback = Some(CoreMenuCallback {
@@ -443,11 +426,7 @@ impl StringMenuItem {
     }
 }
 
-/// Optional icon displayed next to a menu item.
-///
-/// Icons can be either:
-/// - A checkbox (checked or unchecked)
-/// - A custom image (typically 16x16 pixels)
+/// Optional icon shown next to a menu item, either a checkbox state or a custom image (typically 16x16 px).
 #[derive(Debug, Clone, PartialEq, PartialOrd, Hash, Eq, Ord)]
 #[repr(C, u8)]
 pub enum MenuItemIcon {
@@ -464,20 +443,12 @@ impl_option!(
     [Debug, Clone, PartialEq, PartialOrd, Hash, Eq, Ord]
 );
 
-// Core menu callback types (usize-based placeholders)
-//
-// Similar to CoreCallback, these use usize instead of function pointers
-// to avoid circular dependencies. Will be converted to real function
-// pointers in azul-layout.
-//
-// IMPORTANT: Memory layout must be identical to the real callback types!
-// Tests for this are in azul-layout/src/callbacks.rs
+// `CoreMenuCallback` stores `usize` placeholders for callback function pointers to avoid
+// circular dependencies; memory layout must match the real callback types in `azul-layout`.
 
-/// Menu callback using usize placeholder for function pointer.
+/// Menu callback storing a function pointer as a `usize` placeholder.
 ///
-/// This type is used in `azul-core` to represent menu item callbacks without
-/// creating circular dependencies with `azul-layout`. The actual function pointer
-/// is stored as a `usize` and converted via unsafe code in `azul-layout`.
+/// Used in `azul-core` to avoid circular dependencies with `azul-layout`, where the stored address is converted back to the concrete callback function pointer.
 #[derive(Debug, Clone, PartialEq, PartialOrd, Hash, Eq, Ord)]
 #[repr(C)]
 pub struct CoreMenuCallback {
@@ -524,9 +495,8 @@ impl RefAnyHolder for Menu {
     }
 }
 
-/// Hands the `RefAny`s of every item of `items` to `visit`. The items are
-/// taken out and put back (moved when the menu owns them, copied when they
-/// are a static list), so nothing static is written.
+/// Visits every `RefAny` in `items` via a temporary owned vector so static slices are not
+/// mutated in place.
 fn for_each_item_refany(items: &mut MenuItemVec, visit: &mut dyn FnMut(&mut RefAny)) {
     if items.as_ref().is_empty() {
         return;

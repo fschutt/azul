@@ -1,18 +1,9 @@
-//! Platform-accelerated whole-frame resampling behind the
-//! `capture_common::register_frame_resampler` seam.
+//! Platform-accelerated whole-frame resampling behind `capture_common::register_frame_resampler`.
 //!
-//! The portable scaler (`azul_layout::image_scale::resample_rgba`) is the
-//! reference: every backend here must produce the same picture within
-//! rounding, because the capture fan-out may call it per consumer on any
-//! thread and the tests pin the portable one. A backend is a PURE function
-//! of its inputs — no state, no threads of its own — so the caller decides
-//! what runs in parallel.
-//!
-//! macOS: Accelerate's vImage (`vImageScale_ARGB8888`), Apple's vectorised
-//! (NEON / AVX) and internally multithreaded scaler — the supported fast
-//! path short of a Metal pipeline, and present on every macOS. Other
-//! platforms keep the portable scaler until a backend lands (Windows: WIC /
-//! D2D; Linux: pixman / GL).
+//! Backends must be pure, thread-safe functions producing output matching
+//! `azul_layout::image_scale::resample_rgba` within rounding error so capture fan-out can invoke
+//! them concurrently. macOS uses Accelerate's vectorized `vImageScale_ARGB8888`; other platforms
+//! currently use the portable fallback.
 
 #[cfg(target_os = "macos")]
 pub mod macos;

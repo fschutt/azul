@@ -23,7 +23,7 @@ mod audit_tests {
         }
     }
 
-    // A deep parent chain that would overflow the stack with the old recursion.
+    // Deep parent chain that must not overflow the stack.
     #[test]
     fn reconciliation_key_deep_chain_no_overflow() {
         let build = |n: usize| -> (Vec<NodeData>, Vec<NodeHierarchyItem>) {
@@ -41,8 +41,7 @@ mod audit_tests {
             (node_data, hierarchy)
         };
 
-        // A very deep linear chain: the OLD recursion overflowed the stack here.
-        // A single-node key walk is O(depth) and must complete without recursing.
+        // Deep linear chain: single-node key walk is O(depth) without recursion.
         let n = 100_000usize;
         let (node_data, hierarchy) = build(n);
         let _ = calculate_reconciliation_key(
@@ -277,23 +276,8 @@ mod audit_tests {
     }
 }
 
-// ============================================================================
-// Autotest: adversarial unit tests
-// ============================================================================
-//
-// Generated against the autotest task spec for `core/src/diff.rs`. Strategy per
-// category:
-//
-//   * numeric      -> 0 / MIN / MAX / overflow / NaN / saturation
-//   * "parser"-ish -> malformed, huge, boundary and unicode text input (`reconcile_cursor_position`
-//     is the byte-offset parser here)
-//   * round-trip   -> precompute == per-node compute, fingerprint == recompute, BitOr ==
-//     BitOrAssign
-//   * getters /    -> invariants hold on default, empty and extreme instances predicates
-//
-// The module is inline (not `core/tests/`) because `has_*_callback`,
-// `create_lifecycle_event` and `ChangeAccumulator::classify_change_scope` are
-// private to this module.
+// Adversarial unit tests for `core/src/diff.rs` (inline to cover private helpers:
+// `has_*_callback`, `create_lifecycle_event`, and `ChangeAccumulator::classify_change_scope`).
 #[cfg(test)]
 mod autotest_generated {
     use azul_css::{
@@ -310,7 +294,7 @@ mod autotest_generated {
         resources::{ImageRef, RawImageFormat},
     };
 
-    // ---------------------------------------------------------------- helpers
+    // Helpers
 
     // `CoreCallback::cb` is a raw `usize` fn-pointer slot. `reconcile_dom` only
     // ever inspects `CoreCallbackData::event`, never calls through the pointer,
@@ -406,9 +390,7 @@ mod autotest_generated {
         "mixed 漢字 and ascii ✅",
     ];
 
-    // ========================================================================
-    // NodeChangeSet — constructor / predicates / numeric bit ops
-    // ========================================================================
+    // NodeChangeSet: constructors, predicates, and bitwise ops
 
     #[test]
     fn autotest_changeset_empty_is_a_neutral_element() {
@@ -576,9 +558,7 @@ mod autotest_generated {
         }
     }
 
-    // ========================================================================
-    // NodeChangeReport — getters / predicates
-    // ========================================================================
+    // NodeChangeReport: getters and predicates
 
     #[test]
     fn autotest_change_report_default_is_inert() {
@@ -613,9 +593,7 @@ mod autotest_generated {
         assert!(!r.is_visually_unchanged());
     }
 
-    // ========================================================================
-    // reconcile_cursor_position — the byte-offset "parser": unicode + boundary
-    // ========================================================================
+    // reconcile_cursor_position: Unicode and boundary cases
 
     #[test]
     fn autotest_cursor_result_is_always_a_valid_slice_index() {
@@ -738,14 +716,8 @@ mod autotest_generated {
         assert!(new_u.is_char_boundary(r));
     }
 
-    // Regression test for a former underflow: `reconcile_cursor_position` used
-    // to compute `old_text.len() - old_cursor_byte` unchecked, which panicked
-    // (debug) / wrapped (release) when the caller passed a cursor byte offset
-    // PAST the end of `old_text`. Reaching it needs: old != new, both non-empty,
-    // cursor > common_prefix and cursor >= old_suffix_start — e.g.
-    // ("abc", "abd", usize::MAX). The fix uses `saturating_sub` so an
-    // out-of-range cursor clamps to the end of the new text like every other
-    // path here.
+    // Regression test for saturating cursor subtraction when `old_cursor_byte > old_text.len()`
+    // (clamps to end of new text instead of underflowing).
     #[test]
     fn autotest_cursor_out_of_range_cursor_must_saturate_not_underflow() {
         // Expected: clamp to the end of the new text, exactly like every other path.
@@ -754,9 +726,7 @@ mod autotest_generated {
         assert_eq!(reconcile_cursor_position("héllo", "héllx", usize::MAX), 6);
     }
 
-    // ========================================================================
-    // get_node_text_content — round-trip
-    // ========================================================================
+    // get_node_text_content: round-trip
 
     #[test]
     fn autotest_text_content_round_trips_unicode() {
@@ -784,9 +754,7 @@ mod autotest_generated {
         assert_eq!(get_node_text_content(&img), None);
     }
 
-    // ========================================================================
     // has_*_callback predicates
-    // ========================================================================
 
     #[test]
     fn autotest_callback_predicates_all_false_without_callbacks() {
@@ -799,7 +767,7 @@ mod autotest_generated {
 
     #[test]
     fn autotest_callback_predicates_are_mutually_exclusive_per_filter() {
-        // Each predicate must recognise exactly its own ComponentEventFilter.
+        // Each predicate must recognize only its own ComponentEventFilter.
         let cases = [
             (
                 ComponentEventFilter::AfterMount,
@@ -849,9 +817,7 @@ mod autotest_generated {
         assert!(!has_mount_callback(&n));
     }
 
-    // ========================================================================
     // create_lifecycle_event (private)
-    // ========================================================================
 
     #[test]
     fn autotest_lifecycle_event_fields_are_wired_consistently() {
@@ -889,9 +855,7 @@ mod autotest_generated {
         assert_eq!(data.current_bounds, rect(1.0, 2.0));
     }
 
-    // ========================================================================
     // compute_node_changes
-    // ========================================================================
 
     #[test]
     fn autotest_compute_changes_identical_nodes_report_nothing() {
@@ -908,10 +872,8 @@ mod autotest_generated {
 
     #[test]
     fn autotest_compute_changes_node_type_change_short_circuits_everything() {
-        // The documented early-return: when the discriminant changes, NOTHING
-        // else is inspected — even though these two nodes ALSO differ in
-        // classes, callbacks, inline CSS, tab index and contenteditable, and
-        // sit in different styled states.
+        // Early return on discriminant change: other fields (classes, callbacks,
+        // inline CSS, tab index, contenteditable, styled states) are ignored.
         let old = NodeData::create_div();
         let new = with_cb(
             NodeData::create_text_do_not_use_without_block_level_wrapper("now a text node")
@@ -996,8 +958,7 @@ mod autotest_generated {
 
     #[test]
     fn autotest_compute_changes_detects_removed_property() {
-        // Regression guard for the AUDIT note at diff.rs:270 — a property that
-        // exists only on the OLD node (i.e. was removed) must still be marked.
+        // Property present only on the old node (removed) must still be marked changed.
         let old = NodeData::create_div().with_css("color: red");
         let new = NodeData::create_div();
         let changes = compute_node_changes(&old, &new, None, None);
@@ -1120,9 +1081,7 @@ mod autotest_generated {
         assert!(changes.needs_layout(), "IMAGE_CHANGED is in AFFECTS_LAYOUT");
     }
 
-    // ========================================================================
     // calculate_reconciliation_key / precompute_reconciliation_keys
-    // ========================================================================
 
     #[test]
     fn autotest_rec_key_empty_node_data_is_safe() {
@@ -1337,9 +1296,7 @@ mod autotest_generated {
         );
     }
 
-    // ========================================================================
     // calculate_contenteditable_key
-    // ========================================================================
 
     #[test]
     fn autotest_contenteditable_key_is_deterministic_and_honours_explicit_keys() {
@@ -1348,8 +1305,7 @@ mod autotest_generated {
         let b = calculate_contenteditable_key(&node_data, &[], NodeId::new(0));
         assert_eq!(a, b, "must be deterministic");
 
-        // Priority 1 is shared with the reconciliation key: for an explicitly
-        // keyed node both functions return the SAME value.
+        // Explicitly keyed nodes share priority 1 and return the same key from both functions.
         assert_eq!(
             a,
             calculate_reconciliation_key(
@@ -1394,9 +1350,7 @@ mod autotest_generated {
         }
     }
 
-    // ========================================================================
     // reconcile_dom
-    // ========================================================================
 
     #[test]
     fn autotest_reconcile_empty_to_empty_is_a_no_op() {
@@ -1525,10 +1479,8 @@ mod autotest_generated {
         assert_eq!(r.node_moves.len(), 1, "the key must match across frames");
         assert_eq!(count_events(&r, EventType::Update), 1);
 
-        // Same key, SAME content -> no Update. Both frames must be byte-identical
-        // for this: `NodeData::hash` folds in the callback events too (dom.rs:1579),
-        // so the Updated handler has to be present on BOTH sides — otherwise the
-        // hashes differ for the callback alone and we'd be testing nothing.
+        // Same key and identical content produce no Update; both frames include the
+        // Updated handler because `NodeData::hash` folds callback events into the hash.
         let stable = with_cb(
             NodeData::create_text_do_not_use_without_block_level_wrapper("v1").with_key(1u32),
             ComponentEventFilter::Updated,
@@ -1559,8 +1511,7 @@ mod autotest_generated {
 
     #[test]
     fn autotest_reconcile_missing_layout_entries_default_to_zero_rect() {
-        // Neither side has layout data: `unwrap_or(LogicalRect::zero())` means
-        // the sizes compare equal, so no Resize fires and nothing panics.
+        // Without layout data both sides default to LogicalRect::zero(), so no Resize fires.
         let old = vec![NodeData::create_div()];
         let new = vec![with_cb(
             NodeData::create_div(),
@@ -1634,19 +1585,8 @@ mod autotest_generated {
 
     #[test]
     fn autotest_reconcile_nan_bounds_do_not_fire_a_resize_every_frame() {
-        // NUMERIC EDGE — the sharpest one in this file.
-        //
-        // The Resize check is `old_rect.size != new_rect.size`. With a DERIVED
-        // f32 `PartialEq` this would be catastrophic: `NaN != NaN` is true, so a
-        // node whose layout solved to NaN would be reported as "resized" on
-        // EVERY frame forever, firing an endless Resize-callback storm on a
-        // completely static layout.
-        //
-        // `LogicalSize` dodges that with a hand-written `PartialEq` that runs
-        // both operands through `geom::quantize()`, which maps every NaN to the
-        // single sentinel `i64::MIN` (geom.rs:218) — so all NaNs compare EQUAL.
-        // This test pins that: revert `LogicalSize` to `#[derive(PartialEq)]`
-        // and it goes red.
+        // `LogicalSize` implements `PartialEq` via `geom::quantize()`, mapping NaN to
+        // `i64::MIN` so NaN layout bounds compare equal without firing endless Resize events.
         let old = vec![NodeData::create_div()];
         let new = vec![with_cb(
             NodeData::create_div(),
@@ -1743,16 +1683,11 @@ mod autotest_generated {
 
     #[test]
     fn autotest_reconcile_keyless_tiers_respect_the_parent_key_gate() {
-        // Regression guard for the AUDIT note at diff.rs:601. Two structurally
-        // identical leaves live under DIFFERENT parents. The content-hash and
-        // structural-hash tiers must not match them across parents, or focus /
-        // scroll / dataset state migrates into an unrelated subtree.
+        // Content-hash and structural-hash tiers must not match identical leaves under
+        // different keyed parents (prevents focus/scroll/dataset state leaking across subtrees).
         //
-        // The ids make the parents two different nodes where the CSS id is a
-        // key, which these rules say.
-        //
-        // old:  0 root ── 1 (#left)  ── 2 "leaf"
-        // new:  0 root ── 1 (#right) ── 2 "leaf"
+        // old:  0 root -- 1 (#left)  -- 2 "leaf"
+        // new:  0 root -- 1 (#right) -- 2 "leaf"
         let old_nd = vec![
             NodeData::create_div(),
             id_node("left"),
@@ -1801,19 +1736,9 @@ mod autotest_generated {
 
     #[test]
     fn a_leaf_does_not_follow_its_subtree_into_a_container_with_another_id() {
-        // LAYOUT7 item 7 (AzMail's Add Account wizard, MAIL6): page 1's field
-        // `#acct-name > p > "x"` is replaced by page 2's `#acct-imap-host > p
-        // > "x"` at the same place. The exact-subtree tier (A2) matched the
-        // text "x" across: it checked only the IMMEDIATE parent's identity
-        // (the anonymous `p`, none on both sides), so the text overlay of the
-        // name field - what the user typed - moved into the host field.
-        //
-        // The ids tell the two fields apart where the CSS id is a key, which
-        // these rules say; under React's rules an app gives them keys, and
-        // the keys draw the same line (the end of this test).
-        //
-        // old:  0 root ── 1 (#acct-name)      ── 2 p ── 3 "x"
-        // new:  0 root ── 1 (#acct-imap-host) ── 2 p ── 3 "x"
+        // Exact-subtree tier (A2) must check keyed ancestor boundaries, not just the
+        // immediate anonymous parent, so `#acct-name > p > "x"` never migrates into
+        // `#acct-imap-host > p > "x"`.
         let ids_are_keys = NodeIdentityConfig {
             id_is_key: true,
             ..NodeIdentityConfig::default()
@@ -1905,9 +1830,7 @@ mod autotest_generated {
         }
     }
 
-    // ========================================================================
     // create_migration_map
-    // ========================================================================
 
     #[test]
     fn autotest_migration_map_empty_and_large() {
@@ -1956,27 +1879,18 @@ mod autotest_generated {
         }
     }
 
-    // ========================================================================
     // transfer_states
-    // ========================================================================
 
     #[allow(dead_code)]
     struct TestState(u32);
 
-    // Keeps the PERSISTENT (old) allocation, discarding the fresh one — the
-    // real-world case (MapWidget's tile cache is written by background threads).
+    // Keeps the persistent (old) allocation and discards the fresh one.
     extern "C" fn merge_keep_old(_new_data: RefAny, old_data: RefAny) -> RefAny {
         old_data
     }
 
-    /// The framework must NOTICE an image node re-initialising every frame,
-    /// with no cooperation from user code.
-    ///
-    /// The case this exists for: a video node built without a dataset. Each
-    /// rebuild hands back a placeholder, the live frame is discarded, and the
-    /// node flickers. Nothing in either DOM shows it — the old build has a
-    /// frame, the new one has a placeholder — so only the reconciler, which
-    /// sees the pair, can detect it.
+    /// Reconciler detects an image node re-initializing every frame (such as a live
+    /// frame replaced by a placeholder on DOM rebuild).
     #[test]
     fn autotest_the_reconciler_counts_an_image_node_that_reinitialises() {
         use crate::resources::{ImageRef, RawImage, RawImageData, RawImageFormat};
@@ -2057,24 +1971,14 @@ mod autotest_generated {
         assert!(new[0].get_dataset().is_none());
     }
 
-    /// A live capture frame must survive a DOM rebuild.
-    ///
-    /// Capture widgets rebuild their node with `ImageRef::null_image(...)`
-    /// every time — the fresh widget struct holds no frame; frames arrive later
-    /// by writeback. Without carrying the previous image across the merge, every
-    /// rebuild reverted the node to the placeholder until the next frame landed
-    /// ~16-33ms later. That is the flash seen when resizing a window while
-    /// screensharing, which looks exactly like the capture re-initialising.
+    /// Live capture frame (`ImageRef::new_rawimage`) survives a DOM rebuild that emits
+    /// `ImageRef::null_image(...)` placeholders instead of flashing during writeback.
     #[test]
     fn autotest_a_live_image_survives_a_rebuild_that_merges_state() {
         use crate::resources::{image_ref_get_hash, ImageRef};
 
-        // A DELIVERED frame is a raw image — capture_common::present_frame builds
-        // it with `ImageRef::new_rawimage`. The placeholder the widget rebuilds
-        // its node with is a `null_image`. That difference is exactly what the
-        // carry-forward keys on, so the fixture must use both constructors; an
-        // earlier version of this test used null_image for BOTH and failed,
-        // correctly, because there was then nothing to distinguish.
+        // Carry-forward triggers when the old frame is a raw image (`new_rawimage`)
+        // and the rebuilt placeholder is `null_image`.
         let real = ImageRef::new_rawimage(crate::resources::RawImage {
             pixels: crate::resources::RawImageData::U8(vec![1, 2, 3, 4].into()),
             width: 1,
@@ -2117,12 +2021,8 @@ mod autotest_generated {
         );
     }
 
-    /// The pre-cascade skip path: fresh callbacks were installed on the
-    /// retained node, then the fresh dataset arrives. With a merge callback
-    /// the retained state wins (the widget's rule), and the fresh callbacks
-    /// must end up on the SAME allocation as the node's dataset — the
-    /// fragmentation this guards against is a callback mutating one
-    /// allocation while the next merge reads another.
+    /// On the pre-cascade skip path with a merge callback, fresh callbacks installed on the
+    /// retained node must unify onto the retained dataset allocation.
     #[test]
     fn autotest_merge_fresh_dataset_unifies_fresh_callbacks_with_the_retained_state() {
         use crate::{
@@ -2184,11 +2084,8 @@ mod autotest_generated {
         merge_fresh_dataset(&mut plain, 99, RefAny::new(TestState(3)));
     }
 
-    /// One widget, two nodes: the wrapper merges (keeps the retained state),
-    /// the panel inside it carries a clone of the same dataset and no merge
-    /// callback. Merged node by node the panel ended on the fresh allocation
-    /// (an orphan), because the wrapper's re-point ran before the panel held
-    /// it. Merged as a batch, both end on the retained state.
+    /// Batch merging unifies a multi-node widget whose wrapper carries a merge callback
+    /// and whose inner panel holds a clone of the same fresh dataset.
     #[test]
     fn autotest_merge_fresh_datasets_unifies_a_widget_spread_over_two_nodes() {
         let mut nodes = vec![NodeData::create_div(), NodeData::create_div()];
@@ -2243,8 +2140,7 @@ mod autotest_generated {
 
     #[test]
     fn autotest_transfer_states_with_one_missing_dataset_restores_both_sides() {
-        // Merge callback present, but the OLD node has no dataset -> the
-        // `(new_ds, old_ds)` arm must put the taken dataset back.
+        // Merge callback present, but old node has no dataset -> restore the taken dataset.
         let mut old = vec![NodeData::create_div()];
         let mut new = vec![NodeData::create_div()];
         new[0].set_merge_callback(merge_keep_old as DatasetMergeCallbackType);
@@ -2271,18 +2167,15 @@ mod autotest_generated {
 
     #[test]
     fn autotest_transfer_states_repoints_orphaned_callback_refanys() {
-        // The unification rule (diff.rs:909): a widget builds its dataset AND
-        // its callback refanys from clones of ONE RefAny. When the merge keeps
-        // the OLD allocation, every clone of the FRESH one is orphaned and must
-        // be re-pointed at the merged result — otherwise the widget fragments
-        // across two caches (the MapWidget grey-tile bug).
+        // When dataset merge keeps the old allocation, orphaned callback RefAnys referencing
+        // the fresh allocation must be repointed to the merged result.
         let fresh = RefAny::new(TestState(1));
         let fresh_ptr = fresh.sharing_info.ptr as usize;
 
         let mut new0 = NodeData::create_div();
         new0.set_merge_callback(merge_keep_old as DatasetMergeCallbackType);
         new0.set_dataset(OptionRefAny::Some(fresh.clone()));
-        // A callback on the SAME node, holding a clone of the fresh allocation.
+        // Callback on the same node holding a clone of the fresh allocation.
         new0.add_callback(
             EventFilter::Component(ComponentEventFilter::Selected),
             fresh.clone(),
@@ -2319,7 +2212,7 @@ mod autotest_generated {
             }],
         );
 
-        // The merged dataset is the PERSISTENT allocation.
+        // Merged dataset keeps the persistent allocation.
         assert_eq!(
             new[0].get_dataset().unwrap().sharing_info.ptr as usize,
             persistent_ptr,
@@ -2340,9 +2233,7 @@ mod autotest_generated {
         }
     }
 
-    // ========================================================================
     // ChangeAccumulator
-    // ========================================================================
 
     #[test]
     fn autotest_accumulator_new_is_empty_and_inert() {
@@ -2565,7 +2456,7 @@ mod autotest_generated {
 
     #[test]
     fn autotest_accumulator_merge_extended_diff_counts_mounts_and_unmounts() {
-        // No node_moves at all -> every new node mounted, every old node unmounted.
+        // Without node_moves, every new node mounts and every old node unmounts.
         let old_nd = vec![NodeData::create_div(), NodeData::create_div()];
         let new_nd = vec![
             NodeData::create_div(),
@@ -2654,9 +2545,7 @@ mod autotest_generated {
         assert_eq!(report.relayout_scope, RelayoutScope::IfcOnly);
     }
 
-    // ========================================================================
     // ChangeAccumulator::classify_change_scope (private)
-    // ========================================================================
 
     #[test]
     fn autotest_classify_scope_maps_each_flag_to_its_documented_scope() {
@@ -2755,9 +2644,8 @@ mod autotest_generated {
             RelayoutScope::Full,
         );
 
-        // No inline CSS at all (the property was REMOVED, so the new node has
-        // nothing to walk): the conservative SizingOnly fallback must kick in
-        // rather than silently reporting "no layout work".
+        // When inline CSS was removed and the new node has none, fall back conservatively
+        // to SizingOnly instead of reporting no layout work.
         let nodes = vec![NodeData::create_div()];
         assert_eq!(
             ChangeAccumulator::classify_change_scope(
@@ -2772,9 +2660,7 @@ mod autotest_generated {
         );
     }
 
-    // ========================================================================
     // reconcile_dom_with_changes
-    // ========================================================================
 
     #[test]
     fn autotest_reconcile_with_changes_on_empty_doms() {
@@ -2902,9 +2788,7 @@ mod autotest_generated {
         );
     }
 
-    // ========================================================================
     // NodeDataFingerprint
-    // ========================================================================
 
     #[test]
     fn autotest_fingerprint_default_and_self_comparison_are_inert() {
@@ -2938,11 +2822,8 @@ mod autotest_generated {
 
     #[test]
     fn a_fresh_dataset_allocation_is_not_a_layout_change() {
-        // REPORTED (TextArea bleeding into the Slider): every `with_dataset`
-        // widget allocates a fresh RefAny per build, RefAny hashes by pointer,
-        // and the dataset sat in `attrs_hash` → CONTENTEDITABLE → layout
-        // dirty on every RefreshDom. The dataset is state: same type, new
-        // allocation, IDENTICAL fingerprint.
+        // Fresh dataset allocations share the same fingerprint when their type matches
+        // (`RefAny` pointer identity must not dirty layout on rebuild).
         let a = NodeDataFingerprint::compute(
             &NodeData::create_div()
                 .with_dataset(crate::refany::OptionRefAny::Some(RefAny::new(42u32))),
@@ -2960,8 +2841,7 @@ mod autotest_generated {
         assert!(a.diff(&b).is_empty());
         assert!(!a.might_affect_layout(&b));
 
-        // A dataset of another TYPE (or none) is a DATASET change — and
-        // still not a layout one.
+        // Different dataset type (or absence) flags a dataset change, not a layout change.
         let c = NodeDataFingerprint::compute(
             &NodeData::create_div().with_dataset(crate::refany::OptionRefAny::Some(RefAny::new(
                 String::from("x"),
@@ -2982,14 +2862,7 @@ mod autotest_generated {
 
     #[test]
     fn a_moved_tab_stop_is_not_a_layout_change() {
-        // REPORTED (RadioGroup indicators turned into tall pills, "sometimes"):
-        // a roving-tabindex group rewrites its rows' tab indices on every
-        // selection change - `set_tab_index` on the live DOM, and a rebuilt
-        // DOM with the new stop. The tab index shares `NodeData::flags` with
-        // contenteditable, the whole of `flags` sat in `attrs_hash`, and an
-        // `attrs_hash` change is CONTENTEDITABLE: every row whose stop moved
-        // went LAYOUT-dirty and was rebuilt as a fresh relayout root. Which
-        // key Tab lands on changes neither layout nor paint.
+        // Changing `tab_index` alone must not mark layout dirty across DOM rebuilds.
         for (from, to) in [
             (TabIndex::Auto, TabIndex::NoKeyboardFocus),
             (TabIndex::NoKeyboardFocus, TabIndex::Auto),
@@ -3198,10 +3071,8 @@ mod dom_fingerprint_tests {
             ))
     }
 
-    /// A node's own style under another condition is another style: the
-    /// same declaration for `:hover` and for `:focus` must not fingerprint
-    /// alike, or a rebuild that moved it skips the cascade and keeps the
-    /// old one. The inline hash counted the conditions and ignored them.
+    /// Style fingerprint must distinguish identical inline declarations under different
+    /// conditions (e.g. `:hover` vs `:focus`) so condition changes trigger cascade.
     #[test]
     fn an_inline_declarations_condition_is_part_of_the_style_fingerprint() {
         use azul_css::{
@@ -3266,11 +3137,8 @@ mod dom_fingerprint_tests {
 
     #[test]
     fn a_changed_fluent_argument_changes_the_structure_fingerprint() {
-        // The text a localizable node renders is its key's translation
-        // FORMATTED WITH these arguments: "You have 1 new email" and "You have
-        // 2 new emails" come from the same key. If the fingerprint cannot see
-        // them, `regenerate_layout`'s pre-cascade skip keeps the retained DOM
-        // and the count on screen never changes.
+        // Structure fingerprint must include Fluent arguments so changes to formatted
+        // translation parameters prevent pre-cascade skip from keeping stale text.
         use crate::dom::{FluentArg, FluentArgKV};
         let unread = |count: i32| {
             Dom::create_p_with_text(azul_css::corety::AzString::tr("unread-emails"))
@@ -3410,19 +3278,10 @@ mod dom_fingerprint_tests {
     }
 }
 
-/// A widget toggled through `set_css_property` keeps its identity across the
-/// rebuild that follows (ANIM8, 2026-10-03).
+/// A widget patched via `set_css_property` keeps its identity across the subsequent rebuild.
 ///
-/// The engine writes an imperative patch with
-/// `NodeData::upsert_inline_css_property`: the declaration is removed where it
-/// stood and appended as a rule of its own. The node then declares the same
-/// properties as a fresh build of the same widget, in another ORDER - and the
-/// identity hash read the order. So the rebuilt switch no longer hashed like
-/// its old self but exactly like an untouched twin elsewhere in the document,
-/// and `reconcile_dom`'s subtree pass handed it the twin's identity:
-/// AzWidgets' Switch matched the ShellSettingsDialog's switch 7400 px further
-/// down, flew in from there (a FLIP slide from the twin's rect) and its tween
-/// went to the other switch - "the toggle immediately transitions".
+/// `upsert_inline_css_property` reorders inline rules; the node identity hash ignores
+/// declaration order so the rebuilt switch matches itself rather than an untouched twin.
 #[cfg(test)]
 mod a_toggled_widget_keeps_its_identity {
     use azul_css::{
@@ -3450,9 +3309,7 @@ mod a_toggled_widget_keeps_its_identity {
         }
     }
 
-    /// A switch track as its widget builds it: width, height, flex-grow -
-    /// `height` stands for the state-dependent property (the real track's
-    /// background), declared in the MIDDLE of the list.
+    /// Switch track fixture with a state-dependent `height` declared mid-list.
     fn fresh_track(height: isize) -> NodeData {
         NodeData::create_div().with_css_props(CssPropertyWithConditionsVec::from_vec(vec![
             CssPropertyWithConditions::simple(CssProperty::const_width(LayoutWidth::const_px(36))),
@@ -3492,9 +3349,7 @@ mod a_toggled_widget_keeps_its_identity {
 
     #[test]
     fn a_patched_declaration_keeps_the_nodes_identity_hash() {
-        // Values are not part of the identity hash (a toggle is the same
-        // node); WHICH properties are declared is. A patch of a property the
-        // node already declares changes neither.
+        // Identity hash depends on which properties are declared, not their values.
         assert_eq!(
             toggled_track(20, 21).calculate_node_data_hash(),
             fresh_track(21).calculate_node_data_hash(),
@@ -3504,8 +3359,7 @@ mod a_toggled_widget_keeps_its_identity {
 
     #[test]
     fn the_toggled_switch_is_not_matched_with_its_untouched_twin() {
-        // OLD frame: switch A was clicked (its track patched to 21), switch B
-        // never touched. NEW frame: the app rebuilt both, A in its new state.
+        // Old frame: switch A patched to 21, switch B untouched. New frame: both rebuilt.
         let old = vec![
             NodeData::create_div(),
             toggled_track(20, 21),
@@ -3549,9 +3403,7 @@ mod a_toggled_widget_keeps_its_identity {
     }
 }
 
-/// Twins (equal subtrees without a key or an id) are matched by PLACE, not
-/// by content in document order: a sheet's empty cells, a map's pending
-/// tiles, a page's repeated words.
+/// Unkeyed identical subtrees (twins) match by position rather than document order.
 #[cfg(test)]
 mod twins_by_place {
     use super::*;
@@ -3593,11 +3445,8 @@ mod twins_by_place {
 
     #[test]
     fn selecting_a_cell_keeps_every_other_twin_at_its_place() {
-        // Four empty cells; the second becomes selected (a class more - a
-        // different subtree). The content pass used to pair the remaining
-        // twins in document order: new cell 3 took old cell 2, new cell 4
-        // old cell 3 - every cell after the selection "moved" one place, and
-        // slid there (AzSheets' range selection animated the cells under it).
+        // Selecting the second of four identical cells must keep cells 3 and 4 at their
+        // positions instead of shifting twins in document order.
         let old = vec![
             NodeData::create_div(),
             cell(&["cell"]),
@@ -3633,9 +3482,8 @@ mod twins_by_place {
         assert_eq!(old_of(1), Some(1), "the first cell is the first cell");
         assert_eq!(old_of(3), Some(3), "the third cell stays the third, not the second");
         assert_eq!(old_of(4), Some(4), "the fourth cell stays the fourth, not the third");
-        // Classes are part of a keyless node's identity (dom.rs
-        // `calculate_structural_hash`): the selected cell may be a new node -
-        // but never one of its neighbours.
+        // Classes are part of a keyless node's identity (`calculate_structural_hash`):
+        // the selected cell may be a new node, never one of its neighbors.
         assert!(
             !matches!(old_of(2), Some(1 | 3 | 4)),
             "the selected cell took a neighbour's node: {:?}",
@@ -3645,8 +3493,7 @@ mod twins_by_place {
 
     #[test]
     fn a_unique_subtree_still_follows_its_content_to_another_place() {
-        // What the content pass is for: a DISTINCT subtree that moved (a
-        // paragraph re-paginated, a row sorted) keeps its identity there.
+        // Unique subtrees still follow their content when reordered.
         let old = vec![
             NodeData::create_div(),
             cell(&["a"]),
@@ -3782,16 +3629,14 @@ mod every_input_the_layout_reads_moves_the_fingerprint {
         }
     }
 
-    /// A div that holds `attribute` and nothing else.
+    /// Builds a `div` carrying only `attribute`.
     fn holding(attribute: AttributeType) -> NodeData {
         let mut node = NodeData::create_div();
         node.set_attributes(vec![attribute].into());
         node
     }
 
-    /// Every row of the layout's attribute table moves the fingerprint, and
-    /// the field-by-field comparison, as far as a change of it reaches: a
-    /// change the layout cannot see is one it serves the old page for.
+    /// Every [`LayoutAttribute`] row updates the fingerprint and field comparison at its reach.
     #[test]
     fn every_row_of_the_table_moves_the_fingerprint_as_far_as_it_reaches() {
         for row in LayoutAttribute::ALL {
@@ -3836,8 +3681,7 @@ mod every_input_the_layout_reads_moves_the_fingerprint {
         }
     }
 
-    /// An attribute that is no row of the table is read by nothing that lays
-    /// out or paints: changing it lays nothing out.
+    /// Untracked attributes (such as `title`) do not trigger layout invalidation.
     #[test]
     fn an_attribute_the_layout_does_not_read_moves_no_layout() {
         let titled = |title: &str| holding(AttributeType::Title(title.into()));
@@ -3850,10 +3694,7 @@ mod every_input_the_layout_reads_moves_the_fingerprint {
         assert!(!compute_node_changes(&a, &b, None, None).needs_layout());
     }
 
-    /// A handler or a tab stop that comes makes a node a hit-test target: no
-    /// change of its layout or of its look, but of the hit-test area the
-    /// display list paints for it, which both comparisons report. A tab stop
-    /// that moves keeps the node a target.
+    /// Adding an event handler or tab stop makes a node a hit-test target in fingerprints and comparison.
     #[test]
     fn a_node_that_starts_listening_becomes_a_hit_test_target() {
         use crate::{
@@ -4123,11 +3964,8 @@ mod every_field_of_a_node_is_a_row_of_the_field_table {
     }
 }
 
-/// What makes a node another node across a rebuild. The rules are React's:
-/// the same type at the same place among its siblings (or the same explicit
-/// key) is the same node, whatever its classes and its CSS id say. A node
-/// that is the same node keeps its state, its focus and its scroll; one that
-/// is not unmounts and the new one mounts.
+/// Node identity rules: nodes match across rebuilds by type and sibling position
+/// (or explicit key), preserving state, focus, and scroll regardless of class or CSS `id`.
 #[cfg(test)]
 mod node_identity {
     use super::*;
@@ -4226,7 +4064,7 @@ mod node_identity {
         id_is_key: false,
     };
 
-    /// The old node a new one is, if it is one.
+    /// Returns the matched old node index for `new_index`, if any.
     fn old_of(diff: &DiffResult, new_index: usize) -> Option<usize> {
         diff.node_moves
             .iter()
@@ -4282,14 +4120,8 @@ mod node_identity {
         assert_eq!(key_of(with_id("first")), plain, "the CSS id");
     }
 
-    /// React numbers a keyless child by its index among ALL its siblings, so
-    /// a node of another type inserted in front shifts every later sibling
-    /// one place: the new first row sits where the old second row sat and
-    /// is that row (its state and focus go with it), the old first row's
-    /// place went to the banner, which is another type, so that row
-    /// unmounts, and the new second row has no old counterpart and mounts.
-    /// The rows' titles change with the rebuild, so no content is left to
-    /// tell them apart: their places decide.
+    /// Inserting a node of a different type at the front shifts subsequent unkeyed
+    /// siblings by index, matching React reconciliation rules.
     #[test]
     fn a_node_inserted_in_front_moves_its_siblings_one_place_as_in_react() {
         let d = diff(
@@ -4382,9 +4214,7 @@ mod node_identity {
         assert_eq!(count(&d, EventType::Mount), 1);
     }
 
-    /// A container is also known by its children, when they all came from
-    /// one old node: with classes in the identity, a changed class list
-    /// still makes it a new container.
+    /// Under class-aware identity, changing a container's classes creates a new node.
     #[test]
     fn with_classes_in_the_identity_a_container_whose_class_changes_is_a_new_node() {
         let list = |classes: &[&str]| {
@@ -4456,7 +4286,7 @@ mod node_identity {
     }
 }
 
-/// Audit A3-window: the shallow tiers of `reconcile_dom` (B2: content hash, B3: structural hash).
+/// Shallow tiers of `reconcile_dom` (`B2` content hash, `B3` structural hash).
 #[cfg(test)]
 mod audit_a3_window_tests {
     use super::*;
@@ -4555,10 +4385,7 @@ mod audit_a3_window_tests {
         )
     }
 
-    /// The structural tier (B3) still finds a text whose content and place both changed, under
-    /// the old node its parent was matched to. Arenas: old `root(0) > text(1)`, new
-    /// `root(0) > div(1), div(2), text(3)`. The new text has no positional twin (no old child at
-    /// place 2), another content hash, the same structural hash: it is the old text.
+    /// Structural tier (`B3`) matches a moved and edited text node under the same matched parent.
     #[test]
     fn a_moved_and_edited_text_is_matched_by_its_structure_under_the_matched_parent() {
         let old = Spec(div(), vec![Spec(text("x"), Vec::new())]);
@@ -4576,10 +4403,7 @@ mod audit_a3_window_tests {
         assert_eq!(old_of(&d, 2), None, "a div is no text");
     }
 
-    /// The gate: a node is not taken from under another parent. Old
-    /// `root(0) > A(1, key 1) > text(2); B(3, key 2)`, new
-    /// `root(0) > A(1, key 1); B(2, key 2) > div(3), text(4)`. The new text sits under B, the old
-    /// one under A: no match, although their structural hashes are equal.
+    /// Shallow tiers do not match nodes across different parents even when structural hashes match.
     #[test]
     fn the_shallow_tiers_take_no_node_from_under_another_parent() {
         let old = Spec(
@@ -4605,9 +4429,7 @@ mod audit_a3_window_tests {
         assert_eq!(old_of(&d, 4), None, "B's text is not A's");
     }
 
-    /// Document order, and an old node is taken once: old `root(0) > text a(1), b(2), c(3)`, new
-    /// `root(0) > div(1), div(2), div(3), text p(4), text q(5)`. No positional twin for p and q
-    /// (places 3 and 4), so the structural tier hands them the first two old texts in order.
+    /// Structural tier consumes unmatched old nodes under the same parent once each in document order.
     #[test]
     fn the_shallow_tiers_hand_out_the_old_nodes_in_document_order_each_once() {
         let old = Spec(
@@ -4638,9 +4460,7 @@ mod audit_a3_window_tests {
         assert_eq!(once.len(), taken.len(), "no old node is two new nodes");
     }
 
-    /// The animation keys of a rebuild's matched nodes (`anim_keys_for_moves`, every rebuild of
-    /// the root): the keys the per-node function gives, in a number of steps linear in the
-    /// children of one parent. One per-node walk per move counts every earlier sibling: k^2 / 2.
+    /// `anim_keys_for_moves` computes animation keys in linear time per parent rather than quadratic sibling scans.
     #[test]
     fn the_animation_keys_of_a_rebuild_take_a_step_per_node() {
         let run = |k: usize| {
@@ -4692,10 +4512,8 @@ mod audit_a3_window_tests {
         NodeDataFingerprint::compute(old, None).diff(&NodeDataFingerprint::compute(new, None))
     }
 
-    /// Which inline declarations differ decides how far the change reaches (the table in
-    /// `audit/A3-window.md`, "The inline style of a node, by reach"):
-    /// another rotation alone is paint, another place alone is its own flag (a layout change
-    /// that names itself), anything else - and a transform that comes or goes - is layout.
+    /// Inline style differences classify to paint (transform/opacity values), position-only,
+    /// or full layout depending on the changed declarations.
     #[test]
     fn an_inline_style_change_is_classified_by_the_declarations_that_differ() {
         let base = placed("10px", "20px", "rotate(10deg)", "");
@@ -4736,7 +4554,7 @@ mod audit_a3_window_tests {
         let placed_now = change(&unplaced, &plain);
         assert!(placed_now.contains(NodeChangeSet::INLINE_STYLE_LAYOUT), "{placed_now:?}");
 
-        // The same style: nothing.
+        // Identical style produces an empty change set.
         let same = change(&base, &placed("10px", "20px", "rotate(10deg)", ""));
         assert!(same.is_empty(), "{same:?}");
     }
@@ -4752,9 +4570,7 @@ mod audit_a3_window_tests {
         assert!(!faded.needs_layout(), "{faded:?}");
     }
 
-    /// THE CONDITION of `INLINE_STYLE_PAINT` (coordinator's ruling, 2026-11-21), first half: a
-    /// change of the VALUE of an inline `transform` / `opacity` while the property stays
-    /// present is paint - the display list binds both by key, no box moves.
+    /// Changing the value of an already-present `transform` or `opacity` classifies as `INLINE_STYLE_PAINT`.
     #[test]
     fn a_transform_or_opacity_value_that_changes_while_the_property_stays_is_paint() {
         for (old, new) in [
@@ -4775,11 +4591,7 @@ mod audit_a3_window_tests {
         }
     }
 
-    /// Second half: a `transform` or an `opacity` that COMES or GOES (and anything else that
-    /// makes a stacking context or a reference frame) changes the structure of the display
-    /// list and, for a transform, the containing block of positioned descendants
-    /// (`scroll_chain.rs`): never paint alone. Here it is a layout change, which rebuilds the
-    /// node's box and its part of the list.
+    /// Adding or removing `transform` or `opacity` alters stacking/containing-block structure and requires layout.
     #[test]
     fn a_transform_or_opacity_that_comes_or_goes_is_not_paint() {
         for (old, new) in [
@@ -4807,12 +4619,7 @@ mod audit_a3_window_tests {
         }
     }
 
-    /// A view that grows: `k` labels under one parent become `2k`, while `k` labels under a
-    /// second parent go. The `k` new labels without a positional twin (2k nodes with their texts)
-    /// reach the shallow tiers; the old labels of the second parent (2k nodes) are what is left
-    /// to claim, under a parent that does not agree. The tiers used to walk the whole queue of
-    /// the structural hash (every old label, every old text) once per new node: (2k)(2k) steps.
-    /// Indexed by (hash, parent) they take a step per old node left and per queue entry popped.
+    /// Shallow structural-hash tier lookup scales linearly per node via `(hash, parent)` indexing.
     #[test]
     fn the_shallow_tiers_take_a_step_per_node_when_a_view_grows() {
         let work = |k: usize| {
@@ -4843,20 +4650,13 @@ mod audit_a3_window_tests {
         );
     }
 
-    // --- A3-window-13: the subtree pass (A2) of `reconcile_dom` -----------------------------
+    // Subtree pass (A2) of `reconcile_dom`
 
     fn leaf(s: &str) -> Spec {
         Spec(text(s), Vec::new())
     }
 
-    /// The subtree pass takes a moved node from ITS container, in whatever order the
-    /// containers come and whatever stands in front of it. Old arena
-    /// `root(0) > x key 7 (1); A(2) > x(3), a(4); B(5) > x(6), b(7); C(8) > x(9), c(10)`, new
-    /// arena `root(0) > x key 7 (1); C(2) > c2(3), x(4); B(5) > b2(6), x(7); A(8) > a2(9), x(10)`
-    /// (A, B, C keyed 1, 2, 3). Four old nodes hash as the text `x`: the keyed one in front,
-    /// which the key pass (A1) consumes, and one under each row. The rows come in reverse
-    /// order and `x` stands at another place in its row, so nothing but its subtree and its
-    /// container says which `x` it is: by its place it would be the row's other text.
+    /// Subtree pass (`A2`) matches moved subtrees within their keyed parent container regardless of sibling order.
     #[test]
     fn the_subtree_pass_takes_a_moved_node_from_its_own_container_in_any_order() {
         let old = Spec(
@@ -4890,11 +4690,7 @@ mod audit_a3_window_tests {
         assert_eq!(once.len(), taken.len(), "no old node is two new nodes");
     }
 
-    /// An old node the key pass (A1) consumed is not handed out again. Old arena
-    /// `root(0) > K(1, key 1) > x key 7 (2)`, new arena
-    /// `root(0) > K(1, key 1) > x(2); x key 7 (3)`. The keyed `x` left K and is the old keyed
-    /// `x`; the keyless `x` that stands in K now has the subtree and the container of that
-    /// old node, which is the only entry of its queue, and consumed: it is a new node.
+    /// Subtree pass (`A2`) must not reuse old nodes already claimed by the key pass (`A1`).
     #[test]
     fn the_subtree_pass_takes_no_node_the_key_pass_consumed() {
         let old = Spec(
@@ -4922,11 +4718,7 @@ mod audit_a3_window_tests {
         Spec(div().with_key(i as u64), vec![leaf("x")])
     }
 
-    /// `k` keyed rows with the same cell each, in reverse order: the cells are `k` equal
-    /// subtrees in `k` containers. One queue per subtree hash held all of them, and each new
-    /// cell searched it for the one of its row - the last of those left: k^2 / 2 entries
-    /// looked at. Keyed by the container too, the pass takes a step per old node indexed and
-    /// per queue entry popped.
+    /// Subtree pass (`A2`) scales linearly across reordered keyed containers via `(hash, parent)` indexing.
     #[test]
     fn the_subtree_pass_takes_a_step_per_node_when_the_rows_come_in_another_order() {
         let work = |k: usize| {
@@ -4945,12 +4737,12 @@ mod audit_a3_window_tests {
         );
     }
 
-    // --- A3-window-12: the merges of `transfer_states` --------------------------------------
+    // Merges in `transfer_states`
 
     #[allow(dead_code)]
     struct RowState(u32);
 
-    /// A widget that keeps its persistent state: the old dataset wins the merge.
+    /// Merge callback that keeps the persistent (old) dataset.
     extern "C" fn keep_old(_new_data: RefAny, old_data: RefAny) -> RefAny {
         old_data
     }
@@ -5019,11 +4811,8 @@ mod audit_a3_window_tests {
             .collect()
     }
 
-    /// `rows` nodes that share ONE fresh dataset, each merged with a persistent dataset of its
-    /// own (the old one wins), and after them an observer: a node with a handler on the fresh
-    /// dataset and a handler on a dataset no merge touches. Returns the new arena after the
-    /// merges, the persistent datasets, the fresh one, the observer's own one, and what
-    /// `transfer_states` handed back.
+    /// Builds `rows` nodes sharing one fresh dataset merged against distinct persistent
+    /// datasets, plus an observer node with handlers on the fresh and an untouched dataset.
     fn chained_merges(
         rows: usize,
     ) -> (
@@ -5049,14 +4838,8 @@ mod audit_a3_window_tests {
         (new, persistent, fresh, own, repointing)
     }
 
-    /// The merges of one rebuild run in order, and each sees what the ones before it left.
-    /// Four rows share one fresh dataset; each merges it with a persistent dataset of its own
-    /// and keeps that. The first merge points every clone of the fresh dataset at its
-    /// persistent one - the datasets of the rows after it too, so the second merge drops what
-    /// the first kept, the third what the second kept: every row ends on the LAST row's
-    /// persistent dataset, and so does a handler on another node that held the fresh one.
-    /// (The first merge walks the arena, the second builds the index, the third and the fourth
-    /// read lists the merges before them moved.)
+    /// Sequential merges within one rebuild observe repointed clones from earlier merges
+    /// (so all shared clones end on the final row's persistent dataset).
     #[test]
     fn a_merge_sees_what_the_merges_before_it_repointed() {
         let (new, persistent, fresh, own, repointing) = chained_merges(4);
@@ -5080,9 +4863,7 @@ mod audit_a3_window_tests {
         assert_eq!(at(&outside), last, "a clone outside the arena follows the chain");
     }
 
-    /// The clones of the dataset a merge kept are made in the order of the arena, as the walk
-    /// over the whole arena made them: a clone's `instance_id` is the number of clones at its
-    /// making, so after the last merge of the chain it rises with the node's place.
+    /// Clones of a kept dataset preserve arena order (`instance_id` increases with node index).
     #[test]
     fn the_clones_of_a_kept_dataset_are_made_in_the_order_of_the_arena() {
         let (new, ..) = chained_merges(4);
@@ -5102,12 +4883,8 @@ mod audit_a3_window_tests {
         );
     }
 
-    /// A merge carries the old node's image into a node that was rebuilt with a placeholder
-    /// (`transfer_states`, 3b), and the data of that image's callback is a clone of the OLD
-    /// dataset. When the merge keeps the fresh dataset, the carried data follows like every
-    /// other clone of the dropped one. Here it is the third merge of the rebuild, which reads
-    /// the index, and the image came into the node after the index was built: the node of a
-    /// merge is entered again before the lists are read.
+    /// When a merge carries an image callback whose `RefAny` cloned the old dataset and keeps
+    /// the fresh dataset instead, the carried callback's `RefAny` is repointed accordingly.
     #[test]
     fn an_image_a_merge_carried_over_follows_that_merge_when_the_index_is_read() {
         use crate::resources::{ImageRef, RawImageFormat};
@@ -5153,11 +4930,7 @@ mod audit_a3_window_tests {
         );
     }
 
-    /// A list of stateful rows, each with a dataset of its own, a handler on it and a merge
-    /// that keeps the old one. Every merge used to walk the whole new arena for the clones of
-    /// the dataset it dropped: rows^2 node visits. Now the first merge walks it, the second
-    /// builds the index, and every merge after that visits the nodes listed for what it
-    /// dropped: about four visits a row.
+    /// Sequential dataset merges scale linearly per node via the dropped-dataset index.
     #[test]
     fn the_merges_of_a_rebuild_take_a_step_per_node() {
         let work = |rows: usize| {
@@ -5195,7 +4968,7 @@ mod audit_a3_window_tests {
         );
     }
 
-    // -- A3-window-47: the fingerprints of two builds name the texts that changed --------------
+    // Per-build text fingerprint diffing
 
     /// `body > div.{class} > [span > text]*`, the text `i` having the handler-free text `texts[i]`.
     fn texts_page(class: &'static str, texts: &[&'static str]) -> crate::dom::Dom {
@@ -5281,12 +5054,12 @@ mod audit_a3_window_tests {
         assert_eq!(kept[5], text("2"));
         assert_eq!(kept[7], text("3"));
 
-        // Index 4 holds no text in either build: nothing is written for it.
+        // Index 4 has no text in either build, so it is skipped.
         assert!(!fresh_texts_are_adoptable(&kept, &fresh, &[4]));
     }
 }
 
-// -- diff first: the nodes a rebuild changed where they stand -------------------------------------
+// Diff-first in-place node change detection
 mod audit_diff_first_tests {
     use super::*;
     use crate::{
@@ -5295,12 +5068,8 @@ mod audit_diff_first_tests {
         refany::OptionRefAny,
     };
 
-    /// `span.{class}` with `style` as the node's OWN style (none for an empty string):
-    /// `NodeData::set_css`. Not `Dom::with_css`, which hangs a scoped SHEET on the node: the
-    /// fingerprints list that under `sheets`, and a rebuild that changed one is no change of
-    /// nodes where they stand (`same_tree_changes` answers `None` for it, the window then
-    /// reconciles the rebuild or takes the full path). The first fixture built its "inline
-    /// style" with `Dom::with_css` and so asked the wrong question in four tests.
+    /// Builds `span.{class}` with an optional node-own inline `style` via `NodeData::set_css`
+    /// (not `Dom::with_css`, which attaches a scoped stylesheet).
     fn span(class: &'static str, style: &'static str) -> Dom {
         let mut node = NodeData::create_node(NodeType::Span);
         if !style.is_empty() {
@@ -5349,8 +5118,8 @@ mod audit_diff_first_tests {
         assert!(fp.sheets.is_empty(), "an inline style is no attached sheet");
     }
 
-    /// A class, an inline style and a text changed where they stand are named, ascending; an
-    /// identical rebuild names nothing.
+    /// In-place changes (class, inline style, text) are reported in ascending index order;
+    /// identical rebuilds report an empty list.
     #[test]
     fn a_rebuild_that_kept_the_tree_names_the_nodes_it_changed() {
         let old = page("row", &CELLS);
@@ -5390,7 +5159,7 @@ mod audit_diff_first_tests {
                         ),
                 ),
         );
-        // No sheet in either (the premise of this case: the TREE is what differs).
+        // Neither DOM carries a stylesheet (tree structure differs).
         assert!(fingerprint_dom(&nested).0.sheets.is_empty(), "premise: no sheet is attached");
         assert_eq!(changes(&old, &nested), None, "another tree of as many nodes");
 
@@ -5403,11 +5172,8 @@ mod audit_diff_first_tests {
         assert_eq!(changes(&old, &red), None, "a sheet came");
         assert_eq!(changes(&red, &sheet(".a { color: red; }")), None, "the same sheet: alike");
 
-        // `Dom::with_css` hangs such a sheet on its node (scoped to it): it is listed, and a
-        // rebuild that changed it is not named either. It is not lost: the fingerprints
-        // differ (`style` and `sheets`), so the rebuild is no identical one and no change of
-        // texts alone, and the window styles it with the new sheet (dll: the equality walks
-        // change a row's `with_css`).
+        // `Dom::with_css` attaches a scoped stylesheet recorded in `sheets`; changing it
+        // changes fingerprints (`style` and `sheets`) so the window runs a full style/reconcile pass.
         let hung = |style: &str| Dom::create_body().with_child(Dom::create_div().with_css(style));
         let (four, nine) = (fingerprint_dom(&hung("left: 4px;")).0, fingerprint_dom(&hung("left: 9px;")).0);
         assert_eq!(four.sheets.len(), 1, "`Dom::with_css` is a sheet on the node");
@@ -5538,10 +5304,8 @@ mod audit_diff_first_tests {
         assert!(!adoptable(&leaf(div("a")), &hinted, identity));
     }
 
-    /// A node whose Fluent arguments changed is not adoptable where it stands: the translated
-    /// text below it (a key whose arguments hang on the paragraph) was formatted with the old
-    /// arguments, the text is no changed node itself (its key is what it was), and only the
-    /// translation pass of a full rebuild formats it again.
+    /// Changing a node's Fluent arguments is not adoptable in place because descendant
+    /// translated text requires re-formatting during a full rebuild.
     #[test]
     fn a_node_whose_fluent_arguments_changed_is_not_adoptable() {
         use crate::dom::{FluentArg, FluentArgKV};

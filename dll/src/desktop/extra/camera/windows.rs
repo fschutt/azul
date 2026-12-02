@@ -1,13 +1,8 @@
-//! Windows camera capture backend.
+//! Windows camera capture backend behind `capture_common`:
 //!
-//! Two implementations behind the `capture_common` seam (open/read/close):
-//!
-//! - **default** → Media Foundation: a source reader on the chosen video capture device, with
-//!   MF's own video processing decoding MJPG/NV12/YUY2 to RGB32. `mfplat`, `mf` and `mfreadwrite`
-//!   are loaded at runtime, so an N edition without the Media Feature Pack still starts (the
-//!   widget keeps its test pattern).
-//! - **`camera-native` feature ON** → the `nokhwa` backend with RGBA decode. nokhwa's `decoding`
-//!   feature pulls `mozjpeg-sys`, whose build script C-compiles libjpeg-turbo.
+//! - **default** -> Media Foundation source reader decoding MJPG/NV12/YUY2 to RGB32 (`mfplat`, `mf`,
+//!   `mfreadwrite` loaded at runtime so Windows N editions without Media Feature Pack still start).
+//! - **`camera-native`** -> `nokhwa` with RGBA decode (pulls `mozjpeg-sys` / libjpeg-turbo build).
 
 #[cfg(feature = "camera-native")]
 mod native {
@@ -26,10 +21,8 @@ mod native {
         camera: Camera,
     }
 
-    /// Open camera `index` at the format closest to the requested size + fps
-    /// (nokhwa negotiates; a zero size asks for the highest frame rate the
-    /// device offers). Returns a boxed handle, or `0` on failure (worker falls
-    /// back to the test pattern).
+    /// Opens camera `index` near the requested size and fps (zero size requests the device's
+    /// highest frame rate). Returns a boxed handle, or `0` on failure (falls back to test pattern).
     pub fn open(request: &CaptureRequest) -> u64 {
         let index = request.index;
         let wanted = if request.width > 0 && request.height > 0 {
@@ -52,9 +45,8 @@ mod native {
         Box::into_raw(Box::new(NokhwaCam { camera })) as u64
     }
 
-    /// Capture + decode the next frame to tightly-packed RGBA8 into `out`.
-    /// `Frame` on success; a frame that failed to arrive is `Idle` (the
-    /// worker keeps polling), a frame that failed to DECODE is `Ended`.
+    /// Captures and decodes the next frame to tightly packed RGBA8 into `out`.
+    /// Returns `Idle` if a frame did not arrive and `Ended` if decoding fails.
     pub fn read(handle: u64, out: &mut Vec<u8>) -> CaptureRead {
         let cam = match unsafe { (handle as *mut NokhwaCam).as_mut() } {
             Some(c) => c,

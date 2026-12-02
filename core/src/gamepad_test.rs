@@ -5,7 +5,7 @@ mod autotest_generated {
     use super::*;
 
     /// Every `GamepadButton`, in discriminant order. The order here is also
-    /// the asserted bit order — see `bit_matches_documented_abi`.
+    /// the asserted bit order -- see `bit_matches_documented_abi`.
     const ALL_BUTTONS: [GamepadButton; 17] = [
         GamepadButton::South,
         GamepadButton::East,
@@ -35,7 +35,7 @@ mod autotest_generated {
         GamepadAxis::RightZ,
     ];
 
-    /// Bitset of every defined button — bits 0..=16.
+    /// Bitset of every defined button -- bits 0..=16.
     const ALL_BUTTONS_MASK: u32 = 0x0001_FFFF;
 
     /// Writes `v` into the field that `GamepadState::axis` reads for `axis`.
@@ -52,14 +52,10 @@ mod autotest_generated {
         }
     }
 
-    // ------------------------------------------------------------------
-    // GamepadButton::bit  (other)
-    // ------------------------------------------------------------------
+    // GamepadButton::bit
 
-    /// no_panic_smoke + shift-overflow guard: `bit()` is `1u32 << (self as
-    /// u32)`, which is UB / a panic in debug the moment a discriminant reaches
-    /// 32. Pin the discriminants to a contiguous 0..17 so adding an 18th..32nd
-    /// button stays safe and a 33rd fails HERE rather than at a user's shift.
+    /// Guards `bit()` (`1u32 << (self as u32)`) by pinning discriminants to contiguous
+    /// `0..17`, preventing shift overflow up to 32.
     #[test]
     fn bit_discriminants_are_contiguous_and_shift_safe() {
         for (i, b) in ALL_BUTTONS.iter().enumerate() {
@@ -77,7 +73,7 @@ mod autotest_generated {
     }
 
     /// The ABI the doc comment promises ("the discriminant order is also the
-    /// bit position … don't reorder without bumping the ABI"). Hard-coded so a
+    /// bit position ... don't reorder without bumping the ABI"). Hard-coded so a
     /// reorder is a loud test failure, not a silent remap of every FFI client's
     /// button bits.
     #[test]
@@ -125,7 +121,7 @@ mod autotest_generated {
         assert_eq!(seen.count_ones(), ALL_BUTTONS.len() as u32);
     }
 
-    /// `bit()` is `const fn` — usable in a `const` item / array length. A
+    /// `bit()` is `const fn` -- usable in a `const` item / array length. A
     /// non-const-evaluable body (or an overflowing shift, which is a hard
     /// compile error in const context) fails to build.
     #[test]
@@ -136,9 +132,7 @@ mod autotest_generated {
         assert_eq!(DPAD_RIGHT, 65_536);
     }
 
-    // ------------------------------------------------------------------
-    // GamepadState::empty  (constructor)
-    // ------------------------------------------------------------------
+    // GamepadState::empty
 
     /// no_panic + invariants_hold: extreme ids (0, 1, MAX/2, MAX) round-trip
     /// into the state unchanged and every other field is the documented zero.
@@ -153,8 +147,8 @@ mod autotest_generated {
         }
     }
 
-    /// default_is_neutral: an empty state is the neutral element — no button
-    /// reads as pressed and every axis is exactly *positive* zero. The
+    /// Neutral empty state: no button reads as pressed and every axis is exactly
+    /// *positive* zero. The
     /// `to_bits()` check is the point: a `-0.0` would still compare `== 0.0`
     /// yet flips the sign of anything a caller multiplies by it.
     #[test]
@@ -173,7 +167,7 @@ mod autotest_generated {
         }
     }
 
-    /// invariant: `empty()` is a pure function of `id` — same id gives an
+    /// `empty()` is a pure function of `id`: same id gives an
     /// equal state, a different id gives an unequal one (so a stale slot for
     /// pad 0 can't be mistaken for pad 1's).
     #[test]
@@ -194,12 +188,9 @@ mod autotest_generated {
         const _: () = assert!(!S.connected);
     }
 
-    // ------------------------------------------------------------------
-    // GamepadState::is_pressed  (predicate)
-    // ------------------------------------------------------------------
+    // GamepadState::is_pressed
 
-    /// basic_true_false + isolation: with exactly one bit set, that button —
-    /// and *only* that button — reads as pressed. Catches an off-by-one shift
+    /// With one bit set, only that button reads as pressed, catching off-by-one shifts
     /// or a bit collision that a single known-true case would miss.
     #[test]
     fn is_pressed_isolates_each_single_bit() {
@@ -218,8 +209,7 @@ mod autotest_generated {
         }
     }
 
-    /// edge_inputs: the two saturating bitsets. `0` = nothing pressed,
-    /// `u32::MAX` = everything pressed. Both are deterministic, neither panics.
+    /// Saturating bitsets: `0` has no buttons pressed and `u32::MAX` has all pressed.
     #[test]
     fn is_pressed_handles_empty_and_full_bitsets() {
         let mut s = GamepadState::empty(GamepadId { id: 0 });
@@ -239,7 +229,7 @@ mod autotest_generated {
     }
 
     /// Adversarial: a backend (or a hostile FFI caller) writes junk into the
-    /// 15 *reserved* high bits, 17..=31. No defined button may light up — the
+    /// 15 reserved high bits, 17..=31. No defined button may light up -- the
     /// mask is per-button, so garbage outside the defined range must be inert.
     #[test]
     fn is_pressed_ignores_reserved_high_bits() {
@@ -266,7 +256,7 @@ mod autotest_generated {
     }
 
     /// round-trip: encode a button set into the bitset, decode it back through
-    /// `is_pressed` — the decoded set must equal the encoded one, and
+    /// `is_pressed`: the decoded set must equal the encoded one, and
     /// re-encoding must reproduce the exact same bits (encode == decode).
     #[test]
     fn is_pressed_bitset_roundtrips() {
@@ -309,7 +299,7 @@ mod autotest_generated {
         }
     }
 
-    /// `is_pressed` is `const fn` and takes `&self` — usable on a const state.
+    /// `is_pressed` is `const fn` and takes `&self` -- usable on a const state.
     #[test]
     fn is_pressed_is_const_evaluable() {
         const S: GamepadState = GamepadState {
@@ -344,7 +334,7 @@ mod autotest_generated {
         const _: () = assert!(SOUTH && !EAST && NORTH);
     }
 
-    /// invariant: `is_pressed` is a read-only view — polling every button
+    /// `is_pressed` is a read-only view: polling every button
     /// leaves the snapshot byte-identical.
     #[test]
     fn is_pressed_does_not_mutate_the_snapshot() {
@@ -357,14 +347,10 @@ mod autotest_generated {
         assert_eq!(s, before);
     }
 
-    // ------------------------------------------------------------------
-    // GamepadState::axis  (other)
-    // ------------------------------------------------------------------
+    // GamepadState::axis
 
-    /// The copy-paste trap: `axis()` is a six-arm match over six near-identical
-    /// fields. Give every field a unique sentinel and poke the fields directly
-    /// (never through a helper that could share the same bug), so any two arms
-    /// reading the same field — or reading each other's — fails here.
+    /// Probes each axis field directly with unique sentinels to catch copy-paste errors
+    /// across `axis()` match arms.
     #[test]
     fn axis_reads_each_field_uniquely() {
         let s = GamepadState {
@@ -400,9 +386,8 @@ mod autotest_generated {
         }
     }
 
-    /// no_panic_smoke over the nasty floats: NaN (incl. a signalling payload),
-    /// ±inf, ±0.0, subnormals, MIN/MAX. `axis()` is a getter, so it must hand
-    /// each one back *bit-for-bit* — no clamping, no NaN canonicalisation,
+    /// Verifies NaN (with signaling payload), +/-inf, +/-0.0, subnormals, and MIN/MAX
+    /// return bit-for-bit from `axis()` with no clamping or NaN canonicalization,
     /// no sign-of-zero loss (a `-0.0` silently flipping to `+0.0` would change
     /// the direction of a caller's `v.signum()` deadzone check).
     #[test]
@@ -444,7 +429,7 @@ mod autotest_generated {
     }
 
     /// Boundary + out-of-range: the doc gives sticks `[-1, 1]` and triggers
-    /// `[0, 1]`, but `axis()` is a plain accessor — range enforcement is the
+    /// `[0, 1]`, but `axis()` is a plain accessor -- range enforcement is the
     /// *backend's* contract, not this getter's. Pin the pass-through so nobody
     /// "helpfully" adds a silent clamp that would hide a mis-scaling backend.
     #[test]
@@ -497,12 +482,9 @@ mod autotest_generated {
         assert_eq!(RIGHT_Z.to_bits(), 0.0f32.to_bits());
     }
 
-    // ------------------------------------------------------------------
-    // GamepadState / OptionGamepadState — derived-impl invariants
-    // ------------------------------------------------------------------
+    // GamepadState / OptionGamepadState -- derived-impl invariants
 
-    /// FFI trap, asserted rather than fixed: `GamepadState` derives
-    /// `PartialEq` over `f32`, so IEEE-754 applies — a snapshot with a NaN axis
+    /// `GamepadState` derives `PartialEq` over `f32`, so IEEE-754 rules apply: a snapshot with a NaN axis
     /// is *not equal to itself*. Callers that dedupe frames with `==` (e.g.
     /// "skip the callback if the state didn't change") will therefore always
     /// see a change once a backend reports a NaN axis. Reflexivity holds for
@@ -525,7 +507,7 @@ mod autotest_generated {
         assert_eq!(c, d);
     }
 
-    /// round-trip: `GamepadState` -> `Option` -> `OptionGamepadState` -> back.
+    /// Round-trip: `GamepadState` -> `Option` -> `OptionGamepadState` -> back.
     /// This is the wrapper `CallbackInfo::get_gamepad_state` returns across the
     /// FFI, so encode == decode must hold in both directions, and the default
     /// must be the "no such pad" case.
@@ -553,7 +535,7 @@ mod autotest_generated {
         let none: OptionGamepadState = Option::<GamepadState>::None.into();
         assert!(none.is_none());
 
-        // `replace` returns the PREVIOUS value (mem::replace semantics).
+        // `replace` returns the previous value (mem::replace semantics).
         let mut slot = OptionGamepadState::None;
         let prev = slot.replace(s);
         assert!(prev.is_none());

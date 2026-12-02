@@ -1,9 +1,7 @@
-//! C-style FFI definitions for Wayland protocols, EGL, and xkbcommon.
+//! C FFI definitions for Wayland (`wl_*`, `xdg_shell`, `zwp_text_input_v3`, `org_kde_kwin_blur`),
+//! re-exporting XKB types and EGL constants from `x11::defines`.
 //!
-//! Covers: `wl_*` (core), `xdg_shell`, `zwp_text_input_v3`, `org_kde_kwin_blur`.
-//! XKB types and EGL constants are re-exported from `x11::defines` (shared across backends).
-//! The `get_*_interface()` functions construct `wl_interface` descriptors at runtime
-//! for protocols that lack a generated C header (text-input-v3).
+//! `get_*_interface()` builds runtime `wl_interface` descriptors for protocols without exported C symbols.
 
 #![allow(non_camel_case_types, non_snake_case)]
 
@@ -70,9 +68,8 @@ pub struct wp_fractional_scale_v1 {
     _private: [u8; 0],
 }
 
-/// Listener for `wp_fractional_scale_v1`. The single `preferred_scale` event
-/// reports the compositor-preferred scale for the surface as scale×120
-/// (e.g. 144 = 1.2, 180 = 1.5).
+/// Listener for `wp_fractional_scale_v1`. `preferred_scale` reports the compositor-preferred
+/// surface scale as `scale * 120` (e.g., 144 = 1.2, 180 = 1.5).
 #[repr(C)]
 pub struct wp_fractional_scale_v1_listener {
     pub preferred_scale: extern "C" fn(
@@ -120,7 +117,7 @@ pub struct wl_keyboard {
 pub struct wl_touch {
     _private: [u8; 0],
 }
-// wl_data_device family (core wayland.xml) — file drag-and-drop DESTINATION.
+// wl_data_device family (core wayland.xml) -- file drag-and-drop destination.
 #[repr(C)]
 pub struct wl_data_device_manager {
     _private: [u8; 0],
@@ -145,9 +142,8 @@ pub struct wl_data_offer_listener {
     pub action: extern "C" fn(data: *mut c_void, offer: *mut wl_data_offer, dnd_action: u32),
 }
 
-/// Listener for `wl_data_device` events (drag enter/motion/leave/drop +
-/// data_offer announcement + clipboard selection). Coordinates in `enter`/
-/// `motion` are `wl_fixed` (24.8 fixed point — divide by 256 for pixels).
+/// Listener for `wl_data_device` events (drag enter/motion/leave/drop, data_offer, clipboard
+/// selection). `enter`/`motion` coordinates are 24.8 `wl_fixed` (divide by 256 for pixels).
 #[repr(C)]
 pub struct wl_data_device_listener {
     pub data_offer:
@@ -255,12 +251,8 @@ pub struct wl_message {
     pub types: *const *const wl_interface,
 }
 
-/// Thread-safe wrapper for a `&'static wl_interface` stored in a `OnceLock`.
-///
-/// `wl_interface` holds raw `*const` pointers (name / methods / events) which
-/// aren't auto-`Sync`, but in this module every pointer targets immutable
-/// `Box::leak`-ed data that outlives the process. That makes cross-thread
-/// reads safe; this wrapper carries that promise so `OnceLock` can accept it.
+/// `Sync` wrapper for `&'static wl_interface` stored in `OnceLock`.
+/// Safe because all underlying `wl_interface` pointers reference immutable `Box::leak` data.
 pub(crate) struct SyncInterface(pub(crate) &'static wl_interface);
 unsafe impl Send for SyncInterface {}
 unsafe impl Sync for SyncInterface {}
@@ -372,32 +364,21 @@ pub struct wl_pointer_listener {
     pub axis_stop: extern "C" fn(data: *mut c_void, pointer: *mut wl_pointer, time: u32, axis: u32),
     pub axis_discrete:
         extern "C" fn(data: *mut c_void, pointer: *mut wl_pointer, axis: u32, discrete: i32),
-    /// `axis_value120` — wl_pointer v8. High-resolution wheel scrolling.
-    ///
-    /// One traditional detent is 120, and anything finer is a fraction of it.
-    /// The number is Windows' `WHEEL_DELTA` on purpose: Wayland adopted the
-    /// same unit so a client can share one code path. A free-spinning wheel
-    /// emits 4-8x more of these than detents, so without this event they are
-    /// either quantised away or scrolled at several times the intended speed.
-    ///
-    /// This is a PARALLEL stream to `axis_discrete`, not a replacement:
-    /// compositors send v120 to clients that bound v8+, and `axis_discrete`
-    /// to those that did not.
+    /// `axis_value120` -- `wl_pointer` v8 high-resolution wheel delta (120 per traditional detent,
+    /// matching Windows `WHEEL_DELTA`). Free-spinning wheels emit 4-8x more events than detents,
+    /// avoiding quantization or overspeed. Sent in parallel with `axis_discrete` (v8+ receives v120).
     pub axis_value120:
         extern "C" fn(data: *mut c_void, pointer: *mut wl_pointer, axis: u32, value120: i32),
-    /// `axis_relative_direction` — wl_pointer v9. Whether the physical motion
-    /// was inverted relative to the surface, i.e. whether the user has
-    /// "natural scrolling" on. macOS exposes the same fact as
-    /// `isDirectionInvertedFromDevice`; nothing else reports it at all.
+    /// `axis_relative_direction` -- `wl_pointer` v9 flag indicating whether physical wheel/finger
+    /// motion is inverted relative to the surface (natural scrolling; akin to macOS
+    /// `isDirectionInvertedFromDevice`).
     pub axis_relative_direction:
         extern "C" fn(data: *mut c_void, pointer: *mut wl_pointer, axis: u32, direction: u32),
 }
 
-/// `wl_pointer.axis_relative_direction` — motion is in the same direction as
-/// the physical wheel/finger movement.
+/// `wl_pointer.axis_relative_direction` -- motion matches physical wheel/finger movement.
 pub const WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL: u32 = 0;
-/// `wl_pointer.axis_relative_direction` — motion is inverted ("natural"
-/// scrolling is enabled for this device).
+/// `wl_pointer.axis_relative_direction` -- motion is inverted (natural scrolling enabled).
 pub const WL_POINTER_AXIS_RELATIVE_DIRECTION_INVERTED: u32 = 1;
 
 /// The `wl_pointer` version at which `axis_value120` appeared.
@@ -536,10 +517,8 @@ pub struct wl_callback_listener {
     pub done: extern "C" fn(data: *mut c_void, callback: *mut wl_callback, callback_data: u32),
 }
 
-/// Listener for `wl_buffer.release` — the compositor is done reading the
-/// buffer and the client may write to it again. Required for correct
-/// double-buffering (writing to an attached buffer before release is a
-/// protocol violation that shows as tearing).
+/// Listener for `wl_buffer.release` -- compositor finished reading the buffer so the client may
+/// reuse it (writing an attached buffer before release violates the protocol and causes tearing).
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct wl_buffer_listener {
@@ -628,12 +607,8 @@ pub const WL_POINTER_AXIS_VERTICAL_SCROLL: u32 = 0;
 pub const WL_POINTER_AXIS_HORIZONTAL_SCROLL: u32 = 1;
 
 pub const WL_SHM_FORMAT_ARGB8888: u32 = 0;
-/// fourcc 'AB24': u32 A<<24|B<<16|G<<8|R stored little-endian — bytes in
-/// memory are R,G,B,A, exactly the CPU renderer's RGBA output order. When the
-/// compositor advertises it, presents become straight row copies and the
-/// renderer can draw DIRECTLY into a shm slot (#27 native backbuffer).
-/// Optional (only ARGB8888/XRGB8888 are mandatory), so it is feature-detected
-/// via the `wl_shm.format` listener.
+/// FourCC `'AB24'` (`A<<24|B<<16|G<<8|R` little-endian -> `R,G,B,A` bytes in memory), matching
+/// the CPU renderer's RGBA order for direct shm slot writes/row copies. Optional (`wl_shm.format`).
 pub const WL_SHM_FORMAT_ABGR8888: u32 = 0x34324241;
 
 /// Listener for `wl_shm.format` advertisements (one event per supported
@@ -735,27 +710,13 @@ pub const ZWP_TEXT_INPUT_V3_COMMIT: u32 = 7;
 pub const ZWP_TEXT_INPUT_MANAGER_V3_DESTROY: u32 = 0;
 pub const ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT: u32 = 1;
 
-// ── xdg-shell interface descriptors (hand-built) ─────────────────────────
-//
-// libwayland-client.so does NOT export the `xdg_*_interface` symbols — the
-// xdg-shell protocol is `wayland-scanner`-generated and normally compiled
-// into the client, not part of libwayland. We `dlopen` libwayland and provide
-// these interface tables ourselves so proxy marshalling works (libwayland
-// looks up `proxy.interface.methods[opcode].signature` to serialize a
-// request, and `…events[opcode]` to dispatch an event). Opcodes, message
-// order and wire signatures match the stable xdg-shell protocol; `types` are
-// all-null (the constructed interface is passed explicitly to
-// `wl_proxy_marshal_constructor`, and object args need no client-side type
-// table on the classic path) — exactly like `get_text_input_v3_interface`.
-// All objects are bound at version 1 (see events.rs registry handler), so the
-// v4/v5 xdg_toplevel events are present but never dispatched.
+// Hand-built xdg-shell and extension `wl_interface` descriptors.
+// `libwayland-client.so` does not export `xdg_*_interface` or unstable protocol descriptors;
+// opcodes, message order, and signatures match the protocol specs (`types` are null because
+// descriptors are passed explicitly to `wl_proxy_marshal_constructor`). Bound at v1.
 
-/// Minimal `org_kde_kwin_blur_manager` interface (KDE Plasma blur protocol, not in
-/// the core protocol so not exported by libwayland). A `wl_registry.bind` creates a
-/// typed new-id proxy and REQUIRES a valid `wl_interface` — binding with a null
-/// interface makes libwayland reject the request ("null value passed for arg 3").
-/// v1 requests: create(new_id<org_kde_kwin_blur>, object<wl_surface>) = "no",
-/// unset(object<wl_surface>) = "o".
+/// Minimal `org_kde_kwin_blur_manager` interface (required by `wl_registry.bind` for typed `new_id`
+/// proxies). v1 requests: `create(no)`, `unset(o)`.
 pub fn get_kde_blur_manager_interface() -> &'static wl_interface {
     use std::sync::OnceLock;
     static INTERFACE: OnceLock<SyncInterface> = OnceLock::new();
@@ -793,10 +754,8 @@ pub fn get_kde_blur_manager_interface() -> &'static wl_interface {
         .0
 }
 
-/// Minimal `org_kde_kwin_blur` interface (the per-surface blur object returned by
-/// `org_kde_kwin_blur_manager.create`). Needed so `create`'s `new_id` can build a
-/// typed proxy. v1 requests, in opcode order: commit() = "", set_region(object?<wl_region>)
-/// = "?o", release() [destructor] = "".
+/// Minimal `org_kde_kwin_blur` interface (per-surface blur object).
+/// v1 requests: `commit("")`, `set_region("?o")`, `release("")`.
 pub fn get_kde_blur_interface() -> &'static wl_interface {
     use std::sync::OnceLock;
     static INTERFACE: OnceLock<SyncInterface> = OnceLock::new();
@@ -839,11 +798,8 @@ pub fn get_kde_blur_interface() -> &'static wl_interface {
         .0
 }
 
-/// Minimal `zxdg_decoration_manager_v1` interface (xdg-decoration-unstable-v1).
-/// Not exported by libwayland (it's an unstable protocol extension), so we build
-/// it by hand like the xdg_shell / blur tables. v1 requests, in opcode order:
-/// destroy() = "", get_toplevel_decoration(new_id<zxdg_toplevel_decoration_v1>,
-/// object<xdg_toplevel>) = "no". No events.
+/// Minimal `zxdg_decoration_manager_v1` interface (`xdg-decoration-unstable-v1`).
+/// v1 requests: `destroy("")`, `get_toplevel_decoration("no")`. No events.
 pub fn get_zxdg_decoration_manager_v1_interface() -> &'static wl_interface {
     use std::sync::OnceLock;
     static INTERFACE: OnceLock<SyncInterface> = OnceLock::new();
@@ -881,10 +837,8 @@ pub fn get_zxdg_decoration_manager_v1_interface() -> &'static wl_interface {
         .0
 }
 
-/// Minimal `zxdg_toplevel_decoration_v1` interface (the per-toplevel decoration
-/// object returned by `get_toplevel_decoration`). v1 requests, in opcode order:
-/// destroy() = "", set_mode(uint mode) = "u", unset_mode() = "". One event:
-/// configure(uint mode) = "u" (mode: 1 = client_side, 2 = server_side).
+/// Minimal `zxdg_toplevel_decoration_v1` interface.
+/// v1 requests: `destroy("")`, `set_mode("u")`, `unset_mode("")`; event: `configure("u")` (1=CSD, 2=SSD).
 pub fn get_zxdg_toplevel_decoration_v1_interface() -> &'static wl_interface {
     use std::sync::OnceLock;
     static INTERFACE: OnceLock<SyncInterface> = OnceLock::new();
@@ -932,11 +886,8 @@ pub fn get_zxdg_toplevel_decoration_v1_interface() -> &'static wl_interface {
         .0
 }
 
-/// Minimal `wp_fractional_scale_manager_v1` interface (fractional-scale-v1).
-/// Not exported by libwayland (staging protocol) -> hand-built like the blur /
-/// decoration tables. v1 requests, in opcode order: destroy() = "",
-/// get_fractional_scale(new_id<wp_fractional_scale_v1>, object<wl_surface>) = "no".
-/// No events.
+/// Minimal `wp_fractional_scale_manager_v1` interface (`fractional-scale-v1`).
+/// v1 requests: `destroy("")`, `get_fractional_scale("no")`. No events.
 pub fn get_wp_fractional_scale_manager_v1_interface() -> &'static wl_interface {
     use std::sync::OnceLock;
     static INTERFACE: OnceLock<SyncInterface> = OnceLock::new();
@@ -974,7 +925,7 @@ pub fn get_wp_fractional_scale_manager_v1_interface() -> &'static wl_interface {
         .0
 }
 
-// --- wl_data_source (MWA-B3: native Wayland clipboard, copy side) ---
+// wl_data_source (native Wayland clipboard copy side)
 
 /// Opaque `wl_data_source` proxy (outgoing clipboard / DnD source).
 #[repr(C)]
@@ -999,11 +950,9 @@ pub struct wl_data_source_listener {
     pub action: extern "C" fn(data: *mut c_void, source: *mut wl_data_source, dnd_action: u32),
 }
 
-/// Minimal `wl_data_source` interface for `wl_proxy_marshal_constructor` —
-/// hand-built like the decoration / fractional-scale tables. Requests in
-/// opcode order: offer(s)=0, destroy()=1, set_actions(u, since:3)=2. Events
-/// in order: target(?s), send(sh), cancelled(), dnd_drop_performed(since:3),
-/// dnd_finished(since:3), action(u, since:3).
+/// Minimal `wl_data_source` interface for `wl_proxy_marshal_constructor`.
+/// Requests: `offer(s)=0`, `destroy()=1`, `set_actions(u, since:3)=2`.
+/// Events: `target(?s)`, `send(sh)`, `cancelled()`, `dnd_drop_performed(3)`, `dnd_finished(3)`, `action(u,3)`.
 pub fn get_wl_data_source_interface() -> &'static wl_interface {
     use std::sync::OnceLock;
     static INTERFACE: OnceLock<SyncInterface> = OnceLock::new();
@@ -1078,10 +1027,8 @@ pub fn get_wl_data_source_interface() -> &'static wl_interface {
         .0
 }
 
-/// Minimal `wp_fractional_scale_v1` interface (the per-surface object returned
-/// by `get_fractional_scale`). v1 requests: destroy() = "". One event:
-/// preferred_scale(uint scale) = "u" — scale is the numerator of a fraction
-/// with denominator 120 (e.g. 144 = 1.2).
+/// Minimal `wp_fractional_scale_v1` interface.
+/// v1 requests: `destroy("")`; event: `preferred_scale("u")` (numerator over 120, e.g., 144 = 1.2).
 pub fn get_wp_fractional_scale_v1_interface() -> &'static wl_interface {
     use std::sync::OnceLock;
     static INTERFACE: OnceLock<SyncInterface> = OnceLock::new();
@@ -1157,13 +1104,9 @@ pub fn get_wp_viewporter_interface() -> &'static wl_interface {
         .0
 }
 
-/// Minimal `xdg_activation_v1` interface (xdg-activation-v1, staging - not
-/// exported by libwayland, so hand-built like the viewporter). v1 requests, in
-/// opcode order: destroy() = "", get_activation_token(new_id
-/// <xdg_activation_token_v1>, object<wl_surface>) = "no", activate(string
-/// token, object<wl_surface>) = "so". No events. Only `activate` is ever
-/// sent: azul does not mint tokens, it spends one a notification click
-/// brought.
+/// Minimal `xdg_activation_v1` interface (`xdg-activation-v1`).
+/// v1 requests: `destroy("")`, `get_activation_token("no")`, `activate("so")`. No events.
+/// Only `activate` is sent (with tokens supplied by notification clicks).
 pub fn get_xdg_activation_v1_interface() -> &'static wl_interface {
     use std::sync::OnceLock;
     static INTERFACE: OnceLock<SyncInterface> = OnceLock::new();
@@ -1206,10 +1149,8 @@ pub fn get_xdg_activation_v1_interface() -> &'static wl_interface {
         .0
 }
 
-/// Minimal `wp_viewport` interface (the per-surface crop/scale object returned
-/// by `wp_viewporter.get_viewport`). v1 requests, in opcode order:
-/// destroy() = "", set_source(fixed x, fixed y, fixed w, fixed h) = "ffff",
-/// set_destination(int width, int height) = "ii". No events.
+/// Minimal `wp_viewport` interface (`wp_viewporter.get_viewport`).
+/// v1 requests: `destroy("")`, `set_source("ffff")`, `set_destination("ii")`. No events.
 pub fn get_wp_viewport_interface() -> &'static wl_interface {
     use std::sync::OnceLock;
     static INTERFACE: OnceLock<SyncInterface> = OnceLock::new();
@@ -1586,11 +1527,7 @@ pub fn get_xdg_popup_interface() -> &'static wl_interface {
         .0
 }
 
-/// Create the wl_interface for zwp_text_input_v3 at runtime.
-///
-/// The interface is leaked (Box::leak) because Wayland stores the pointer
-/// on the proxy and expects it to live as long as the proxy. This is a
-/// one-time ~300 byte allocation per process.
+/// Builds and leaks (`Box::leak`, ~300 B once) the `zwp_text_input_v3` `wl_interface` for proxy lifetime.
 pub fn get_text_input_v3_interface() -> &'static wl_interface {
     use std::sync::OnceLock;
     static INTERFACE: OnceLock<SyncInterface> = OnceLock::new();
@@ -1731,11 +1668,8 @@ pub fn get_text_input_manager_v3_interface() -> &'static wl_interface {
         .0
 }
 
-// ===== Tablet protocol (zwp_tablet_v2) — opaque objects + hand-rolled wl_interface =====
-// libwayland does NOT export the tablet interfaces, so we build them at runtime
-// (Box::leak, like the text-input builders). All v2. Only new_id ('n') EVENT
-// types are non-NULL (libwayland creates the proxy); 'o'/primitive -> NULL.
-// See WACOM research for opcodes.
+// Tablet protocol (zwp_tablet_v2): hand-built wl_interface descriptors (Box::leak).
+// Only new_id ('n') event types are non-null so libwayland creates the proxy; others are null.
 #[repr(C)]
 pub struct zwp_tablet_manager_v2 {
     _private: [u8; 0],
@@ -1788,12 +1722,8 @@ pub struct zwp_tablet_seat_v2_listener {
         extern "C" fn(data: *mut c_void, seat: *mut zwp_tablet_seat_v2, id: *mut zwp_tablet_pad_v2),
 }
 
-/// Listener for `zwp_tablet_pad_v2` — the tablet's own button block.
-///
-/// The pad is a SEPARATE device from the pen: ExpressKeys, a touch ring and/or
-/// a touch strip, none of which move the cursor. `button.state` is 0 released /
-/// 1 pressed, and `button` is a 0-based index into the pad's own numbering, not
-/// a `BTN_*` code.
+/// Listener for `zwp_tablet_pad_v2` (pad buttons/rings/strips, separate from pen movement).
+/// `button.state` is 0 (released) or 1 (pressed); `button` is a 0-based pad index, not `BTN_*`.
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct zwp_tablet_pad_v2_listener {
@@ -1857,15 +1787,9 @@ pub struct zwp_tablet_pad_group_v2_listener {
         serial: u32,
         mode: u32,
     ),
-    /// `dial` — announces a `zwp_tablet_pad_dial_v2`, since protocol v2.
-    ///
-    /// ⚠ This member is not optional. `wl_proxy_add_listener` dispatches by
-    /// EVENT INDEX into this struct, and the interface descriptor below
-    /// declares `event_count: 7` with `dial` as the seventh. While the struct
-    /// had six members, a v2 compositor announcing a dial would have read a
-    /// function pointer one slot past the end of it and called whatever was
-    /// there. Any listener struct must match its descriptor's event count
-    /// exactly.
+    /// `dial` -- announces a `zwp_tablet_pad_dial_v2` (since protocol v2).
+    /// Required: `wl_proxy_add_listener` dispatches by event index and `event_count` is 7,
+    /// so listener structs must match the descriptor's event count exactly.
     pub dial: extern "C" fn(
         data: *mut c_void,
         group: *mut zwp_tablet_pad_group_v2,
@@ -1873,22 +1797,16 @@ pub struct zwp_tablet_pad_group_v2_listener {
     ),
 }
 
-/// `zwp_tablet_pad_dial_v2` — a rotary control on a tablet pad.
-///
-/// The same primitive as a Surface Dial, a Wear crown or an Apple Digital
-/// Crown: rotation with no endstops, reported as a DELTA rather than a
-/// position, because there is no absolute angle to report.
+/// `zwp_tablet_pad_dial_v2` -- rotary tablet pad control reporting relative delta without endstops.
 #[repr(C)]
 pub struct zwp_tablet_pad_dial_v2_listener {
-    /// `delta` — rotation since the last frame, in 1/120ths of a degree.
-    /// The 120 is the same unit `axis_value120` uses, for the same reason:
-    /// a detent is 120 and a high-resolution dial reports fractions of one.
+    /// `delta` -- rotation since last frame in 1/120ths of a degree (same detent scale as `axis_value120`).
     pub delta: extern "C" fn(data: *mut c_void, dial: *mut zwp_tablet_pad_dial_v2, delta120: i32),
     pub frame: extern "C" fn(data: *mut c_void, dial: *mut zwp_tablet_pad_dial_v2, time: u32),
 }
 
-/// Listener for `zwp_tablet_pad_ring_v2`. `angle` is wl_fixed DEGREES (0..360),
-/// so it needs both the /256.0 fixed-point conversion and a /360.0 normalise.
+/// Listener for `zwp_tablet_pad_ring_v2`. `angle` is `wl_fixed` degrees (0..360),
+/// requiring `/ 256.0` fixed-point conversion and `/ 360.0` normalization.
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct zwp_tablet_pad_ring_v2_listener {
@@ -1898,8 +1816,7 @@ pub struct zwp_tablet_pad_ring_v2_listener {
     pub frame: extern "C" fn(data: *mut c_void, ring: *mut zwp_tablet_pad_ring_v2, time: u32),
 }
 
-/// Listener for `zwp_tablet_pad_strip_v2`. `position` is an integer 0..65535,
-/// NOT wl_fixed — a different convention from the ring next to it.
+/// Listener for `zwp_tablet_pad_strip_v2`. `position` is an integer 0..65535 (not `wl_fixed`).
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct zwp_tablet_pad_strip_v2_listener {
@@ -2517,17 +2434,9 @@ pub use super::super::x11::defines::{
     EGL_GREEN_SIZE, EGL_NONE, EGL_OPENGL_API, EGL_OPENGL_BIT, EGL_RED_SIZE, EGL_RENDERABLE_TYPE,
     EGL_STENCIL_SIZE, EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
 };
-// ===== Primary selection (zwp_primary_selection_unstable_v1) =====
-// The Wayland spelling of the X11 PRIMARY selection: SELECTING text claims it,
-// MIDDLE-CLICK pastes it. X11 has had both halves for years and Wayland had
-// neither, so middle-click paste did nothing at all under a Wayland session.
-//
-// libwayland does not export these interfaces (an unstable protocol), so they
-// are hand-rolled like the tablet family. All v1. Requests are listed in
-// OPCODE order and events in event order — libwayland indexes both by
-// position, so a reordering here is a protocol error that disconnects the
-// client. Only `data_offer` carries a new_id, so it is the only message with a
-// non-NULL `types` entry.
+// Primary selection (zwp_primary_selection_unstable_v1) for select-to-copy and middle-click paste.
+// Hand-built v1 descriptors: requests and events must stay in exact opcode/event order
+// (only `data_offer` carries `new_id` and a non-null `types` entry).
 #[repr(C)]
 pub struct zwp_primary_selection_device_manager_v1 {
     _private: [u8; 0],
@@ -2545,9 +2454,8 @@ pub struct zwp_primary_selection_source_v1 {
     _private: [u8; 0],
 }
 
-/// Listener for `zwp_primary_selection_device_v1`: the compositor announces a
-/// fresh offer, then names it as the current primary selection (or NULL when
-/// the selection was cleared).
+/// Listener for `zwp_primary_selection_device_v1`: announces a fresh offer, then sets the
+/// active primary selection (or null when cleared).
 #[repr(C)]
 pub struct zwp_primary_selection_device_v1_listener {
     pub data_offer: extern "C" fn(
@@ -2684,8 +2592,7 @@ pub fn get_primary_selection_device_v1_interface() -> &'static wl_interface {
                 },
             ]));
             let events: &'static [wl_message] = Box::leak(Box::new([
-                // The ONLY new_id here: libwayland allocates the proxy itself and
-                // needs the interface to do it.
+                // Only `new_id` here: libwayland allocates the proxy and needs its interface.
                 wl_message {
                     name: b"data_offer\0".as_ptr() as _,
                     signature: b"n\0".as_ptr() as _,
@@ -2746,14 +2653,8 @@ pub fn get_primary_selection_device_manager_v1_interface() -> &'static wl_interf
     .0
 }
 
-// ===== zwp_pointer_gestures_v1 — touchpad pinch / swipe / hold =====
-//
-// The in-process two-finger detector recognises pinch and rotate from TOUCH
-// POINTS, which a touchscreen provides and a touchpad does not: a touchpad
-// hands the compositor a synthesized pointer and keeps the finger geometry to
-// itself. This protocol is the only way a Wayland client learns that a
-// touchpad gesture happened at all, which is why pinch-to-zoom was dead on
-// Wayland while working on macOS and on touchscreens.
+// zwp_pointer_gestures_v1: compositor-synthesized touchpad pinch/swipe/hold gestures
+// (touchpads do not expose raw touch points to Wayland clients).
 
 #[repr(C)]
 pub struct zwp_pointer_gestures_v1 {
@@ -2772,13 +2673,13 @@ pub struct zwp_pointer_gesture_hold_v1 {
     _private: [u8; 0],
 }
 
-/// `zwp_pointer_gestures_v1.get_swipe_gesture` — opcode 0.
+/// `zwp_pointer_gestures_v1.get_swipe_gesture` -- opcode 0.
 pub const ZWP_POINTER_GESTURES_V1_GET_SWIPE_GESTURE: u32 = 0;
-/// `zwp_pointer_gestures_v1.get_pinch_gesture` — opcode 1.
+/// `zwp_pointer_gestures_v1.get_pinch_gesture` -- opcode 1.
 pub const ZWP_POINTER_GESTURES_V1_GET_PINCH_GESTURE: u32 = 1;
-/// `zwp_pointer_gestures_v1.release` — opcode 2, since version 2.
+/// `zwp_pointer_gestures_v1.release` -- opcode 2, since version 2.
 pub const ZWP_POINTER_GESTURES_V1_RELEASE: u32 = 2;
-/// `zwp_pointer_gestures_v1.get_hold_gesture` — opcode 3, since version 3.
+/// `zwp_pointer_gestures_v1.get_hold_gesture` -- opcode 3, since version 3.
 pub const ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE: u32 = 3;
 
 #[repr(C)]
@@ -2805,8 +2706,8 @@ pub struct zwp_pointer_gesture_pinch_v1_listener {
         *mut wl_surface,
         u32,
     ),
-    /// `update(time, dx, dy, scale, rotation)` — `dx`/`dy` and `scale` are
-    /// `wl_fixed`, `rotation` is `wl_fixed` DEGREES.
+    /// `update(time, dx, dy, scale, rotation)` -- `dx`/`dy` and `scale` are
+    /// `wl_fixed`, `rotation` is `wl_fixed` degrees.
     pub update:
         extern "C" fn(*mut c_void, *mut zwp_pointer_gesture_pinch_v1, u32, i32, i32, i32, i32),
     pub end: extern "C" fn(*mut c_void, *mut zwp_pointer_gesture_pinch_v1, u32, u32, i32),
@@ -2825,13 +2726,8 @@ pub struct zwp_pointer_gesture_hold_v1_listener {
     pub end: extern "C" fn(*mut c_void, *mut zwp_pointer_gesture_hold_v1, u32, u32, i32),
 }
 
-// ===== zwp_relative_pointer_v1 + zwp_pointer_constraints_v1 =====
-//
-// The two halves of pointer lock on Wayland, and they are genuinely a pair:
-// constraints stop the cursor moving, relative-pointer supplies the deltas
-// that replace it. A lock without deltas gives a frozen cursor and no input;
-// deltas without a lock stop at the screen edge like ordinary motion. There is
-// no `XGrabPointer` equivalent to do both.
+// zwp_relative_pointer_v1 + zwp_pointer_constraints_v1: paired protocols for pointer lock
+// (constraints freeze the cursor while relative-pointer delivers motion deltas).
 
 #[repr(C)]
 pub struct zwp_relative_pointer_manager_v1 {
@@ -2850,15 +2746,8 @@ pub struct zwp_locked_pointer_v1 {
     _private: [u8; 0],
 }
 
-/// One event: `relative_motion`.
-///
-/// The timestamp is split across two `uint`s because it is microseconds in a
-/// 64-bit value and the wire has no 64-bit integer type.
-///
-/// Both an ACCELERATED and an UNACCELERATED delta arrive. The unaccelerated
-/// pair is the one a first-person camera wants — pointer acceleration is a
-/// desktop-cursor affordance and applying it to a camera makes the same
-/// physical movement turn different amounts depending on speed.
+/// `relative_motion` event: 64-bit microsecond timestamp split into two `u32`s plus accelerated
+/// and unaccelerated `wl_fixed` deltas (use unaccelerated deltas for camera/3D input).
 #[repr(C)]
 pub struct zwp_relative_pointer_v1_listener {
     pub relative_motion: extern "C" fn(
@@ -2873,9 +2762,8 @@ pub struct zwp_relative_pointer_v1_listener {
     ),
 }
 
-/// `locked` / `unlocked`. The compositor decides WHEN a lock takes effect (it
-/// may wait for the pointer to enter the surface), so the request succeeding
-/// is not the same as the lock being active - only `locked` says that.
+/// `locked` / `unlocked`: compositors decide when a lock takes effect (e.g., on pointer enter),
+/// so a lock is active only after receiving `locked`.
 #[repr(C)]
 pub struct zwp_locked_pointer_v1_listener {
     pub locked: extern "C" fn(*mut c_void, *mut zwp_locked_pointer_v1),
@@ -2902,11 +2790,8 @@ pub const fn wl_fixed_to_f64(v: i32) -> f64 {
     v as f64 / 256.0
 }
 
-// `wl_proxy_add_listener` dispatches BY EVENT INDEX into the listener struct,
-// so an interface descriptor that claims more events than the struct has
-// function pointers reads past its end and calls whatever follows it in
-// memory. The descriptors below hard-code `event_count`, so pin the structs
-// they are paired with: 1 event for relative-pointer, 2 for locked-pointer.
+// `wl_proxy_add_listener` dispatches by event index; pin `event_count` against listener structs
+// (1 event for relative-pointer, 2 for locked-pointer) to prevent out-of-bounds reads.
 const _: () = {
     use core::mem::size_of;
     assert!(size_of::<zwp_relative_pointer_v1_listener>() == size_of::<*const ()>());
@@ -2955,9 +2840,8 @@ pub fn get_relative_pointer_v1_interface() -> &'static wl_interface {
                 signature: b"\0".as_ptr() as _,
                 types: n,
             }]));
-            // `event_count` MUST match the listener struct: wl_proxy_add_listener
-            // dispatches by event index, so claiming more events than the struct
-            // has reads a function pointer past its end.
+            // `event_count` must match the listener struct: `wl_proxy_add_listener` dispatches by
+            // event index, so mismatched counts read past the struct.
             let events: &'static [wl_message] = Box::leak(Box::new([wl_message {
                 name: b"relative_motion\0".as_ptr() as _,
                 signature: b"uuffff\0".as_ptr() as _,
@@ -2988,7 +2872,7 @@ pub fn get_pointer_constraints_v1_interface() -> &'static wl_interface {
                     signature: b"\0".as_ptr() as _,
                     types: n,
                 },
-                // id, surface, pointer, region (NULLABLE -> `?o`), lifetime.
+                // id, surface, pointer, region (nullable -> `?o`), lifetime.
                 wl_message {
                     name: b"lock_pointer\0".as_ptr() as _,
                     signature: b"noo?ou\0".as_ptr() as _,
@@ -3103,12 +2987,8 @@ pub fn get_pointer_gestures_v1_interface() -> &'static wl_interface {
     .0
 }
 
-/// Descriptors for the three gesture objects.
-///
-/// Each has no requests but `destroy`, and its `event_count` MUST match the
-/// listener struct above — `wl_proxy_add_listener` dispatches by event index,
-/// so a descriptor that claims one more event than the struct has reads a
-/// function pointer past its end.
+/// Descriptors for the three gesture objects (`destroy` only; `event_count` must match listener
+/// structs because `wl_proxy_add_listener` dispatches by event index).
 macro_rules! gesture_iface {
     ($fname:ident, $wire:literal, $events:expr) => {
         pub fn $fname() -> &'static wl_interface {

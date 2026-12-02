@@ -1,9 +1,5 @@
-//! The numeric `font-weight` and the angled `font-style` (CSS Fonts 4 s2.2 and s2.3).
-//!
-//! `font-weight` is any number from 1 to 1000 (`350`, `650.5`) or `bolder` / `lighter`, which are
-//! worked out against the parent's weight by the table of s2.2; `font-style` is `oblique` with an
-//! optional angle from -90 to 90 degrees. The weight is a number held in thousandths, `normal` and
-//! `bold` are the numbers 400 and 700 under a name, and a bare `oblique` is 14 degrees.
+//! Tests for CSS Fonts 4 numeric `font-weight` (`1..=1000`, `bolder`/`lighter`)
+//! and `font-style` (`oblique` angles).
 
 use super::*;
 
@@ -12,19 +8,19 @@ fn oblique(degrees: f32) -> StyleFontStyle {
     StyleFontStyle::Oblique(FloatValue::new(degrees))
 }
 
-/// What a `font-weight` that does not parse says: the trimmed input.
+/// Expected `Display` message for an invalid `font-weight` input.
 #[cfg(feature = "parser")]
 fn weight_error(input: &str) -> CssFontWeightParseError<'_> {
     CssFontWeightParseError::InvalidValue(InvalidValueErr(input.trim()))
 }
 
-/// What a `font-style` that does not parse says: the trimmed input.
+/// Expected `Display` message for an invalid `font-style` input.
 #[cfg(feature = "parser")]
 fn style_error(input: &str) -> CssFontStyleParseError<'_> {
     CssFontStyleParseError::InvalidValue(InvalidValueErr(input.trim()))
 }
 
-// ---- StyleFontWeight: the number ---------------------------------------------------------------
+// StyleFontWeight: numeric values
 
 /// `normal` is 400, `bold` is 700, and the hundreds are constants too.
 #[test]
@@ -160,7 +156,7 @@ fn weights_print_as_the_shortest_css() {
     }
 }
 
-// ---- StyleFontWeight: bolder / lighter ---------------------------------------------------------
+// StyleFontWeight: bolder / lighter
 
 /// `bolder` against a parent of the given weight, as CSS Fonts 4 s2.2 has it: the weight it makes,
 /// or `None` where the parent's own weight stays (`900` and up cannot get bolder).
@@ -183,8 +179,7 @@ static BOLDER_THAN: [(f32, Option<f32>); 16] = [
     (1000.0, None),
 ];
 
-/// `lighter` against a parent of the given weight: the weight it makes, or `None` where the
-/// parent's own weight stays (below `100` there is nothing lighter to pick).
+/// Expected result of `lighter` for a given parent weight, or `None` when unchanged (< 100).
 static LIGHTER_THAN: [(f32, Option<f32>); 17] = [
     (1.0, None),
     (50.0, None),
@@ -371,7 +366,7 @@ fn computed_and_is_relative_work_in_const_context() {
     assert_eq!([LIGHTER_IS_RELATIVE, BOLD_IS_RELATIVE], [true, false]);
 }
 
-// ---- parse_font_weight -------------------------------------------------------------------------
+// parse_font_weight
 
 #[cfg(feature = "parser")]
 #[test]
@@ -546,7 +541,7 @@ fn parse_font_weight_survives_numbers_of_any_length() {
     assert!(parse_font_weight(&format!("-{}", "9".repeat(100_000))).is_err());
 }
 
-// ---- StyleFontStyle ----------------------------------------------------------------------------
+// StyleFontStyle
 
 #[test]
 fn the_default_style_is_normal() {
@@ -596,7 +591,7 @@ fn styles_print_as_css() {
     }
 }
 
-// ---- parse_font_style --------------------------------------------------------------------------
+// parse_font_style
 
 #[cfg(feature = "parser")]
 #[test]
@@ -649,9 +644,7 @@ fn parse_font_style_converts_radians() {
     assert!((style.oblique_degrees() + 28.648).abs() < 0.01, "{style:?}");
 }
 
-/// An angle past 90 degrees either way, a value that is not an angle (a bare number, a
-/// percentage, no unit), an angle after another keyword, anything after the angle, and the
-/// keywords as the spec has them (lowercase, exactly): the error carries the trimmed input.
+/// Verifies out-of-range angles, invalid units/tokens, and case-sensitive keyword rejection.
 #[cfg(feature = "parser")]
 #[test]
 fn parse_font_style_rejects_what_is_not_a_style() {
@@ -746,7 +739,7 @@ fn parse_font_style_survives_angles_of_any_length() {
     assert!(parse_font_style(&"oblique ".repeat(10_000)).is_err());
 }
 
-// ---- font-feature-settings: at most MAX_FONT_FEATURES distinct tags, read in linear time -------
+// font-feature-settings: MAX_FONT_FEATURES cap and linear-time parsing
 
 /// `count` distinct feature tags, `"a000", "a001" 0, "a002" 2, ...`: every value of the cycle.
 #[cfg(feature = "parser")]
@@ -784,7 +777,7 @@ fn a_kept_feature_tag_still_takes_its_last_value_over_the_cap() {
     assert!(kept.iter().all(|(tag, _)| tag != b"a070"), "a dropped tag stays dropped");
 }
 
-/// A value at the cap, `normal`, and a value that is no list keep everything and warn of nothing.
+/// Verifies values within the feature cap and `normal` parse cleanly without warnings.
 #[cfg(feature = "parser")]
 #[test]
 fn a_font_feature_list_within_the_cap_is_kept_whole() {
@@ -796,8 +789,7 @@ fn a_font_feature_list_within_the_cap_is_kept_whole() {
     assert_eq!(count_font_features("\"liga\", \"liga\" 0, \"liga\" 1"), Some(1), "distinct tags");
 }
 
-/// The hostile value: fifty thousand distinct tags are read in time proportional to their number
-/// (the list used to be scanned for every tag it kept).
+/// Verifies linear-time parsing on 50,000 distinct font-feature tags.
 #[cfg(feature = "parser")]
 #[test]
 fn fifty_thousand_font_features_are_read_in_bounded_time() {

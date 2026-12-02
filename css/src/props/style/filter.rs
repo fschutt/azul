@@ -44,27 +44,44 @@ use crate::{
     },
 };
 
-// --- TYPE DEFINITIONS ---
+// Type definitions
 
+/// CSS or SVG image filter primitive (`blur`, `drop-shadow`, `brightness`, `color-matrix`, etc.).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum StyleFilter {
+    /// Composited blend filter mode.
     Blend(StyleMixBlendMode),
+    /// Solid color flood fill primitive (`feFlood`).
     Flood(ColorU),
+    /// Gaussian blur filter (`blur(...)`).
     Blur(StyleBlur),
+    /// Alpha opacity multiplier filter (`opacity(...)`).
     Opacity(PercentageValue),
+    /// 4x5 RGBA color matrix filter (`feColorMatrix`).
     ColorMatrix(StyleColorMatrix),
+    /// Drop shadow effect (`drop-shadow(...)`).
     DropShadow(StyleBoxShadow),
+    /// Per-channel transfer function filter (`feComponentTransfer`).
     ComponentTransfer,
+    /// 2D pixel offset filter (`feOffset`).
     Offset(StyleFilterOffset),
+    /// Multi-input compositing filter (`feComposite`).
     Composite(StyleCompositeFilter),
+    /// Linear brightness multiplier (`brightness(...)`).
     // Standard CSS filter functions
     Brightness(PercentageValue),
+    /// Contrast adjustment (`contrast(...)`).
     Contrast(PercentageValue),
+    /// Grayscale desaturation (`grayscale(...)`).
     Grayscale(PercentageValue),
+    /// Color wheel hue rotation (`hue-rotate(...)`).
     HueRotate(AngleValue),
+    /// Color sample inversion (`invert(...)`).
     Invert(PercentageValue),
+    /// Color saturation multiplier (`saturate(...)`).
     Saturate(PercentageValue),
+    /// Warm sepia tone conversion (`sepia(...)`).
     Sepia(PercentageValue),
 }
 
@@ -91,37 +108,60 @@ impl_vec_hash!(StyleFilter, StyleFilterVec);
 impl_vec_partialeq!(StyleFilter, StyleFilterVec);
 impl_vec_partialord!(StyleFilter, StyleFilterVec);
 
+/// 2D Gaussian blur radius (`width`, `height`) for `filter: blur(...)`.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleBlur {
+    /// Horizontal blur standard deviation radius.
     pub width: PixelValue,
+    /// Vertical blur standard deviation radius.
     pub height: PixelValue,
 }
 
 /// Color matrix with 20 float values for color transformation.
-/// Layout: 4 rows × 5 columns (RGBA + offset for each channel)
+/// Layout: 4 rows x 5 columns (RGBA + offset for each channel)
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleColorMatrix {
+    /// 4x5 RGBA color matrix element `(row 0, col 0)` weighting input red into output Red.
     pub m0: FloatValue,
+    /// 4x5 RGBA color matrix element `(row 0, col 1)` weighting input green into output Red.
     pub m1: FloatValue,
+    /// 4x5 RGBA color matrix element `(row 0, col 2)` weighting input blue into output Red.
     pub m2: FloatValue,
+    /// 4x5 RGBA color matrix element `(row 0, col 3)` weighting input alpha into output Red.
     pub m3: FloatValue,
+    /// 4x5 RGBA color matrix element `(row 0, col 4)` weighting input constant offset into output Red.
     pub m4: FloatValue,
+    /// 4x5 RGBA color matrix element `(row 1, col 0)` weighting input red into output Green.
     pub m5: FloatValue,
+    /// 4x5 RGBA color matrix element `(row 1, col 1)` weighting input green into output Green.
     pub m6: FloatValue,
+    /// 4x5 RGBA color matrix element `(row 1, col 2)` weighting input blue into output Green.
     pub m7: FloatValue,
+    /// 4x5 RGBA color matrix element `(row 1, col 3)` weighting input alpha into output Green.
     pub m8: FloatValue,
+    /// 4x5 RGBA color matrix element `(row 1, col 4)` weighting input constant offset into output Green.
     pub m9: FloatValue,
+    /// 4x5 RGBA color matrix element `(row 2, col 0)` weighting input red into output Blue.
     pub m10: FloatValue,
+    /// 4x5 RGBA color matrix element `(row 2, col 1)` weighting input green into output Blue.
     pub m11: FloatValue,
+    /// 4x5 RGBA color matrix element `(row 2, col 2)` weighting input blue into output Blue.
     pub m12: FloatValue,
+    /// 4x5 RGBA color matrix element `(row 2, col 3)` weighting input alpha into output Blue.
     pub m13: FloatValue,
+    /// 4x5 RGBA color matrix element `(row 2, col 4)` weighting input constant offset into output Blue.
     pub m14: FloatValue,
+    /// 4x5 RGBA color matrix element `(row 3, col 0)` weighting input red into output Alpha.
     pub m15: FloatValue,
+    /// 4x5 RGBA color matrix element `(row 3, col 1)` weighting input green into output Alpha.
     pub m16: FloatValue,
+    /// 4x5 RGBA color matrix element `(row 3, col 2)` weighting input blue into output Alpha.
     pub m17: FloatValue,
+    /// 4x5 RGBA color matrix element `(row 3, col 3)` weighting input alpha into output Alpha.
     pub m18: FloatValue,
+    /// 4x5 RGBA color matrix element `(row 3, col 4)` weighting input constant offset into output Alpha.
     pub m19: FloatValue,
 }
 
@@ -135,13 +175,10 @@ impl StyleColorMatrix {
         ]
     }
 
-    /// `flood(color) composite(in)` as one matrix: every pixel takes
-    /// `color`'s RGB, at the input's alpha times `color`'s alpha.
+    /// Encodes `flood(color) composite(in)` as a single row-major color matrix.
     ///
-    /// Row-major (SVG `feColorMatrix` order: the R, G, B, A rows, each four
-    /// input weights and an offset): the colour rows are pure offsets, the
-    /// alpha row scales the input alpha. Exact on unpremultiplied colour,
-    /// which is what a colour-matrix filter works on.
+    /// Color rows output `color`'s RGB via offsets, and the alpha row scales input alpha by
+    /// `color`'s alpha (exact on unpremultiplied colors).
     #[must_use]
     pub fn flood_in(color: ColorU) -> Self {
         let zero = FloatValue::new(0.0);
@@ -170,11 +207,8 @@ impl StyleColorMatrix {
         }
     }
 
-    /// This matrix in the layout `WebRender`'s `ColorMatrix` takes: the
-    /// weights of each INPUT channel as a column (R, G, B, A), then the
-    /// offset vector - a GLSL `mat4` built from four column vectors plus an
-    /// offset. The azul value is row-major (see [`Self::flood_in`]), so it
-    /// has to be transposed; passing it through as-is scrambles the matrix.
+    /// Transposes this row-major matrix to `WebRender`'s column-major `[f32; 20]` `ColorMatrix`
+    /// layout (four input-channel column vectors plus the offset vector).
     #[must_use]
     pub fn to_column_major(&self) -> [f32; 20] {
         let m = self.to_array();
@@ -189,13 +223,10 @@ impl StyleColorMatrix {
     }
 }
 
-/// `filters` with every `flood(c) composite(in)` pair folded into the one
-/// colour matrix it is ([`StyleColorMatrix::flood_in`]).
+/// Folds adjacent `flood(c) composite(in)` pairs into a single [`StyleColorMatrix::flood_in`].
 ///
-/// For renderers with a colour matrix but no composite step: `WebRender`'s
-/// `Flood` op REPLACES its input with the colour (so the pair's first half
-/// alone paints a filled box) and it has no `composite()` at all. Any other
-/// flood or composite is left as it is.
+/// Needed for renderers like `WebRender` whose `Flood` op replaces its input and which have no
+/// standalone `composite()` step; other `Flood` and `Composite` filters are left unchanged.
 #[must_use]
 pub fn fold_flood_in(filters: &[StyleFilter]) -> Vec<StyleFilter> {
     let mut out = Vec::with_capacity(filters.len());
@@ -215,10 +246,13 @@ pub fn fold_flood_in(filters: &[StyleFilter]) -> Vec<StyleFilter> {
     out
 }
 
+/// 2D pixel translation `(x, y)` for SVG `feOffset` filters.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleFilterOffset {
+    /// Horizontal offset distance.
     pub x: PixelValue,
+    /// Vertical offset distance.
     pub y: PixelValue,
 }
 
@@ -227,27 +261,39 @@ pub struct StyleFilterOffset {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct ArithmeticCoefficients {
+    /// Product coefficient `k1 * i1 * i2` in SVG `feComposite` arithmetic mode.
     pub k1: FloatValue,
+    /// First input coefficient `k2 * i1`.
     pub k2: FloatValue,
+    /// Second input coefficient `k3 * i2`.
     pub k3: FloatValue,
+    /// Constant bias offset added after compositing.
     pub k4: FloatValue,
 }
+/// Porter-Duff or arithmetic compositing mode for SVG `feComposite` filter nodes.
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum StyleCompositeFilter {
+    /// SVG `feComposite` `over` compositing operator.
     Over,
+    /// SVG `feComposite` `in` compositing operator.
     In,
+    /// SVG `feComposite` `atop` compositing operator.
     Atop,
+    /// SVG `feComposite` `out` compositing operator.
     Out,
+    /// SVG `feComposite` `xor` compositing operator.
     Xor,
+    /// SVG `feComposite` `lighter` compositing operator.
     Lighter,
+    /// SVG `feComposite` `arithmetic` compositing operator.
     Arithmetic(ArithmeticCoefficients),
 }
 
-// --- PRINTING IMPLEMENTATIONS ---
+// Printing implementations
 
 impl PrintAsCssValue for StyleFilterVec {
     fn print_as_css_value(&self) -> String {
@@ -324,7 +370,7 @@ impl PrintAsCssValue for StyleCompositeFilter {
     }
 }
 
-// --- PARSER ---
+// Parser
 
 #[cfg(feature = "parser")]
 pub mod parser {
@@ -408,22 +454,37 @@ pub mod parser {
         }
     }
 
+    /// Owned parse error returned when parsing a CSS `css style filter` value fails.
     #[derive(Debug, Clone, PartialEq)]
     #[repr(C, u8)]
     pub enum CssStyleFilterParseErrorOwned {
+        /// Parse error `invalid filter` while parsing `css style filter`.
         InvalidFilter(AzString),
+        /// Parse error `invalid parenthesis` while parsing `css style filter`.
         InvalidParenthesis(ParenthesisParseErrorOwned),
+        /// Parse error `shadow` while parsing `css style filter`.
         Shadow(CssShadowParseErrorOwned),
+        /// Parse error `blend mode` while parsing `css style filter`.
         BlendMode(InvalidValueErrOwned),
+        /// Parse error `color` while parsing `css style filter`.
         Color(CssColorParseErrorOwned),
+        /// Parse error `opacity` while parsing `css style filter`.
         Opacity(PercentageParseError),
+        /// Parse error `brightness` while parsing `css style filter`.
         Brightness(PercentageParseError),
+        /// Parse error `contrast` while parsing `css style filter`.
         Contrast(PercentageParseError),
+        /// Parse error `saturate` while parsing `css style filter`.
         Saturate(PercentageParseError),
+        /// Parse error `blur` while parsing `css style filter`.
         Blur(CssStyleBlurParseErrorOwned),
+        /// Parse error `color matrix` while parsing `css style filter`.
         ColorMatrix(CssStyleColorMatrixParseErrorOwned),
+        /// Parse error `offset` while parsing `css style filter`.
         Offset(CssStyleFilterOffsetParseErrorOwned),
+        /// Parse error `composite` while parsing `css style filter`.
         Composite(CssStyleCompositeFilterParseErrorOwned),
+        /// Parse error `angle` while parsing `css style filter`.
         Angle(CssAngleValueParseErrorOwned),
     }
 
@@ -494,10 +555,13 @@ pub mod parser {
     }}
     impl_from!(CssPixelValueParseError<'a>, CssStyleBlurParseError::Pixel);
 
+    /// Owned parse error returned when parsing a CSS `css style blur` value fails.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum CssStyleBlurParseErrorOwned {
+        /// Parse error `pixel` while parsing `css style blur`.
         Pixel(CssPixelValueParseErrorOwned),
+        /// Parse error `too many components` while parsing `css style blur`.
         TooManyComponents(AzString),
     }
 
@@ -543,13 +607,16 @@ pub mod parser {
             Self::Float(p)
         }
     }
+    /// Owned parse error returned when parsing a CSS `css style color matrix` value fails.
     #[allow(variant_size_differences)]
     // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings);
     // size disparity accepted
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum CssStyleColorMatrixParseErrorOwned {
+        /// Parse error `float` while parsing `css style color matrix`.
         Float(crate::props::basic::error::ParseFloatError),
+        /// Parse error `wrong number of components` while parsing `css style color matrix`.
         WrongNumberOfComponents(WrongComponentCountError),
     }
 
@@ -609,10 +676,13 @@ pub mod parser {
         CssStyleFilterOffsetParseError::Pixel
     );
 
+    /// Owned parse error returned when parsing a CSS `css style filter offset` value fails.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum CssStyleFilterOffsetParseErrorOwned {
+        /// Parse error `pixel` while parsing `css style filter offset`.
         Pixel(CssPixelValueParseErrorOwned),
+        /// Parse error `wrong number of components` while parsing `css style filter offset`.
         WrongNumberOfComponents(WrongComponentCountError),
     }
 
@@ -679,11 +749,15 @@ pub mod parser {
         }
     }
 
+    /// Owned parse error returned when parsing a CSS `css style composite filter` value fails.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum CssStyleCompositeFilterParseErrorOwned {
+        /// Parse error `invalid` while parsing `css style composite filter`.
         Invalid(InvalidValueErrOwned),
+        /// Parse error `float` while parsing `css style composite filter`.
         Float(crate::props::basic::error::ParseFloatError),
+        /// Parse error `wrong number of components` while parsing `css style composite filter`.
         WrongNumberOfComponents(WrongComponentCountError),
     }
 
@@ -812,7 +886,7 @@ pub mod parser {
             "blend" => Ok(StyleFilter::Blend(parse_style_mix_blend_mode(
                 filter_values,
             )?)),
-            // A `system:` keyword floods with the theme's colour (a token
+            // A `system:` keyword floods with the theme's color (a token
             // here, resolved where the filter is read).
             "flood" => Ok(StyleFilter::Flood(parse_color_or_system_token(
                 filter_values,
@@ -1058,9 +1132,7 @@ pub mod parser {
             "x".parse::<f32>().unwrap_err()
         }
 
-        // ==================================================================
-        // StyleColorMatrix::to_array  (getter)
-        // ==================================================================
+        // StyleColorMatrix::to_array (getter)
 
         #[test]
         fn color_matrix_to_array_preserves_field_order() {
@@ -1138,9 +1210,7 @@ pub mod parser {
             }
         }
 
-        // ==================================================================
-        // parse_style_filter  (parser, public)
-        // ==================================================================
+        // parse_style_filter (parser, public)
 
         #[test]
         fn parse_style_filter_empty_and_whitespace_only_input() {
@@ -1269,10 +1339,8 @@ pub mod parser {
 
         #[test]
         fn parse_style_filter_function_names_are_case_sensitive_and_space_sensitive() {
-            // NOTE (spec deviation): CSS function names are ASCII
-            // case-insensitive and `filter: BLUR(5px)` is legal. This parser
-            // compares the stopword byte-for-byte, so the uppercase spelling is
-            // rejected. Pinned as-is so the behaviour cannot change silently.
+            // Spec deviation (pinned behavior): CSS function names are ASCII case-insensitive,
+            // while this parser compares function names byte-for-byte.
             for input in ["BLUR(5px)", "Blur(5px)", "Hue-Rotate(90deg)"] {
                 assert!(
                     matches!(
@@ -1343,9 +1411,8 @@ pub mod parser {
 
         #[test]
         fn parse_style_filter_component_transfer_does_not_round_trip() {
-            // BUG (pinned): print_as_css_value() emits the bare keyword
-            // "component-transfer" (no parens), but the parser requires a '(' —
-            // so printing a StyleFilter and re-parsing it loses this variant.
+            // Pinned bug: print_as_css_value() emits bare "component-transfer", while the parser
+            // requires '(', so this variant does not round-trip.
             let printed = StyleFilter::ComponentTransfer.print_as_css_value();
             assert_eq!(printed, "component-transfer");
             assert!(matches!(
@@ -1420,10 +1487,8 @@ pub mod parser {
 
         #[test]
         fn parse_style_filter_grayscale_invert_sepia_are_range_unchecked() {
-            // NOTE (spec deviation): CSS clamps grayscale/invert/sepia to
-            // [0%, 100%] and rejects negatives. This parser range-checks only
-            // opacity/brightness/contrast/saturate, so these pass through
-            // unclamped. Pinned so the leniency is visible.
+            // Spec deviation (pinned): grayscale/invert/sepia are not clamped to [0%, 100%] here
+            // (unlike opacity/brightness/contrast/saturate).
             assert_eq!(
                 parse_style_filter("grayscale(-50%)").unwrap(),
                 StyleFilter::Grayscale(PercentageValue::new(-50.0))
@@ -1525,14 +1590,12 @@ pub mod parser {
             assert!(parse_style_filter_vec(&nested_vec).is_err());
         }
 
-        // ==================================================================
-        // parse_style_filter_vec  (parser, public)
-        // ==================================================================
+        // parse_style_filter_vec (parser, public)
 
         #[test]
         fn parse_style_filter_vec_empty_and_whitespace_only_yield_an_empty_vec() {
-            // NOTE: unlike parse_style_filter(), the vec parser treats "nothing
-            // at all" as a successful empty list rather than an error.
+            // Unlike parse_style_filter(), the vec parser treats empty or whitespace-only input
+            // as an empty list rather than an error.
             for input in ["", "   ", "\t\n", "\r\n \t"] {
                 let v = parse_style_filter_vec(input)
                     .unwrap_or_else(|e| panic!("{input:?} should be an empty vec, got {e}"));
@@ -1679,9 +1742,7 @@ pub mod parser {
             }
         }
 
-        // ==================================================================
-        // parse_one_filter_function  (parser, private)
-        // ==================================================================
+        // parse_one_filter_function (parser, private)
 
         #[test]
         fn parse_one_filter_function_empty_and_whitespace_only_input() {
@@ -1780,9 +1841,7 @@ pub mod parser {
             ));
         }
 
-        // ==================================================================
-        // parse_style_blur  (parser, private)
-        // ==================================================================
+        // parse_style_blur (parser, private)
 
         #[test]
         fn parse_style_blur_one_value_is_used_for_both_axes() {
@@ -1948,9 +2007,7 @@ pub mod parser {
             assert!(parse_style_blur(&nested).is_err());
         }
 
-        // ==================================================================
-        // parse_color_matrix  (parser, private)
-        // ==================================================================
+        // parse_color_matrix (parser, private)
 
         #[test]
         fn parse_color_matrix_valid_minimal_positive_control() {
@@ -2098,9 +2155,7 @@ pub mod parser {
             assert!(parse_color_matrix(&nested).is_err());
         }
 
-        // ==================================================================
-        // parse_filter_offset  (parser, private)
-        // ==================================================================
+        // parse_filter_offset (parser, private)
 
         #[test]
         fn parse_filter_offset_valid_minimal_positive_control() {
@@ -2207,9 +2262,7 @@ pub mod parser {
             assert!(parse_filter_offset(&nested).is_err());
         }
 
-        // ==================================================================
-        // parse_filter_composite  (parser, private)
-        // ==================================================================
+        // parse_filter_composite (parser, private)
 
         #[test]
         fn parse_filter_composite_valid_minimal_positive_control() {
@@ -2303,9 +2356,8 @@ pub mod parser {
 
         #[test]
         fn parse_filter_composite_arithmetic_ignores_extra_coefficients() {
-            // NOTE: there is no TooManyComponents check here (unlike blur()), so
-            // trailing junk after the 4th coefficient is silently dropped —
-            // including junk that is not even a number.
+            // No TooManyComponents check here (unlike blur()), so trailing tokens after the 4th
+            // coefficient are ignored.
             let coeffs = parse_filter_composite("arithmetic 1 2 3 4 5 6 garbage").unwrap();
             assert_eq!(
                 coeffs,
@@ -2389,9 +2441,7 @@ pub mod parser {
             assert!(parse_filter_composite(&nested).is_err());
         }
 
-        // ==================================================================
         // Error getters: to_contained() / to_shared() round-trips
-        // ==================================================================
 
         fn all_filter_errors() -> Vec<CssStyleFilterParseError<'static>> {
             vec![
@@ -2783,8 +2833,8 @@ mod tests {
     }
 }
 
-/// `flood(c) composite(in)` as the one colour matrix it is, for renderers
-/// with a matrix but no composite step (WebRender's `FilterOp`).
+/// `flood(c) composite(in)` folded into one color matrix for renderers
+/// with a matrix op but no composite step (WebRender's `FilterOp`).
 #[cfg(test)]
 mod flood_in_matrix_tests {
     use super::*;
@@ -2855,12 +2905,12 @@ mod flood_in_matrix_tests {
     #[test]
     fn flood_in_paints_the_colour_at_the_inputs_alpha() {
         let got = StyleColorMatrix::flood_in(INK).to_column_major();
-        // No input colour channel contributes to anything...
+        // No input color channel contributes to anything...
         assert!(got[..12].iter().all(|v| near(*v, 0.0)), "{got:?}");
         // ...alpha is the input's alpha times the flood's...
         assert!(near(got[12], 0.0) && near(got[13], 0.0) && near(got[14], 0.0));
         assert!(near(got[15], 0.8), "{got:?}");
-        // ...and the colour is the flood's, as offsets.
+        // ...and the color is the flood's, as offsets.
         assert!(near(got[16], 1.0) && near(got[17], 0.2) && near(got[18], 0.0));
         assert!(near(got[19], 0.0));
     }

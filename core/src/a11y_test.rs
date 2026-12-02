@@ -755,9 +755,7 @@ mod autotest_generated {
             }
         }
 
-        // New roles are appended AFTER `Unknown` (Grid, GridCell, 17baf3ce7) so
-        // no existing variant's discriminant moves under the C ABI; `Unknown`
-        // is therefore not the last role, only the last of the original set.
+        // New roles are appended after `Unknown` so existing C ABI discriminants never shift.
         assert_eq!(roles[0], AccessibilityRole::TitleBar);
         assert_eq!(*roles.last().unwrap(), AccessibilityRole::Switch);
         assert!(AccessibilityRole::TitleBar < AccessibilityRole::Unknown);
@@ -1048,13 +1046,9 @@ mod autotest_generated {
         assert_eq!(hash_of(&action.clone()), hash_of(&action));
     }
 
-    // f32-carrying payloads: the Eq/Ord/Hash total-order contract
-    //
-    // `AccessibilityAction` *derives* Eq + Ord + Hash while carrying
-    // `LogicalPosition` (two f32s) and `FloatValue`. f32 is not Eq/Ord, so
-    // those inner types must supply total impls. These tests pin the actual
-    // behaviour at NaN / inf / overflow, where a naive impl breaks the
-    // reflexivity (a == a) that HashMap and BTreeMap rely on.
+    // Total-order contract for f32-carrying payloads (`LogicalPosition`, `FloatValue`):
+    // `AccessibilityAction` derives `Eq + Ord + Hash`, so these tests pin behavior at
+    // NaN, infinity, and overflow to preserve reflexivity (`a == a`).
 
     #[test]
     fn scroll_to_point_nan_is_reflexive_and_totally_ordered() {
@@ -1114,7 +1108,7 @@ mod autotest_generated {
         assert_eq!(FloatValue::new(f32::INFINITY).number(), isize::MAX);
         assert_eq!(FloatValue::new(f32::NEG_INFINITY).number(), isize::MIN);
 
-        // Known bug: FloatValue::new maps NaN to 0.
+        // FloatValue::new currently maps NaN to 0.
         assert_eq!(FloatValue::new(f32::NAN).number(), 0);
         assert_eq!(
             AccessibilityAction::SetNumericValue(FloatValue::new(f32::NAN)),

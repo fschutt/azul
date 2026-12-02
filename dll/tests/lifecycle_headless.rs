@@ -1,10 +1,6 @@
-//! The app's life reaches the app: a shell raises `Paused`, `Resumed`, `LowMemory` or `WillTerminate`
-//! (`azul::desktop::lifecycle::raise`) and the handler the app installed with `CallbackInfo::set_lifecycle_handler`
-//! runs against the window, reading the event with `CallbackInfo::get_lifecycle_event`.
-//!
-//! The headless window is a `PlatformWindow` like the phone shells' windows, so this is the path Android's `onPause`
-//! and iOS's `applicationDidEnterBackground` take: no emulator is needed to know that the handler runs, with its data,
-//! once per event, in order, and that a handler that was never set costs nothing.
+//! Headless pipeline tests for app lifecycle events (`Paused`, `Resumed`, `LowMemory`,
+//! `WillTerminate`) raised via `azul::desktop::lifecycle::raise` and handled by
+//! `CallbackInfo::set_lifecycle_handler` / `get_lifecycle_event`.
 
 use std::{cell::RefCell, sync::Arc};
 
@@ -122,7 +118,7 @@ fn every_event_runs_the_handler_once_and_in_order() {
 #[test]
 fn an_app_without_a_handler_hears_nothing_and_what_it_missed_is_not_replayed() {
     let mut window = window();
-    // no handler yet: the event is dropped, nothing breaks
+    // no handler yet: event is ignored safely
     let _ = lifecycle::raise(&mut window, LifecycleEvent::LowMemory);
 
     let mut data = RefAny::new(Seen::default());

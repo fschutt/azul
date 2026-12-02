@@ -15,10 +15,7 @@ fn feed(
         .collect()
 }
 
-/// A steady 60 Hz scroll longer than a second is reported once a second, with the interval's median and 95th
-/// percentile and the draw's.
-///
-/// Mutation: a median or a percentile read from the wrong rank; a line every frame.
+/// Verifies a steady 60 Hz scroll emits one summary per second with interval and draw median/p95.
 #[test]
 fn a_steady_scroll_is_reported_once_a_second() {
     let mut stats = FrameStats::new();
@@ -31,10 +28,7 @@ fn a_steady_scroll_is_reported_once_a_second() {
     );
 }
 
-/// The percentiles are nearest-rank over the sorted intervals: twenty frames of which three are slow have a median
-/// of the fast ones and a 95th percentile of the slow ones.
-///
-/// Mutation: a percentile taken from the unsorted samples; `p95` that is the median.
+/// Verifies nearest-rank median and p95 over sorted frame intervals.
 #[test]
 fn the_median_and_the_95th_percentile_are_nearest_rank() {
     let mut stats = FrameStats::new();
@@ -56,9 +50,7 @@ fn the_median_and_the_95th_percentile_are_nearest_rank() {
     );
 }
 
-/// A burst of fewer than eight frames says nothing: a tap is not a scroll.
-///
-/// Mutation: a line for every burst.
+/// Verifies bursts shorter than 8 frames emit no summary line.
 #[test]
 fn a_short_burst_is_not_worth_a_line() {
     let mut stats = FrameStats::new();
@@ -68,10 +60,7 @@ fn a_short_burst_is_not_worth_a_line() {
     assert_eq!(stats.frames(), 1, "the frame after the idle gap begins the next burst");
 }
 
-/// The time an idle UI spends between two bursts is not a frame time: the two bursts are reported on their own, each
-/// with the intervals of its own frames.
-///
-/// Mutation: an idle gap recorded as an interval (the maximum would be a second and a half).
+/// Verifies idle gaps between bursts are excluded from frame interval statistics.
 #[test]
 fn an_idle_gap_is_not_an_interval() {
     let mut stats = FrameStats::new();

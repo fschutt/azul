@@ -1,15 +1,8 @@
-//! POD types for the SQL database surface (SUPER_PLAN_2 §4 P4.3).
+//! Engine-agnostic POD types for SQL queries and local-first key/value storage.
 //!
-//! Engine-agnostic: the public API is SQL strings plus typed value arrays,
-//! so the engine (bundled SQLite via `rusqlite`) stays fully hidden behind
-//! the `db-sqlite` feature in `azul-dll`. The handle type (`Db`, wrapping a
-//! `rusqlite::Connection`) lives in the dll — like `App` — because it
-//! carries an engine resource; these param/result *data* types live here in
-//! `azul-core` (no engine dep) so they're always present and codegen-able.
-//!
-//! Shape: `db.execute(sql, params: DbValueVec) -> rows_affected` and
-//! `db.query(sql, params) -> DbRows`. `DbValue` maps onto SQLite's five
-//! storage classes.
+//! Shared data shapes (`DbValue`, `DbValueVec`, `DbRows`, sync/schema config) live in
+//! `azul-core` without an engine dependency so they remain available for FFI codegen; the
+//! `Db` connection handle and SQLite/IndexedDB backends live in `azul-dll`.
 
 use alloc::vec::Vec;
 
@@ -17,16 +10,11 @@ use azul_css::{corety::OptionString, AzString, StringVec, U8Vec};
 
 use crate::refany::{OptionRefAny, RefAny};
 
-/// A single SQL value — a bound statement parameter or a result cell.
-/// Mirrors `SQLite`'s storage classes (Null / Integer / Real / Text / Blob)
-/// but names nothing engine-specific.
+/// Engine-agnostic SQL value representing a bound statement parameter or result cell across SQLite-style storage classes (`Null`, `Integer`, `Real`, `Text`, `Blob`).
 #[repr(C, u8)]
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum DbValue {
-    /// SQL `NULL`. Also the `Default`: the Python binding's callback
-    /// trampolines return `<ReturnType>::default()` when the Python side
-    /// cannot be reached, and a callback that yields a `DbValue` has to have
-    /// one — without it `python_api.rs` failed to compile on all three OSes.
+    /// SQL `NULL`, also serving as the `Default` fallback value for FFI and binding callbacks.
     #[default]
     Null,
     /// 64-bit signed integer.
@@ -88,9 +76,8 @@ impl_option!(
     [Debug, Clone, PartialEq]
 );
 
-/// The result of `db.query(...)` — a column-named, row-major value grid.
-/// Flat (not nested vectors) for a simple FFI shape: cell `(row, col)` is
-/// `values[row * num_columns + col]`.
+/// A column-named, row-major value grid: the rows of an `iterate` / `query_index`
+/// answer (`key`, `value` columns). Cell `(row, col)` is `values[row * num_columns + col]`.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DbRows {
@@ -101,12 +88,20 @@ pub struct DbRows {
 }
 
 impl DbRows {
-    /// Number of result columns.
+    /// Number of columns.
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     #[must_use]
     pub fn num_columns(&self) -> usize {
         self.columns.as_ref().len()
     }
-    /// Number of result rows (`0` when there are no columns).
+    /// Number of rows (`0` when there are no columns).
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     #[must_use]
     pub fn num_rows(&self) -> usize {
         let cols = self.num_columns();
@@ -117,6 +112,15 @@ impl DbRows {
         }
     }
     /// The cell at `(row, col)`, or `None` if out of range.
+    ///
+    /// # Arguments
+    ///
+    /// * `row` - Row value as `usize` (for example `0` for the first item).
+    /// * `col` - Col value as `usize` (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDbValue::Some(DbValue)` when available, or `OptionDbValue::None` if absent.
     #[must_use]
     pub fn get(&self, row: usize, col: usize) -> Option<&DbValue> {
         let cols = self.num_columns();
@@ -131,20 +135,13 @@ impl DbRows {
     }
 }
 
-// ============================================================================
-// Local-first key/value store: configuration, schema, scope, sync, results
-// ============================================================================
+// Local-first key/value store: configuration, schema, scope, sync, and results.
 //
-// The portable `Db` surface is a key/value + index store with working-set
-// replication: the local store (turso-backed SQLite on desktop, IndexedDB on
-// web) holds a scoped working set, writes are queued in a row-level oplog,
-// and `sync_now` pushes dirty rows to an optional backup endpoint and pulls
-// the remote changes back. Raw SQL is not part of the API on any target.
-// These are the POD halves; the handle (`Db`) lives in the dll with the
-// engine.
+// Portable key/value + index store with working-set replication (SQLite on desktop,
+// IndexedDB on web) and a row-level oplog; the `Db` handle lives in `azul-dll`.
 
-/// How a sync conflict (the same key changed locally and remotely since the
-/// last sync) is resolved for a store.
+/// How a sync conflict (the same key changed locally and remotely since the last
+/// sync) is resolved for a store.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DbConflictPolicy {
@@ -154,22 +151,20 @@ pub enum DbConflictPolicy {
     ServerWins,
     /// The local value always wins.
     ClientWins,
-    /// The store's `DbMergeCallback` (see `Db::set_on_conflict`) computes the
-    /// merged value; falls back to `LastWriteWins` when none is registered.
+    /// The store's `DbMergeCallback` (`Db::set_on_conflict`) computes the merged value;
+    /// falls back to `LastWriteWins` when none is registered.
     Merge,
 }
 
-/// A secondary index over a store.
-///
-/// Values are indexed when they are JSON
-/// objects: `key_path` names the top-level field whose value becomes the
-/// index key; values that are not JSON objects, or lack the field, are
-/// simply not indexed.
+/// Secondary index definition over JSON object values in a database store, extracting top-level field `key_path`.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbIndexSchema {
+    /// Unique index name within the parent store schema.
     pub name: AzString,
+    /// Dotted field path indexed inside stored records (for example `"user.email"`).
     pub key_path: AzString,
+    /// Whether duplicate indexed values are rejected within the store.
     pub unique: bool,
 }
 
@@ -191,13 +186,16 @@ impl_option!(
     [Debug, Clone, PartialEq, Eq]
 );
 
-/// One store (collection) of a `DbSchema`: its name, indexes and the
-/// conflict policy applied when syncing it.
+/// One store (collection) of a `DbSchema`: its name, indexes and the conflict policy
+/// applied when syncing it.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DbStoreSchema {
+    /// Unique object-store / collection name within the database schema.
     pub name: AzString,
+    /// Secondary indexes maintained for records in this store.
     pub indexes: DbIndexSchemaVec,
+    /// Automatic conflict-resolution policy applied when syncing conflicting local and remote edits.
     pub conflict_policy: DbConflictPolicy,
 }
 
@@ -219,20 +217,21 @@ impl_option!(
     [Debug, Clone, PartialEq]
 );
 
-/// The declarative schema of a database: its stores with their indexes and
-/// conflict policies.
-///
-/// No DDL strings - the engine derives its tables from
-/// this on every target. Stores not declared here are created on first
-/// write, without indexes and with `LastWriteWins`.
+/// Declarative database schema defining stores, secondary indexes, and conflict resolution policies.
+/// Stores not declared in advance are created on first write with `LastWriteWins` and no indexes.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DbSchema {
+    /// List of object-store definitions declared by this database schema.
     pub stores: DbStoreSchemaVec,
 }
 
 impl DbSchema {
     /// A schema with no declared stores.
+    ///
+    /// # Returns
+    ///
+    /// A new `DbSchema` instance initialized via `empty` (for example `DbSchema::empty(...)`).
     #[must_use]
     pub const fn empty() -> Self {
         Self {
@@ -256,20 +255,26 @@ impl Default for DbSchema {
     }
 }
 
-/// A key range: `None` bounds are unbounded, `*_open` excludes the bound
-/// itself. Keys order the way `SQLite` orders values (Null < numbers < text <
-/// blobs).
+/// Key range where `None` bounds are unbounded and `*_open` excludes the boundary key, ordered with SQLite collation (`Null` < numbers < text < blobs).
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DbKeyRange {
+    /// Optional inclusive or exclusive lower bound key (`None` means unbounded below).
     pub lower: OptionDbValue,
+    /// Optional inclusive or exclusive upper bound key (`None` means unbounded above).
     pub upper: OptionDbValue,
+    /// If `true`, the `lower` bound is exclusive (`key > lower`); if `false`, inclusive (`key >= lower`).
     pub lower_open: bool,
+    /// If `true`, the `upper` bound is exclusive (`key < upper`); if `false`, inclusive (`key <= upper`).
     pub upper_open: bool,
 }
 
 impl DbKeyRange {
     /// Every key.
+    ///
+    /// # Returns
+    ///
+    /// A new `DbKeyRange` instance initialized via `all` (for example `DbKeyRange::all(...)`).
     #[must_use]
     pub const fn all() -> Self {
         Self {
@@ -281,6 +286,15 @@ impl DbKeyRange {
     }
 
     /// `lower <= key <= upper`.
+    ///
+    /// # Arguments
+    ///
+    /// * `lower` - Lower parameter (`DbValue`, passed as `DbValue`).
+    /// * `upper` - Upper parameter (`DbValue`, passed as `DbValue`).
+    ///
+    /// # Returns
+    ///
+    /// A new `DbKeyRange` instance initialized via `between` (for example `DbKeyRange::between(...)`).
     #[must_use]
     pub const fn between(lower: DbValue, upper: DbValue) -> Self {
         Self {
@@ -292,6 +306,14 @@ impl DbKeyRange {
     }
 
     /// Exactly `key`.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Database key value (`DbValue`) (passed as `DbValue`).
+    ///
+    /// # Returns
+    ///
+    /// A new `DbKeyRange` instance initialized via `only` (for example `DbKeyRange::only(...)`).
     #[must_use]
     pub fn only(key: DbValue) -> Self {
         Self::between(key.clone(), key)
@@ -311,12 +333,13 @@ impl_option!(
     [Debug, Clone, PartialEq]
 );
 
-/// A predicate over a store's secondary index: the rows whose index key
-/// falls in `range`.
+/// A predicate over a store's secondary index: the rows whose index key falls in `range`.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DbIndexPredicate {
+    /// Name of the secondary index to filter against.
     pub index: AzString,
+    /// Key range restricting matching values on `index`.
     pub range: DbKeyRange,
 }
 
@@ -327,18 +350,29 @@ impl_option!(
     [Debug, Clone, PartialEq]
 );
 
-/// The part of one store a scope covers: a key range and / or an index
-/// predicate; both `None` means the whole store.
+/// The part of one store a scope covers: a key range and / or an index predicate;
+/// both `None` means the whole store.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DbCollectionScope {
+    /// Target store name included in the synchronization scope.
     pub store: AzString,
+    /// Optional primary-key range replicated locally (`None` includes all keys).
     pub range: OptionDbKeyRange,
+    /// Optional secondary-index filter selecting which records replicate locally.
     pub index_predicate: OptionDbIndexPredicate,
 }
 
 impl DbCollectionScope {
     /// The whole `store`.
+    ///
+    /// # Arguments
+    ///
+    /// * `store` - Store string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `DbCollectionScope` instance initialized via `whole_store` (for example `DbCollectionScope::whole_store(...)`).
     #[must_use]
     pub const fn whole_store(store: AzString) -> Self {
         Self {
@@ -384,16 +418,21 @@ impl_option!(
     [Debug, Clone, PartialEq]
 );
 
-/// The working set a database replicates locally: a set of collection
-/// scopes. An empty scope means "everything the remote has".
+/// The working set a database replicates locally: a set of collection scopes. An
+/// empty scope means "everything the remote has".
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DbScope {
+    /// Collection-level predicates defining the locally synchronized working set.
     pub collections: DbCollectionScopeVec,
 }
 
 impl DbScope {
     /// Everything.
+    ///
+    /// # Returns
+    ///
+    /// A new `DbScope` instance initialized via `everything` (for example `DbScope::everything(...)`).
     #[must_use]
     pub const fn everything() -> Self {
         Self {
@@ -425,15 +464,11 @@ impl_option!(
 /// Compares two values the way the store orders keys: Null < numbers < text
 /// < blobs, numbers by value, text and blobs bytewise.
 #[must_use]
-/// Order an integer against a real the way `SQLite` does
-/// (`sqlite3IntFloatCompare`), without first rounding the integer to `f64`.
+/// Orders an `i64` against an `f64` using SQLite (`sqlite3IntFloatCompare`) semantics
+/// without lossy integer-to-float rounding above 2^53.
 ///
-/// `i64 as f64` is exact only up to 2^53; above that, integers that differ
-/// round to the same double and would compare `Equal` — 9007199254740993 vs
-/// 9007199254740992.0, say — and the DB would treat two distinct keys as one.
-/// So: decide by the real's magnitude first (outside i64's range the answer
-/// needs no conversion), then compare the integer against the real's
-/// truncation, and only if THOSE are equal look at the real's fraction.
+/// Handles values outside `i64` range first, then compares the integer against the truncated
+/// float and breaks exact integer ties by the fractional part.
 fn compare_int_real(i: i64, r: f64) -> core::cmp::Ordering {
     use core::cmp::Ordering;
     // `total_cmp` semantics for NaN, matching the Real/Real arm: NaN sorts
@@ -519,22 +554,22 @@ pub fn range_contains(range: &DbKeyRange, key: &DbValue) -> bool {
     true
 }
 
-/// When the runtime syncs on its own: every `interval`, and / or when the
-/// app has not written to the store for a moment (`on_idle`, about 1.5 s
-/// after the last write, when unpushed writes exist).
-///
-/// Both are driven by the runtime's per-frame pump on desktop and by the
-/// host on web; every automatic sync reports through
-/// `Db::set_on_sync_status` like an explicit `sync_now`.
+/// Automatic database synchronization schedule driven by a periodic interval and/or idle time after local writes, reporting via `Db::set_on_sync_status`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DbAutoSync {
+    /// Optional periodic background synchronization interval (`None` disables timer-based sync).
     pub interval: crate::task::OptionDuration,
+    /// Whether pending writes trigger synchronization automatically when the event loop is idle.
     pub on_idle: bool,
 }
 
 impl DbAutoSync {
     /// No automatic sync: only explicit `sync_now` calls.
+    ///
+    /// # Returns
+    ///
+    /// A new `DbAutoSync` instance initialized via `manual` (for example `DbAutoSync::manual(...)`).
     #[must_use]
     pub const fn manual() -> Self {
         Self {
@@ -550,11 +585,7 @@ impl Default for DbAutoSync {
     }
 }
 
-/// How to open a database.
-///
-/// Builder-style: `DbConfig::new(local_name)` plus
-/// the `with_*` setters. Identical on every target; the local store is a
-/// file under the app's data directory on desktop and `IndexedDB` on web.
+/// Database configuration builder (`DbConfig::create(local_name)` plus `with_*` setters); pass `":memory:"` for an ephemeral store.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DbConfig {
@@ -565,24 +596,33 @@ pub struct DbConfig {
     pub backup_sync_url: OptionString,
     /// Bearer token sent with every sync request.
     pub auth_token: OptionString,
-    /// The certificate authorities the sync's TLS trusts: the app's set by default
-    /// (`AppConfig::trust_roots`, the public roots unless the app hardened them), or the
-    /// backup endpoint's own (a hosted database's provider), so a forged certificate is
-    /// refused before the token or a row leaves. On web the browser's roots apply: `fetch`
-    /// cannot pin.
+    /// Certificate authorities trusted for sync TLS connections (defaults to `AppConfig::trust_roots`).
+    ///
+    /// - Can be narrowed to a hosted database provider's root so forged certificates are rejected before sending tokens or rows.
+    /// - On web targets, browser trust roots apply because `fetch` cannot pin custom certificates.
     pub trust_roots: crate::tls::TrustRoots,
+    /// Database stores and index definitions.
     pub schema: DbSchema,
     /// The working set replicated locally; `None` = everything.
     pub scope: OptionDbScope,
     /// Local size budget in bytes; `0` = unlimited. Clean rows are evicted
     /// under pressure, dirty (unpushed) rows never.
     pub local_budget_bytes: u64,
+    /// Background synchronization scheduling policy.
     pub auto_sync: DbAutoSync,
 }
 
 impl DbConfig {
-    /// A local-only database called `local_name` with no schema, no scope,
-    /// no budget and manual sync.
+    /// A local-only database called `local_name` with no schema, no scope, no budget
+    /// and manual sync.
+    ///
+    /// # Arguments
+    ///
+    /// * `local_name` - Local name string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DbConfig` instance ready for configuration or use.
     #[must_use]
     pub const fn new(local_name: AzString) -> Self {
         Self {
@@ -597,12 +637,31 @@ impl DbConfig {
         }
     }
 
+    /// Remote backup / sync endpoint (HTTPS). Local-first: the remote is a backup
+    /// and a way to share the working set, never the source of truth for reads.
+    ///
+    /// # Arguments
+    ///
+    /// * `url` - Target URL string (for example `"https://example.com/data.json"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DbConfig` with `backup sync url` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_backup_sync_url(mut self, url: AzString) -> Self {
         self.backup_sync_url = OptionString::Some(url);
         self
     }
 
+    /// Bearer token sent with every sync request.
+    ///
+    /// # Arguments
+    ///
+    /// * `token` - Token string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DbConfig` with `auth token` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_auth_token(mut self, token: AzString) -> Self {
         self.auth_token = OptionString::Some(token);
@@ -610,30 +669,75 @@ impl DbConfig {
     }
 
     /// Trust only these certificate authorities for the backup sync.
+    ///
+    /// # Arguments
+    ///
+    /// * `trust_roots` - Trust roots parameter (`TrustRoots`, passed as `TrustRoots`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DbConfig` with `trust roots` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_trust_roots(mut self, trust_roots: crate::tls::TrustRoots) -> Self {
         self.trust_roots = trust_roots;
         self
     }
 
+    /// Declare the stores, their indexes and per-store conflict policies.
+    ///
+    /// # Arguments
+    ///
+    /// * `schema` - Schema parameter (`DbSchema`, passed as `DbSchema`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DbConfig` with `schema` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_schema(mut self, schema: DbSchema) -> Self {
         self.schema = schema;
         self
     }
 
+    /// The working set replicated locally (default: everything).
+    ///
+    /// # Arguments
+    ///
+    /// * `scope` - Scope parameter (`DbScope`, passed as `DbScope`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DbConfig` with `scope` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_scope(mut self, scope: DbScope) -> Self {
         self.scope = OptionDbScope::Some(scope);
         self
     }
 
+    /// Local size budget in bytes (`0` = unlimited). Under pressure clean rows are
+    /// evicted, oldest first; dirty (unpushed) rows never.
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - Bytes value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DbConfig` with `local budget bytes` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_local_budget_bytes(mut self, bytes: u64) -> Self {
         self.local_budget_bytes = bytes;
         self
     }
 
+    /// When the runtime syncs on its own (see `DbAutoSync`).
+    ///
+    /// # Arguments
+    ///
+    /// * `auto` - Auto parameter (`DbAutoSync`, passed as `DbAutoSync`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DbConfig` with `auto sync` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_auto_sync(mut self, auto: DbAutoSync) -> Self {
         self.auto_sync = auto;
@@ -649,35 +753,39 @@ pub enum DbSyncState {
     Disconnected,
     /// Everything pushed and pulled.
     Idle,
+    /// Uploading queued local database writes to the remote endpoint.
     Pushing,
+    /// Downloading remote updates into the local working set.
     Pulling,
-    /// Offline: local writes are queued in the oplog and pushed on the next
-    /// successful sync. Never an error.
+    /// Offline: local writes are queued in the oplog and pushed on the next successful
+    /// sync. Never an error.
     Queued,
-    /// The last sync failed for a reason other than being offline (`error`
-    /// says why).
+    /// The last sync failed for a reason other than being offline (`error` says why).
     Error,
 }
 
-/// A snapshot of a database's sync state, delivered by `Db::sync_status`,
-/// `Db::sync_now` and `Db::set_on_sync_status`. Timestamps are milliseconds
-/// since the Unix epoch (`0` = never).
+/// Snapshot of database synchronization progress, including local scope coverage (`working_set_coverage_x1000`, 1000 = complete), Unix millisecond timestamps (0 = never), and available local quota bytes (0 = unknown).
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbSyncStatus {
+    /// Current synchronization phase (`Synced`, `Pushing`, `Pulling`, or `Offline`).
     pub state: DbSyncState,
     /// How much of the configured scope the local working set holds, in
     /// thousandths (`1000` = complete).
     pub working_set_coverage_x1000: u32,
     /// Local operations not yet acknowledged by the backup endpoint.
     pub pending_push_ops: u64,
+    /// Unix timestamp in milliseconds of the most recent completed sync (`0` if never synced).
     pub last_synced_ms: u64,
+    /// Disk space currently consumed by the local working set, in bytes.
     pub local_bytes_used: u64,
+    /// Configured soft storage budget for the local working set, in bytes.
     pub local_bytes_budget: u64,
     /// Storage the platform reports as available for the local store
     /// (`navigator.storage.estimate()` on web; the data volume on desktop;
     /// `0` = unknown).
     pub quota_bytes_available: u64,
+    /// Last synchronization error message if any, or `None` when healthy.
     pub error: OptionString,
 }
 
@@ -705,29 +813,42 @@ impl_option!(
     [Debug, Clone, PartialEq, Eq]
 );
 
-/// A sync conflict handed to a store's `DbMergeCallback`: the same key was
-/// modified locally and remotely since the last sync. Timestamps are
-/// milliseconds since the Unix epoch.
+/// A sync conflict handed to a store's `DbMergeCallback`: the same key was modified
+/// locally and remotely since the last sync. Timestamps are milliseconds since the
+/// Unix epoch.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DbConflict {
+    /// Store name where the concurrent edit conflict occurred.
     pub store: AzString,
+    /// Primary key of the conflicting record.
     pub key: DbValue,
+    /// Locally written record value awaiting merge.
     pub local: DbValue,
+    /// Remote record value received from synchronization.
     pub remote: DbValue,
+    /// Unix timestamp in milliseconds of the conflicting local write.
     pub local_modified_ms: u64,
+    /// Unix timestamp in milliseconds of the conflicting remote write.
     pub remote_modified_ms: u64,
 }
 
-/// Computes the merged value for a `DbConflict`. A pure function over the
-/// two versions, invoked synchronously while a sync is applied - it must not
-/// touch the UI, which is why it takes no `CallbackInfo`.
+/// Pure conflict-resolution callback invoked during database sync; returns the merged `DbValue` (or `DbValue::Null` to delete).
+///
+/// # Arguments
+///
+/// * Caller-owned merge configuration wrapped in a `RefAny` (for example last-write-wins or field-merge rules).
+/// * `DbConflict` holding the conflicting local and remote `DbValue` records and metadata.
+///
+/// # Returns
+///
+/// Resolved `DbValue` to commit to the database (or `DbValue::Null` to remove the conflicted key).
 pub type DbMergeCallbackType = extern "C" fn(RefAny, DbConflict) -> DbValue;
 
-/// Function pointer + host context for a store's merge policy
-/// (`Db::set_on_conflict`).
+/// Function pointer + host context for a store's merge policy (`Db::set_on_conflict`).
 #[repr(C)]
 pub struct DbMergeCallback {
+    /// C function pointer invoked to resolve a `DbConflict` by returning the merged `DbValue`.
     pub cb: DbMergeCallbackType,
     /// For FFI: stores the foreign callable (e.g., `PyFunction`)
     /// Native Rust code sets this to None
@@ -814,13 +935,15 @@ impl core::fmt::Display for DbError {
     }
 }
 
-// ---- result structs delivered to `ResumeCallback`s ----------------------
+// Result structs delivered to `ResumeCallback`s.
 
 /// Result of `Db::get`: the value (`None` when absent) or an error message.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DbValueResult {
+    /// Retrieved record value if present, or `None` if absent or errored.
     pub value: OptionDbValue,
+    /// Database error message if the query failed, or `None` on success.
     pub error: OptionString,
 }
 
@@ -832,19 +955,29 @@ impl_option!(
 );
 
 impl DbValueResult {
-    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
+    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDbValueResult::Some(DbValueResult)` when available, or `OptionDbValueResult::None` if absent.
     #[must_use]
     pub fn downcast(mut result: RefAny) -> OptionDbValueResult {
         result.downcast_ref::<Self>().map(|r| r.clone()).into()
     }
 }
 
-/// Result of `Db::iterate` / `Db::query_index`: the matching rows as a
-/// two-column grid (`key`, `value`) or an error message.
+/// Result of `Db::iterate` / `Db::query_index`: the matching rows as a two-column
+/// grid (`key`, `value`) or an error message.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DbRowsResult {
+    /// Matching query rows (`DbRows`).
     pub rows: DbRows,
+    /// Database error message if the query failed, or `None` on success.
     pub error: OptionString,
 }
 
@@ -856,20 +989,31 @@ impl_option!(
 );
 
 impl DbRowsResult {
-    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
+    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDbRowsResult::Some(DbRowsResult)` when available, or `OptionDbRowsResult::None` if absent.
     #[must_use]
     pub fn downcast(mut result: RefAny) -> OptionDbRowsResult {
         result.downcast_ref::<Self>().map(|r| r.clone()).into()
     }
 }
 
-/// One change delivered to a `Db::subscribe` callback: `value` is `None`
-/// when the key was deleted.
+/// One change delivered to a `Db::subscribe` callback: `value` is `None` when the key
+/// was deleted.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DbChangeResult {
+    /// Store name in which the watched record changed.
     pub store: AzString,
+    /// Primary key of the changed record.
     pub key: DbValue,
+    /// New record value after an insert/update, or `None` if the key was deleted.
     pub value: OptionDbValue,
 }
 
@@ -881,7 +1025,15 @@ impl_option!(
 );
 
 impl DbChangeResult {
-    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
+    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDbChangeResult::Some(DbChangeResult)` when available, or `OptionDbChangeResult::None` if absent.
     #[must_use]
     pub fn downcast(mut result: RefAny) -> OptionDbChangeResult {
         result.downcast_ref::<Self>().map(|r| r.clone()).into()
@@ -892,6 +1044,7 @@ impl DbChangeResult {
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbSyncStatusResult {
+    /// Snapshot of the database synchronization status.
     pub status: DbSyncStatus,
 }
 
@@ -903,7 +1056,15 @@ impl_option!(
 );
 
 impl DbSyncStatusResult {
-    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
+    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDbSyncStatusResult::Some(DbSyncStatusResult)` when available, or `OptionDbSyncStatusResult::None` if absent.
     #[must_use]
     pub fn downcast(mut result: RefAny) -> OptionDbSyncStatusResult {
         result.downcast_ref::<Self>().map(|r| r.clone()).into()

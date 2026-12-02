@@ -1,22 +1,14 @@
-//! X11 implementation for Linux using the shell2 architecture.
+//! X11 shell backend for Linux (`shell2` architecture).
 //!
-//! The main type is [`X11Window`], which implements [`PlatformWindow`] and
-//! manages the X11 display connection, event dispatch, rendering (GPU via
-//! EGL/WebRender or CPU fallback), IME, tooltips, and native GNOME menus.
+//! [`X11Window`] implements [`PlatformWindow`] and manages the X11 display connection,
+//! core/XI2 event dispatch, EGL/WebRender or CPU rendering, IME, XDND, tooltips, and GNOME menus.
 //!
-//! Event loop entry points:
-//! - [`X11Window::poll_event`] — non-blocking event poll used in the active rendering loop.
-//! - [`X11Window::wait_for_events`] — blocking poll (via `poll(2)`) used when idle, also watches
-//!   timerfd file descriptors.
-//! - [`X11Window::render_and_present`] — full render cycle: layout regeneration, WebRender update,
-//!   and buffer swap (GPU) or XPutImage (CPU).
+//! Entry points:
+//! - [`X11Window::poll_event`] -- non-blocking event poll for the active loop.
+//! - [`X11Window::wait_for_events`] -- blocking `poll(2)` on X11, D-Bus, and timerfds.
+//! - [`X11Window::render_and_present`] -- layout update, WebRender/CPU render, and present.
 //!
-//! Also built into a macOS binary with the `x11-macos` feature, where it runs
-//! against XQuartz (see `common::x11_host`). `LinuxWindow` has only the X11
-//! variant there, so every `_ =>` arm and `if let LinuxWindow::X11(..)` written
-//! against X11 + Wayland is trivially exhaustive on that host. The two lints
-//! that say so are silenced there only; on Linux, where this code is written
-//! and the enum has both variants, they stay live.
+//! Also builds on macOS (`x11-macos` / XQuartz), where `LinuxWindow` only has the `X11` variant.
 #![cfg_attr(
     not(target_os = "linux"),
     allow(unreachable_patterns, irrefutable_let_patterns)
@@ -28,9 +20,7 @@ use crate::impl_platform_window_getters;
 
 #[cfg(target_os = "linux")]
 pub mod accessibility;
-/// X11 on a macOS host: there is no AT-SPI bus to talk to, and
-/// `accesskit_unix` is a Linux-only dependency. The window keeps the adapter's
-/// API with nothing behind it - what an `a11y`-less Linux build gets.
+/// Stub accessibility adapter for non-Linux builds (no AT-SPI bus or `accesskit_unix`).
 #[cfg(not(target_os = "linux"))]
 pub mod accessibility {
     #[cfg(feature = "a11y")]
@@ -123,10 +113,7 @@ use self::{
 use super::common::gl::GlFunctions;
 use crate::desktop::shell2::common::debug_server::LogCategory;
 
-/// `ConfigureNotify` events seen. The X11 half of the cross-backend resize
-/// census — see the Wayland `CONFIGURES_SEEN` for why the count matters: a
-/// drag-resize delivers one configure per frame, so anything done per configure
-/// is done at frame rate.
+/// `ConfigureNotify` events received; drag-resizes emit one per frame.
 pub(super) static CONFIGURES_SEEN: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
 use super::super::common::CSS_BREAKPOINTS;
@@ -144,15 +131,8 @@ use crate::{
 /// Fallback background color (blue) used when CPU rendering is not available.
 const CPU_FALLBACK_BG_COLOR: std::os::raw::c_ulong = 0x0000FF;
 
-/// X11 error handler to prevent application crashes
-///
-/// The default X11 error handler terminates the entire application.
-/// This custom handler logs the error and allows the app to continue.
-/// Name of a core X11 protocol error code (X.h `BadRequest`..`BadImplementation`).
-///
-/// The handler used to log the bare number. "Error Code: 9" is not something
-/// anyone can act on; "BadDrawable" is. Extension errors are outside the core
-/// 1..=17 range and are reported as-is.
+/// Name of a core X11 protocol error code (`BadRequest`..`BadImplementation`),
+/// or `"<extension error>"` for extension codes outside `1..=17`.
 fn x11_error_name(code: u8) -> &'static str {
     match code {
         0 => "Success",
@@ -177,8 +157,7 @@ fn x11_error_name(code: u8) -> &'static str {
     }
 }
 
-/// Name of a core X11 request opcode, so the log says WHICH call failed.
-/// Opcodes above 127 belong to extensions and are not in the core table.
+/// Name of a core X11 request opcode (opcodes above 127 belong to extensions).
 fn x11_request_name(opcode: u8) -> &'static str {
     match opcode {
         1 => "CreateWindow",
@@ -245,13 +224,7 @@ enum RenderMode {
     None,
 }
 
-/// Try to create an X11 window with a 32-bit ARGB visual for true background transparency.
-///
-/// This enables background-only transparency where the window background is transparent
-/// (via glClearColor with alpha=0) but rendered content stays opaque.
-///
-/// Try to load XRandR and subscribe to screen change notifications.
-/// Returns the XRandR event base if successful (screen change events = event_base + 0).
+/// Load XRandR and subscribe to screen change notifications, returning the event base.
 fn try_subscribe_xrandr(display: *mut Display, root: Window) -> Option<i32> {
     use crate::desktop::shell2::{
         common::{
@@ -302,32 +275,9 @@ fn try_subscribe_xrandr(display: *mut Display, root: Window) -> Option<i32> {
 
 /// Detect the initial DPI for a new window (96 = scale 1.0).
 ///
-/// Unit model: `WindowSize.dimensions` is LOGICAL, every X11 wire coordinate
-/// (XCreateWindow, ConfigureNotify, pointer events, XPutImage, …) is PHYSICAL
-/// pixels; `size.dpi / 96` is the conversion factor. This must run BEFORE the
-/// first XCreateWindow/layout so user-provided logical dimensions map to the
-/// right physical window size.
-///
-/// Priority:
-/// 1. `Xft.dpi` from the X resource database (the standard X11 UI-scale knob, set by
-///    GNOME/KDE/xrdb).
-/// 2. The monitor cache's `scale_factor` (XRandR/EDID mm-based estimate), quantized to 25% steps so
-///    measurement noise on ordinary monitors (e.g. a computed 1.04) stays exactly at scale 1.0 /
-///    dpi 96, and FLOORED AT 1.0 — see below.
-/// 3. 96 (scale 1.0).
-///
-/// The floor is the whole difference between this looking right and looking
-/// shrunken. The mm-based estimate exists to DETECT HiDPI, and a result below
-/// 1.0 does not mean "make everything smaller", it means "this is an ordinary
-/// display" — which is scale 1.0. A 27" 1920x1080 panel reports 602x343 mm,
-/// i.e. 81 DPI, which quantized to 25% steps is 0.75: every window came out at
-/// three quarters of the size the app asked for (900x620 -> 675x465), with
-/// every font 25% too small and blurry from being rasterised at a fractional
-/// scale. GTK on the same session uses 96 (`gtk-xft-dpi=98304` = 96 * 1024),
-/// which is why only azul looked wrong.
-///
-/// An EXPLICIT `Xft.dpi` below 96 is still honoured — that is the user asking
-/// for it, not a guess from a number the monitor's EDID happens to report.
+/// `WindowSize.dimensions` is logical while X11 wire coordinates are physical pixels (`size.dpi / 96`).
+/// Priority: `Xft.dpi` from xrdb (honored even below 96 if explicit), then the monitor scale
+/// factor quantized to 25% steps and floored at 1.0 (so low-DPI EDID sizes do not shrink UI), else 96.
 fn detect_initial_dpi(xlib: &Xlib, display: *mut Display) -> u32 {
     // 1. Xft.dpi from the RESOURCE_MANAGER property (xrdb database).
     if let Some(dpi) = xft_dpi(xlib, display) {
@@ -374,10 +324,7 @@ fn xft_dpi(xlib: &Xlib, display: *mut Display) -> Option<u32> {
     None
 }
 
-/// This host's name for `WM_CLIENT_MACHINE`, read from the kernel rather than
-/// from the environment: `/proc/sys/kernel/hostname` on Linux, gethostname(3)
-/// on a host without procfs (macOS under `x11-macos`). Empty when unreadable,
-/// and the caller then sets no property at all.
+/// Hostname for `WM_CLIENT_MACHINE` from `/proc/sys/kernel/hostname` (or `gethostname(3)` off-Linux).
 fn client_machine_name() -> String {
     #[cfg(target_os = "linux")]
     {
@@ -397,12 +344,7 @@ fn client_machine_name() -> String {
     }
 }
 
-/// The bytes a window title goes onto the wire as, truncated at an interior
-/// NUL rather than refused.
-///
-/// X strings are NUL-terminated, so a title carrying one cannot be expressed
-/// past that byte - but `CString::new(..).unwrap()` turned that into a PANIC,
-/// and a title is often user data (a document name, a URL).
+/// Wire bytes for an X11 window title, truncated at any interior NUL instead of failing.
 fn window_title_bytes(title: &str) -> Vec<u8> {
     let end = title.find('\0').unwrap_or(title.len());
     title[..end].as_bytes().to_vec()
@@ -414,8 +356,7 @@ mod window_title_tests {
 
     #[test]
     fn a_title_survives_its_non_ascii_characters() {
-        // The whole point of _NET_WM_NAME: these bytes are UTF-8, and
-        // WM_NAME(STRING) could not carry them.
+        // _NET_WM_NAME carries UTF-8 bytes that WM_NAME (STRING) cannot represent.
         assert_eq!(window_title_bytes("Übersicht — 日本語"), "Übersicht — 日本語".as_bytes());
     }
 
@@ -426,28 +367,12 @@ mod window_title_tests {
     }
 }
 
-/// The executable's own name, which is what every other toolkit derives a
-/// window class from when the application does not supply one (GTK reads
-/// `g_get_prgname()`, Qt `QCoreApplication::applicationName()`; both fall
-/// back to `argv[0]`). Read from the app's one identity
-/// (`desktop::app_identity`), so it is the same string as the Wayland
-/// `app_id` and the notifications' `desktop-entry` hint - `FLATPAK_ID` in a
-/// sandbox, whose `.desktop` file is named after it.
+/// Executable identity name from `desktop::app_identity` for `WM_CLASS` fallback.
 fn current_exe_name() -> String {
     crate::desktop::app_identity::current().desktop_entry()
 }
 
-/// The bytes of a `WM_CLASS` property: `instance\0class\0`.
-///
-/// A window ALWAYS has one. It is how every taskbar groups windows, how a
-/// dock matches the `.desktop` file that carries the icon and the display
-/// name, and what a WM window rule matches on. azul used to write the
-/// property only when the application had supplied a class of its own, which
-/// almost none do - its own demo does not - so the window arrived on the
-/// desktop anonymous: no grouping, no icon, no rule could name it.
-///
-/// The instance is conventionally the executable's name as invoked, the
-/// class the same with an initial capital.
+/// `WM_CLASS` property payload (`instance\0class\0`) used by taskbars, docks, and WM rules.
 fn wm_class_payload(supplied: Option<(&str, &str)>, exe: &str) -> Vec<u8> {
     let (instance, class) = match supplied {
         Some((i, c)) if !i.is_empty() || !c.is_empty() => (i.to_string(), c.to_string()),
@@ -481,8 +406,7 @@ mod wm_class_tests {
 
     #[test]
     fn a_window_has_a_class_even_when_the_app_supplies_none() {
-        // RED before this existed: no property was written at all, and the
-        // window arrived on the desktop with nothing to group or icon it.
+        // Always write WM_CLASS so taskbars and docks can group and iconify the window.
         let data = wm_class_payload(None, "AzWidgets");
         assert_eq!(parts(&data), vec!["AzWidgets", "AzWidgets"]);
         assert_eq!(data.last(), Some(&0), "both strings are NUL-terminated");
@@ -510,21 +434,9 @@ mod wm_class_tests {
     }
 }
 
-/// Publish `_NET_WM_ICON` from whatever icon sizes the caller supplied.
+/// Publish `_NET_WM_ICON` in EWMH format (`[w, h, 0xAARRGGBB pixels...]`, straight alpha).
 ///
-/// EWMH format is `[w1, h1, w1*h1 pixels..., w2, h2, ...]`, one entry per size,
-/// each pixel `0xAARRGGBB`, rows top-down. The WM picks whichever size it wants,
-/// so passing several is better than picking for it.
-///
-/// TWO traps, both of which produce silent garbage rather than an error:
-///
-/// 1. **`format = 32` does NOT mean 4 bytes here.** Xlib's `XChangeProperty` reads `data` as an
-///    array of C `long`, which is EIGHT bytes on LP64. Passing a `&[u32]` makes the server read two
-///    pixels per element and render noise or nothing. Hence `c_ulong` and the zero-extend below.
-///    (XCB is exempt - it takes raw bytes - which is why ports between the two keep reintroducing
-///    this.) The same trap is noted on the `_NET_WM_WINDOW_TYPE` write.
-/// 2. **Channel order is ARGB packed into the word, not the RGBA byte order we are handed.** The
-///    alpha is straight, not premultiplied.
+/// Xlib's `XChangeProperty` with `format = 32` reads `c_ulong` elements (8 bytes on LP64), not `u32`.
 unsafe fn apply_net_wm_icon(
     xlib: &Xlib,
     display: *mut defines::Display,
@@ -578,53 +490,24 @@ unsafe fn apply_net_wm_icon(
     );
 }
 
-/// The `_MOTIF_WM_HINTS` decoration bits a decoration mode asks the window
-/// manager for.
+/// Return the `_MOTIF_WM_HINTS` decoration bitmask for a decoration mode.
 ///
-/// Motif decoration bits: ALL=1, BORDER=2, RESIZEH=4, TITLE=8, MENU=16,
-/// MINIMIZE=32, MAXIMIZE=64.
-///
-/// Zero means "draw me no frame at all", and it is the ONLY answer an X11
-/// window manager reads unambiguously: every WM that honours these hints -
-/// xfwm4, Metacity/Marco, KWin - treats `MWM_DECOR_BORDER` as "this window
-/// wants a frame" and hands back the WHOLE one, caption included. So a mode
-/// that must not get a server caption has to ask for nothing, and draw the
-/// rest itself.
-///
-/// Separated from [`apply_motif_wm_hints`] so the decision is testable: it is
-/// also what tells the software resize band whether this window has a server
-/// frame to resize by (`x11::events`, `csd_resize_edge_for_press`).
+/// Returns `0` when client-side chrome or title hiding is requested: xfwm4, Metacity, and KWin
+/// treat any border bit as a request for a full server caption. Also drives the CSD resize band.
 pub(super) const fn motif_decor_bits(
     decorations: azul_core::window::WindowDecorations,
 ) -> std::os::raw::c_long {
     match decorations {
-        // Nothing, and for the same reason in both cases: the app is getting
-        // its chrome from azul. `None` asked for that outright; `NoTitle`
-        // asked for a caption-less frame, which no X11 window manager can
-        // give - ask one for BORDER and it draws the caption too - so the
-        // only request that keeps a second titlebar off the screen is none.
-        // The controls `NoTitle` is owed come from `CsdInjection::ControlsOnly`
-        // and the edges from the software resize band, both of which key off
-        // exactly this answer.
+        // Request 0 (no frame): any border bit causes X11 WMs to draw a full titlebar.
         azul_core::window::WindowDecorations::None
         | azul_core::window::WindowDecorations::NoTitle => 0,
-        // Same all-or-nothing: ask for TITLE and the window manager draws
-        // its whole caption, BUTTONS INCLUDED - which is precisely what
-        // `NoControls` says it does not want. The title it IS owed comes
-        // from `CsdInjection::SoftwareTitleOnly`.
+        // Motif hints cannot request a title without buttons, so draw the title software-side.
         azul_core::window::WindowDecorations::NoControls => 0,
         _ => 1, // Normal / NoTitleAutoInject: full WM decorations
     }
 }
 
-/// See: https://stackoverflow.com/a/9215724 (inspired by datenwolf/FTB)
-///
-/// MWA-B5: `_MOTIF_WM_HINTS` — tell the WM which decorations to draw.
-/// Without this, `WindowDecorations::None` still got the full WM frame, so
-/// the azul CSD titlebar rendered UNDER the real one (double chrome), and
-/// NoTitle/NoControls did nothing at all. Still the universally-honored
-/// mechanism (no EWMH replacement exists). format=32 properties carry C
-/// `long`s on the Xlib wire side, hence the `c_long` fields.
+/// Set `_MOTIF_WM_HINTS` (no EWMH replacement exists; `format = 32` uses `c_long` fields on Xlib).
 unsafe fn apply_motif_wm_hints(
     xlib: &Xlib,
     display: *mut defines::Display,
@@ -738,12 +621,10 @@ fn try_create_argb_window(
     attributes.border_pixel = 0;
     attributes.event_mask = event_mask;
 
-    // CWOverrideRedirect is always in the mask so `attributes.override_redirect`
-    // (0 for normal windows, 1 for menus/popups) is actually applied — without it
-    // in the valuemask, XCreateWindow silently ignores the override_redirect field.
+    // Always include CWOverrideRedirect so XCreateWindow applies attributes.override_redirect.
     let attr_mask = CWColormap | CWBackPixmap | CWBorderPixel | CWEventMask | CWOverrideRedirect;
 
-    // Create window with ARGB visual (X11 wire size = PHYSICAL pixels)
+    // Create window with ARGB visual (X11 wire size in physical pixels)
     let phys_size = size.get_physical_size();
     let window = unsafe {
         (xlib.XCreateWindow)(
@@ -780,23 +661,9 @@ fn try_create_argb_window(
     Some((window, true, Some(colormap)))
 }
 
-/// How long after the last continuous-scroll event X11 declares the trackpad
-/// gesture over.
+/// Idle timeout after the last continuous scroll event before ending a trackpad gesture.
 ///
-/// XI2 has NO gesture-end event. Wayland gets `wl_pointer.axis_stop` and macOS
-/// gets `NSEventPhase::Ended` the instant the fingers lift; the X server's
-/// input drivers do not forward libinput's stop, and XI 2.4's gesture events
-/// cover pinch and swipe, not scroll. So the end has to be inferred from
-/// silence, and the only question is how much silence.
-///
-/// libinput emits scroll events continuously while the fingers move, at the
-/// device's report rate (100-1000 Hz on every modern touchpad), so 100 ms is
-/// two orders of magnitude more than the gap inside a gesture — while still
-/// being a spring-back the user reads as immediate. It is only ever consulted
-/// when a rubber band is actually stretched, so a wheel misclassified as
-/// continuous (X11's touchpad verdict is a heuristic — any fractional detent)
-/// costs nothing: a wheel scroll is hard-clamped and has no overshoot to
-/// release.
+/// XI2 has no scroll-stop event; 100 ms exceeds the 100-1000 Hz libinput report gap while staying responsive.
 pub(super) const TRACKPAD_GESTURE_IDLE: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Has the trackpad gesture that last scrolled at `last_scroll` gone quiet
@@ -808,15 +675,7 @@ pub(super) fn trackpad_gesture_ended(
     last_scroll.is_some_and(|t| now.saturating_duration_since(t) >= TRACKPAD_GESTURE_IDLE)
 }
 
-/// Clamp the event-loop `poll()` timeout so the idle deadline above can
-/// actually be observed.
-///
-/// This is the load-bearing half. The loop parks in `poll()` with a timeout of
-/// -1 (block forever) whenever nothing else needs a tick, and a gesture end
-/// inferred from silence is by definition not announced by any fd — so without
-/// this the deadline elapses inside a `poll()` that nobody wakes, and the
-/// rubber band stays stretched until the user's NEXT scroll. Returns
-/// milliseconds, `-1` for "block indefinitely".
+/// Clamp the `poll()` timeout in ms (`-1` = infinite) so a quiet trackpad gesture deadline can fire.
 pub(super) fn poll_timeout_with_trackpad_deadline(
     timeout_ms: std::os::raw::c_int,
     last_scroll: Option<std::time::Instant>,
@@ -843,12 +702,11 @@ pub(super) enum MapWork {
     /// The window has never been mapped: it owes its whole first frame,
     /// including the DOM.
     FirstMap,
-    /// It has been mapped before — unminimize, a workspace switch back, a
-    /// window manager unmap/map. Only the pixels are owed.
+    /// Subsequent map (unminimize, workspace switch, WM unmap/map): only a repaint is needed.
     Remap,
 }
 
-/// Record that the window was mapped and say what THIS map owes.
+/// Record a `MapNotify` and return the work required for this mapping.
 pub(super) fn record_map(has_been_mapped: &mut bool) -> MapWork {
     if *has_been_mapped {
         MapWork::Remap
@@ -863,27 +721,16 @@ pub(super) fn record_map(has_been_mapped: &mut bool) -> MapWork {
 pub(super) enum AbsoluteOriginPlan {
     /// The event already carries it (a synthetic, WM-sent configure).
     UseEvent,
-    /// Reuse the last resolved origin — this configure is about to be
-    /// superseded by one already sitting in the queue.
+    /// Reuse the last resolved origin while another configure is still queued.
     Reuse(i32, i32),
     /// Ask the server: `XTranslateCoordinates`, one synchronous round trip.
     Translate,
 }
 
-/// Decide how to resolve the absolute origin for one `ConfigureNotify`.
+/// Choose how to resolve root-absolute origin for a `ConfigureNotify`.
 ///
-/// ICCCM: only a SYNTHETIC configure carries root-absolute x/y; a real one is
-/// parent-relative, which under a reparenting WM is an offset inside the frame.
-/// So a real configure has to ask — but asking is a flush-and-wait round trip,
-/// and a drag-resize delivers one configure per pixel.
-///
-/// `queued` is how many events are ALREADY in the client queue
-/// (`XEventsQueued(QueuedAlready)`, no socket traffic). Non-zero means this
-/// configure is not the last of its burst: whatever position it resolves is
-/// overwritten before anything renders, so the previous answer is good enough.
-/// The last configure of every burst — the only one anyone sees — still
-/// resolves properly, which is what keeps this a pure cost saving rather than
-/// a staleness trade.
+/// ICCCM synthetic configures carry root coordinates; real configures are parent-relative and
+/// require `XTranslateCoordinates` unless superseded by another event already in `queued`.
 pub(super) fn absolute_origin_plan(
     synthetic: bool,
     queued: std::os::raw::c_int,
@@ -898,24 +745,14 @@ pub(super) fn absolute_origin_plan(
         _ => AbsoluteOriginPlan::Translate,
     }
 }
-/// Ring / strip valuator of a tablet PAD, and the range needed to normalise it.
-///
-/// `xf86-input-wacom` labels these `Abs Wheel` (Intuos touch ring), `Abs Ring`
-/// / `Abs Ring2`, or `Abs Strip X` / `Abs Strip Y`. All are absolute valuators
-/// with a device-specific range, so the raw value means nothing without min/max.
+/// Tablet pad ring or strip valuator and its normalization range (`Abs Wheel`/`Ring`/`Strip`).
 #[derive(Debug, Clone, Copy, Default)]
 struct PadAxes {
     /// `(valuator number, min, max)` of the ring or strip, if the pad has one.
     ring: Option<(i32, f64, f64)>,
 }
 
-/// The pen axes a tablet slave device reports, by XI2 valuator NUMBER.
-///
-/// `-1` means the device does not report that axis. Named rather than the
-/// `(i32, i32, i32, f64)` tuple this replaces: it was already four unlabelled
-/// fields whose order only the two call sites knew, and adding distance would
-/// have made it six. Its siblings `ScrollAxes` and `PadAxes` were already
-/// structs; the pen was the outlier.
+/// XI2 valuator indices and ranges for a tablet stylus (`-1` = unsupported axis).
 #[derive(Debug, Clone, Copy)]
 struct PenAxes {
     /// `Abs Pressure`.
@@ -925,8 +762,7 @@ struct PenAxes {
     tilt_y: i32,
     /// Upper bound of the pressure axis, for normalising to 0..1.
     pressure_max: f64,
-    /// `Abs Distance` — how far the tip HOVERS above the surface. Reported by
-    /// `xf86-input-wacom` and used for hover previews and brush-size cursors.
+    /// `Abs Distance` -- tip hover distance above the surface (for hover previews).
     distance: i32,
     /// Upper bound of the distance axis, for normalising to 0..1.
     distance_max: f64,
@@ -947,11 +783,7 @@ impl Default for PenAxes {
     }
 }
 
-/// The smooth-scroll (XI2.1) axes of ONE physical device.
-///
-/// A scroll valuator carries an ACCUMULATING absolute value; a scroll delta is
-/// `(new - last) / increment`, which is fractional for a touchpad and exactly
-/// ±1 per detent for a wheel.
+/// XI2.1 smooth-scroll valuators for one device (deltas are `(new - last) / increment`).
 #[derive(Debug, Clone, Copy, Default)]
 struct ScrollAxes {
     /// `(valuator number, increment)` of the vertical axis.
@@ -963,12 +795,7 @@ struct ScrollAxes {
     continuous: bool,
 }
 
-/// Which `ModN` bits carry Alt / Super / AltGr on the CURRENT keyboard.
-///
-/// The `state` field of every X event reports modifiers as `ModN` bits, and
-/// WHICH `ModN` holds Alt / Super / AltGr is a per-keyboard mapping — the
-/// Mod1/Mod4 defaults are just the common case, and AltGr (usually Mod5) had no
-/// default at all. Refreshed on `MappingNotify`.
+/// `ModN` bit masks for Alt, Super, and AltGr on the current keyboard (refreshed on `MappingNotify`).
 #[derive(Debug, Clone, Copy)]
 struct ModifierMasks {
     alt: c_uint,
@@ -986,10 +813,7 @@ impl Default for ModifierMasks {
     }
 }
 
-/// Ask the server which modifier bit each of Alt / Super / AltGr sits on.
-///
-/// Falls back to the Mod1/Mod4 defaults when the (leniently loaded) symbols are
-/// missing or the mapping is empty.
+/// Query the server modifier map for Alt, Super, and AltGr, falling back to Mod1/Mod4.
 fn query_modifier_masks(xlib: &Xlib, display: *mut Display) -> ModifierMasks {
     let mut masks = ModifierMasks::default();
     let (Some(get_mapping), Some(free_mapping), Some(to_keysym)) = (
@@ -1039,12 +863,8 @@ fn query_modifier_masks(xlib: &Xlib, display: *mut Display) -> ModifierMasks {
     masks
 }
 
-/// One `XIGetProperty` read, returned as raw bytes plus the property format
-/// (8/16/32). `None` when the property does not exist on the device.
-///
-/// libXi does NOT apply Xlib's format-32-becomes-C-long expansion — the reply
-/// bytes are packed wire format, so a format-32 property is stepped in `u32`s
-/// (this is also how `xinput list-props` reads it).
+/// Read an `XIGetProperty` payload as packed wire bytes plus format (`8`/`16`/`32`;
+/// libXi does not expand format-32 values to `c_long`).
 unsafe fn xi_get_property_bytes(
     xlib: &Rc<Xlib>,
     xi: &dlopen::Xi,
@@ -1083,17 +903,10 @@ unsafe fn xi_get_property_bytes(
     Some((bytes, fmt))
 }
 
-/// Initialise XInput2 for touch + pen/tablet + smooth scroll. Best-effort:
-/// returns `(None, 0, empty, ...)` if libXi or the XInputExtension is
-/// unavailable (the shell then falls back to core pointer events). Selects
-/// Button/Motion/Touch for all master devices, maps each device's pressure/tilt
-/// valuator numbers via their label atoms and records its scroll axes.
+/// Initialize XInput2 for touch, pen/tablet, smooth scroll, and multi-seat keyboards.
 ///
-/// Also enumerates every tablet-shaped device into a
-/// [`azul_layout::managers::gesture::TabletDeviceInfo`] list — name, USB ids
-/// (the `Device Product ID` property), device node, capabilities, raw
-/// pressure range and physical size (from the Abs X/Y valuator resolution,
-/// units per meter) — surfaced to apps via `CallbackInfo::get_tablet_devices`.
+/// Best-effort: returns empty state if libXi or the extension is absent. Enumerates tablet
+/// devices into [`azul_layout::managers::gesture::TabletDeviceInfo`] using USB IDs and resolution.
 fn init_xinput2(
     xlib: &Rc<Xlib>,
     display: *mut Display,
@@ -1150,11 +963,7 @@ fn init_xinput2(
                 );
             }
         };
-        // Ask for 2.4: touchpad gestures were added there, and the server
-        // will not send them to a client that negotiated a lower version.
-        // XIQueryVersion writes back what was actually agreed, so an older
-        // server simply leaves `min` below 4 and the gesture mask below is
-        // skipped rather than erroring.
+        // Negotiate XI 2.4 for touchpad gestures; older servers clamp `min` below 4.
         let (mut maj, mut min) = (2i32, 4i32);
         (xi.XIQueryVersion)(display, &mut maj, &mut min);
         let xi_has_gestures = maj > 2 || (maj == 2 && min >= 4);
@@ -1168,10 +977,7 @@ fn init_xinput2(
             defines::XI_TouchBegin,
             defines::XI_TouchUpdate,
             defines::XI_TouchEnd,
-            // A second MPX seat's KEYBOARD (9b-ii-a-i-a): only XI2 key events
-            // say which master keyboard pressed. The virtual core keyboard's
-            // are ignored on arrival - the core KeyPress path keeps serving
-            // the primary, with its IME and compose - so nothing doubles.
+            // Selected for secondary MPX keyboards; virtual core keyboard events are dropped on arrival.
             defines::XI_KeyPress,
             defines::XI_KeyRelease,
         ] {
@@ -1184,12 +990,7 @@ fn init_xinput2(
         };
         (xi.XISelectEvents)(display, window, &mut evmask, 1);
 
-        // Hotplug, selected separately and on XIAllDevices.
-        //
-        // A hierarchy change is not the property of any one device, and the
-        // mask above targets XIAllMasterDevices — selecting it there would
-        // miss slave hotplug entirely, which is exactly the case that matters
-        // (plugging in a mouse creates a slave, not a master).
+        // Select hotplug on XIAllDevices so slave device additions and removals are reported.
         let mut hmask = [0u8; 3];
         hmask[(defines::XI_HierarchyChanged >> 3) as usize] |=
             1 << (defines::XI_HierarchyChanged & 7);
@@ -1200,9 +1001,7 @@ fn init_xinput2(
         };
         (xi.XISelectEvents)(display, window, &mut hevmask, 1);
 
-        // Raw motion. Selected on the ROOT window, not ours: raw events have
-        // no target window — they are pre-hit-test by definition — and the X
-        // server only delivers them to a client that asked for them there.
+        // Raw motion events have no target window and must be selected on the root window.
         let mut rmask = [0u8; 3];
         rmask[(defines::XI_RawMotion >> 3) as usize] |= 1 << (defines::XI_RawMotion & 7);
         let mut revmask = defines::XIEventMask {
@@ -1274,10 +1073,7 @@ fn init_xinput2(
         if !devs.is_null() {
             for i in 0..ndev as isize {
                 let dev = &*devs.offset(i);
-                // XI2 has no "what kind of tool is this" field, so the driver's
-                // device NAME is the only signal — `xf86-input-wacom` emits
-                // "<tablet> Pen stylus", "<tablet> Pen eraser", "<tablet> Pad pad".
-                // Same convention the touchpad detection below already relies on.
+                // XI2 identifies tool kind by device name (e.g. "stylus", "eraser", "pad").
                 let dev_name_raw = if dev.name.is_null() {
                     String::new()
                 } else {
@@ -1311,10 +1107,7 @@ fn init_xinput2(
                         continue;
                     }
                     if (*cls).type_ == defines::XIScrollClass {
-                        // XI2.1 smooth scroll. Without decoding these the
-                        // server's legacy button 4-7 emulation is the only
-                        // scroll this client sees, which quantizes every
-                        // touchpad gesture into fixed detents.
+                        // Decode XI2.1 smooth-scroll valuators for continuous touchpad scrolling.
                         let s = &*(cls as *const defines::XIScrollClassInfo);
                         if s.scroll_type == defines::XIScrollTypeVertical {
                             axes.vert = Some((s.number, s.increment));
@@ -1349,12 +1142,10 @@ fn init_xinput2(
                     } else if v.label == rot_atom {
                         has_rotation = true;
                     } else if !is_pad && v.label == ring_atoms[0] {
-                        // `Abs Wheel` on a TOOL (not a pad) is the airbrush
-                        // wheel — W3C tangentialPressure.
+                        // `Abs Wheel` on a stylus tool is the airbrush wheel (W3C tangentialPressure).
                         has_slider = true;
                     } else if v.label == abs_x_atom && v.resolution > 0 && v.max > v.min {
-                        // Physical size: the axis range at `resolution`
-                        // units per METER.
+                        // Physical size from axis range divided by `resolution` (units per meter).
                         phys_w_mm = ((v.max - v.min) / v.resolution as f64 * 1000.0) as f32;
                     } else if v.label == abs_y_atom && v.resolution > 0 && v.max > v.min {
                         phys_h_mm = ((v.max - v.min) / v.resolution as f64 * 1000.0) as f32;
@@ -1420,9 +1211,7 @@ fn init_xinput2(
                             vendor_id: vid,
                             product_id: pid,
                             kind,
-                            // The SLAVE deviceid — the same id
-                            // `PenState.device_id` reports (events are keyed
-                            // by sourceid, which is this).
+                            // Key by slave device ID (`sourceid`) to match `PenState.device_id`.
                             device_id: dev.deviceid as u64,
                             capabilities: caps,
                             pressure_max: if pen.pressure >= 0 {
@@ -1444,10 +1233,7 @@ fn init_xinput2(
                     erasers.insert(dev.deviceid);
                 }
                 if is_pad {
-                    // A pad is a SLAVE device that is usually floating: its
-                    // buttons are not routed through a master pointer, so the
-                    // XIAllMasterDevices selection above never delivers them.
-                    // Select on this device explicitly or the pad stays silent.
+                    // Floating pad devices bypass master masks and must be selected explicitly.
                     let mut pad_mask = [0u8; 3];
                     for e in [
                         defines::XI_ButtonPress,
@@ -1465,19 +1251,14 @@ fn init_xinput2(
                     pads.insert(dev.deviceid, pad_axes);
                 }
                 if axes.vert.is_some() || axes.horiz.is_some() {
-                    // XI2 exposes no "is a touchpad" bit. The device NAME is
-                    // the signal every toolkit uses; a device that turns out to
-                    // report fractional detents is latched as continuous at
-                    // runtime regardless (see decode_smooth_scroll).
+                    // Detect touchpads by device name initially; fractional scroll detents also latch continuous mode.
                     if !dev.name.is_null() {
                         let name = CStr::from_ptr(dev.name).to_string_lossy().to_lowercase();
                         axes.continuous = name.contains("touchpad")
                             || name.contains("trackpad")
                             || name.contains("glidepoint");
                     }
-                    // Events carry the MASTER deviceid but the valuator numbers
-                    // belong to the SLAVE that produced them, so key by the id
-                    // events report as `sourceid` (same rule as pen_valuators).
+                    // Events report master `deviceid` but valuators belong to slave `sourceid`.
                     scroll.insert(dev.deviceid, axes);
                 }
             }
@@ -1487,12 +1268,7 @@ fn init_xinput2(
     }
 }
 
-/// One scroll axis of an XI2 motion event, in wheel detents.
-///
-/// `None` when the axis is absent from this event or when this is the first
-/// event from the device — the valuator ACCUMULATES, so the first value only
-/// establishes the baseline (otherwise the first scroll jumps by the whole
-/// session's total).
+/// Return one XI2 scroll axis delta in detents, establishing the baseline on the first sample.
 unsafe fn scroll_axis_delta(
     win: &mut X11Window,
     ev: &defines::XIDeviceEvent,
@@ -1507,11 +1283,7 @@ unsafe fn scroll_axis_delta(
     Some((value - previous?) / increment)
 }
 
-/// Decode the XI2 smooth-scroll valuators of a motion event.
-///
-/// Returns `(delta_x, delta_y, continuous)` in PIXELS, in the engine's
-/// canonical X11 sign convention (up = +1, left = +1) — `ScrollManager` applies
-/// the natural-scroll flag centrally on top of that.
+/// Decode XI2 smooth-scroll valuators into `(delta_x, delta_y, continuous)` in pixels (up/left = +1).
 unsafe fn decode_smooth_scroll(
     win: &mut X11Window,
     ev: &defines::XIDeviceEvent,
@@ -1533,17 +1305,9 @@ unsafe fn decode_smooth_scroll(
     Some((dx, dy, continuous))
 }
 
-/// Turn a pair of XI2 scroll-valuator deltas, expressed in DETENTS, into pixel
-/// deltas plus the "this is a touchpad" verdict.
+/// Convert XI2 scroll valuator deltas (in detents) to pixel deltas and detect touchpad gestures.
 ///
-/// A wheel reports exactly ±1 detent per click; a touchpad reports fractions,
-/// which is the only signal XI2 gives for telling the two apart (there is no
-/// `axis_source` on X11). Quantizing a touchpad's fractions into whole 20 px
-/// wheel detents is what made two-finger scrolling jerky.
-///
-/// XI2 scroll valuators INCREASE downward / rightward; the canonical convention
-/// here is button 4 (up) = +1 and button 6 (left) = +1, so both deltas are
-/// negated. `ScrollManager` applies the natural-scroll flag centrally on top.
+/// Fractional detents distinguish touchpads from discrete wheels; deltas are negated so up/left are positive.
 fn smooth_scroll_pixels(
     horiz_detents: f64,
     vert_detents: f64,
@@ -1613,14 +1377,7 @@ fn x11_event_name(t: i32) -> &'static str {
     }
 }
 
-/// The core-event mask every azul X11 window selects.
-///
-/// `KeymapStateMask` is the load-bearing member: `KeymapNotify` arrives right
-/// after every `FocusIn` and is the ONLY way to learn which keys were released
-/// while another window held focus. Without it the client keeps believing a
-/// modifier is held — the stuck-Alt-after-Alt-Tab class of bug — because the
-/// release event was delivered to whoever had focus at the time.
-/// Whether the window manager can be handed an interactive move/resize.
+/// Whether the window manager can handle an interactive move or resize.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(super) enum MoveResizeHandoff {
     /// The WM advertises `_NET_WM_MOVERESIZE`: release the implicit grab, send
@@ -1631,14 +1388,7 @@ pub(super) enum MoveResizeHandoff {
     Unsupported,
 }
 
-/// Does `_NET_SUPPORTED` advertise `_NET_WM_MOVERESIZE`?
-///
-/// EWMH is optional and this was never asked. See `moveresize_handoff_tests`
-/// for what going ahead anyway costs on a WM that cannot answer.
-///
-/// `atom == 0` is `None` - what `XInternAtom` returns when it cannot intern -
-/// and never matches. Format-32 properties come back as C `long`s padded in
-/// the upper bytes, so a stray 0 word in the list is entirely possible.
+/// Check whether `_NET_SUPPORTED` advertises `_NET_WM_MOVERESIZE` (ignoring atom `0` / `None`).
 pub(super) fn moveresize_handoff(
     supported: &[std::os::raw::c_ulong],
     moveresize_atom: std::os::raw::c_ulong,
@@ -1650,13 +1400,7 @@ pub(super) fn moveresize_handoff(
     }
 }
 
-/// What a set of `_NET_WM_STATE` atoms means for [`WindowFrame`].
-///
-/// Ranked, because the atoms are not exclusive and a window can carry several
-/// at once: HIDDEN (iconified) outranks everything, then FULLSCREEN - the
-/// state with no edges at all - then maximize, which per EWMH means BOTH axes.
-/// A window maximized on one axis still has two draggable edges and is
-/// therefore Normal.
+/// Map `_NET_WM_STATE` atoms to [`WindowFrame`] (hidden > fullscreen > both-axis maximized > normal).
 fn window_frame_from_net_wm_state(
     max_vert: bool,
     max_horz: bool,
@@ -1686,33 +1430,17 @@ const X11_WINDOW_EVENT_MASK: c_long = ExposureMask
     | LeaveWindowMask
     | FocusChangeMask
     | KeymapStateMask
-    // Without this the client never hears that the WM maximized, restored or
-    // iconified the window - `flags.frame` then stays whatever the app last
-    // believed, and everything keyed off it (the CSD resize band, the
-    // maximize toggle) acts on a stale answer.
+    // PropertyChangeMask tracks _NET_WM_STATE changes (maximize, iconify, fullscreen).
     | PropertyChangeMask;
 
-/// Is this FocusIn/FocusOut a side effect of a GRAB rather than a real change
-/// of keyboard focus?
-///
-/// X sends a FocusOut/FocusIn pair with mode `NotifyGrab`/`NotifyUngrab`
-/// whenever ANY grab activates — including this application's own menus, which
-/// grab the pointer. Acting on those fired WindowFocusLost on the parent,
-/// dropped its XIC and ran a full pass plus restyle every time a context menu
-/// opened. `detail == NotifyPointer` is likewise not a window focus change (the
-/// focus merely follows the pointer). Same rule winit and GTK apply.
+/// Return `true` if a focus change is caused by a grab (`NotifyGrab`/`NotifyUngrab`) or `NotifyPointer`.
 fn is_grab_focus_change(ev: &defines::XFocusChangeEvent) -> bool {
     ev.mode == defines::NotifyGrab
         || ev.mode == defines::NotifyUngrab
         || ev.detail == defines::NotifyPointer
 }
 
-/// Parse an XDND `text/uri-list` payload into local filesystem paths.
-///
-/// Per RFC 2483 the list is CRLF-separated; lines starting with `#` are
-/// comments. Each URI is expected to be a `file://[host]/path` URI, which we
-/// strip to its path component and percent-decode. Non-`file://` URIs are
-/// skipped (we are a file drop target).
+/// Parse an XDND `text/uri-list` payload (RFC 2483, CRLF-separated) into decoded `file://` paths.
 fn parse_uri_list(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for raw in text.split("\r\n").flat_map(|l| l.split('\n')) {
@@ -1761,39 +1489,11 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Fetch, route, process and free ONE XI2 GenericEvent.
+/// Fetch, route, process, and free one XI2 `GenericEvent`.
 ///
-/// IMPORTANT: this window `XISelectEvents`'d for XI_ButtonPress/Release/Motion
-/// (see window creation), which makes the X server deliver pointer events ONLY
-/// as XI2 GenericEvents and STOP sending the equivalent core ButtonPress /
-/// MotionNotify to this client. So this function is the *sole* delivery path for
-/// mouse button/motion — it translates them into the shared core handlers
-/// (`handle_mouse_button` / `handle_mouse_move`). It also feeds pen
-/// pressure/tilt and multi-touch (which core events can't express).
-///
-/// KEYBOARD: the claim that used to sit here - "keyboard is NOT XI-selected,
-/// so keys still arrive as core KeyPress events" - is FALSE. `XI_KeyPress` and
-/// `XI_KeyRelease` ARE in the `XIAllMasterDevices` mask (see window creation),
-/// added for the per-seat keyboard work, and the XI2 handler then DROPS every
-/// key from the virtual core keyboard because those keys are expected to
-/// arrive as core events too. Per XI2proto ("if the event has been delivered,
-/// event processing stops") that combination should have swallowed keyboard
-/// input entirely.
-///
-/// It does not: keys were typed into the app on this exact configuration
-/// (X11 backend under XWayland on KDE Plasma, 2026-09-05) and reached the
-/// document. So the arrangement is LATENT rather than broken - practical
-/// delivery differs from the spec text here - but nobody should read this
-/// comment and believe the keyboard is unselected, because the next person to
-/// touch either mask will be reasoning from a false premise.
-///
-/// COOKIE OWNERSHIP: `XGetEventData` may be called at most ONCE per cookie —
-/// libX11 deletes the cookie from its jar on a successful fetch, so a second
-/// call returns False and the payload is unreachable. This frame therefore owns
-/// the entire lifetime: it fetches once, hands the already-fetched
-/// `XIDeviceEvent` to `handle_xi_device_event` (which never fetches and never
-/// frees), and frees once on every path that got past the fetch. Routing to a
-/// child window hands over the SAME payload; it must never re-enter here.
+/// Selecting XI2 button/motion events disables core pointer delivery, so this translates XI2
+/// events into the core pointer handlers alongside pen/touch. Owns the single `XGetEventData` /
+/// `XFreeEventData` cookie lifetime; secondary seats' `XI_KeyPress`/`Release` are also handled here.
 fn handle_xi_event(win: &mut X11Window, xev: &mut defines::XEvent) {
     let cookie = unsafe { &mut xev.xcookie };
     if cookie.extension != win.xi_opcode {
@@ -1802,31 +1502,22 @@ fn handle_xi_event(win: &mut X11Window, xev: &mut defines::XEvent) {
     if win.xi.is_none() {
         return;
     }
-    // Read the free-side handles off the RECEIVING window before the borrow can
-    // move to a child: every window on this display shares `display`, and a
-    // cookie must be freed on the display it was fetched from.
+    // Capture display/free handles from the receiving window before routing `win` to a child.
     let display = win.display;
     let free_event_data = win.xlib.XFreeEventData;
     let own_window = win.window as u64;
     unsafe {
         if (win.xlib.XGetEventData)(win.display, cookie) == 0 {
-            // Nothing was fetched, so there is nothing to free.
+            // No event data fetched; skip XFreeEventData.
             return;
         }
-        // Hotplug is not a device event and has no target window: the payload
-        // is an XIHierarchyEvent, not an XIDeviceEvent, so it must be split
-        // off BEFORE the cast below or `ev.event` reads whatever those bytes
-        // happen to be and the routing walks off into a wrong window.
+        // Split out XIHierarchyEvent before casting the payload to XIDeviceEvent.
         if cookie.evtype == defines::XI_HierarchyChanged {
             let hev = &*(cookie.data as *const defines::XIHierarchyEvent);
             if !hev.info.is_null() && hev.num_info > 0 {
                 let infos = core::slice::from_raw_parts(hev.info, hev.num_info.max(0) as usize);
                 for info in infos {
-                    // Enabled/Disabled, not Added/Removed. Added and Removed
-                    // also fire for X server bookkeeping — a master pair being
-                    // created, a slave being reattached — whereas
-                    // Enabled/Disabled are the transitions a user actually
-                    // causes by plugging something in or pulling it out.
+                    // Track Enabled/Disabled (user hotplug) rather than Added/Removed bookkeeping.
                     if info.flags & defines::XIDeviceEnabled != 0 {
                         if let Some(ref mut lw) = win.common.layout_window {
                             lw.device_event_manager.note_device(true);
@@ -1838,25 +1529,18 @@ fn handle_xi_event(win: &mut X11Window, xev: &mut defines::XEvent) {
                         }
                     }
                 }
-                // A device id is not stable across hotplug — the server reuses
-                // ids — so a cached kind can end up describing a DIFFERENT
-                // device. Dropping the whole map is right: it is at most a
-                // handful of entries and refills on the next motion event.
+                // Device IDs can be reused across hotplug, so clear the cached pointer-source map.
                 win.pointer_source_cache.clear();
                 win.master_keyboards = query_master_keyboards(win);
                 win.select_master_xkb_events();
-                // The other seats' keymaps too (9b-ii-a-i-a-i): same reuse hazard.
+                // Drop per-seat keymaps on hotplug for the same device-ID reuse reason.
                 win.drop_seat_keymaps();
             }
             (free_event_data)(display, cookie);
             return;
         }
 
-        // XI2 KEY EVENTS (9b-ii-a-i-a): a second MPX seat's keyboard. The
-        // virtual core keyboard's keys are the primary's and already arrive
-        // as core KeyPress / KeyRelease (with IME and compose), so they are
-        // dropped here rather than delivered twice; any other master keyboard
-        // routes to the seat of its paired master pointer.
+        // Route non-primary MPX keyboard events to their paired seat; primary uses core XKeyEvent.
         if cookie.evtype == defines::XI_KeyPress || cookie.evtype == defines::XI_KeyRelease {
             let ev = &*(cookie.data as *const defines::XIDeviceEvent);
             let seat_id = win.seat_of_master_keyboard(ev.deviceid);
@@ -1907,12 +1591,7 @@ fn handle_xi_event(win: &mut X11Window, xev: &mut defines::XEvent) {
         }
 
         let ev = &*(cookie.data as *const defines::XIDeviceEvent);
-        // XI2 events name their target in `ev.event` (the event window) —
-        // `xev.any.window` overlays the cookie's `extension` field and is NOT
-        // a window, so `dispatch_shared_display_event` cannot route them. This
-        // is the first point at which the real target exists. A child
-        // menu/dialog is its own registered X window with its own `X11Window`,
-        // so `win` and `child` are always distinct objects.
+        // Route XI2 device events by `ev.event` (XAnyEvent.window holds the extension opcode here).
         let mut routed: Option<&mut X11Window> = None;
         if ev.event as u64 != own_window {
             if let Some(wptr) = super::registry::get_window(ev.event as u64) {
@@ -1929,8 +1608,7 @@ fn handle_xi_event(win: &mut X11Window, xev: &mut defines::XEvent) {
         };
 
         let result = handle_xi_device_event(target, ev);
-        // THE single free — `ev`, and everything borrowed from it, dangles from
-        // here on, so nothing below may touch the payload.
+        // Free the cookie once; `ev` must not be accessed below this line.
         (free_event_data)(display, cookie);
         // The pass ran on `target`, so the redraw / incremental relayout / IME
         // resync it asked for belong to `target`. Returning the result to the
@@ -1940,25 +1618,14 @@ fn handle_xi_event(win: &mut X11Window, xev: &mut defines::XEvent) {
     }
 }
 
-/// Process ONE already-fetched XI2 device event on `win`.
-///
-/// Never fetches and never frees: `handle_xi_event` owns the cookie for the
-/// whole of this call (`ev` is borrowed from the cookie payload) and is also
-/// the only place that decides which window an XI2 event belongs to.
-/// Cached lookup of an XI2 slave device's kind, one round trip per device.
-/// Every master keyboard and the master pointer it is paired with
-/// (9b-ii-a-i-a), from `XIQueryDevice(XIAllMasterDevices)`.
-/// A non-primary master keyboard's own xkb keymap and state (9b-ii-a-i-a-i).
+/// XKB keymap and state for a non-primary master keyboard.
 pub(super) struct SeatXkb {
     pub(super) keymap: *mut defines::xkb_keymap,
     pub(super) state: *mut defines::xkb_state,
 }
 
 impl X11Window {
-    /// The xkb state of master keyboard `deviceid`, built from the device on
-    /// first use (9b-ii-a-i-a-i). `None` without libxkbcommon(-x11) /
-    /// libX11-xcb or when the server refuses - the caller then uses the core
-    /// keymap.
+    /// Return or build the XKB state for master keyboard `deviceid` (`None` if libxkbcommon-x11 is unavailable).
     fn seat_xkb_state(&mut self, deviceid: c_int) -> Option<*mut defines::xkb_state> {
         if let Some(entry) = self.seat_keymaps.get(&deviceid) {
             return Some(entry.state);
@@ -1993,9 +1660,7 @@ impl X11Window {
         Some(state)
     }
 
-    /// Drop ONE device's cached keymap: its map changed (`XkbMapNotify` /
-    /// `XkbNewKeyboardNotify` for that device), so the next key from it
-    /// rebuilds the map from the server (9b-ii-a-i-a-i-a).
+    /// Invalidate a master keyboard's cached XKB keymap on `XkbMapNotify` / `XkbNewKeyboardNotify`.
     fn drop_seat_keymap(&mut self, deviceid: c_int) {
         if let Some(entry) = self.seat_keymaps.remove(&deviceid) {
             // An entry exists only if libxkbcommon built it.
@@ -2009,10 +1674,7 @@ impl X11Window {
         }
     }
 
-    /// Select `XkbMapNotify` / `XkbNewKeyboardNotify` on every master keyboard
-    /// currently known (9b-ii-a-i-a-i-a). Called after each
-    /// `query_master_keyboards`, so a master added by hotplug is covered too.
-    /// A no-op without the XKB extension (`xkb_event_base < 0`).
+    /// Select `XkbMapNotify` / `XkbNewKeyboardNotify` on all known master keyboards (no-op without XKB).
     fn select_master_xkb_events(&self) {
         if self.xkb_event_base < 0 {
             return;
@@ -2068,11 +1730,7 @@ unsafe fn query_master_keyboards(win: &X11Window) -> std::collections::HashMap<c
 }
 
 impl X11Window {
-    /// The seat a master KEYBOARD belongs to: its paired master pointer's
-    /// id, which is what the pointer path keys seats by. The virtual core
-    /// keyboard - and any keyboard paired with the virtual core pointer - is
-    /// the primary. An unknown master (the map is stale until the next
-    /// hierarchy event) is treated as the primary rather than as a phantom.
+    /// Return the seat ID (paired master pointer ID) for a master keyboard, defaulting to primary.
     fn seat_of_master_keyboard(&self, deviceid: c_int) -> u64 {
         if deviceid == defines::XI_VIRTUAL_CORE_KEYBOARD {
             return azul_core::window::PRIMARY_POINTER_SEAT;
@@ -2083,14 +1741,9 @@ impl X11Window {
         }
     }
 
-    /// A key of a second seat's keyboard (9b-ii-a-i-a): the per-seat twin
-    /// of `handle_keyboard`, minus what is the primary's alone - the input
-    /// method, compose sequences and key repeat (one of each per window).
-    /// The keysym comes from the keycode at group 0 (`unmodified_keysym`)
-    /// for the virtual keycode, the text from a core `XLookupString` over a
-    /// synthesised `XKeyEvent` carrying the event's effective modifiers;
-    /// both land on the seat's own keyboard state, the text at the SHARED
-    /// focus (9b-ii-a-i-d).
+    /// Handle a key event from a non-primary MPX keyboard seat.
+    ///
+    /// Uses the seat's own XKB state (without XIM, compose, or repeat) and inserts text at the shared focus.
     fn handle_seat_key_event(
         &mut self,
         seat_id: u64,
@@ -2100,15 +1753,11 @@ impl X11Window {
         let keycode = ev.detail as u32;
         let state = ev.mods.effective as std::ffi::c_uint;
 
-        // THIS master keyboard's layout (9b-ii-a-i-a-i): the event's own
-        // modifier and group state applied to a keymap built from the
-        // device, so a seat on another layout is not translated through
-        // the primary's. The core keymap below is the fallback.
+        // Use this master keyboard's own XKB keymap when available, falling back to core.
         let per_device = self.seat_xkb_state(ev.deviceid).zip(self.xkb.clone());
         let per_device = per_device.map(|(xkb_state, xkb)| {
             unsafe {
-                // The virtual keycode comes from the UNMODIFIED symbol of
-                // the seat's group; the text from the full state.
+                // Derive virtual keycode from group 0 unmodified keysym; text from full modifier state.
                 (xkb.xkb_state_update_mask)(
                     xkb_state,
                     0,
@@ -2219,7 +1868,7 @@ impl X11Window {
         if let Some(ref text) = text {
             if !text.is_empty() && !text.chars().all(char::is_control) {
                 if let Some(ref mut layout_window) = self.common.layout_window {
-                    // This seat's text lands in ITS focused node (9b-ii-a-i-d-ii).
+                    // Insert text at this seat's focused node.
                     layout_window.record_text_input_for_seat(seat_id, text);
                 }
             }
@@ -2274,20 +1923,10 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
     unsafe {
         let evtype = ev.evtype;
 
-        // WHICH device drove this. `sourceid` is the SLAVE — the physical
-        // mouse/pad/stylus — where `deviceid` is the master pointer and
-        // identifies nothing. Recorded here rather than in one event arm
-        // because every pointer and touch event carries it, and an app asking
-        // "is this a touchpad?" must get an answer from any of them.
+        // Record the physical slave `sourceid` (master `deviceid` is not device-specific).
         let source = classify_xi_device(win, ev.sourceid);
 
-        // WHICH CURSOR (9b-ii). `deviceid` is the MASTER pointer, and under
-        // MPX every master pointer is a cursor of its own: the events were
-        // selected on `XIAllMasterDevices`, so a second cursor's presses have
-        // always arrived here - and were applied to the one global mouse
-        // state, teleporting the first cursor's buttons to the second one's
-        // position. The virtual core pointer is the primary seat; any other
-        // master is a seat keyed by its id.
+        // Map MPX master pointer `deviceid` to its seat (`PRIMARY_POINTER_SEAT` for virtual core).
         let seat_id = if ev.deviceid == defines::XI_VIRTUAL_CORE_POINTER {
             azul_core::window::PRIMARY_POINTER_SEAT
         } else {
@@ -2298,17 +1937,13 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
             if source != azul_core::events::PointerSource::Unknown {
                 ms.pointer_source = source;
             }
-            // The SLAVE: the physical device that drove this cursor - the same
-            // id the tablet and raw-motion paths report. The field existed
-            // with no writer on any platform.
+            // Record the physical slave device ID on the seat's mouse state.
             ms.pointer_device_id = ev.sourceid as u64;
         }
 
         // XI2 event coords are physical; touch/pen state wants logical.
         let pos = win.to_logical_pos(ev.event_x as f32, ev.event_y as f32);
-        // Anything that is not a pointer motion ends the motion-compression
-        // batch: the newest position must be delivered BEFORE this event so the
-        // ordering the app sees is the ordering the server sent.
+        // Flush buffered motion before handling a non-motion event to preserve ordering.
         if evtype != defines::XI_Motion {
             win.flush_pending_motion();
         }
@@ -2316,18 +1951,13 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
             || evtype == defines::XI_TouchUpdate
             || evtype == defines::XI_TouchEnd
         {
-            // CONTRACT: snapshot the event-diff baseline BEFORE mutating, run a
-            // pass after. This branch used to mutate touch_state + the gesture
-            // manager and return DoNothing, so TouchStart/Move/End never fired
-            // and no redraw was requested — AND the un-snapshotted mutation
-            // destroyed the delta of whatever event came next.
+            // Snapshot window state before mutating touch/gesture state so diffs emit TouchStart/Move/End.
             win.snapshot_window_state_baseline("x11.handle_xi_device_event.touch");
 
             // Touch: ev.detail = touch tracking id; merge into touch_state.
             let is_up = evtype == defines::XI_TouchEnd;
             let id = ev.detail as u64;
-            // The touch's master pointer is its seat (9b-ii-a-i-c), as for
-            // pointer events: the virtual core pointer is the primary.
+            // Key touch sessions by master pointer seat ID.
             let seat_id = if ev.deviceid == defines::XI_VIRTUAL_CORE_POINTER {
                 azul_core::window::PRIMARY_POINTER_SEAT
             } else {
@@ -2352,9 +1982,7 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
             }
             ts.touch_points = TouchPointVec::from_vec(pts);
             ts.num_touches = ts.touch_points.len();
-            // MWA-B4: per-finger gesture sessions — two live sessions are
-            // what detect_pinch/detect_rotation consume. Screen position
-            // comes from the XI2 root coordinates.
+            // Update per-finger gesture sessions for pinch/rotation detection.
             {
                 let now = azul_core::task::Instant::from(std::time::Instant::now());
                 let screen = win.to_logical_pos(ev.root_x as f32, ev.root_y as f32);
@@ -2374,21 +2002,9 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
 
             result = win.process_window_events(0);
         } else {
-            // Pointer event from a mouse OR a pen/tablet. This window
-            // XISelectEvents'd for XI_ButtonPress/Release/Motion at creation, so
-            // the X server STOPS delivering the equivalent CORE ButtonPress /
-            // MotionNotify to this client and routes them here as XI2
-            // GenericEvents instead. The core dispatch arms in poll_event /
-            // handle_event therefore never fire for the mouse — so we MUST
-            // translate XI2 pointer events back into the shared core handlers,
-            // otherwise every click / move / wheel is silently dropped (dead
-            // caret, hover, drag-select, scroll).
+            // Translate XI2 pointer events into core handlers (XI2 selection suppresses core pointer events).
 
-            // Tablet PAD: ExpressKeys and the touch ring/strip. Handled BEFORE
-            // the pointer translation below and returned from, because a pad is
-            // not a pointer — it has no cursor and no meaningful surface
-            // coordinates, so letting it fall through would synthesise clicks
-            // and moves at whatever stale position the event carries.
+            // Handle tablet pad buttons/ring before pointer translation so pad input never moves the cursor.
             if let Some(&pad_axes) = win.pad_devices.get(&ev.sourceid) {
                 match evtype {
                     defines::XI_ButtonPress | defines::XI_ButtonRelease => {
@@ -2407,11 +2023,7 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
                     }
                     defines::XI_Motion => {
                         if let Some((number, lo, hi)) = pad_axes.ring {
-                            // The ring reports an ABSOLUTE position in a
-                            // device-specific range, and only while a finger is
-                            // on it — an absent valuator this frame means the
-                            // finger lifted, which is the only "released" signal
-                            // the protocol gives.
+                            // Ring valuator is only present while touched; absence signals finger lift.
                             match decode_valuator(ev, number) {
                                 Some(v) => {
                                     let span = hi - lo;
@@ -2434,19 +2046,9 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
                 return result;
             }
 
-            // Pen/tablet: additionally feed pressure/tilt for known pen devices.
-            // Key the valuator map by sourceid (the originating SLAVE/physical
-            // device), NOT deviceid: events selected on XIAllMasterDevices carry
-            // the MASTER deviceid, but pressure/tilt valuators live on the slave
-            // pen device — and pen_valuators is keyed by the slave's id from
-            // XIQueryDevice. (X11 API audit, finding 9.)
+            // Feed pen pressure/tilt from `pen_valuators` keyed by slave `sourceid`.
             if let Some(&pen) = win.pen_valuators.get(&ev.sourceid) {
-                // XI2 valuators are SPARSE: an event carries only the axes
-                // that changed since the last one. An absent axis means
-                // "unchanged", not zero — zeroing pressure on an event that
-                // only moved tilt would stutter every stroke to hairline
-                // width mid-draw. Reuse the previous pen state for whatever
-                // this event does not carry.
+                // XI2 valuators are sparse: reuse prior pen state for axes omitted from this event.
                 let prev = win
                     .common
                     .layout_window
@@ -2464,27 +2066,18 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
                     .map(|v| v as f32)
                     .or_else(|| prev.map(|s| s.tilt.y_tilt))
                     .unwrap_or(0.0);
-                // HOVER DISTANCE, normalised to 0..1 like pressure. Sparse in
-                // the same way, so an absent axis reuses the previous value
-                // rather than snapping the pen to the surface.
+                // Normalized hover distance (0..1), reusing prior value when absent.
                 let hover_distance = decode_valuator(ev, pen.distance)
                     .map(|v| (v / pen.distance_max).clamp(0.0, 1.0) as f32)
                     .or_else(|| prev.map(|s| s.hover_distance))
                     .unwrap_or(0.0);
-                // Contact tracks the TIP BUTTON on tip-button events: the
-                // release often carries no pressure valuator at all, so the
-                // sparse-reuse above would otherwise leave the pen "down"
-                // forever. Between button events, pressure > 0 is contact.
+                // Track tip contact via button 1 because tip-up often omits the pressure valuator.
                 let mut barrel = prev.is_some_and(|s| s.barrel_button_pressed);
                 let mut in_contact = pressure > 0.0;
                 match evtype {
                     defines::XI_ButtonPress => match ev.detail {
                         1 => in_contact = true,
-                        // Lower/upper barrel button (xf86-input-wacom's
-                        // default mapping). The event still falls through to
-                        // the pointer translation below as a middle/right
-                        // click — that is deliberate, it is what lets a
-                        // barrel press drive right-click UI.
+                        // Barrel buttons (2/3) also fall through as middle/right clicks.
                         2 | 3 => barrel = true,
                         _ => {}
                     },
@@ -2498,9 +2091,7 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
                     },
                     _ => {}
                 }
-                // The stylus is a SLAVE of one master pointer, and the master
-                // is the seat (9b-ii-b-i-b): a second seat's stylus is its own
-                // pen, not an overwrite of the first's.
+                // Key stylus state by its master pointer seat.
                 let pen_seat = if ev.deviceid == defines::XI_VIRTUAL_CORE_POINTER {
                     azul_core::window::PRIMARY_POINTER_SEAT
                 } else {
@@ -2515,27 +2106,13 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
                         in_contact,
                         win.eraser_devices.contains(&ev.sourceid),
                         barrel,
-                        // The SLAVE id — the master carried by `deviceid`
-                        // ("Virtual core pointer") says nothing about which
-                        // tablet produced this. Same rule as the map key.
+                        // Pass slave `sourceid` rather than master `deviceid`.
                         ev.sourceid as u64,
                         0.0,
                         0.0,
                         0,
                     );
-                    // Which END of the stylus. On X11 the eraser is a DEVICE
-                    // of its own, which is why membership of `eraser_devices`
-                    // is the whole test — but that fact only reached the
-                    // sample's `is_eraser`, never `tool_kind`, which is
-                    // separate state. So `get_pen_tool_kind()` answered
-                    // `Unknown` on X11 even though the device was already
-                    // classified at init.
-                    // Hover distance rides on its own setter, not on the
-                    // sample — `update_pen_state_full` has no parameter for it
-                    // (Wayland applies it the same way, after the sample,
-                    // because its `tool_distance` arrives on a separate tablet
-                    // event). Without this the X11 value was decoded and
-                    // dropped.
+                    // On X11 the eraser is a separate slave device; update both tool kind and hover distance.
                     lw.gesture_drag_manager
                         .set_pen_hover_distance_for(pen_seat, hover_distance);
                     lw.gesture_drag_manager.set_pen_tool_kind_for(
@@ -2549,24 +2126,15 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
                 }
             }
 
-            // A SECOND CURSOR takes its own path (9b-ii): the core handlers
-            // below write the primary seat by construction (`mouse_state_mut`,
-            // the motion-compression batch, the primary hit test), so a
-            // non-primary master is applied to its own seat state instead.
+            // Non-primary MPX cursors update their own seat state instead of the primary mouse state.
             if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
                 return handle_secondary_seat_pointer(win, seat_id, ev, pos);
             }
 
-            // Translate the XI2 pointer event into the equivalent core event and
-            // run it through the same handler the core dispatch would have used.
-            // Coordinates are passed as raw device pixels (as core events carry
-            // them) so behaviour is identical to the core path.
+            // Translate primary XI2 pointer event into the equivalent core handler with raw pixel coords.
             match evtype {
                 defines::XI_ButtonPress | defines::XI_ButtonRelease => {
-                    // The server emits legacy button 4-7 emulation ALONGSIDE
-                    // the smooth-scroll valuators of the same gesture. Now that
-                    // the valuators are decoded below, handling the emulation
-                    // too would apply every touchpad scroll twice.
+                    // Ignore legacy button 4-7 emulation when smooth-scroll valuators are active.
                     let emulated_wheel = ev.flags & defines::XIPointerEmulated != 0
                         && (4..=7).contains(&ev.detail)
                         && win.scroll_valuators.contains_key(&ev.sourceid);
@@ -2596,10 +2164,7 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
                     }
                 }
                 defines::XI_Motion => {
-                    // Smooth scroll (touchpad / kinetic trackpoint) rides on
-                    // XI_Motion valuators. Decoding them is what makes
-                    // touchpad scrolling continuous instead of a stack of
-                    // fake 20px wheel detents.
+                    // Decode XI2.1 smooth-scroll valuators for continuous touchpad scrolling.
                     let scrolled = match decode_smooth_scroll(win, ev) {
                         Some((dx, dy, continuous)) => {
                             result = win.handle_scroll_input(dx, dy, pos, continuous);
@@ -2626,10 +2191,7 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
                     });
 
                     if !scrolled || moved {
-                        // COALESCED: a 1000 Hz mouse delivers dozens of these
-                        // per frame and only the newest position can still be
-                        // true. Processed at the batch boundary (or before the
-                        // next non-motion event) by flush_pending_motion.
+                        // Coalesce high-rate motion events; processed at batch end by flush_pending_motion.
                         win.pending_motion = Some(defines::XMotionEvent {
                             type_: defines::MotionNotify,
                             serial: ev.serial,
@@ -2656,17 +2218,9 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
     result
 }
 
-/// A pointer event from a NON-PRIMARY master pointer (9b-ii): a second MPX
-/// cursor. Applied to that seat's own `MouseState`, hit-tested into that
-/// seat's own hover history, then run through the ordinary state-diff pass,
-/// which derives its MouseDown/Up/Move/Click with the seat id on the event.
+/// Apply a pointer event from a non-primary MPX master pointer to its own seat state.
 ///
-/// Deliberately NOT the primary's path: no motion compression (the batch
-/// holds one pending motion, the primary's) and no gesture samples
-/// (`GestureAndDragManager` tracks one pointer - see 9b-ii-b-i). The wheel
-/// IS handled (9b-ii-b), through `handle_scroll_input_for_seat`, which
-/// hit-tests into this seat's own hover history so the scroll lands under
-/// this cursor.
+/// Skips primary-only motion compression and gesture tracking; handles wheel and smooth scroll per seat.
 fn handle_secondary_seat_pointer(
     win: &mut X11Window,
     seat_id: u64,
@@ -2687,12 +2241,7 @@ fn handle_secondary_seat_pointer(
                 1 => MouseButton::Left,
                 2 => MouseButton::Middle,
                 3 => MouseButton::Right,
-                // THE WHEEL (9b-ii-b): legacy buttons 4-7 as press+release
-                // pairs, one pair per detent. Same decoding as the core
-                // handler - only the press scrolls, the release is swallowed,
-                // and the emulated pair that rides alongside a smooth-scroll
-                // valuator is skipped so a touchpad flick is not applied
-                // twice.
+                // Legacy wheel buttons 4-7 (skip when smooth-scroll valuators are active).
                 4..=7 => {
                     if !is_down {
                         return ProcessEventResult::DoNothing;
@@ -2727,9 +2276,7 @@ fn handle_secondary_seat_pointer(
             win.process_window_events(0)
         }
         defines::XI_Motion => {
-            // Smooth scroll rides on XI_Motion valuators for this seat's
-            // device too (9b-ii-b); `decode_smooth_scroll` keys by sourceid,
-            // so it answers for whichever device drove this seat.
+            // Decode XI2.1 smooth scroll for this seat by slave `sourceid`.
             let scrolled = unsafe { decode_smooth_scroll(win, ev) }.map(|(dx, dy, continuous)| {
                 win.handle_scroll_input_for_seat(seat_id, dx, dy, pos, continuous)
             });
@@ -2743,13 +2290,9 @@ fn handle_secondary_seat_pointer(
     }
 }
 
-/// XDND (X Drag-and-Drop) drop-target state for one window.
+/// XDND (X Drag-and-Drop) drop-target state (atoms and active session) for a window.
 ///
-/// Holds the interned protocol atoms plus the live drag-session fields. The
-/// window advertises support by setting the `XdndAware` property (= version 5)
-/// at creation; the handshake itself is driven from the `ClientMessage` /
-/// `SelectionNotify` arms of `handle_event`. See the XDND spec:
-/// <https://www.freedesktop.org/wiki/Specifications/XDND/>.
+/// Advertised via `XdndAware` (version 5) at creation; see <https://www.freedesktop.org/wiki/Specifications/XDND/>.
 struct XdndState {
     aware: Atom,
     enter: Atom,
@@ -2761,7 +2304,7 @@ struct XdndState {
     selection: Atom,
     action_copy: Atom,
     type_list: Atom,
-    /// `text/uri-list` — the only target type we accept.
+    /// `text/uri-list` -- the only target type we accept.
     uri_list: Atom,
     /// Private property the dropped `text/uri-list` data is written into by
     /// `XConvertSelection` and read back on `SelectionNotify`.
@@ -2772,17 +2315,11 @@ struct XdndState {
     source_version: c_long,
     /// True once the source has been confirmed to offer `text/uri-list`.
     type_ok: bool,
-    /// Last hover position in WINDOW-LOCAL coordinates (from `XdndPosition`),
-    /// reused as the drop point because `XdndDrop` carries no coordinates.
+    /// Last hover position in window-local coordinates from `XdndPosition` (reused by `XdndDrop`).
     last_pos: LogicalPosition,
-    /// True only between `XdndDrop` and the matching `SelectionNotify`, so the
-    /// `SelectionNotify` handler can tell a DROP conversion (→ `FileDrop` +
-    /// `XdndFinished`) apart from a speculative HOVER conversion (→ re-fire the
-    /// hover with the real path, no `XdndFinished`).
+    /// True between `XdndDrop` and `SelectionNotify` to distinguish a drop conversion from a hover fetch.
     pending_drop: bool,
-    /// Paths obtained from the speculative HOVER conversion (empty until the
-    /// hover `SelectionNotify` arrives, or if the source only exposes data at
-    /// drop time). Reused by `XdndPosition` so hover shows the real path.
+    /// Paths from the speculative hover conversion (empty if unavailable until drop); reused by `XdndPosition`.
     hover_paths: Vec<String>,
 }
 
@@ -2815,10 +2352,7 @@ impl XdndState {
 }
 
 pub struct X11Window {
-    /// Raw pointer motion accumulated since the last event pass, in device
-    /// units. Accumulated rather than dispatched per event because the X
-    /// server sends one raw event per hardware report — up to 1000/s on a
-    /// gaming mouse — and one callback each would swamp the app.
+    /// Raw pointer motion accumulated since the last event pass (coalesced to avoid per-report callbacks).
     pub pending_raw_motion: (f64, f64),
     /// Slave device that produced the accumulated motion.
     pub pending_raw_motion_device: u64,
@@ -2837,20 +2371,13 @@ pub struct X11Window {
     /// ships none) `None` means the GPU path is never tried: the window
     /// renders on the CPU, which is the default anyway.
     pub egl: Option<Rc<Egl>>,
-    /// Always `Some` on Linux, where libxkbcommon is required. Off Linux
-    /// (XQuartz ships none) `None` loses the no-XIM compose table and the
-    /// per-seat keymaps of a second master keyboard; keysyms and typed text
-    /// come from the core `XLookupString` / XIM path either way.
+    /// libxkbcommon handle (`None` off Linux such as XQuartz, where core `XLookupString`/XIM still works).
     pub xkb: Option<Rc<Xkb>>,
-    /// libxkbcommon-x11, when present (9b-ii-a-i-a-i): per-master-keyboard
-    /// keymaps for the other seats.
+    /// `libxkbcommon-x11`, when available, for per-master-keyboard keymaps on secondary seats.
     xkb_x11: Option<Rc<dlopen::XkbX11>>,
     /// The xkbcommon context the per-device keymaps are built in (lazily).
     seat_xkb_context: *mut defines::xkb_context,
-    /// The XKB extension's event base (`XkbQueryExtension`), or -1 without
-    /// it: `XkbMapNotify` for a master keyboard arrives as `type ==
-    /// xkb_event_base` and drops that device's cached keymap
-    /// (9b-ii-a-i-a-i-a).
+    /// XKB extension event base (`-1` if unavailable), used to match `XkbMapNotify` and drop stale seat keymaps.
     xkb_event_base: c_int,
     /// One keymap + state per non-primary master keyboard (XI device id),
     /// built on first key from that device, dropped on `XI_HierarchyChanged`.
@@ -2859,50 +2386,31 @@ pub struct X11Window {
     /// Optional XShape for alpha-shaped windows (loaded on first use).
     xext: Option<Rc<dlopen::Xext>>,
     xext_probed: bool,
-    /// libgtk-3's input method context, the fallback that positions the IME's candidate window when there is no XIM
-    /// (`sync_ime_position_to_os`). Loaded on the FIRST position that finds no XIM, not when the window is created:
-    /// libgtk-3 pulls in GDK, Pango, Cairo, GIO and about a hundred more libraries, and a window with an XIM (the usual
-    /// one) never asks for it.
+    /// Lazily loaded libgtk-3 IM context fallback for positioning the IME window when XIM is absent.
     gtk_im: std::cell::OnceCell<Option<super::gtk_im::GtkImFallback>>,
     pub display: *mut Display,
-    /// True if THIS window opened `display` (and must XCloseDisplay it on Drop +
-    /// drain/dispatch its event queue). False for CHILD windows (menus/dialogs)
-    /// that reuse a parent's display (resolved from `parent_window_id`): the
-    /// OWNER drains the shared connection and dispatches each event to the
-    /// target window by `XAnyEvent.window`, so children neither drain nor close it.
+    /// True if this window opened `display` and owns closing and draining it.
+    ///
+    /// Child windows (menus/dialogs) reuse their parent's display; the owner dispatches by `XAnyEvent.window`.
     pub owns_display: bool,
     pub window: Window,
-    /// The registry id of the window this one was created relative to
-    /// (`WindowCreateOptions::parent_window_id`), 0 for a toplevel. Used to
-    /// re-place a `RelativeToParentWindow` popup against the parent's live
-    /// position at runtime.
+    /// Parent window registry ID (`0` for toplevels), used to position `RelativeToParentWindow` popups.
     parent_window_id: u64,
     pub is_open: bool,
-    /// Has a `MapNotify` ever arrived? Only the FIRST one owes a DOM rebuild.
+    /// Whether `MapNotify` has been received (`true` after the initial map).
     has_been_mapped: bool,
     /// Last root-absolute origin resolved from a `ConfigureNotify`, reused by
     /// the configures in the middle of a drag-resize burst.
     last_absolute_origin: Option<(i32, i32)>,
-    /// When the last CONTINUOUS (trackpad) scroll arrived. `None` between
-    /// gestures. XI2 has no gesture-end event, so the end is inferred from
-    /// this going quiet — see [`TRACKPAD_GESTURE_IDLE`].
+    /// Timestamp of the last continuous (trackpad) scroll, used to infer gesture end (see [`TRACKPAD_GESTURE_IDLE`]).
     pub(super) last_continuous_scroll: Option<std::time::Instant>,
     wm_delete_window_atom: Atom,
     /// XDND drop-target protocol state (atoms + live drag session).
     xdnd: XdndState,
     ime_manager: Option<events::ImeManager>,
-    /// Dead keys / the Compose key, for the NO-XIM path only.
-    ///
-    /// With an input method the `Xutf8LookupString` family composes for us —
-    /// feeding those keysyms in here as well would compose twice. Without one
-    /// (no `XOpenIM`, `XMODIFIERS=@im=none`, a broken IM daemon) the core
-    /// `XLookupString` fallback below has never composed anything, so `´` + `e`
-    /// typed `´e`. That fallback is not rare: it is what every session without
-    /// an IME daemon runs on.
+    /// Dead-key / Compose sequencer for the fallback `XLookupString` path when no XIM is active.
     compose: Option<crate::desktop::shell2::linux::common::compose::ComposeSequencer>,
-    /// MWA-C-text_input: whether the XIC currently holds input focus (XIC is
-    /// focused at creation, so this starts true). Diffed against
-    /// editable-focus × window-focus in sync_ime_focus_state.
+    /// Whether the XIC currently holds input focus (starts `true`; synced with editable and window focus).
     ime_ic_focused: bool,
     render_mode: RenderMode,
     tooltip: Option<tooltip::TooltipWindow>,
@@ -2919,10 +2427,7 @@ pub struct X11Window {
     xi_opcode: c_int,
     /// deviceid -> (pressure#, tiltX#, tiltY#, pressure_max); -1 = absent valuator.
     pen_valuators: std::collections::HashMap<c_int, PenAxes>,
-    /// Master KEYBOARD id -> the master POINTER it is paired with, from
-    /// `XIQueryDevice` (9b-ii-a-i-a). The paired pointer's id is the seat id
-    /// the pointer path uses, so a second person's keys and clicks match.
-    /// Refreshed on `XI_HierarchyChanged`.
+    /// Map from master keyboard ID to its paired master pointer (seat) ID, refreshed on `XI_HierarchyChanged`.
     master_keyboards: std::collections::HashMap<c_int, c_int>,
     /// Per-seat scancode -> keycode maps for the non-primary seats
     /// (`pressed_key_vks` is the primary's).
@@ -2932,15 +2437,13 @@ pub struct X11Window {
     >,
     /// deviceid -> smooth-scroll (XI2.1) axes of that device.
     scroll_valuators: std::collections::HashMap<c_int, ScrollAxes>,
-    /// Slave device ids that are the ERASER end of a stylus, by device name.
+    /// Slave device IDs identified as stylus erasers by device name.
     eraser_devices: std::collections::HashSet<c_int>,
     /// Slave device ids that are tablet PADs (ExpressKeys + ring/strip).
     pad_devices: std::collections::HashMap<c_int, PadAxes>,
     /// Accumulated pad state, published to the gesture manager on each event.
     pad_state: azul_layout::managers::gesture::TabletPadState,
-    /// Enumerated tablet devices (identity + capabilities), handed to the
-    /// gesture manager when the layout window exists. Static per window —
-    /// X11 hotplug (XIHierarchyChanged) is not selected here.
+    /// Enumerated tablet devices (identity and capabilities), populated at init for the gesture manager.
     tablet_device_infos: Vec<azul_layout::managers::gesture::TabletDeviceInfo>,
     /// `(deviceid, valuator number)` -> last absolute value seen. Scroll
     /// valuators accumulate, so a delta needs the previous reading.
@@ -2948,30 +2451,12 @@ pub struct X11Window {
     /// Which `ModN` bit is Alt / Super / AltGr on the current keyboard;
     /// refreshed on `MappingNotify`.
     modifier_masks: ModifierMasks,
-    /// X11 keycode → the `VirtualKeyCode` its PRESS put into
-    /// `pressed_virtual_keycodes`.
-    ///
-    /// `unmodified_keysym` normally resolves the code from the physical key, so
-    /// press and release agree — but it needs `XkbKeycodeToKeysym`, and without
-    /// that symbol both halves fall back to `XLookupString`'s EFFECTIVE keysym,
-    /// which depends on the modifiers held at that instant. Press AltGr+Q on a
-    /// German layout and the keysym is `XK_at` (→ Key2); release AltGr first and
-    /// the release reports `XK_q` (→ Q), so the release removes a code nobody
-    /// pressed and leaves Key2 latched — which the engine reads as a modifier
-    /// that never came up. Releases consult this map instead. Only mapped keys
-    /// get an entry; an unresolvable keysym adds nothing to either structure and
-    /// so needs nothing removed.
+    /// Physical keycode -> `VirtualKeyCode` recorded on press, used on release so modifier changes
+    /// (e.g. releasing AltGr mid-press) do not leave keys latched when `XkbKeycodeToKeysym` is absent.
     pressed_key_vks: std::collections::BTreeMap<u32, azul_core::window::VirtualKeyCode>,
-    /// XI2 slave device id -> what kind of pointer it is.
-    ///
-    /// Cached because the answer requires a ROUND TRIP to the X server
-    /// (`XIQueryDevice`), and the id arrives on every motion event — looking it
-    /// up each time would put a synchronous request in the middle of the
-    /// pointer path. Invalidated wholesale on `XI_HierarchyChanged`, since a
-    /// device id can be REUSED for a different device after a hotplug.
+    /// Cached XI2 slave device ID -> `PointerSource` (avoids per-motion `XIQueryDevice` round trips; cleared on hotplug).
     pointer_source_cache: std::collections::BTreeMap<c_int, azul_core::events::PointerSource>,
-    /// Newest motion event of the current drain batch, processed once at the
-    /// batch boundary — see `flush_pending_motion`.
+    /// Latest buffered `MotionNotify` in the current drain batch (see `flush_pending_motion`).
     pending_motion: Option<defines::XMotionEvent>,
     /// Focus / editing / caret identity the IME state was last synced for.
     /// Gates the (non-trivial) caret-rect recompute behind an actual change.
@@ -2983,29 +2468,10 @@ pub struct X11Window {
     /// XRandR event base (if available). Screen change events have type xrandr_event_base + 0.
     pub xrandr_event_base: Option<i32>,
 
-    // Native timer support via timerfd (a kqueue timer off Linux, see
-    // `linux/timer.rs`)
-    // Maps TimerId -> (timerfd file descriptor)
-    // When timerfd becomes readable, the timer has fired
+    // Native timers via timerfd (kqueue on off-Linux targets; see `linux/timer.rs`): TimerId -> fd.
     pub timer_fds: std::collections::BTreeMap<usize, i32>,
 
-    /// FRAME PACING - the X11 counterpart of macOS's CVDisplayLink tick.
-    /// `last_present_at` stamps each completed `render_and_present`;
-    /// `pace_fd` is a lazily created ONE-SHOT timerfd armed when a render is
-    /// requested less than one `frame_interval` after the last present. The
-    /// render then runs on the fd's poll wake, coalescing every request in
-    /// the same refresh period into one frame. Without this the loop
-    /// rendered per request: a wheel flood measured ~90 presents/s of
-    /// sub-ms frames on a 60Hz display (app_frame_seconds, 2026-08-29).
-    /// `AZ_NO_PACE=1` disables the gate.
-    /// `_NET_WM_STATE` and the four state atoms the frame readback compares
-    /// against, interned ONCE.
-    ///
-    /// `PropertyNotify` arrives for every property the WM or the app touches -
-    /// title, icon, workspace bookkeeping - and `XInternAtom` is a round trip
-    /// to the server. Interning five of them per event, just to discover the
-    /// event was about the title, would put five round trips on a path that
-    /// should cost one integer compare.
+    /// Interned `_NET_WM_STATE` and four state atoms, cached to avoid per-`PropertyNotify` round trips.
     net_wm_state_atoms: Option<[Atom; 5]>,
     last_present_at: Option<std::time::Instant>,
     pace_fd: i32,
@@ -3025,11 +2491,7 @@ pub struct X11Window {
     /// (viewport size, OS, theme, etc.) - updated on resize and theme change
     pub dynamic_selector_context: azul_css::dynamic_selector::DynamicSelectorContext,
 
-    /// Shared CPU rendering backend (same as the headless path): owns the
-    /// retained pixmap, compositor, glyph cache, display-list damage diff AND the
-    /// scroll-shift / eligibility / present-split machinery. Replaces the former
-    /// per-backend `glyph_cache` / `retained_pixmap` / `previous_display_list`
-    /// fields so X11 gets scroll fast-path + correct incremental scroll for free.
+    /// Shared CPU rendering backend (retained pixmap, compositor, glyph cache, damage diff, and scroll shift).
     #[cfg(feature = "cpurender")]
     cpu_backend: crate::desktop::shell2::headless::CpuBackend,
     /// Cached BGRA conversion buffer reused across CPU frames
@@ -3042,10 +2504,7 @@ pub struct X11Window {
     /// The MIT-SHM probe ran (once per window; its fallback is sticky).
     shm_probed: bool,
 
-    /// Set when the OS asked us to repaint (Expose / MapNotify): the window
-    /// content on screen may be stale or undefined, so the next CPU present
-    /// must push the FULL retained frame even if `render_frame` reports no
-    /// damage. Consumed (reset) by `render_and_present`.
+    /// Set on `Expose`/`MapNotify` so the next CPU present uploads the full retained frame even with no damage.
     os_present_requested: bool,
 
     /// eventfd written by the WebRender Notifier (backend thread) when a
@@ -3059,24 +2518,10 @@ pub struct X11Window {
     /// window manager is replaced) and consulted before handing it a drag.
     net_supported_cache: Option<Vec<std::os::raw::c_ulong>>,
 
-    /// Render-intent request: the authoritative "a repaint is needed" signal.
-    /// Raised by request_redraw()/Expose/events/timers; retired by
-    /// render_and_present (which renders whenever it is pending). This replaces
-    /// the old GPU skip-heuristic that guessed "did anything change?" from only
-    /// scroll/scrollbar-fade/virtual-view and so dropped resize, caret move/
-    /// blink, physics-scroll and a11y repaints.
-    ///
-    /// A latched request, not a bare bool: render_and_present RAISES it again
-    /// near its own end (the scrollbar-fade re-arm), so a bare `= false` after
-    /// that would eat the very frame the fade just asked for.
+    /// Latched repaint request retired by `render_and_present` (uses epochs so re-arms during render survive).
     needs_redraw: crate::desktop::shell2::common::event::LatchedRequest,
 
-    /// Set when this window was created with `size_to_content` (e.g. menus).
-    /// The window is created UNMAPPED; the first `poll_event` lays the DOM out
-    /// at a tiny viewport so the content overflows to its natural extent,
-    /// measures that (`LayoutTree::get_content_size(0)` — the overflow size),
-    /// resizes the window to it, then maps — so the popup appears exactly
-    /// content-sized with no tiny-window flash. Cleared after the one-time pass.
+    /// True on creation for `size_to_content` windows (menus/popups), cleared after measuring and mapping.
     size_to_content_pending: bool,
 
     /// The window's `<webview>`s (`linux::webview::WpeWebViews`), made at
@@ -3096,8 +2541,7 @@ pub enum X11Event {
     Other,
 }
 
-/// What the IME state depends on: whether the window is focused, WHICH node is
-/// being edited, and where the caret sits inside it.
+/// Window focus, active editing node, and caret position tracked for IME sync.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 struct ImeSyncKey {
     window_focused: bool,
@@ -3108,10 +2552,7 @@ struct ImeSyncKey {
 
 // Lifecycle methods (formerly on PlatformWindow V1 trait)
 impl X11Window {
-    /// Poll for the next X11 event without blocking.
-    ///
-    /// Checks timers/threads first, then drains the X11 event queue.
-    /// Returns `Some(X11Event::Close)` if the window was closed, otherwise `None`.
+    /// Non-blocking poll for timers, D-Bus menus, pending renders, and X11 events.
     pub fn poll_event(&mut self) -> Option<X11Event> {
         // Check timers and threads before processing X11 events
         self.check_timers_and_threads();
@@ -3122,26 +2563,11 @@ impl X11Window {
         }
         self.process_pending_menu_callbacks();
 
-        // Force a render whenever a (re)layout is pending. X11 rendering is otherwise
-        // purely Expose-driven, but a compositing WM (e.g. xfwm4, which Mint/XFCE runs by
-        // default) does NOT send an Expose when the window is first mapped — so without
-        // this the very first frame is never drawn and the window stays blank/black.
-        // The regeneration request starts raised and is retired inside
-        // render_and_present, so this fires once for the initial frame (and again only
-        // when a real relayout is queued, e.g. resize) — it does not busy-loop.
-        //
-        // One-time size_to_content pass (menus/tooltips, created UNMAPPED): measure
-        // the content's natural size, resize the window to it, and map — before the
-        // first present, so the popup appears exactly content-sized with no flash.
+        // Measure and map unmapped size_to_content windows (menus/tooltips) before the first present.
         if self.size_to_content_pending {
             self.apply_size_to_content();
         }
-        // Render when a relayout is pending OR a VirtualView re-render was queued
-        // out-of-band (e.g. a background tile-fetch writeback called
-        // trigger_all_virtual_view_rerender). X11 is otherwise Expose-driven, so
-        // without the vview check the re-render would sit in the queue until some
-        // unrelated event happened to repaint — the async-loaded tiles would only
-        // appear on the next mouse move.
+        // Trigger a render when layout, VirtualView updates, or redraws are pending (compositors omit initial Expose).
         let vview_pending = self
             .common
             .layout_window
@@ -3166,12 +2592,7 @@ impl X11Window {
             }
         }
 
-        // Only the display OWNER drains the connection. Child windows (menus,
-        // dropdowns, dialogs) share the owner's display (owns_display == false);
-        // the owner drains the single shared queue and dispatches each event to
-        // its target window by XAnyEvent.window. Children therefore skip draining
-        // — otherwise owner and children would race on one queue and misroute
-        // each other's events. (option-(b) shared-display pump.)
+        // Only the display owner drains the shared queue and dispatches events to child windows by XID.
         if self.owns_display {
             while unsafe { (self.xlib.XPending)(self.display) } > 0 {
                 let mut event: XEvent = unsafe { std::mem::zeroed() };
@@ -3185,26 +2606,9 @@ impl X11Window {
         None
     }
 
-    /// Route one dequeued event to the window that owns `XAnyEvent.window`.
+    /// Dispatch one dequeued `XEvent` to the window matching `XAnyEvent.window` (or self if unknown).
     ///
-    /// The display OWNER drains the shared connection for its child windows
-    /// too (menus/dialogs reuse the parent's display — the option-(b) shared
-    /// pump), so EVERY dequeue site must dispatch by target. wait_for_events
-    /// used to call handle_event directly, so a child's event dequeued there
-    /// — e.g. the first click on a just-opened menu, dequeued in the same
-    /// run-loop iteration that created it — was processed as the PARENT's:
-    /// menu-local coordinates hit-tested against the parent DOM. Unknown
-    /// targets (just-closed windows, the tooltip helper window) are handled
-    /// on self so nothing is lost.
-    ///
-    /// GenericEvent (XI2) is the one event this function CANNOT route: it has
-    /// no window field at all — `XAnyEvent.window` overlays
-    /// `XGenericEventCookie.extension` there, which is an extension opcode, not
-    /// an XID. Its target only becomes readable after `XGetEventData`, so the
-    /// whole cookie lifetime (fetch → route → process → free) is owned by
-    /// `handle_xi_event`, which also applies the result to the window it routed
-    /// to. Pretending to route it here is what made every XI2 pointer event
-    /// land on the display owner.
+    /// XI2 `GenericEvent`s do not carry a window in `XAnyEvent` and are routed inside `handle_xi_event` instead.
     fn dispatch_shared_display_event(&mut self, event: &mut XEvent) {
         if unsafe { event.type_ } == defines::GenericEvent {
             // Same raw-event trace handle_event emits for every other type.
@@ -3229,10 +2633,7 @@ impl X11Window {
         }
     }
 
-    // NOTE: `X11Window::present` is deliberately GONE (with its sole caller
-    // `LinuxWindow::present`). The real present path is `render_and_present`;
-    // a bare swap-buffers entry bypassed damage bookkeeping and carried its
-    // own duplicate AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER hard-exit.
+    // Frame presentation goes through render_and_present so damage bookkeeping runs consistently.
 
     /// Process pending accessibility actions from assistive technology (e.g. Orca)
     #[cfg(feature = "a11y")]
@@ -3255,40 +2656,22 @@ impl X11Window {
             );
         }
 
-        // Body shared with every other backend
-        // (`PlatformWindow::dispatch_accessibility_actions`): apply each action,
-        // mark the display list dirty for a non-empty affected set, dispatch the
-        // callbacks it mapped to and honour the `Update` they return. This used
-        // to be a hand-copy per backend, and a hand-copy is how the callback
-        // dispatch went missing in the first place — Orca could `do_action` a
-        // button and no `on_click` ran.
+        // Shared across backends via PlatformWindow::dispatch_accessibility_actions.
         use crate::desktop::shell2::common::event::PlatformWindow as _;
         self.dispatch_accessibility_actions(actions);
         self.request_redraw();
     }
 
-    /// Request a window redraw by sending an Expose event.
-    ///
-    /// If GPU damage rects are available, sends per-rect Expose events
-    /// Current HiDPI scale factor (`size.dpi / 96`; 1.0 at the standard 96 DPI).
-    ///
-    /// Unit model: `WindowSize.dimensions` and everything layout-side is
-    /// LOGICAL; all X11 wire coordinates (window sizes, ConfigureNotify,
-    /// pointer events, XPutImage rects) are PHYSICAL pixels.
-    /// physical = logical * hidpi(), logical = physical / hidpi().
+    /// Current HiDPI scale factor (`size.dpi / 96`; `1.0` at 96 DPI) converting between logical and physical pixels.
     #[inline]
     pub(crate) fn hidpi(&self) -> f32 {
-        // `dpi / 96` itself, the factor the frame is rendered with, not
-        // `get_hidpi_factor()` (three decimals, cut off: 1.333 for 4/3). The
-        // logical size is px / this, and the frame is logical * the frame's
-        // factor: with two factors a 1920 px window at DPI 128 was 1440.36
-        // logical and its content 1920.48 px wide (A10-17).
+        // Use exact `dpi / 96` (`frame_dpi_factor`) matching the renderer rather than rounded `get_hidpi_factor()`.
         azul_layout::window::present_geometry::frame_dpi_factor(
             self.common.current_window_state().size.dpi,
         )
     }
 
-    /// Convert PHYSICAL (X11 wire) coordinates to a LOGICAL position.
+    /// Convert physical (X11 wire) coordinates to a logical position.
     #[inline]
     pub(crate) fn to_logical_pos(&self, x: f32, y: f32) -> LogicalPosition {
         let s = self.hidpi();
@@ -3297,10 +2680,7 @@ impl X11Window {
 
     /// for incremental invalidation; otherwise sends a full-surface Expose.
     pub fn request_redraw(&mut self) {
-        // Record render intent (the authoritative signal render_and_present
-        // consumes) AND post a synthetic Expose to wake the blocking event
-        // loop so the repaint happens promptly. The flag is what guarantees
-        // the frame actually paints; the Expose is just the wake-up.
+        // Latch redraw intent and post a synthetic Expose to wake a blocking poll().
         self.needs_redraw.raise();
         // Use per-rect Expose events when damage rects available
         if !self.gpu_damage_rects.is_empty() {
@@ -3311,7 +2691,7 @@ impl X11Window {
                 expose.type_ = Expose;
                 expose.display = self.display;
                 expose.window = self.window;
-                // gpu_damage_rects are LOGICAL; Expose wire coords are PHYSICAL.
+                // gpu_damage_rects are logical; Expose wire coordinates are physical.
                 let s = self.hidpi();
                 expose.x = (dr.origin.x * s).floor() as i32;
                 expose.y = (dr.origin.y * s).floor() as i32;
@@ -3361,16 +2741,7 @@ impl X11Window {
                 }
                 // Only close a display we OWN; child windows share a parent's.
                 if self.owns_display {
-                    // …but never while a LIVE child still uses this connection:
-                    // XCloseDisplay here left every surviving child (a dialog
-                    // whose parent was closed first) calling into a freed
-                    // Display — use-after-free — and even without the free,
-                    // nobody would drain a connection whose owner is gone
-                    // (children skip draining by design). Hand the connection
-                    // to the first surviving X11 window on the same display:
-                    // it becomes the drainer AND the eventual closer. (During
-                    // Drop, self is already unregistered, so the scan cannot
-                    // find self.)
+                    // Transfer display ownership to a surviving child window before closing to prevent use-after-free.
                     let mut handed_over = false;
                     for wid in super::registry::get_all_window_ids() {
                         if wid == self.window as u64 {
@@ -3394,21 +2765,10 @@ impl X11Window {
         }
     }
 
-    /// The window's graphics, released in its own GL context while the X
-    /// window and the display they depend on are alive: WebRender's renderer
-    /// is deinit()'d (texture deletion happens inside a frame), the app's GL
-    /// textures of this document go, and so does the GL context pointer, whose
-    /// last clone deletes the SVG / FXAA / brush shader programs - real GL
-    /// calls all, and with several windows open the current context is
-    /// whichever window drew last: run in that one, they would free another
-    /// window's textures and programs that happen to have the same numbers.
-    /// Then the EGL context and surface go (or the CPU path's graphics
-    /// context and shared-memory segment), and the thread gets back the
-    /// binding it had. Not in `Drop`: the run loop drops a window after
-    /// `close` destroyed it and maybe closed the display that the GC and the
-    /// EGL display point into.
+    /// Release GPU/CPU graphics resources while the X window and display remain alive.
     ///
-    /// Runs once: afterwards the render mode is `None`.
+    /// Runs once before `close()` (not in `Drop`); binds this window's GL context so WebRender and
+    /// shader cleanup do not affect another window, then restores the previous context binding.
     fn release_graphics(&mut self) {
         let mut binding = None;
         if let RenderMode::Gpu(ref gl_context, _) = self.render_mode {
@@ -3462,9 +2822,7 @@ impl X11Window {
         self.apply_event_result(outcome.result);
     }
 
-    /// Returns `true` if a callback set `flags.close_requested` (e.g. a menu item
-    /// click closing the menu, or a CSD close button). The run loop turns this into
-    /// a `close()` — X11 has no native close-flag path.
+    /// Return `true` if a callback set `flags.close_requested` (the run loop converts this to `close()`).
     pub fn close_requested(&self) -> bool {
         self.common.current_window_state().flags.close_requested
     }
@@ -3511,14 +2869,7 @@ impl X11Window {
         Ok(())
     }
 
-    /// Publish the window title as BOTH `_NET_WM_NAME` and `WM_NAME`.
-    ///
-    /// `WM_NAME` is a `STRING`, which in X means LATIN-1: every window
-    /// manager written this century reads the UTF-8 `_NET_WM_NAME` first and
-    /// keeps `WM_NAME` only as the fallback for clients that predate it.
-    /// azul wrote only the latter, so any title with a character outside
-    /// Latin-1 - an umlaut, an em dash, any CJK - reached the taskbar
-    /// mangled or not at all.
+    /// Publish the window title to both UTF-8 `_NET_WM_NAME` and Latin-1 `WM_NAME`.
     fn publish_window_title(&self, title: &str) {
         let bytes = window_title_bytes(title);
         unsafe {
@@ -3556,8 +2907,7 @@ impl X11Window {
         }
     }
 
-    /// Set this live window's `_NET_WM_ICON` — the `App::set_app_icon` path
-    /// for windows that already exist when the icon is set.
+    /// Update `_NET_WM_ICON` on a live window (for `App::set_app_icon`).
     pub(crate) fn apply_app_icon(&mut self, icons: &[(u32, u32, Vec<u8>)]) {
         let refs: Vec<(u32, u32, &[u8])> = icons
             .iter()
@@ -3570,10 +2920,7 @@ impl X11Window {
         }
     }
 
-    /// Create a new X11 window with shared resources
-    ///
-    /// This is the preferred way to create X11 windows, as it allows
-    /// sharing font cache, app data, and system styling across windows.
+    /// Create a new X11 window sharing font cache, app data, and system styling across windows.
     pub fn new_with_resources(
         mut options: WindowCreateOptions,
         resources: Arc<super::AppResources>,
@@ -3594,12 +2941,7 @@ impl X11Window {
         startup.mark("x11:new_begin");
         let xlib = Xlib::new()
             .map_err(|e| WindowError::PlatformError(format!("Failed to load libX11: {:?}", e)))?;
-        // Honor an explicit CPU-render request (AZ_BACKEND=cpu / HwAcceleration::Disabled):
-        // skip the GL context and use the cpurender (XPutImage) path. Previously X11 always
-        // tried GL and only fell back to CPU when GL *failed*, so AZ_BACKEND=cpu was ignored.
-        // (Mirrors the Wayland force-CPU path; also avoids the very slow WebRender shader
-        // compilation on software / weak GPUs such as nouveau.) Decided here, before the
-        // libraries load: a CPU window does not load libEGL at all.
+        // Skip EGL/GL init when CPU rendering is forced (AZ_BACKEND=cpu / HwAcceleration::Disabled).
         let force_cpu = matches!(
             crate::desktop::shell2::common::compositor::AzBackend::resolve(
                 resources.app_shared.settings().shell.backend.as_deref(),
@@ -3612,10 +2954,7 @@ impl X11Window {
             crate::desktop::shell2::common::compositor::AzBackend::Cpu
                 | crate::desktop::shell2::common::compositor::AzBackend::Headless
         );
-        // EGL is optional on every host. Without it the window renders on the CPU (the default, and
-        // what `AZ_BACKEND=gpu` falls back to below): a container, a VNC desktop or a minimal install
-        // without Mesa's libEGL opens its windows. (It used to be required on Linux, even for the CPU
-        // renderer: the window failed to open and the app could not start.)
+        // EGL is optional; without it windows fall back to the CPU renderer.
         let egl = if force_cpu {
             None
         } else {
@@ -3625,10 +2964,7 @@ impl X11Window {
                 })
                 .ok()
         };
-        // libxkbcommon is required on Linux (the keyboard of a desktop); off Linux - XQuartz, which
-        // ships neither library - it is optional. Without xkbcommon the core `XLookupString` / XIM
-        // path still yields every keysym and every typed character; see the `xkb` field for what
-        // is lost.
+        // libxkbcommon is optional off Linux (e.g. XQuartz); core XLookupString/XIM still works.
         #[cfg(target_os = "linux")]
         let xkb = Some(Xkb::new().map_err(|e| {
             WindowError::PlatformError(format!("Failed to load libxkbcommon: {:?}", e))
@@ -3651,15 +2987,7 @@ impl X11Window {
         }
         startup.mark("x11:libs_loaded");
 
-        // Establish the C library's LC_CTYPE locale from the environment
-        // BEFORE XOpenDisplay / XOpenIM. Without this the process stays in the
-        // default "C" (ASCII) locale, so XmbLookupString and the whole XIM
-        // machinery can neither compose dead-keys (´ + e → é) nor produce CJK
-        // text — keyboard input silently degrades to ASCII regardless of the
-        // user's layout/IME. Xlib reads LC_CTYPE specifically (XSupportsLocale,
-        // the Xmb*/Xutf8* codeset), so only LC_CTYPE is set — LC_NUMERIC stays
-        // "C" so a locale with a comma decimal separator can't break float
-        // parsing in C dependencies. Process-wide, runs once.
+        // Set LC_CTYPE from the environment before XOpenDisplay/XOpenIM for dead-key and CJK IME support (keep LC_NUMERIC="C").
         {
             use std::sync::Once;
             static SET_LOCALE: Once = Once::new();
@@ -3668,12 +2996,7 @@ impl X11Window {
             });
         }
 
-        // Child windows (menus/dropdowns/dialogs) REUSE the parent's display so a
-        // single event pump (the owner's poll_event) drains one connection and
-        // dispatches by XAnyEvent.window. The parent is identified by
-        // `parent_window_id` (the window-registry key) — resolve it to the
-        // parent's live display. Fall back to opening our own if there is no
-        // parent or the parent isn't an X11 window.
+        // Reuse the parent's display for child windows so one pump drains the shared connection.
         let shared_parent_display: Option<*mut Display> = if options.parent_window_id != 0 {
             unsafe {
                 super::registry::get_window(options.parent_window_id).and_then(
@@ -3697,17 +3020,7 @@ impl X11Window {
             ));
         }
 
-        // Per-CLIENT XKB knob: without it the server synthesizes a KeyRelease
-        // for every auto-repeat KeyPress, so a held key arrives as
-        // Press,(Release,Press)*,Release — each synthetic Release fires
-        // VirtualKeyUp callbacks and empties pressed_virtual_keycodes, which
-        // is exactly the set handle_keyboard's repeat detection reads (it
-        // could never see a repeat that way). With detectable auto-repeat a
-        // held key is Press,Press,…,Release: a Release means the key was
-        // physically released, and the already-pressed heuristic works.
-        // Per connection, so the display OWNER sets it once; child windows
-        // share the connection. Best-effort: an unsupporting server keeps the
-        // old pairs (supported_rtrn is ignored — behaviour is then unchanged).
+        // Enable detectable auto-repeat once on the display owner so held keys emit Press..Release without synthetic Releases.
         if owns_display {
             if let Some(set_dar) = xlib.XkbSetDetectableAutoRepeat {
                 unsafe {
@@ -3715,12 +3028,7 @@ impl X11Window {
                 }
             }
         }
-        // XKB map-change events (9b-ii-a-i-a-i-a): the core keyboard here,
-        // each master keyboard in `select_master_xkb_events` once they are
-        // known. Without the selection a layout switch on a seat's keyboard
-        // left that seat's cached keymap on the old layout until the next
-        // hotplug. -1 = no XKB extension / no symbol: the seat path then
-        // keeps its hotplug-only invalidation.
+        // Select XKB map-change events so layout switches invalidate cached per-seat keymaps.
         let xkb_event_base: c_int = match (xlib.XkbQueryExtension, xlib.XkbSelectEvents) {
             (Some(query), Some(select)) => {
                 let (mut opcode, mut event_base, mut error_base) =
@@ -3771,11 +3079,7 @@ impl X11Window {
         let mut attributes: XSetWindowAttributes = unsafe { std::mem::zeroed() };
         let event_mask = X11_WINDOW_EVENT_MASK;
 
-        // Override-redirect (a borderless, WM-unmanaged popup such as a menu/tooltip)
-        // is driven by the explicit window option, NOT by decorations==None: a CSD
-        // main window is borderless yet must stay WM-managed (movable, in the taskbar),
-        // whereas menus/popups must be override-redirect so the WM never reparents or
-        // decorates them. Set declaratively via WindowCreateOptions (e.g. show_menu).
+        // Override-redirect is controlled by WindowCreateOptions (popups/menus), not decorations == None (CSD windows stay WM-managed).
         if options
             .window_state
             .platform_specific_options
@@ -3786,11 +3090,7 @@ impl X11Window {
         }
         attributes.event_mask = event_mask;
 
-        // Detect the monitor scale BEFORE the first XCreateWindow/layout:
-        // `size.dimensions` stays LOGICAL, `size.dpi` carries the scale, and all
-        // X11 wire sizes below use `size.get_physical_size()`. Popup/menu windows
-        // created through pending_window_creates re-run this on the same display,
-        // so they inherit the same DPI as their parent.
+        // Detect DPI before XCreateWindow/layout so `size.dimensions` stays logical while wire sizes are physical.
         let mut size = options.window_state.size;
         size.dpi = detect_initial_dpi(&xlib, display);
         if size.dpi != 96 {
@@ -3802,10 +3102,7 @@ impl X11Window {
             );
         }
         let position = options.window_state.position;
-        // The monitor the caller asked to open on, as an index into the list
-        // display::get_monitors() builds. This was hardcoded to 0, so
-        // `WindowCreateOptions.window_state.monitor_id` was silently ignored
-        // and every X11 window opened on the first CRTC.
+        // Place window on the monitor specified by `window_state.monitor_id` (default 0).
         let monitor_id = options.window_state.monitor_id.into_option().unwrap_or(0);
 
         // Try to create window with ARGB visual for true background transparency
@@ -3866,12 +3163,7 @@ impl X11Window {
             )
         };
 
-        // EWMH _NET_WM_WINDOW_TYPE hint: tells the WM/compositor what kind of
-        // window this is (menu/tooltip/dialog). Menus/tooltips are also
-        // override_redirect (set above) so the WM doesn't manage their geometry,
-        // but compositors still read this atom to apply the right effects
-        // (menu drop-shadows, fade-in) and stacking. Without it a popup menu
-        // is just an anonymous frameless window the compositor can't classify.
+        // Set EWMH _NET_WM_WINDOW_TYPE so compositors apply shadows/stacking even for override-redirect popups.
         {
             use azul_core::window::WindowType;
             let type_atom_name: Option<&[u8]> = match options.window_state.flags.window_type {
@@ -3905,9 +3197,7 @@ impl X11Window {
             }
         }
 
-        // A dialog window (`anchor="dialog"`) is TRANSIENT FOR its parent (the
-        // registry key is the parent's XID): the WM keeps it above the parent,
-        // places it over the parent and gives it no taskbar entry of its own.
+        // Mark dialogs (`anchor="dialog"`) as WM_TRANSIENT_FOR their parent window.
         if options.window_state.flags.window_type == azul_core::window::WindowType::Dialog
             && options.parent_window_id != 0
         {
@@ -3933,9 +3223,7 @@ impl X11Window {
             }
         }
 
-        // MWA-B5: apply decoration hints BEFORE mapping, so frameless / CSD
-        // windows never flash the WM frame (and the azul titlebar doesn't
-        // render UNDER the WM's real titlebar — the double-chrome bug).
+        // Apply Motif decoration hints before mapping so frameless/CSD windows do not flash a WM frame.
         unsafe {
             apply_motif_wm_hints(
                 &xlib,
@@ -3945,13 +3233,7 @@ impl X11Window {
             );
         }
 
-        // Window icon. `LinuxWindowOptions::window_icon` was public API that NO
-        // backend read - setting it did nothing, silently - which is the failure
-        // mode this codebase keeps finding in icon paths.
-        //
-        // On X11 the window icon and the taskbar icon are the SAME property, so
-        // there is one field here where Win32 has two slots. Every supplied size
-        // goes into one `_NET_WM_ICON` and the WM picks.
+        // Publish per-window or default app icons to _NET_WM_ICON (shared for window and taskbar on X11).
         {
             use azul_core::window::WindowIcon;
 
@@ -3963,10 +3245,7 @@ impl X11Window {
                     WindowIcon::Large(i) => icons.push((32, 32, i.rgba_bytes.as_ref())),
                 }
             }
-            // No per-window icon: fall back to the process default from
-            // `App::set_app_icon`, so an app icon set at startup reaches
-            // every window (macOS gets this via the Dock; X11's app icon IS
-            // the window icon).
+            // Fall back to the process-wide default icon from App::set_app_icon.
             let default_icons = if icons.is_empty() {
                 crate::desktop::app_icon::default_window_icons()
             } else {
@@ -3984,10 +3263,7 @@ impl X11Window {
             }
         }
 
-        // WM_CLASS hint (instance + class) from the window options, so the WM / taskbar
-        // can identify + group the window. Property format: two NUL-terminated 8-bit
-        // strings ("instance\0class\0") on the WM_CLASS atom (type STRING). A no-op for
-        // override-redirect popups (the WM ignores them) but correct for normal windows.
+        // Set WM_CLASS ("instance\0class\0", type STRING) so the WM and taskbar can identify and group the window.
         {
             let classes = &options
                 .window_state
@@ -4019,11 +3295,7 @@ impl X11Window {
             }
         }
 
-        // WHO WE ARE, the other half. `WM_CLASS` says what application this
-        // is; `_NET_WM_PID` + `WM_CLIENT_MACHINE` say which PROCESS on which
-        // host it belongs to, and EWMH requires them together. Without them
-        // `xdotool search --pid` and `wmctrl -lp` report nothing for an azul
-        // window, and the WM cannot offer to force-quit one that hangs.
+        // Set _NET_WM_PID and WM_CLIENT_MACHINE per EWMH so the WM can identify and force-quit hung windows.
         unsafe {
             let pid: std::os::raw::c_long = std::process::id() as std::os::raw::c_long;
             let pid_atom =
@@ -4062,10 +3334,7 @@ impl X11Window {
             }
         }
 
-        // XDND: intern the protocol atoms and advertise drop-target support by
-        // setting the `XdndAware` property (= protocol version 5, type XA_ATOM)
-        // on the top-level window. Without this property no source will start a
-        // drag onto us. The handshake is driven from `handle_event`.
+        // Intern XDND atoms and advertise version 5 support via XdndAware.
         let xdnd = XdndState::new(&xlib, display);
         unsafe {
             let version: std::os::raw::c_long = 5;
@@ -4083,12 +3352,7 @@ impl X11Window {
 
         let ime_manager = events::ImeManager::new(&xlib, display, window_handle);
 
-        // (`force_cpu` was decided with the libraries, above.)
-        // Shared frame-ready signal: ONE Arc for both the WR Notifier and the
-        // window field (they used to be two different Arcs — the notifier
-        // signalled into the void), plus an eventfd in the poll set so the
-        // backend thread can WAKE the blocked loop (a kqueue off Linux - see
-        // `linux/timer.rs`).
+        // Share one frame-ready Arc and eventfd (kqueue off-Linux) between WebRender and the window.
         let new_frame_ready_shared = Arc::new((Mutex::new(false), Condvar::new()));
         let frame_ready_wake_fd = super::timer::new_wake_fd();
 
@@ -4127,8 +3391,7 @@ impl X11Window {
                 Ok(gl_context) => 'gpu: {
                     gl_context.make_current();
                     gl_context.configure_vsync(options.window_state.renderer_options.vsync);
-                    // ANY failure past this point falls back to CPU rendering in THIS
-                    // window — "GPU init failed" must never mean "no window".
+                    // Any GPU initialization failure falls back to CPU rendering for this window.
                     let gl_functions = match GlFunctions::initialize(&gl_context.egl) {
                         Ok(f) => f,
                         Err(e) => {
@@ -4153,10 +3416,7 @@ impl X11Window {
                     };
 
                     let new_frame_ready = new_frame_ready_shared.clone();
-                    // Wake the poll() loop from WebRender's backend thread when a
-                    // frame finishes building (frame_ready_wake_fd is in the poll
-                    // set) — the condvar alone woke nobody, so the LAST frame of
-                    // an interaction stayed unpresented until the next X event.
+                    // Signal frame_ready_wake_fd so WebRender wakes poll() when an async frame completes.
                     let wake_fd_for_notifier = frame_ready_wake_fd;
                     let (mut renderer, sender) = match webrender::create_webrender_instance(
                         gl_functions.functions.clone(),
@@ -4169,10 +3429,7 @@ impl X11Window {
                         wr_translate2::default_renderer_options(
                             &options,
                             wr_translate2::create_program_cache(&gl_functions.functions),
-                            // EGL backend: buffer-age partial present (WR
-                            // accumulates dirty regions over the back buffer's
-                            // age and reports the total through this cell; the
-                            // swap passes it to eglSwapBuffersWithDamage).
+                            // Track accumulated dirty regions across EGL buffer ages for eglSwapBuffersWithDamage.
                             Some(gl_context.wr_damage.clone()),
                         ),
                         None,
@@ -4198,16 +3455,13 @@ impl X11Window {
                         }
                     };
 
-                    // External-image-backed content (the paint canvas, GL textures) needs
-                    // an ExternalImageHandler or WebRender panics ("Found external image, but
-                    // no handler set!"). macOS/Windows register this; Linux must too — without
-                    // it, azul-paint crashes the instant external-image content renders (#9).
+                    // Register ExternalImageHandler so WebRender can resolve paint/GL external images.
                     renderer.set_external_image_handler(Box::new(
                         crate::desktop::wr_translate2::Compositor::default(),
                     ));
 
                     let render_api = sender.create_api();
-                    // WebRender documents/framebuffers are sized in PHYSICAL pixels.
+                    // WebRender documents and framebuffers are sized in physical pixels.
                     let phys = size.get_physical_size();
                     let framebuffer_size = webrender::api::units::DeviceIntSize::new(
                         (phys.width as i32).max(1),
@@ -4218,10 +3472,7 @@ impl X11Window {
                     let id_namespace =
                         wr_translate2::translate_id_namespace_wr(render_api.get_namespace_id());
                     let hit_tester_request = render_api.request_hit_tester(wr_doc_id);
-                    // R1: a software GL stack (llvmpipe/swrast) presents as a real GL
-                    // context but can't compile the desktop GLSL-150 SVG/FXAA shaders.
-                    // Detect it and mark the GlContextPtr Software so those shaders are
-                    // skipped (see GlContextPtr::new). WebRender compositing is left as-is.
+                    // Mark software GL stacks (llvmpipe/swrast) so GLSL-150 SVG/FXAA shaders are skipped.
                     let renderer_type = match crate::desktop::shell2::common::compositor::query_gpu_info(
                     &gl_functions.functions,
                 ) {
@@ -4240,10 +3491,7 @@ impl X11Window {
                     _ => RendererType::Hardware,
                 };
                     let gl_ptr = GlContextPtr::new(renderer_type, gl_functions.functions.clone());
-                    // PROVE the context: if the shaders didn't compile (broken
-                    // driver), is_gl_usable() is false — fall back to CPU rendering
-                    // for this window instead of presenting a black/garbled GPU
-                    // surface. (The probe lives in azul_core::gl::GlContextPtr::new.)
+                    // Fall back to CPU rendering if the GL shader probe fails (is_gl_usable() == false).
                     let gl_usable = gl_ptr.is_gl_usable();
                     if matches!(renderer_type, RendererType::Hardware) && !gl_usable {
                         crate::plog_warn!(
@@ -4329,12 +3577,7 @@ impl X11Window {
                 renderer_options: options.window_state.renderer_options,
                 background_color: options.window_state.background_color,
                 layout_callback: options.window_state.layout_callback,
-                // Seed with the monitor we are actually placing the window on.
-                // This was `None` and was never written afterwards, so on X11
-                // `CallbackInfo::get_current_monitor()` returned None for the
-                // window's whole life and `WindowMonitorChanged` could never
-                // fire (the event rule needs BOTH sides Some). The
-                // ConfigureNotify handler keeps it current from here on.
+                // Seed initial monitor ID so get_current_monitor() and WindowMonitorChanged work from startup.
                 monitor_id: OptionU32::Some(monitor_id as u32),
                 window_id: options.window_state.window_id.clone(),
                 window_focused: true,
@@ -4354,10 +3597,7 @@ impl X11Window {
         common.renderer = renderer;
         common.render_api = render_api;
         common.hit_tester = hit_tester;
-        // Always allocated, GPU mode included. The CPU tester is now the ONLY
-        // hit tester (`perform_hit_test` no longer consults WebRender's), so
-        // gating it on the render backend left GPU windows with `None` and no
-        // way to resolve a pointer event at all.
+        // Always initialize CPU hit tester (used for pointer hit testing in both GPU and CPU modes).
         common.cpu_hit_tester = Some(azul_layout::headless::CpuHitTester::new());
         common.document_id = document_id;
         common.id_namespace = id_namespace;
@@ -4466,8 +3706,7 @@ impl X11Window {
             #[cfg(feature = "a11y")]
             accessibility_adapter: accessibility::LinuxAccessibilityAdapter::new(),
         };
-        // The master keyboards' seats (9b-ii-a-i-a), from the same device
-        // hierarchy the pen and scroll classes came from.
+        // Query paired master keyboards for multi-seat dispatch.
         window.master_keyboards = unsafe { query_master_keyboards(&window) };
         window.select_master_xkb_events();
 
@@ -4556,8 +3795,7 @@ impl X11Window {
             }
         }
 
-        // Invoke create_callback if provided (for GL resource upload, config loading, etc.)
-        // This runs AFTER GL context is ready but BEFORE any layout is done
+        // Invoke create_callback after GL context init and before initial layout.
         if let Some(mut callback) = create_callback.into_option() {
             use azul_core::window::RawWindowHandle;
 
@@ -4600,8 +3838,7 @@ impl X11Window {
             }
         }
 
-        // CRITICAL: Always initialize LayoutWindow if not already done
-        // This is needed for rendering even without callbacks or debug mode
+        // Always initialize LayoutWindow so rendering works even without callbacks or debug mode.
         window.ensure_layout_window_initialized()?;
 
         // Register debug timer is now done from run() with explicit channel + component map
@@ -4631,10 +3868,7 @@ impl X11Window {
         Ok(window)
     }
 
-    /// Resolve a parent window's absolute top-left (root coords) from the window
-    /// registry, for `WindowPosition::RelativeToParentWindow`. Returns `None` if
-    /// there is no parent, it isn't an X11 window, or it has no concrete position
-    /// yet (in which case the caller treats the offset as monitor-relative).
+    /// Return a parent window's root-space top-left origin (`None` if missing, non-X11, or unpositioned).
     fn resolve_parent_origin(parent_window_id: u64) -> Option<(i32, i32)> {
         if parent_window_id == 0 {
             return None;
@@ -4694,9 +3928,7 @@ impl X11Window {
                 )
             }
             WindowPosition::Uninitialized => {
-                // No explicit position - center on target monitor.
-                // Monitor geometry is raw X11 (physical) pixels, so center
-                // with the window's PHYSICAL size, not its logical dimensions.
+                // Center on target monitor using physical sizes (monitor geometry is in physical pixels).
                 let phys = size.get_physical_size();
                 let window_width = phys.width as isize;
                 let window_height = phys.height as isize;
@@ -4709,10 +3941,7 @@ impl X11Window {
                 (center_x as i32, center_y as i32)
             }
             WindowPosition::RelativeToParentWindow(offset) => {
-                // Child window (menu/dropdown/popup): place at parent_top_left +
-                // offset. Resolve the parent's absolute origin from the registry;
-                // if it is unknown, fall back to treating the offset as
-                // monitor-relative (so the popup still appears on-screen).
+                // Position child popup at parent origin + offset, falling back to monitor-relative if parent is unknown.
                 match Self::resolve_parent_origin(parent_window_id) {
                     Some((px, py)) => (px + offset.x, py + offset.y),
                     None => (
@@ -4742,15 +3971,7 @@ impl X11Window {
         }
     }
 
-    /// Export the application menu bar to GNOME Shell via DBus.
-    ///
-    /// When GNOME native menus are active the software menu bar is suppressed
-    /// (`common::layout::inject_software_menubar` returns the DOM unchanged), so
-    /// the menu must instead be exported over DBus. This extracts the `Menu`
-    /// from the root DOM node — the same source the Windows `inject_menu_bar`
-    /// path uses — and hands it to the manager, which converts + registers it
-    /// (skipping the work when the menu is unchanged). No-op when GNOME menus
-    /// are not in use or the root DOM declares no menu bar.
+    /// Export the root DOM menu bar to GNOME Shell via DBus (no-op if inactive or absent).
     fn update_gnome_menu(&self) {
         let manager = match self.gnome_menu.as_ref() {
             Some(m) => m,
@@ -4779,11 +4000,7 @@ impl X11Window {
         }
     }
 
-    /// Process pending menu callbacks from GNOME DBus.
-    ///
-    /// When a menu item is clicked in GNOME Shell, the DBus handler queues
-    /// the callback data. This function drains the queue and invokes each
-    /// callback with proper CallbackInfo context.
+    /// Drain and invoke queued GNOME DBus menu callbacks with `CallbackInfo` context.
     fn process_pending_menu_callbacks(&mut self) {
         use super::gnome_menu::drain_pending_menu_callbacks;
 
@@ -4863,10 +4080,7 @@ impl X11Window {
             use azul_core::events::ProcessEventResult;
             match event_result {
                 ProcessEventResult::ShouldRegenerateDomAllWindows => {
-                    // Refresh EVERY registered window, not just this one
-                    // (Update::RefreshDomAllWindows previously behaved like
-                    // RefreshDom). Skip self in the loop to avoid aliasing the
-                    // &mut self borrow; handle it explicitly afterwards.
+                    // Refresh every registered window (skipping self here to avoid aliasing &mut self).
                     for wid in super::registry::get_all_window_ids() {
                         if wid == self.window as u64 {
                             continue;
@@ -4895,14 +4109,7 @@ impl X11Window {
                     ) {
                         log_warn!(LogCategory::Layout, "Incremental relayout failed: {}", e);
                     }
-                    // Same call as the main handle_event arm. It raises the
-                    // relayout-only request AND the ordinary one: without the
-                    // former, render_and_present takes the full
-                    // regenerate_layout() path — re-invoking the user's layout
-                    // callback and DISCARDING the incremental relayout just
-                    // performed (double layout + runtime styled-dom edits that
-                    // aren't reflected in app state get lost); without the
-                    // latter, poll_event's gate never notices work is owed.
+                    // Mark relayout-only + redraw so render_and_present sends the transaction without re-invoking layout().
                     self.common.request_relayout_only();
                     self.request_redraw();
                 }
@@ -4926,19 +4133,13 @@ impl X11Window {
         }
     }
 
-    /// Block until an X11 event arrives or a timerfd fires.
-    ///
-    /// Uses `poll(2)` to wait on both the X11 connection fd and any active
-    /// timerfd file descriptors simultaneously.
+    /// Block in `poll(2)` until an X11 event, timerfd, or wake fd is ready.
     pub fn wait_for_events(&mut self) -> Result<(), WindowError> {
         use std::mem;
 
         use super::super::common::event::PlatformWindow;
 
-        // Drain accessibility actions on EVERY loop wake-up, not just in the
-        // render path — frames are skipped when nothing changed, so an action
-        // arriving on an idle window would otherwise sit in pending_actions
-        // until an unrelated repaint.
+        // Drain accessibility actions on every wake-up so idle windows do not stall pending actions.
         #[cfg(feature = "a11y")]
         self.process_accessibility_actions();
 
@@ -4948,12 +4149,7 @@ impl X11Window {
             // Flush pending requests first
             (self.xlib.XFlush)(self.display);
 
-            // Drain ALL already-queued events. Xlib buffers events client-side,
-            // so the connection fd can be NOT readable even while events sit in
-            // Xlib's internal queue — dequeue via XPending rather than one event
-            // per poll() wake (which leaves the rest queued until unrelated fd
-            // activity). (X11 API audit, finding 10.) Route by target window —
-            // children share this display (see dispatch_shared_display_event).
+            // Drain all client-buffered Xlib events via XPending and route to child windows.
             if (self.xlib.XPending)(self.display) > 0 {
                 while (self.xlib.XPending)(self.display) > 0 {
                     let mut event: XEvent = mem::zeroed();
@@ -4965,27 +4161,14 @@ impl X11Window {
                 return Ok(());
             }
 
-            // Work is already OWED - a callback queued a VirtualView
-            // re-render or requested a redraw while THIS iteration was
-            // dispatching events. Parking now would sit on that work until
-            // the NEXT event happened to arrive: the "meter repaints one
-            // event late" bug (azpaint pressure meter, 2026-08-29 - the
-            // trigger_virtual_view_rerender frame only appeared when a later
-            // pointer event woke the loop). Return instead, so the main
-            // loop's render gate (which checks exactly these flags) runs
-            // now; render_and_present clears them, so this cannot spin.
+            // Return without blocking if a redraw, relayout, or VirtualView update is already pending.
             let vview_pending = self
                 .common
                 .layout_window
                 .as_ref()
                 .map(|lw| !lw.pending_virtual_view_updates.is_empty())
                 .unwrap_or(false);
-            // The pace gate rides along: within one refresh interval of the
-            // last present, `pace_allows_render` ARMS the pace timerfd and
-            // returns false - we then PARK (the fd is in the poll set below)
-            // and the wake re-enters the render gate exactly one refresh
-            // period after the previous frame, with every request since
-            // coalesced into it.
+            // Defer to the frame-pace timerfd if within one refresh interval of the last present.
             if (self.needs_redraw.pending()
                 || self.common.regeneration_pending()
                 || self.common.resize_relayout_pending()
@@ -4995,12 +4178,7 @@ impl X11Window {
                 return Ok(());
             }
 
-            // App-level work no descriptor below will announce: D-Bus
-            // messages libdbus parsed during a blocking call, presses the
-            // hotkey connection's Xlib already queued, a notification a
-            // callback posted this iteration, a thread's `loop_waker::wake`.
-            // Return instead of parking - the main loop's app-event
-            // collector serves it, exactly like the Xlib-queue drain above.
+            // Return immediately if app-level events (D-Bus, hotkeys, notifications, waker) are pending.
             if crate::desktop::loop_waker::must_not_park() {
                 return Ok(());
             }
@@ -5048,12 +4226,7 @@ impl X11Window {
                 });
             }
 
-            // Desktop light/dark switch: the xdg-desktop-portal `SettingChanged`
-            // signal lands on the watcher thread, which stores the new scheme
-            // and writes this eventfd. Without it in the poll set the answer sat
-            // in the atomic until something ELSE woke the loop — and the branch
-            // below parks with an infinite timeout on an idle window, so on an
-            // app with no timer and no thread that was "never".
+            // Poll the desktop theme-change eventfd so idle windows react to light/dark switches.
             let theme_wake_idx = pollfds.len();
             let theme_wake_fd = super::system_style::theme_wake_fd(
                 &self.resources.app_shared.settings().platform,
@@ -5066,12 +4239,7 @@ impl X11Window {
                 });
             }
 
-            // The app-level sources: the tray's and the notification
-            // server's D-Bus socket, the global-hotkey grab connection, and
-            // the loop waker a listener thread raises. Readability is all
-            // they report; the main loop's app-event collector reads them at
-            // the top of the next iteration. They replace the old 100 ms cap
-            // that ran whenever a tray, a notification or a hotkey existed.
+            // Poll app-level fds (tray/notification D-Bus, global hotkeys, loop waker).
             for fd in crate::desktop::loop_waker::wait_fds() {
                 pollfds.push(libc::pollfd {
                     fd,
@@ -5080,12 +4248,7 @@ impl X11Window {
                 });
             }
 
-            // Background threads (e.g. MapWidget tile fetches) have NO fd in the
-            // poll set — their completion can't wake poll(). So while any thread
-            // is in flight, poll on a ~16ms tick and drain thread writebacks on
-            // every wake; otherwise block indefinitely (timerfd's still wake us).
-            // Without this the fetch workers finish but their writebacks are never
-            // processed until some unrelated X11 event happens to wake the loop.
+            // Poll at 16 ms while background threads are running because their completion has no fd.
             let has_threads = self
                 .common
                 .layout_window
@@ -5093,10 +4256,7 @@ impl X11Window {
                 .map(|lw| !lw.threads.is_empty())
                 .unwrap_or(false);
             let timeout_ms: i32 = if has_threads { 16 } else { -1 };
-            // A trackpad gesture end is inferred from SILENCE (XI2 has no
-            // gesture-end event), so nothing will wake this poll to observe
-            // it. Shorten the park to the remaining idle budget instead —
-            // no extra fd, no timerfd churn at touchpad event rates.
+            // Clamp poll timeout to the remaining trackpad gesture idle deadline (XI2 has no axis_stop).
             let timeout_ms = poll_timeout_with_trackpad_deadline(
                 timeout_ms,
                 self.earliest_trackpad_deadline(),
@@ -5139,10 +4299,7 @@ impl X11Window {
                     }
                 }
 
-                // WebRender finished building a frame: consume the wake +
-                // flag and PRESENT it now. Previously nothing consumed the
-                // signal on X11 — an async scene build completing while the
-                // loop was blocked stayed unpresented until the next event.
+                // Present immediately when WebRender's async scene build wakes the eventfd.
                 if self.frame_ready_wake_fd >= 0
                     && frame_ready_idx < pollfds.len()
                     && pollfds[frame_ready_idx].revents & libc::POLLIN != 0
@@ -5165,10 +4322,7 @@ impl X11Window {
                     }
                 }
 
-                // The desktop's colour scheme moved. Acknowledge the wake and
-                // let `check_timers_and_threads` below do the adopting — it
-                // already owns that call, and routing through it keeps ONE
-                // theme path per backend instead of two.
+                // Acknowledge theme wake and let check_timers_and_threads adopt the new scheme.
                 if theme_wake_fd >= 0
                     && theme_wake_idx < pollfds.len()
                     && pollfds[theme_wake_idx].revents & libc::POLLIN != 0
@@ -5190,19 +4344,7 @@ impl X11Window {
             // result == 0: timeout (the 16ms thread tick, or spurious)
             // result < 0: error or EINTR - ignore and continue
 
-            // Invoke expired timer AND thread callbacks via the shared
-            // check_timers_and_threads, which ALSO requests a redraw when a
-            // callback produced a visual change. Calling the bare
-            // process_timers_and_threads here (the previous behaviour)
-            // advanced timer state — e.g. the scroll-physics momentum
-            // offset — but discarded the redraw signal, so real mouse-wheel
-            // scrolling updated the offset invisibly and the window
-            // appeared frozen until some unrelated event forced a repaint.
-            // Run it on every wake while threads are active (the 16ms tick
-            // guarantees we get here) so tile-fetch writebacks drain promptly.
-            // A trackpad gesture that has gone quiet is over: release the
-            // rubber band. Runs on EVERY wake, including the timeout wake the
-            // clamp above arranges.
+            // End any timed-out trackpad gestures, then run timers/threads via check_timers_and_threads.
             self.flush_trackpad_gesture_end_all();
 
             if any_timer_fired || has_threads || theme_woke {
@@ -5213,8 +4355,7 @@ impl X11Window {
         Ok(())
     }
 
-    /// The oldest pending trackpad scroll across every window on this display —
-    /// whichever one's idle deadline expires first.
+    /// Oldest pending trackpad scroll timestamp across all windows on this display.
     fn earliest_trackpad_deadline(&self) -> Option<std::time::Instant> {
         let mut earliest = self.last_continuous_scroll;
         for wid in super::registry::get_all_window_ids() {
@@ -5250,19 +4391,7 @@ impl X11Window {
         }
     }
 
-    /// If this window's trackpad gesture has gone quiet, tell the scroll
-    /// physics the fingers are off.
-    ///
-    /// Zero delta, `ScrollInputSource::TrackpadEnd` — byte for byte what
-    /// Wayland sends from `wl_pointer.axis_stop` and macOS from
-    /// `NSEventPhase::Ended`. It is the ONLY input that sets
-    /// `is_rubber_banding`, and without it an X11 touchpad scroll past the top
-    /// or bottom edge left the content displaced by up to
-    /// `max_overscroll_distance` pixels permanently: the last
-    /// `TrackpadContinuous` tick REMOVES the node from `node_velocities`, so the
-    /// spring integration never visits it, the physics timer finds nothing
-    /// pending and terminates, and the offset only ever moves again on the
-    /// user's next scroll.
+    /// Emit a `TrackpadEnd` scroll input once a trackpad gesture goes quiet so overscroll spring-back runs.
     fn flush_trackpad_gesture_end(&mut self, now: std::time::Instant) {
         if !trackpad_gesture_ended(self.last_continuous_scroll, now) {
             return;
@@ -5309,11 +4438,7 @@ impl X11Window {
                         }
                         _ => lw.text_edit_manager.clear_preedit(),
                     }
-                    // MWA-C-text_input: splice/restore the composition glyphs
-                    // in the text cache before the display-list rebuild below
-                    // (macOS-only before) — the rebuild made the underline
-                    // appear but the composed CJK text itself stayed
-                    // invisible.
+                    // Splice/restore IME composition glyphs before rebuilding the display list.
                     if let Some((dom_id, node_id)) = lw
                         .text_edit_manager
                         .get_editing_dom_id()
@@ -5323,13 +4448,7 @@ impl X11Window {
                     }
                     editing_dom = lw.text_edit_manager.get_editing_dom_id();
                 }
-                // The composition text just changed — rebuild the edited
-                // DOM's display list and schedule a repaint. Most
-                // composition keystrokes are CONSUMED by XFilterEvent (the
-                // early return below), so this is the ONLY delivery path:
-                // without the rebuild+redraw, CJK/dead-key preedit stayed
-                // invisible until an unrelated event happened to repaint.
-                // (macOS marks display_list_dirty the same way.)
+                // Rebuild the edited DOM display list and schedule a repaint (XFilterEvent consumes composition keys).
                 if let Some(dom_id) = editing_dom {
                     if let Some(ref mut lw) = self.common.layout_window {
                         lw.regenerate_display_list_for_dom(dom_id);
@@ -5350,12 +4469,7 @@ impl X11Window {
             unsafe { event.type_ }
         );
 
-        // Motion compression boundary: anything that is not itself a motion
-        // must see the newest pointer position FIRST, so the buffered motion is
-        // delivered before it. GenericEvent is excluded here and handled inside
-        // handle_xi_event, which is where the XI2 event type becomes known —
-        // flushing before every cookie would defeat the compression entirely,
-        // since XI2 is the actual delivery path for the mouse.
+        // Flush buffered motion before non-motion events (GenericEvent handles its own flush internally).
         match unsafe { event.type_ } {
             defines::MotionNotify | defines::GenericEvent => {}
             _ => self.flush_pending_motion(),
@@ -5364,41 +4478,17 @@ impl X11Window {
         // Process event with V2 handlers
         let result = match unsafe { event.type_ } {
             defines::Expose => {
-                // A REAL Expose (the server's, send_event == 0) means the
-                // window's content is undefined: render now. A SYNTHETIC one
-                // is our own `request_redraw` wake-up, and the flag it raised
-                // is what owes the frame — it is drawn by the PACED render
-                // gate every dispatch of this event is followed by
-                // (`poll_event`, or `wait_for_events` returning to it). This
-                // arm used to render synthetic Exposes on the spot too, which
-                // bypassed the frame pacer: every internally requested repaint
-                // presented at once, and a timer frame whose redraw had
-                // already been drawn by the gate was drawn a second time.
-                // (It must never re-post an Expose instead of rendering: the
-                // request then ping-ponged and the frame never painted.)
+                // Real Expose (send_event == 0) renders immediately; synthetic self-Expose defers to the paced gate.
                 let (count, synthetic) = {
                     let ex = unsafe { &event.expose };
                     (ex.count, ex.send_event != 0)
                 };
                 self.needs_redraw.raise();
-                // Only a REAL (server-generated, send_event == 0) Expose means
-                // the on-screen content is undefined and the next present must
-                // push the FULL retained frame. Our own wake-up Exposes
-                // (request_redraw → XSendEvent; the server delivers those with
-                // send_event = True) used to set this too, so EVERY internally
-                // requested repaint — caret blink, hover, scrollbar fade —
-                // forced a full-window swizzle + XPutImage (≈8 MB convert +
-                // 8 MB socket write per tick at 1080p), and the CPU
-                // partial-present machinery never engaged on the idle path.
+                // Only real server Exposes require a full-frame upload; synthetic wake-ups allow partial presents.
                 if !synthetic {
                     self.os_present_requested = true;
                 }
-                // Coalesce an Expose series: the server delivers the sub-rects
-                // oldest-first with `count` = number of Exposes still to come.
-                // Render once on the final one (count == 0) instead of running
-                // a full render_and_present per sub-rect. needs_redraw stays
-                // raised in between, so even a (protocol-impossible) missing
-                // final event is mopped up by poll_event's gate.
+                // Coalesce multi-rect Expose bursts and render once when count == 0.
                 if count == 0 && !synthetic {
                     if let Err(e) = self.render_and_present() {
                         log_warn!(
@@ -5427,26 +4517,10 @@ impl X11Window {
                         LogCategory::Window,
                         "[X11] handle_event: WM_DELETE_WINDOW - close requested"
                     );
-                    // WM_DELETE_WINDOW is a REQUEST. Clearing `is_open` here
-                    // dropped the window without the app's close callback ever
-                    // running, so the title-bar X discarded unsaved work
-                    // silently and nothing could veto it — X11 was the only
-                    // backend with no close protocol at all. Same shape as
-                    // Wayland's xdg_toplevel.close and Win32's WM_CLOSE: flip
-                    // the flag false -> true and run a pass so
-                    // EventType::WindowClose fires; a callback that clears the
-                    // flag cancels the close.
-                    // Against the DOM the app's state describes now (a
-                    // rebuild its last callback asked for is built first, as
-                    // ConfigureNotify's regenerate_now does in this handler).
+                    // Run the WindowClose protocol so callbacks can cancel the close before destroying the window.
                     let outcome = self.run_close_protocol("x11.wm_delete_window");
                     if outcome.confirmed {
-                        // The protocol leaves `close_requested` up: the run
-                        // loop closes the window (`close`, which takes its
-                        // popups, its graphics and the X window down) at its
-                        // safe point, then drops it. With `is_open` cleared
-                        // here that `close` would skip the XDestroyWindow, and
-                        // the window manager would keep the window on screen.
+                        // Keep is_open = true until the run loop closes and destroys the X window.
                         log_debug!(
                             LogCategory::Window,
                             "[X11] WM_DELETE_WINDOW confirmed: the loop closes the window"
@@ -5466,8 +4540,7 @@ impl X11Window {
                     || mtype == self.xdnd.leave
                     || mtype == self.xdnd.drop
                 {
-                    // XDND handshake (dispatch on message_type, NOT data.l[0] —
-                    // for XDND that slot is the SOURCE window XID).
+                    // XDND ClientMessages dispatch on message_type (`data.l[0]` is the source window XID).
                     self.handle_xdnd_client_message(&cm)
                 } else {
                     ProcessEventResult::DoNothing
@@ -5477,32 +4550,19 @@ impl X11Window {
                 self.handle_xdnd_selection_notify(unsafe { &event.selection })
             }
             defines::PropertyNotify => {
-                // The ONLY way a client hears that the WM changed the window's
-                // state. Without it `flags.frame` is whatever the app last
-                // believed: after an Alt+F10 / window-menu / edge-drag
-                // un-maximize the client still thought it was maximized, and
-                // its CSD resize band - which is disabled while maximized -
-                // stayed off, so the window could no longer be resized by its
-                // edges.
+                // Sync WM-initiated _NET_WM_STATE changes (maximize, iconify, fullscreen) into flags.frame.
                 self.handle_property_notify(unsafe { &event.property })
             }
             defines::ButtonPress | defines::ButtonRelease => {
                 self.handle_mouse_button(unsafe { &event.button })
             }
             defines::MotionNotify => {
-                // COALESCED — see flush_pending_motion. (Only reachable when
-                // XI2 is unavailable: with XI2 selected the server routes
-                // pointer motion through GenericEvent instead.)
+                // Coalesce core MotionNotify events (fallback path when XI2 is unavailable).
                 self.pending_motion = Some(unsafe { event.motion });
                 ProcessEventResult::DoNothing
             }
             defines::GenericEvent => {
-                // Normally intercepted by dispatch_shared_display_event (a
-                // cookie carries no window, so it can only be routed from its
-                // payload). Kept as a backstop so no future caller of
-                // handle_event can silently drop an XI2 event; the XI2 frame
-                // routes AND applies its own result, hence DoNothing here —
-                // applying it again on `self` would service the wrong window.
+                // Fallback if called directly; dispatch_shared_display_event normally handles XI2 events.
                 handle_xi_event(self, event);
                 ProcessEventResult::DoNothing
             }
@@ -5513,12 +4573,7 @@ impl X11Window {
                 self.handle_mouse_crossing(unsafe { &event.crossing })
             }
             defines::FocusIn => {
-                // Route the transition through the state-diff pipeline:
-                // snapshot BEFORE mutating, then process. Mutating without a
-                // snapshot made the false→true diff invisible (the next
-                // event's snapshot cloned the already-mutated state), so
-                // WindowFocusReceived callbacks never fired and
-                // focus-conditional styling never repainted on X11.
+                // Snapshot baseline before mutating window_focused so WindowFocusReceived diffs properly.
                 if is_grab_focus_change(unsafe { &event.focus }) {
                     ProcessEventResult::DoNothing
                 } else {
@@ -5536,17 +4591,11 @@ impl X11Window {
                     {
                         self.request_redraw();
                     }
-                    // The keyboard state is a guess again: everything released
-                    // while another window had focus was delivered THERE. The
-                    // KeymapNotify that follows this event replaces the guess
-                    // with the server's truth; ask directly when the (lenient)
-                    // symbol is available, so a WM that filters KeymapNotify
-                    // cannot leave a key stuck either.
+                    // Resync keyboard state immediately on FocusIn in case KeymapNotify is filtered.
                     self.resync_keyboard_state_from_server();
                     self.sync_ime_position_to_os();
                     self.sync_ime_focus_state();
-                    // MWA-A3b: tell the AT-SPI adapter — accesskit_unix never
-                    // learns window focus on its own (Orca got no focus events).
+                    // Notify the AT-SPI adapter of window focus changes.
                     #[cfg(feature = "a11y")]
                     self.accessibility_adapter.set_focus(true);
                     self.process_window_events(0)
@@ -5566,19 +4615,11 @@ impl X11Window {
                     }
                     self.common.update_unsynced_state(|ws| {
                         ws.window_focused = false;
-                        // Release the mouse buttons: focus left while a button was down, so the
-                        // OS delivers the mouse-UP elsewhere and `left_down` would stay true
-                        // forever — every later move reads as a DRAG (text selects, buttons stop
-                        // clicking). Clearing the flags lets the normal state diff emit the
-                        // MouseUp that unwinds it. See macos::window_did_resign_key.
+                        // Clear mouse button flags on focus loss so state diffs emit MouseUp for releases sent elsewhere.
                         ws.mouse_state.left_down = false;
                         ws.mouse_state.right_down = false;
                         ws.mouse_state.middle_down = false;
-                        // Drop every held KEY for the same reason as the buttons above: the
-                        // key-UP of whatever caused the focus change goes to the app that
-                        // took focus. On macOS that is Cmd of Cmd-Tab, which then stays
-                        // latched and turns every later keystroke into a shortcut. Windows
-                        // has done this since it was written; the other three never did.
+                        // Clear held keys on focus loss because key-up events go to the newly focused window.
                         ws.keyboard_state.current_virtual_keycode =
                             azul_core::window::OptionVirtualKeyCode::None;
                         ws.keyboard_state.pressed_virtual_keycodes =
@@ -5587,39 +4628,13 @@ impl X11Window {
                             azul_core::window::ScanCodeVec::from_vec(Vec::new());
                     });
 
-                    // And the pointer lock. X11 holds an `XGrabPointer` until
-                    // it is explicitly released — the grab survives focus
-                    // changes BY DESIGN — so an unfocused window would keep the
-                    // pointer confined to itself with no way for the user out.
-                    //
-                    // Safe to do here precisely because this branch already
-                    // excludes grab-induced focus changes via
-                    // `is_grab_focus_change`: taking our own pointer grab emits
-                    // a `NotifyGrab` FocusOut, and releasing on that would make
-                    // the lock instantly undo itself.
+                    // Release pointer grab on real focus loss (`is_grab_focus_change` excludes our own NotifyGrab).
                     self.release_pointer_lock_on_focus_loss();
 
                     self.dynamic_selector_context.window_focused = false;
-                    // THE KEYBOARD WENT SOMEWHERE ELSE, SO THE MENU IS OVER.
-                    // X11 never gives an override-redirect popup the input
-                    // focus, so this - on the window that OWNS the chain - is
-                    // the only event that ever says "the user clicked the
-                    // root window / another app". Nothing acted on it, so a
-                    // context menu simply stayed on screen (and stayed live)
-                    // after its window lost focus. `is_grab_focus_change`
-                    // already excluded the FocusOut our own pointer grab
-                    // synthesises, which would otherwise dismiss the menu the
-                    // instant it opened.
+                    // Dismiss override-redirect menus when the owning window loses focus (grab noise already excluded).
                     self.dismiss_menu_chain(self.window as u64);
-                    // Tablet reset. Wayland gets this from `pad_leave` /
-                    // `pad_removed` / `proximity_out`; X11 has no equivalent
-                    // events, so focus loss is the reset point. A pad
-                    // ExpressKey or pen held across a focus change would
-                    // otherwise stay latched forever — its release is
-                    // delivered to whatever window took the focus. (A pen
-                    // merely leaving the window does NOT need this: the
-                    // implicit grab of the tip press routes the release back
-                    // here regardless.)
+                    // Reset tablet pad/pen state on focus loss (releases go to the new focus owner).
                     self.pad_state = azul_layout::managers::gesture::TabletPadState::default();
                     if let Some(lw) = self.common.layout_window.as_mut() {
                         lw.gesture_drag_manager.update_pad_state(self.pad_state);
@@ -5642,14 +4657,7 @@ impl X11Window {
                 }
             }
             defines::KeymapNotify => {
-                // Delivered right after every FocusIn: the server's own report
-                // of which keys are physically down. This is the X11-designed
-                // remedy for stale `pressed_*` entries.
-                //
-                // It also follows every EnterNotify, and the state is identical
-                // almost every time — so the pass only runs when the resync
-                // actually changed something. When it did not, `previous` is
-                // never touched and no delta is introduced.
+                // Apply server keyboard state from KeymapNotify (only run a pass if state actually changed).
                 let key_vector = unsafe { event.keymap.key_vector };
                 let baseline = self.common.current_window_state().clone();
                 self.resync_keyboard_state_from_vector(&key_vector);
@@ -5660,10 +4668,7 @@ impl X11Window {
                     self.process_window_events(0)
                 }
             }
-            // An XKB event (type == the extension's event base): a map or
-            // keyboard change on ONE device drops that device's cached seat
-            // keymap (9b-ii-a-i-a-i-a). The core keyboard's own translation
-            // table is refreshed by the core MappingNotify below.
+            // Drop stale per-seat XKB keymaps on XkbMapNotify / XkbNewKeyboardNotify.
             t if self.xkb_event_base >= 0 && t == self.xkb_event_base => {
                 let xe = unsafe { &*(event as *const XEvent as *const defines::XkbAnyEvent) };
                 if xe.xkb_type == defines::XkbMapNotify
@@ -5674,10 +4679,7 @@ impl X11Window {
                 ProcessEventResult::DoNothing
             }
             defines::MappingNotify => {
-                // Keyboard layout switch / xmodmap. Without refreshing the
-                // CLIENT-side table, every keycode → keysym translation stays
-                // on the layout that was active when the connection opened —
-                // for the rest of the session.
+                // Refresh client-side Xlib keymap table on MappingNotify.
                 let mut mapping = unsafe { event.mapping };
                 if let Some(refresh) = self.xlib.XRefreshKeyboardMapping {
                     unsafe {
@@ -5688,23 +4690,13 @@ impl X11Window {
                     || mapping.request == defines::MappingKeyboard
                 {
                     self.modifier_masks = query_modifier_masks(&self.xlib, self.display);
-                    // The core keyboard's per-device entry (its key events
-                    // carry the virtual core keyboard's id) describes the old
-                    // layout now; without XKB events this is the only signal.
+                    // Refresh core keyboard's per-seat keymap when XKB events are unavailable.
                     self.drop_seat_keymap(defines::XI_VIRTUAL_CORE_KEYBOARD);
                 }
                 ProcessEventResult::DoNothing
             }
             defines::MapNotify => {
-                // The window became visible and owes a frame.
-                //
-                // Setting only the redraw request was not enough: the forced-render
-                // gate in poll_event used to test the regeneration request alone and
-                // ignore the redraw one, and the redraw request was cleared at the TOP
-                // of render_and_present, so nothing downstream acted on it. A freshly
-                // mapped window therefore stayed blank until some unrelated later event
-                // happened to request a regeneration. Both of those are fixed (the gate
-                // reads both; the clear moved to the end).
+                // Mark frame dirty on map; only the initial map triggers a full DOM regeneration.
                 self.needs_redraw.raise();
                 self.os_present_requested = true;
                 match record_map(&mut self.has_been_mapped) {
@@ -5713,30 +4705,19 @@ impl X11Window {
                             .request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
                         ProcessEventResult::ShouldRegenerateDomCurrentWindow
                     }
-                    // A RE-map — unminimize, a workspace switch back, any
-                    // unmap/map the window manager does on its own. Nothing
-                    // about the DOM changed while the window was invisible, so
-                    // the unconditional RefreshDom here was a full rebuild
-                    // (layout() re-invoked, the whole StyledDom rebuilt, every
-                    // display item re-emitted) bought for a repaint. The pixels
-                    // are what is owed, and both requests above already ask for
-                    // them.
+                    // Subsequent maps (unminimize, workspace switch) only need a repaint.
                     MapWork::Remap => ProcessEventResult::ShouldReRenderCurrentWindow,
                 }
             }
             defines::ConfigureNotify => {
                 let ev = unsafe { &event.configure };
-                // ConfigureNotify carries PHYSICAL pixels; dimensions/viewport
-                // (layout side) are LOGICAL — divide by the HiDPI factor.
+                // ConfigureNotify reports physical pixels; convert to logical size using the HiDPI scale.
                 let (new_width, new_height) = (ev.width as u32, ev.height as u32);
                 let scale = self.hidpi();
                 let new_logical =
                     LogicalSize::new(new_width as f32 / scale, new_height as f32 / scale);
 
-                // Resize census, matching the Wayland configure trace. A mouse
-                // drag delivers one of these PER FRAME on every backend, so the
-                // per-event cost is what decides whether a drag feels smooth —
-                // count them and time the work they cause, on all of them.
+                // Track ConfigureNotify count for drag-resize performance diagnostics.
                 crate::log_debug!(
                     LogCategory::Window,
                     "[X11 ConfigureNotify] #{} phys {}x{} logical {:.0}x{:.0} scale={} \
@@ -5750,27 +4731,8 @@ impl X11Window {
                     ev.send_event != 0
                 );
 
-                // ICCCM: only a SYNTHETIC (WM-sent, send_event != 0)
-                // ConfigureNotify carries root-absolute x/y; a REAL one is
-                // relative to the PARENT — under a reparenting WM that is the
-                // frame window, so (ev.x, ev.y) is a small constant like
-                // (0, titlebar_height). Feeding that into window_state.position
-                // skewed every absolute-position consumer: XDND drop coords,
-                // popup/menu/tooltip placement (resolve_parent_origin), and
-                // the per-monitor DPI pick below. For real events, ask the
-                // server where (0,0) of this window is on the root instead.
-                //
-                // …but not once per event. `XTranslateCoordinates` FLUSHES and
-                // WAITS for a reply, and a drag-resize delivers one
-                // ConfigureNotify per pixel of pointer travel: a 400 px drag
-                // paid 400 synchronous server round trips, in the one code path
-                // whose per-event cost decides whether the drag feels smooth.
-                // Only the LAST configure of a burst can still be true — every
-                // earlier one is superseded before anything renders — so a
-                // configure with more events already waiting in the client
-                // queue reuses the last resolved origin. The queue length is
-                // read with `XEventsQueued(QueuedAlready)`, which answers from
-                // the client-side queue and never touches the socket.
+                // ICCCM: synthetic ConfigureNotify carries root-absolute coords; real ones are parent-relative.
+                // Translate to root coords via XTranslateCoordinates only on the last queued configure in a burst.
                 let queued = self
                     .xlib
                     .XEventsQueued
@@ -5816,13 +4778,7 @@ impl X11Window {
                     _ => true,
                 };
 
-                // CONTRACT: snapshot the event-diff baseline BEFORE the OS
-                // geometry lands. `WindowResize` / `Moved` are derived purely
-                // from previous → current, and this arm used to mutate
-                // `current` with no snapshot and never run a pass at all, so
-                // neither event has ever fired on X11 for a drag-resize or a
-                // window move (and the un-consumed mutation then corrupted the
-                // next handler's delta).
+                // Snapshot window-state baseline before OS geometry updates so WindowResize/Moved emit.
                 let needs_pass = size_changed || position_changed;
                 if needs_pass {
                     self.snapshot_window_state_baseline("x11.handle_event.configure_notify");
@@ -5844,16 +4800,7 @@ impl X11Window {
                     } else {
                         azul_css::dynamic_selector::OrientationType::Portrait
                     };
-                    // RESIZE POLICY (user ruling 2026-08-08, same as Wayland):
-                    // a drag delivers one ConfigureNotify per pixel; the app's
-                    // layout() is only re-invoked when a recorded
-                    // window-size query answer flips or a CSS breakpoint /
-                    // orientation is crossed. Everything else re-flows the
-                    // existing StyledDom, coalesced to one relayout per frame.
-                    // This replaces an unconditional SYNCHRONOUS
-                    // regenerate_now(Resize) — a full DOM rebuild per
-                    // ConfigureNotify, the X11 spelling of the 654-942 ms
-                    // drag lag.
+                    // Re-invoke layout() only on size-query/breakpoint changes; otherwise coalesce to one relayout per frame.
                     let full = self
                         .common
                         .request_regeneration_for_resize(old_logical, new_logical);
@@ -5899,11 +4846,7 @@ impl X11Window {
                     ev.send_event
                 );
 
-                // F4: OS-reported geometry (source = Os) — acknowledge into both
-                // current and the OS-SYNC baseline (`os_synced_state`) so it is
-                // not echoed back. It deliberately does NOT touch
-                // `previous_window_state`: that is the event-diff baseline the
-                // pass at the end of this arm consumes.
+                // Apply OS geometry to current and os_synced_state (leaving previous_window_state for event diffing).
                 let new_pos = azul_core::window::WindowPosition::Initialized(
                     azul_core::geom::PhysicalPositionI32::new(abs_x, abs_y),
                 );
@@ -5918,11 +4861,7 @@ impl X11Window {
                     },
                 );
 
-                // MWA-C-a11y: keep AT-SPI's root window bounds in sync so
-                // screen-coordinate queries (magnifier tracking) resolve —
-                // set_root_window_bounds had zero callers, everything sat at
-                // (0,0). abs_x/abs_y are root-absolute for BOTH synthetic and
-                // real ConfigureNotify (translated above).
+                // Keep AT-SPI root bounds synced with root-absolute (abs_x, abs_y).
                 #[cfg(feature = "a11y")]
                 if size_changed || position_changed {
                     self.accessibility_adapter.set_root_window_bounds(
@@ -5945,12 +4884,7 @@ impl X11Window {
                     if let Some(display) =
                         crate::desktop::display::get_display_at_point(window_center)
                     {
-                        // Keep `ws.monitor_id` current so get_current_monitor()
-                        // and WindowMonitorChanged track the move. Resolve the
-                        // INDEX out of the cached list by matching the origin,
-                        // the same way the Win32 WM_MOVE handler does — the
-                        // cache and get_display_at_point() are built from the
-                        // same enumeration, so origins compare exactly.
+                        // Match monitor index by origin so get_current_monitor() and WindowMonitorChanged stay accurate.
                         #[allow(clippy::cast_possible_truncation)]
                         let found_index = self.common.layout_window.as_ref().and_then(|lw| {
                             let guard = lw.monitors.lock().ok()?;
@@ -5973,11 +4907,7 @@ impl X11Window {
                                 );
                             }
                         }
-                        // Same 0.25-step quantization AND the same 1.0 floor as
-                        // detect_initial_dpi: a noisy mm-based estimate (~1.04)
-                        // stays at exactly 96 DPI, and an ordinary-density
-                        // monitor (a 27" 1080p panel estimates 0.84) must not
-                        // shrink the window when it is dragged onto it.
+                        // Apply the same 0.25-step quantization and 1.0 floor as detect_initial_dpi.
                         let new_dpi =
                             ((((display.scale_factor * 4.0).round() / 4.0).max(1.0)) * 96.0) as u32;
                         let old_dpi = self.common.current_window_state().size.dpi;
@@ -5991,10 +4921,7 @@ impl X11Window {
                                 old_dpi,
                                 new_dpi
                             );
-                            // The PHYSICAL window size did not change (only the
-                            // monitor did) — keep it fixed and re-derive the
-                            // logical dimensions under the new scale, so layout
-                            // sees the new effective size.
+                            // Keep physical size fixed and recompute logical dimensions under the new DPI.
                             let phys = self.common.current_window_state().size.get_physical_size();
                             let new_scale = new_dpi as f32 / 96.0;
                             let new_logical = LogicalSize::new(
@@ -6010,14 +4937,9 @@ impl X11Window {
                             self.dynamic_selector_context.viewport_height = new_logical.height;
                             self.regenerate_now(azul_core::callbacks::RelayoutReason::Resize)
                                 .ok();
-                            // Everything on screen was rendered at the old scale:
-                            // force a full re-present (the CPU surface re-allocates
-                            // itself from the new physical dims in render_frame).
+                            // Force full re-present so content re-renders at the new scale.
                             self.os_present_requested = true;
-                            // And a full REPAINT of the CPU frame (A10-08): the
-                            // re-present above uploads the retained frame, and
-                            // the list's diff is in logical px - an item that
-                            // kept its logical place kept its old-scale pixels.
+                            // Force full CPU repaint because display-list diffs compare logical coords.
                             #[cfg(feature = "cpurender")]
                             {
                                 self.cpu_backend.force_full_repaint = true;
@@ -6027,11 +4949,7 @@ impl X11Window {
                     }
                 }
 
-                // Run the pass so Resized / Moved (and the DpiChanged above)
-                // actually reach callbacks. The resize DECISION is untouched:
-                // request_regeneration_for_resize already chose full vs
-                // relayout-only above, and render_and_present still coalesces
-                // one relayout per frame.
+                // Dispatch Resized / Moved / DpiChanged callbacks.
                 if needs_pass {
                     self.process_window_events(0)
                 } else {
@@ -6047,21 +4965,7 @@ impl X11Window {
                             "[X11] XRandR screen change detected (handle_event), refreshing \
                              monitor cache"
                         );
-                        // Refresh the cache AND report the hotplug. Only the
-                        // cache was updated here, so `MonitorConnected` /
-                        // `MonitorDisconnected` never fired on X11 — an app
-                        // could see the new monitor list if it went looking,
-                        // and was never told to look. macOS
-                        // (`didChangeScreenParameters`), Win32
-                        // (`WM_DISPLAYCHANGE`) and Wayland (`wl_output`
-                        // global/global_remove) all report it.
-                        //
-                        // A COUNT DIFF, like the other count-based backends:
-                        // RandR says "the screen configuration changed", not
-                        // "output HDMI-1 left", so arrivals and departures are
-                        // what the before/after counts imply. Equal counts emit
-                        // nothing — a resolution or position change is
-                        // `WindowMonitorChanged`, not a hotplug.
+                        // Refresh monitor cache and emit MonitorConnected / MonitorDisconnected from count diffs.
                         if let Some(ref mut lw) = self.common.layout_window {
                             let before = lw.monitors.lock().map(|g| g.len()).unwrap_or(0);
                             let refreshed = crate::desktop::display::refresh_monitors();
@@ -6086,14 +4990,7 @@ impl X11Window {
         self.sync_ime_state();
     }
 
-    /// Process the newest motion event of the current drain batch, if any.
-    ///
-    /// Every `MotionNotify` used to run the FULL pipeline (state clone,
-    /// modifier sync, hit test, cursor CSS resolution, event pass) — a 1000 Hz
-    /// mouse during a drag-select delivers dozens per frame and only the newest
-    /// position can still be true. Motions are therefore buffered and this
-    /// flushes the survivor: before any non-motion event (so ordering is
-    /// preserved) and at every drain boundary.
+    /// Flush the latest coalesced `MotionNotify` at drain boundaries or before non-motion events.
     fn flush_pending_motion(&mut self) {
         let Some(motion) = self.pending_motion.take() else {
             return;
@@ -6103,9 +5000,7 @@ impl X11Window {
         self.sync_ime_state();
     }
 
-    /// End-of-batch motion flush for THIS window and every other window on the
-    /// shared display: a child menu's motions are dispatched to ITS window, so
-    /// its buffered motion has no other flush point.
+    /// Flush pending `MotionNotify` for this window and any child windows sharing the display.
     fn flush_pending_motion_all(&mut self) {
         self.flush_pending_motion();
         for wid in super::registry::get_all_window_ids() {
@@ -6120,18 +5015,9 @@ impl X11Window {
         }
     }
 
-    /// Everything a completed event pass owes the frame pipeline: regeneration
-    /// marking, the cross-window refresh fan-out, the incremental-relayout fast
-    /// path and the redraw request. Shared by `handle_event` and the deferred
-    /// motion flush, which must not skip any of it.
+    /// Apply regeneration, cross-window refresh, incremental relayout, and redraw flags after an event pass.
     fn apply_event_result(&mut self, result: ProcessEventResult) {
-        // Mark SELF for DOM regeneration. process_window_events requests
-        // regeneration only for callback returns of
-        // Update::RefreshDom* — producers that return the result directly
-        // through apply_user_change (SwitchRoute, UndoAppState/RedoAppState,
-        // CreateTextInput's Input handler) skip that mark. Without this,
-        // Ctrl+Z / a route switch requested a redraw of the OLD display list:
-        // visually a no-op until some unrelated event forced a regen.
+        // Mark self for regeneration on RefreshDom* results (including direct state changes like Undo/SwitchRoute).
         if matches!(
             result,
             ProcessEventResult::ShouldRegenerateDomCurrentWindow
@@ -6141,12 +5027,7 @@ impl X11Window {
                 .request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
         }
 
-        // Fan out a cross-window refresh. For RefreshDomAllWindows we must
-        // ALSO mark every OTHER registered window so a child popup's callback
-        // (e.g. a context-menu item mutating shared app data) re-lays-out its
-        // parent. Previously this result was discarded here except for
-        // a self request_redraw, so the software-menu/DOM path never refreshed the
-        // parent (the native gnome-menu path handled it in process_pending_menu_callbacks).
+        // Propagate RefreshDomAllWindows to other registered windows (e.g. popup callbacks updating parent).
         if result == ProcessEventResult::ShouldRegenerateDomAllWindows {
             for wid in super::registry::get_all_window_ids() {
                 if wid == self.window as u64 {
@@ -6162,15 +5043,7 @@ impl X11Window {
             }
         }
 
-        // Restyle / runtime edit (hover/focus CSS, set_css_property, set_node_text):
-        // re-run layout on the EXISTING StyledDom instead of forcing the full
-        // regenerate_layout(). process_window_events() does NOT mark
-        // request regeneration for ShouldIncrementalRelayout (it is not a
-        // RefreshDom), so the main event loop owns it here — mirrors the menu-callback
-        // arm in process_pending_menu_callbacks() and the macOS
-        // apply_incremental_relayout_result() helper. render_and_present() then takes
-        // the relayout-only fast path (skip regenerate_layout, rebuild + send the
-        // transaction). The redraw is posted by the != DoNothing block below.
+        // Run incremental relayout on the existing StyledDom and mark relayout-only so render_and_present skips layout().
         if result == ProcessEventResult::ShouldIncrementalRelayout {
             let mut debug_messages = None;
             if let Err(e) = self.incremental_relayout_dispatching(
@@ -6188,14 +5061,9 @@ impl X11Window {
         }
     }
 
-    // ===================== XDND (drag-and-drop drop target) =====================
+    // XDND (drag-and-drop drop target)
 
-    /// Translate an XDND ROOT-relative coordinate to window-local logical pixels.
-    ///
-    /// XDND `XdndPosition` reports the pointer in root-window coordinates.
-    /// Ask the server directly (root → this window) — exact under any WM.
-    /// Fallback: subtract the tracked top-left origin, which is only as good
-    /// as the last ConfigureNotify.
+    /// Translate XDND root coordinates to window-local logical coordinates (falling back to tracked origin).
     fn xdnd_root_to_local(&self, root_x: i32, root_y: i32) -> LogicalPosition {
         if let Some(translate) = self.xlib.XTranslateCoordinates {
             unsafe {
@@ -6259,10 +5127,7 @@ impl X11Window {
             let version = (data[1] >> 24) & 0xFF;
             let mut type_ok = false;
             if more_than_three {
-                // Source offers >3 types: the full list lives in the `XdndTypeList`
-                // property (type `XA_ATOM`) on the SOURCE window — scan it for
-                // `text/uri-list`. (data.l[2..5] still hold the first 3 types but
-                // are not guaranteed to include uri-list when bit0 is set.)
+                // Bit 0 set means >3 offered types; scan the source's XdndTypeList property.
                 type_ok = self.xdnd_type_list_has_uri(source);
             } else {
                 for i in 2..5 {
@@ -6283,10 +5148,7 @@ impl X11Window {
                 version,
                 type_ok
             );
-            // Speculatively convert the selection NOW (HOVER fetch) so hover can
-            // show the real path before the drop. Sources that only expose data
-            // at drop time return nothing here; we fall back to the placeholder.
-            // The reply arrives as a `SelectionNotify` (handled below).
+            // Speculatively convert selection on Enter to expose paths during hover if the source allows it.
             if type_ok {
                 unsafe {
                     (self.xlib.XConvertSelection)(
@@ -6310,8 +5172,7 @@ impl X11Window {
             let local = self.xdnd_root_to_local(root_x, root_y);
             self.xdnd.last_pos = local;
 
-            // Reply with XdndStatus — MANDATORY: without an accept reply the
-            // source will never send XdndDrop. accept-bit = data.l[1] bit0.
+            // Reply with XdndStatus (required before the source sends XdndDrop).
             let accept = self.xdnd.type_ok;
             let status: [c_long; 5] = [
                 self.window as c_long,
@@ -6346,11 +5207,7 @@ impl X11Window {
             let source = data[0] as Window;
             let time = data[2] as Time;
             if self.xdnd.type_ok {
-                // Ask the source to write text/uri-list into our drop property.
-                // Do NOT read the property now — wait for SelectionNotify. Mark
-                // this conversion as the DROP fetch (vs the speculative HOVER
-                // fetch armed on Enter) so SelectionNotify emits FileDrop +
-                // XdndFinished. Uses the drop timestamp from data.l[2].
+                // Request selection conversion for the drop (`pending_drop = true` distinguishes it from hover).
                 self.xdnd.pending_drop = true;
                 unsafe {
                     (self.xlib.XConvertSelection)(
@@ -6365,7 +5222,7 @@ impl X11Window {
                 }
                 // XdndFinished is sent after we receive + parse the data.
             } else {
-                // Nothing we can accept — tell the source we are done.
+                // No acceptable URI target; notify the source that the drop finished.
                 let finished: [c_long; 5] = [self.window as c_long, 0, 0, 0, 0];
                 self.xdnd_send(source, self.xdnd.finished, finished);
             }
@@ -6385,10 +5242,7 @@ impl X11Window {
         let paths = self.xdnd_read_uri_list(sel.property);
 
         if !self.xdnd.pending_drop {
-            // HOVER fetch (armed on XdndEnter): cache the real path(s) and
-            // re-fire the hover with them. Do NOT send XdndFinished — the drag
-            // is still in progress. If nothing came back, keep the placeholder
-            // (some sources only expose data at drop time).
+            // Hover fetch: cache resolved paths and re-fire hover without sending XdndFinished.
             if paths.is_empty() {
                 return ProcessEventResult::DoNothing;
             }
@@ -6397,7 +5251,7 @@ impl X11Window {
             return self.handle_file_drag_entered(pos, paths);
         }
 
-        // DROP fetch: notify the source we finished (accepted = data.l[1] bit0).
+        // Drop fetch: notify the source that the transfer finished (accepted = data.l[1] bit 0).
         let source = self.xdnd.source;
         if source != 0 {
             let accepted = !paths.is_empty();
@@ -6463,10 +5317,7 @@ impl X11Window {
         paths
     }
 
-    /// Read the `XdndTypeList` property (type `XA_ATOM`) from the SOURCE window
-    /// and report whether it advertises `text/uri-list`. Used for the long-list
-    /// path of `XdndEnter` (when `data.l[1]` bit0 is set, the source offers >3
-    /// types and the inline `l[2..5]` slots are insufficient).
+    /// Scan `XdndTypeList` on the source window for `text/uri-list` when `XdndEnter` has >3 types.
     fn xdnd_type_list_has_uri(&self, source: Window) -> bool {
         let mut found = false;
         unsafe {
@@ -6508,12 +5359,7 @@ impl X11Window {
         found
     }
 
-    /// One-time `size_to_content`: lay the DOM out at a tiny viewport so the
-    /// content overflows to its natural size, read that overflow extent
-    /// (`LayoutTree::get_content_size(0)`), resize the window to it, then map.
-    /// Called once from poll_event before the first render for windows created
-    /// with `size_to_content` (menus/tooltips). Mirrors the user-specified
-    /// algorithm: size→0, read overflow, resize, relayout.
+    /// Measure `size_to_content` overflow extent, resize the window to match, and map it.
     fn apply_size_to_content(&mut self) {
         // LogicalSize is already in scope (top-of-file `geom::{LogicalSize, ...}`).
         self.size_to_content_pending = false;
@@ -6549,13 +5395,7 @@ impl X11Window {
         self.common
             .update_window_state(event::WindowStateSource::Os, |ws| ws.size = final_size);
 
-        // A menu was placed from an ESTIMATE of its size (`show_menu`); now that its
-        // true size is known it is placed again by the rule it was opened with, so a
-        // menu taller than the room below its control flips above it instead of being
-        // slid over it, and one taller than the screen is cut to the screen's height
-        // (the menu DOM scrolls, overflow-y:auto on the menu container in
-        // menu_renderer). The menu is placed in its opener's logical px; its frame
-        // comes back in root (physical) pixels.
+        // Re-place menus using their measured logical size so tall menus flip above or clamp to the screen.
         if self.common.current_window_state().flags.window_type
             == azul_core::window::WindowType::Menu
         {
@@ -6597,15 +5437,9 @@ impl X11Window {
             //    poll_event iteration lays out + presents at final_size, so the popup never appears
             //    at the tiny measure size.
             (self.xlib.XMapWindow)(self.display, self.window);
-            // XSync (not XFlush): block until the server has PROCESSED the map so the
-            // window is viewable before we grab. XGrabPointer on a not-yet-viewable
-            // window fails with GrabNotViewable — and then the menu never receives the
-            // click-outside (or item-click) that dismisses it, so it stays stuck open.
+            // XSync so the mapped window is viewable before grabbing the pointer (avoids GrabNotViewable).
             (self.xlib.XSync)(self.display, 0);
-            // Menu/popup windows grab the pointer so a click ANYWHERE outside the
-            // menu (another window, the root, …) is delivered here for dismissal.
-            // owner_events=False routes every pointer event to the menu;
-            // handle_mouse_button's bounds-check decides item-click vs click-outside.
+            // Grab pointer (`owner_events = false`) so clicks outside the menu dismiss it.
             if self.common.current_window_state().flags.window_type
                 == azul_core::window::WindowType::Menu
             {
@@ -6638,18 +5472,7 @@ impl X11Window {
         self.common
             .request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
 
-        // Both baselines have to be told, and they are told different things.
-        //
-        // The OS-sync baseline: we pushed this geometry to the server ourselves
-        // (XResizeWindow/XMoveWindow above), so acknowledge it as Os-sourced —
-        // otherwise sync_window_state pushes it a second time and the
-        // ConfigureNotify echoing our own resize reads as a fresh OS change.
-        //
-        // The event-diff baseline: SEED, do not check. Steps 1-3 walk the size
-        // through a 16x16 measure pass, and this window has never been mapped,
-        // so there is no user-visible resize to lose — but the walk does leave
-        // `current != previous`, which the guard would otherwise (correctly)
-        // report as an unconsumed delta at whatever handler ran next.
+        // Sync OS baseline with our resize/move (prevents echo) and seed event baseline (avoids spurious 16x16 diff).
         let settled_size = self.common.current_window_state().size;
         let settled_position = self.common.current_window_state().position;
         self.common.update_window_state(
@@ -6665,9 +5488,7 @@ impl X11Window {
     pub fn regenerate_layout_inner(
         &mut self,
     ) -> Result<crate::desktop::shell2::common::layout::LayoutRegenerateResult, String> {
-        // Consume the reason tag BEFORE borrowing the layout window: this is
-        // the regeneration this window asked for, and the tag travels with
-        // the request (see CommonWindowState::request_regeneration).
+        // Take the relayout reason before borrowing layout_window.
         let relayout_reason = self.common.take_relayout_reason();
 
         let borrows = self.common.layout_borrows();
@@ -6712,9 +5533,7 @@ impl X11Window {
             }
         }
 
-        // Update accessibility tree after layout (take, not clone — the
-        // flush_a11y_tree_update hook drains the same slot at end-of-pass;
-        // MWA-A3e, matches the wayland/macOS backends)
+        // Update accessibility tree after layout (drained by flush_a11y_tree_update at end-of-pass).
         #[cfg(feature = "a11y")]
         {
             // Scroll moved the content: throttled full rebuild into the slot
@@ -6748,23 +5567,10 @@ impl X11Window {
             }
         }
 
-        // Rebuild the CPU hit-tester from the fresh layout. CPU mode has no
-        // WebRender hit-tester (render_api is None), so without this rebuild
-        // every hit test returns 0 hits -> dead mouse hover / click / caret /
-        // drag-select / wheel-scroll / focus (#46). GPU mode has
-        // cpu_hit_tester == None and uses the WebRender tester instead, so the
-        // is_some() guard naturally restricts this to the CPU path.
+        // Rebuild CPU hit tester from the new layout (used by CPU mode; no-op when cpu_hit_tester is None).
         self.common.rebuild_cpu_hit_tester_after(&result);
 
-        // Drain lifecycle events (Mount / AfterMount / Unmount / Resize) produced
-        // by this layout's DOM reconciliation and dispatch them through the normal
-        // callback pipeline — the SAME step the headless backend runs inside its
-        // own regenerate_layout. Without this, `EventFilter::Component(AfterMount)`
-        // callbacks NEVER fire on X11, so e.g. the MapWidget's first tile-fetch
-        // (kicked from AfterMount) never starts. The VirtualView render above has
-        // already inserted the Pending tiles, so the AfterMount handler sees them.
-
-        // Phase 2: Post-Layout callback - sync IME position after layout (MOST IMPORTANT)
+        // Sync IME position after layout.
         self.sync_ime_state();
 
         // Export the (possibly changed) application menu bar to GNOME Shell.
@@ -6789,32 +5595,7 @@ impl X11Window {
         }
     }
 
-    /// Render and present a frame using WebRender
-    ///
-    /// This is called on Expose events to actually draw content to the window.
-    /// The flow is:
-    /// 1. Regenerate layout if needed
-    /// 2. Build and send WebRender transaction
-    /// 3. Call renderer.update() and renderer.render()
-    /// 4. Swap buffers to show the rendered frame
-    /// The frame-pacing gate. `true` = a present may run NOW (more than one
-    /// refresh interval since the last one, or pacing disabled/unprimed).
-    /// Otherwise the ONE-SHOT pace timerfd is armed for the remainder of
-    /// the interval and this returns `false`: the fd sits in the poll set,
-    /// its wake re-enters the render gate, and every request that arrived
-    /// in between coalesces into that single deferred frame - the timerfd
-    /// spelling of macOS's "render at the CVDisplayLink tick".
-    /// Close out a present: stamp the pacing clock and report what it cost.
-    ///
-    /// BOTH render paths must call this. The CPU path used to do neither - it
-    /// returned early, so `last_present_at` stayed `None` for the life of the
-    /// process and [`Self::pace_allows_render`] therefore returned `true`
-    /// unconditionally: the frame pacer existed only for the GPU path, and on
-    /// CPU every wake that carried a redraw request paid a full damage-diff and
-    /// render instead of coalescing into one frame per refresh interval. It was
-    /// also invisible - the `took=` line lived in the GPU tail, so an idle CPU
-    /// run logged zero presents while the window was demonstrably painting, and
-    /// a zero is not a measurement.
+    /// Stamp the frame-pacing clock and log present duration (called by both CPU and GPU paths).
     fn note_present(&mut self, present_started: std::time::Instant) {
         let now = std::time::Instant::now();
         let took = now.duration_since(present_started);
@@ -6840,9 +5621,7 @@ impl X11Window {
             return true;
         };
         let since = last.elapsed();
-        // THIS window's frame: the refresh rate of the monitor it is on,
-        // capped by `RendererOptions::max_frame_rate` - read per frame, so a
-        // window dragged to another monitor paces at that monitor's rate.
+        // Pace at the current monitor's refresh rate (capped by max_frame_rate).
         let frame_interval = self.common.frame_interval();
         if since >= frame_interval {
             return true;
@@ -6856,48 +5635,19 @@ impl X11Window {
     }
 
     pub fn render_and_present(&mut self) -> Result<(), WindowError> {
-        // Consume the render-intent flag: this call satisfies it. The GPU
-        // skip-heuristic below honours `want_redraw`, so any explicitly
-        // requested repaint (resize, caret move/blink, physics-scroll, a11y,
-        // real Expose) is never skipped — only a truly idle speculative call is.
-        // Read the intent, but do NOT consume it yet.
-        //
-        // Clearing here meant every early return BELOW this line destroyed the
-        // request: the 0-size window path, and the renderer/render/swap failure
-        // paths, all return with the request already gone and nothing to
-        // re-schedule them — so a minimise, or one transient GPU error, silently
-        // cost a repaint that nobody would ever ask for again. It is now retired
-        // at the END, on the paths that actually rendered.
-        // Time the WHOLE present, so X11 can answer "how long does a repaint
-        // take" the way Wayland's `resize_surface ... took=` already does.
-        // Without this the only X11 number available was the gap BETWEEN
-        // ConfigureNotify events, which is the rate resize events arrive at,
-        // not the cost of painting - and quoting it as a frame rate is exactly
-        // the mistake the X11 report had to retract.
+        // Read redraw intent without retiring it yet (retired only after an actual present) and start timing.
         let present_started = std::time::Instant::now();
         let want_redraw = self.needs_redraw.pending();
-        // ... and retired BY EPOCH, because this function raises the request
-        // again itself: the scrollbar-fade re-arm below calls request_redraw().
-        // A bare `= false` at the end would eat exactly that frame and freeze
-        // the fade half-way.
+        // Track epoch so a fade re-arm raised during render_and_present is not retired.
         let redraw_epoch_seen = self.needs_redraw.epoch();
 
-        // Skip rendering a degenerate (0-size) window. A reparenting/compositing
-        // WM delivers a 0-size ConfigureNotify on iconify (minimize) and during
-        // some maximize transitions; laying out / rendering at 0 crashes the GPU
-        // path (the CPU path already guarded width/height > 0). Gating on the
-        // actual size is reliable and WM-independent — unlike tracking
-        // MapNotify/UnmapNotify ordering, which varies between window managers.
+        // Skip 0-sized windows (e.g. during iconify/maximize transitions) to avoid GPU crashes.
         let phys = self.common.current_window_state().size.get_physical_size();
         if phys.width == 0 || phys.height == 0 {
             return Ok(());
         }
 
-        // RESIZE FAST PATH (coalesced): consume the latch ONCE per frame — any
-        // number of ConfigureNotify events since the last frame become one
-        // incremental relayout of the EXISTING StyledDom at the latest size.
-        // A concurrent full regeneration request supersedes it (it lays out at
-        // the new size anyway), so the latch is consumed and dropped.
+        // Coalesced resize fast path: perform one incremental relayout at the latest size unless full regen is pending.
         if self.common.take_resize_relayout() && !self.common.regeneration_pending() {
             let mut resize_relayout_failed = false;
             let mut debug_messages = None;
@@ -6921,23 +5671,9 @@ impl X11Window {
 
         // Step 1: Regenerate layout if needed, otherwise send lightweight transaction
         let layout_was_regenerated = if self.common.take_relayout_only() {
-            // Restyle / runtime edit: the ShouldIncrementalRelayout arm in handle_event()
-            // already re-ran layout on the EXISTING StyledDom (incremental_relayout) AND
-            // regenerated the per-DOM display list into layout_results. SKIP the full
-            // regenerate_layout() (it would re-invoke the user's layout_callback). On the
-            // Captured BEFORE the render: a callback inside it can raise a new
-            // regeneration request, and only what we saw here may be retired.
+            // Capture regen epoch before rendering so requests raised by callbacks during the frame survive.
             let regen_epoch_seen = self.common.regen_epoch();
-            // GPU path regenerate_layout() is what normally SENDS the full WebRender
-            // transaction (see Step 3.5's `!layout_was_regenerated` lightweight path) — so
-            // since we skip it, send the full transaction here, mirroring
-            // generate_frame_if_needed(). CPU mode has render_api = None (the block below
-            // no-ops) and renders straight from layout_results further down. Checked
-            // BEFORE the plain regeneration request (handle_event raises BOTH).
-            // Mirrors wayland's relayout-only generate_frame path.
-            // Retire ONLY the request this frame observed: a lifecycle callback
-            // running inside the render above can raise a new one, and a bare
-            // `= false` here would erase it.
+            // Relayout already updated layout_results; send the full WebRender transaction and retire the observed epoch.
             self.common
                 .clear_regeneration_unless_reraised(regen_epoch_seen);
             if let RenderMode::Gpu(ref gl_context, _) = self.render_mode {
@@ -6958,8 +5694,7 @@ impl X11Window {
             }
             true
         } else if self.common.regeneration_pending() {
-            // Captured BEFORE the render: a callback inside it can raise a new
-            // regeneration request, and only what we saw here may be retired.
+            // Capture regen epoch before layout so requests raised inside it survive.
             let regen_epoch_seen = self.common.regen_epoch();
             if let Err(e) = self.regenerate_layout() {
                 return Err(WindowError::PlatformError(format!("Layout failed: {}", e)));
@@ -6974,20 +5709,10 @@ impl X11Window {
             false
         };
 
-        // The caret may have moved on ANY of those paths — including the
-        // relayout-only fast path, which skips regenerate_layout_inner's tail
-        // entirely. Without this an over-the-spot IME kept drawing its
-        // candidate window wherever the caret was when the last FULL
-        // regeneration happened. Gated internally on the caret/focus identity
-        // actually having changed.
+        // Sync IME position on all paths (including relayout-only fast paths).
         self.sync_ime_state();
 
-        // Drain accessibility actions queued by the AT-SPI adapter (a screen
-        // reader's 'click' on a button, etc.). The accesskit thread only parks
-        // them in pending_actions; process_accessibility_actions() existed on
-        // every backend but NOTHING ever called it — do_action() returned True
-        // at the D-Bus level and the action was never dispatched. Must run
-        // before the render-mode borrow below (it takes &mut self).
+        // Drain pending AT-SPI accessibility actions before borrowing render_mode.
         #[cfg(feature = "a11y")]
         self.process_accessibility_actions();
 
@@ -7002,11 +5727,7 @@ impl X11Window {
 
                     let mut rendered = false;
 
-                    // WHERE A CPU PRESENT GOES. `note_present` says a present
-                    // took 40 ms; it cannot say which part. A trace-level run
-                    // with every log category on shows NOTHING between two
-                    // caret-blink presents, so the whole cost is inside this
-                    // block and the only way to attribute it is from inside.
+                    // Time sub-phases of the CPU present for rendering diagnostics.
                     let phase_clock = std::time::Instant::now();
                     let mut t_vview_ms = 0.0f64;
                     let mut t_prepare_ms = 0.0f64;
@@ -7034,16 +5755,7 @@ impl X11Window {
                         }
                     }
 
-                    // Re-invoke any VirtualViews queued for in-place re-render
-                    // (e.g. MapWidget tiles delivered by a background writeback
-                    // that called trigger_all_virtual_view_rerender). The GPU
-                    // path does this inside generate_frame; the CPU path has no
-                    // generate_frame, so without this the re-render queue is
-                    // never drained and async-loaded VirtualView content never
-                    // appears on the CPU backend. Must run BEFORE render_frame
-                    // reads layout_results.
-                    // One drain for every backend: it re-invokes in place AND rebuilds
-                    // the CPU hit-tester (the rebuilt child DOMs carry fresh NodeIds).
+                    // Drain queued VirtualView re-renders and rebuild CPU hit-tester before render_frame.
                     let t0 = std::time::Instant::now();
                     self.common.drain_virtual_view_updates();
                     t_vview_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -7066,14 +5778,7 @@ impl X11Window {
                             let ws = &layout_window.current_window_state;
                             // THE factor of the window's frame (A10-17).
                             let dpi = layout_window.frame_scale();
-                            // A10-05: the frame is as large as the WINDOW, in
-                            // device pixels. The logical size is px / dpi, and
-                            // the renderer's ceil(logical * dpi) of that lands
-                            // one pixel above px wherever the f32 round trip
-                            // overshoots (1003 px at 175 %: a 1004 px frame).
-                            // Hand it the length that renders to exactly px:
-                            // px is round(logical * dpi), with the frame's own
-                            // factor (the round trip is off by 1e-4 px).
+                            // Derive logical dimensions that round back to exact physical window pixels.
                             let phys_w = azul_layout::window::present_geometry::surface_len_px(
                                 ws.size.dimensions.width, dpi,
                             );
@@ -7088,16 +5793,7 @@ impl X11Window {
                             );
 
                             if width > 0.0 && height > 0.0 {
-                                // Shared CPU renderer (the SAME path as headless):
-                                // display-list damage diff + scroll-offset feed +
-                                // thin-strip scroll-shift with fast-path eligibility +
-                                // offset-aware incremental/full render, all inside
-                                // render_frame. Replaces the logic that used to live
-                                // here and lacked ALL the scroll machinery (its
-                                // incremental path only damaged the scrollbar, so
-                                // scrolling left the content frozen — #13/#14).
-                                // Transparent material: clear to alpha 0 (the
-                                // ARGB visual carries it); shape from alpha if asked.
+                                // Render via shared CpuBackend (damage diff, scroll shift, and transparency).
                                 self.cpu_backend
                                     .sync_window_flags(&layout_window.current_window_state);
                                 let t0 = std::time::Instant::now();
@@ -7111,40 +5807,13 @@ impl X11Window {
                                 t_render_ms = t0.elapsed().as_secs_f64() * 1000.0;
                                 cpu_frame_rendered = true;
 
-                                // #27 native backbuffer: X11 stays LEGACY by
-                                // design. XPutImage requires the image in the
-                                // VISUAL's channel order — BGRX on real
-                                // servers, with no negotiation mechanism like
-                                // wl_shm.format — so the renderer's RGBA can
-                                // never be the upload buffer directly and the
-                                // swizzle below is unavoidable. (An RGBA-mask
-                                // TrueColor visual would qualify, but none
-                                // ship; revisit only if one appears in the
-                                // wild.)
-                                //
-                                // Blit the rendered pixmap to the X11 window —
-                                // PARTIALLY: only the present-damage rects are
-                                // swizzled and uploaded. `render_frame` records
-                                // paint damage (pixels re-rasterised) and PRESENT
-                                // damage (pixels that changed on screen, i.e.
-                                // paint ∪ pixel-shifted scroll clips); the old
-                                // code ignored both and swizzled + XPutImage'd
-                                // the FULL window on every present (≈8 MB
-                                // convert + 8 MB socket write per hover event at
-                                // 1080p). FrameDamage::None → skip the upload
-                                // entirely (the previous frame is on screen and
-                                // valid) UNLESS the OS asked for a re-present
-                                // (Expose/MapNotify → os_present_requested).
+                                // Swizzle RGBA->BGRX and upload only changed present-damage rects (or full frame if requested).
                                 if let Some(ref pixmap) = self.cpu_backend.last_frame {
                                     let pw = pixmap.width() as c_uint;
                                     let ph = pixmap.height() as c_uint;
                                     let data = pixmap.data();
 
-                                    // R2: if the blitted pixmap is smaller than the
-                                    // window, the uncovered window area shows the X11
-                                    // window background (black) — the reported "bg goes
-                                    // black when window < content". Surface it so the
-                                    // per-OS run can confirm this is the flicker source.
+                                    // Warn if pixmap is smaller than window (uncovered area shows X11 background).
                                     let phys =
                                         self.common.current_window_state().size.get_physical_size();
                                     if pw != phys.width || ph != phys.height {
@@ -7170,13 +5839,7 @@ impl X11Window {
                                     if let Some(rects) = present_rects {
                                         unsafe {
                                             let screen = (self.xlib.XDefaultScreen)(self.display);
-                                            // XCreateImage needs the visual and depth to be
-                                            // consistent. The window uses a 32-bit ARGB visual;
-                                            // pairing depth=32 (below) with the 24-bit DEFAULT
-                                            // visual makes XCreateImage return NULL → the blit is
-                                            // skipped → the window stays black. Re-find the
-                                            // matching 32-bit visual (XMatchVisualInfo is
-                                            // client-side — no server round-trip).
+                                            // Match the window's 32-bit visual for XCreateImage (XMatchVisualInfo is client-side).
                                             let visual = if self.has_argb_visual {
                                                 let mut vinfo: defines::XVisualInfo =
                                                     std::mem::zeroed();
@@ -7195,13 +5858,7 @@ impl X11Window {
                                             } else {
                                                 (self.xlib.XDefaultVisual)(self.display, screen)
                                             };
-                                            // XPutImage requires the image depth to EQUAL the
-                                            // drawable (window) depth. The window uses a 32-bit
-                                            // ARGB visual (for transparency), not the screen
-                                            // default (usually 24) — so using XDefaultDepth here
-                                            // made XPutImage fail with BadMatch (opcode 72 /
-                                            // error code 8) and the window stayed black. Match
-                                            // the window's actual depth.
+                                            // Match the window's actual depth (32 for ARGB) so XPutImage avoids BadMatch.
                                             let depth: c_uint = if self.has_argb_visual {
                                                 32
                                             } else {
@@ -7209,13 +5866,7 @@ impl X11Window {
                                                     as c_uint
                                             };
 
-                                            // MIT-SHM first (shm.rs): the damaged rects
-                                            // go into a shared segment and the server
-                                            // reads them there - no pixel through the
-                                            // socket. Probed once per window; a remote
-                                            // display, a missing extension or a refused
-                                            // attach leaves the XPutImage loop below
-                                            // in charge for good.
+                                            // Try MIT-SHM first (probed once per window); fall back permanently to XPutImage on failure.
                                             if !self.shm_probed {
                                                 self.shm_probed = true;
                                                 match shm::X11ShmUpload::probe(
@@ -7258,8 +5909,7 @@ impl X11Window {
                                                     );
                                                 }
                                             }
-                                            // Uploaded through MIT-SHM: nothing is left
-                                            // for the XPutImage loop.
+                                            // Skip XPutImage loop if MIT-SHM already uploaded all damage rects.
                                             let rects = if uploaded { Vec::new() } else { rects };
 
                                             for (rx, ry, rw, rh) in rects {
@@ -7321,10 +5971,7 @@ impl X11Window {
                                         }
                                     }
                                     t_blit_ms = t_blit0.elapsed().as_secs_f64() * 1000.0;
-                                    // None → nothing changed on screen; the
-                                    // retained frame stays valid. Still counts
-                                    // as rendered (do NOT fall through to the
-                                    // solid-fill fallback, which would flash).
+                                    // FrameDamage::None leaves the retained frame valid; still mark rendered.
                                     rendered = true;
                                 }
                                 // (previous-display-list tracking now lives inside
@@ -7355,10 +6002,7 @@ impl X11Window {
                     );
 
                     if !rendered {
-                        // R2: no pixmap was produced this frame (e.g. unchanged
-                        // display list but the retained pixmap was dropped) — we
-                        // paint a solid fallback colour instead of the content,
-                        // which flips with real frames as the black/white flicker.
+                        // Paint solid fallback background if no pixmap was produced.
                         crate::plog_warn!(
                             "[x11 cpu] no rendered pixmap — painting solid fallback bg instead of \
                              content (R2 flicker suspect)"
@@ -7429,13 +6073,7 @@ impl X11Window {
                 self.request_redraw();
             }
 
-            // Retire the redraw request THIS frame serviced. The CPU path used
-            // to return without ever retiring it (only the GPU tail did), so
-            // once raised it stayed pending forever and poll_event's gate
-            // called render_and_present on EVERY loop wake — a full
-            // damage-diff/render pass per mouse-motion event. Epoch-guarded,
-            // so the fade re-arm above and any request raised by a callback
-            // inside this render survive (mirrors the Wayland CPU tail).
+            // Retire the redraw request serviced by this CPU frame (preserving newer epochs).
             self.needs_redraw.retire_unless_reraised(redraw_epoch_seen);
 
             // Same close-out as the GPU tail: the pacer only ever saw GPU
@@ -7460,10 +6098,7 @@ impl X11Window {
             gl_context.make_current();
         }
 
-        // Step 3.5: If layout was NOT regenerated, send lightweight transaction
-        // for scroll offsets + GPU values + image callback updates.
-        // When layout WAS regenerated, regenerate_layout() already sent the full
-        // transaction via common::layout::generate_frame().
+        // Step 3.5: Send lightweight transaction if layout was not regenerated.
         if !layout_was_regenerated {
             // Early-return optimization: if the display list is already initialized
             // and layout wasn't regenerated, check if there's any visual change at all.
@@ -7521,14 +6156,7 @@ impl X11Window {
                 // full display list rebuild rather than lightweight.
                 let has_virtual_view_updates =
                     !layout_window.pending_virtual_view_updates.is_empty();
-                // display_list_dirty = the display list was regenerated
-                // internally WITHOUT a relayout (caret blink toggle, selection
-                // change, text undo/redo, IME preedit, ChangeNodeImage). The
-                // image-only transaction below `skip_scene_builder()`s, so the
-                // new display list would never reach WebRender — caret/
-                // selection/undo looked frozen in GPU mode until the next
-                // relayout. Consume the flag and take the full-frame path
-                // (same as macOS's display_list_dirty consumer).
+                // Full rebuild when display_list_dirty is set (caret/selection/undo/IME), bypassing lightweight skip.
                 let display_list_dirty = self.common.display_list_dirty;
                 self.common.display_list_dirty = false;
                 if has_virtual_view_updates || display_list_dirty {
@@ -7542,8 +6170,7 @@ impl X11Window {
                         render_api.flush_scene_builder();
                     }
                 } else if let Some(document_id) = self.common.document_id {
-                    // Sends nothing when nothing changed - see
-                    // common::layout::submit_lightweight_frame.
+                    // No-op when unchanged (see common::layout::submit_lightweight_frame).
                     let _sent = crate::desktop::shell2::common::layout::submit_lightweight_frame(
                         layout_window,
                         render_api,
@@ -7556,9 +6183,9 @@ impl X11Window {
             }
         }
 
-        // Step 5's framebuffer size, read BEFORE the renderer is borrowed mutably.
+        // Read framebuffer size before mutably borrowing renderer.
         let physical_size = self.common.current_window_state().size.get_physical_size();
-        // The canvas follows the mode the window shows (THE clear colour).
+        // Sync GL clear color with window mode.
         self.common.sync_renderer_clear_color();
 
         // Step 4: Update WebRender (re-borrow renderer after layout_window borrow)
@@ -7569,20 +6196,13 @@ impl X11Window {
             }
         };
         renderer.update();
-        // Clamp to >= 1x1: a reparenting/compositing WM delivers a 0-size
-        // ConfigureNotify on iconify (minimize) and during some maximize
-        // transitions; feeding 0 into WebRender render()/glViewport crashes
-        // (the CPU path already guards width/height > 0; the GPU path did not).
+        // Clamp to >= 1x1 because WMs may emit 0-size ConfigureNotify during iconify/maximize.
         let framebuffer_size = webrender::api::units::DeviceIntSize::new(
             (physical_size.width as i32).max(1),
             (physical_size.height as i32).max(1),
         );
 
-        // Back buffer age (EGL_EXT_buffer_age): lets WebRender render only
-        // the dirty regions accumulated over the last `age` frames instead of
-        // the full frame. 0 (unsupported / query failed / new buffer) means
-        // "buffer content undefined" and degrades to a full render — exactly
-        // today's behavior. Age resets to 0 automatically on surface resize.
+        // Query EGL_EXT_buffer_age for partial WebRender renders (0 degrades to full render).
         let buffer_age = match &self.render_mode {
             RenderMode::Gpu(gl_context, _) => gl_context.buffer_age(),
             _ => 0,
@@ -7627,13 +6247,7 @@ impl X11Window {
 
         self.common.display_list_initialized = true;
 
-        // Step 6: Swap buffers. When WebRender reported a buffer-age-widened
-        // total damage region (see PartialPresentDamage) pass it to
-        // eglSwapBuffersWithDamage so the compositor only updates that
-        // region. Force a FULL swap when the OS asked for a repaint
-        // (Expose/MapNotify: on-screen content may be stale/undefined, and a
-        // partial present would leave the uncovered area stale on
-        // non-composited X11).
+        // Step 6: Swap buffers with buffer-age damage (force full swap on Expose/MapNotify).
         if let RenderMode::Gpu(gl_context, _) = &self.render_mode {
             let force_full = self.os_present_requested;
             self.os_present_requested = false;
@@ -7659,9 +6273,7 @@ impl X11Window {
             }
         }
 
-        // Clean up old textures from previous epochs to prevent memory leak
-        // This must happen AFTER render() and buffer swap when WebRender no longer needs the
-        // textures
+        // Clean up old-epoch GL textures after render() and buffer swap.
         if let Some(ref layout_window) = self.common.layout_window {
             crate::desktop::gl_texture_integration::remove_old_gl_textures(
                 &layout_window.document_id,
@@ -7693,12 +6305,7 @@ impl X11Window {
             std::process::exit(0);
         }
 
-        // Retire the render-intent request HERE, not at the top: this line is
-        // only reached by a call that actually rendered and presented. Every
-        // early return above — the 0-size window on minimise, and the
-        // renderer/render/swap failures — now leaves it RAISED, so the next turn
-        // of the loop retries instead of silently dropping the repaint. And the
-        // epoch check means the scrollbar-fade re-arm above survives too.
+        // Retire redraw intent only after a successful present (keeping any re-armed epoch).
         self.needs_redraw.retire_unless_reraised(redraw_epoch_seen);
 
         // Frame-pacing stamp + the cost of this present (see `note_present`).
@@ -7707,16 +6314,7 @@ impl X11Window {
         Ok(())
     }
 
-    /// Apply initial window state at startup for fields not set during window creation.
-    ///
-    /// During new(), the following are already applied directly:
-    /// - size (via XCreateWindow)
-    /// - position (via position_window_on_monitor)
-    /// - decorations (override_redirect for None only)
-    /// - background_material (via apply_background_material)
-    ///
-    /// This method applies the remaining fields and sets previous_window_state
-    /// so that sync_window_state() works correctly for future changes.
+    /// Apply initial window state fields not set during window creation, then seed baselines.
     fn apply_initial_window_state(&mut self) {
         use std::ffi::CString;
 
@@ -7725,8 +6323,7 @@ impl X11Window {
         // Title — XStoreName is NOT called in new(), so we must apply it here
         self.publish_window_title(self.common.current_window_state().title.as_str());
 
-        // Window frame (Maximized, Minimized, Fullscreen)
-        // Must be done AFTER XMapWindow since _NET_WM_STATE messages go to the root window
+        // Apply frame state (maximized/minimized/fullscreen) after XMapWindow via _NET_WM_STATE.
         match self.common.current_window_state().flags.frame {
             WindowFrame::Maximized => unsafe {
                 self.send_wm_state_change(
@@ -7778,32 +6375,7 @@ impl X11Window {
         self.common.mark_os_synced();
     }
 
-    /// Synchronize X11 window properties with current_window_state
-    /// Hand the drag to the WINDOW MANAGER via `_NET_WM_MOVERESIZE`, direction
-    /// 8 (`_NET_WM_MOVERESIZE_MOVE`).
-    ///
-    /// The manual alternative — reading the pointer every motion event and
-    /// writing a new window position — cannot keep up: the window trails the
-    /// cursor, and once the cursor leaves the dragged element the events stop
-    /// arriving at it at all, so the drag dies mid-gesture. A WM-managed move
-    /// has none of that: the WM owns the pointer grab until the button is
-    /// released, and it gets snapping and multi-monitor behaviour right for
-    /// free.
-    ///
-    /// Wayland (xdg_toplevel.move) and macOS (performWindowDragWithEvent:)
-    /// already took the native path; X11 fell through to the default no-op in
-    /// `common::event`, which is why dragging felt worse here.
-    ///
-    /// The pointer position comes from the CURRENT state: the gesture
-    /// threshold turns the press into a `DragStart` on a later MotionNotify,
-    /// so this is the pointer as of that motion. WMs treat the value as the
-    /// drag anchor, so that is the right one to send.
-    /// The window's top-left in ROOT coordinates (physical px), for a
-    /// `_NET_WM_MOVERESIZE` request: what the last ConfigureNotify resolved,
-    /// else the state's absolute position, else one `XTranslateCoordinates`
-    /// round trip — a popup's `RelativeToParentWindow` offset says nothing
-    /// about the root on its own, and a window dragged before its first
-    /// configure has no position at all yet.
+    /// Top-left window origin in root-space physical pixels (cached configure, state position, or `XTranslateCoordinates`).
     fn root_origin_physical(&self) -> (f32, f32) {
         if let Some((x, y)) = self.last_absolute_origin {
             return (x as f32, y as f32);
@@ -7836,13 +6408,7 @@ impl X11Window {
         }
     }
 
-    /// Pointer lock via `XGrabPointer` with `confine_to` set to our own
-    /// window — the confinement IS the lock, and it is what makes
-    /// `XI_RawMotion` deliver a usable unbounded delta stream instead of
-    /// motion that dies at the screen edge.
-    ///
-    /// `owner_events = True` so ordinary pointer events keep routing normally
-    /// while the grab is held; the app still gets its clicks.
+    /// Lock/confine the pointer via `XGrabPointer` (`owner_events = true`) so `XI_RawMotion` sends unbounded deltas.
     fn handle_set_pointer_lock(&mut self, locked: bool) -> bool {
         let display = self.display;
         let window = self.window;
@@ -7868,11 +6434,7 @@ impl X11Window {
                 defines::CurrentTime,
             );
             (self.xlib.XFlush)(display);
-            // A grab is genuinely refusable: another client may already hold
-            // the pointer (a menu, a drag, a screen locker), or the window may
-            // not be viewable yet. Report what actually happened — the caller
-            // stores THIS, not what was asked for, because RawMouseMotion is
-            // gated on it.
+            // Report actual grab outcome because RawMouseMotion is gated on the pointer lock state.
             status == defines::GrabSuccess
         }
     }
@@ -7882,15 +6444,10 @@ impl X11Window {
             let ws = self.common.current_window_state();
             match ws.mouse_state.cursor_position.get_position() {
                 Some(p) => (p.x, p.y),
-                None => return, // no cursor, nothing to drag from
+                None => return, // no cursor position available
             }
         };
-        // Window-relative -> root: the WM needs screen coordinates, and it
-        // needs them in PHYSICAL pixels. `cursor_position` is LOGICAL (every
-        // pointer event goes through `to_logical_pos`); the window origin
-        // from ConfigureNotify is physical. Adding them raw was right only at
-        // scale 1.0 — at Xft.dpi 192 the anchor landed `cursor` px off and
-        // KWin/xfwm4 jumped the window by that much on the first motion.
+        // Convert window-relative logical cursor to root-space physical coordinates for the WM.
         let s = self.hidpi();
         let (ox, oy) = self.root_origin_physical();
         let handed_over = self.begin_net_wm_moveresize(
@@ -7904,14 +6461,7 @@ impl X11Window {
             // made the drag die until the next press.
             return;
         }
-        // The WM takes its own pointer grab now (owner_events = False in
-        // mutter, KWin and xfwm4), so the ButtonRelease that ends the drag
-        // goes to the WM and never arrives here — and the EnterNotify /
-        // FocusOut with mode NotifyUngrab that do arrive are filtered as
-        // grab noise. Nothing else clears `left_down`, so after every native
-        // drag the next press diffed `true → true` (no MouseDown) and every
-        // motion read as a drag. Release the buttons at the hand-off: the
-        // pointer is the WM's from here until it comes up.
+        // Release button flags on hand-off because the WM grab captures the matching ButtonRelease.
         if self.common.app.settings().shell.hit_debug {
             eprintln!("[hit-debug] begin_interactive_move clears buttons");
         }
@@ -7922,11 +6472,7 @@ impl X11Window {
         });
     }
 
-    /// Adopt a WM-driven `_NET_WM_STATE` change.
-    ///
-    /// Reads the property back and applies it with `WindowStateSource::Os`, so
-    /// the OS-sync baseline advances with it and `sync_window_state` does not
-    /// echo the state straight back to the window manager.
+    /// Sync WM-driven `_NET_WM_STATE` changes as `WindowStateSource::Os` so `sync_window_state` does not echo them.
     fn handle_property_notify(&mut self, ev: &defines::XPropertyEvent) -> ProcessEventResult {
         let atoms = *self.net_wm_state_atoms.get_or_insert_with(|| {
             let intern = |name: &[u8]| -> Atom {
@@ -8015,17 +6561,12 @@ impl X11Window {
     fn sync_window_state(&mut self) {
         use std::ffi::CString;
 
-        // Diff against the OS-SYNC baseline, not the event baseline:
-        // `previous_window_state` is advanced by every completed event pass, so
-        // diffing it here would push (and echo) geometry the WM itself just
-        // reported. `take_os_sync_diff` hands over (baseline, current) and
-        // advances the baseline in the same call.
+        // Diff against the OS-sync baseline so WM-reported geometry is not echoed back.
         let Some((previous, current)) = self.common.take_os_sync_diff() else {
-            return; // First frame, nothing to sync
+            return; // first frame: skip sync
         };
 
-        // MWA-B5: decoration mode changed at runtime → re-apply motif hints
-        // (creation applies the initial value before mapping).
+        // Re-apply Motif decoration hints if decorations changed at runtime.
         if previous.flags.decorations != current.flags.decorations {
             unsafe {
                 apply_motif_wm_hints(
@@ -8166,22 +6707,9 @@ impl X11Window {
         }
     }
 
-    /// Apply window background material for X11
+    /// Apply window background material (32-bit ARGB clear-color transparency or `_NET_WM_WINDOW_OPACITY`).
     ///
-    /// This function supports two different transparency modes:
-    ///
-    /// 1. **Background-only transparency** (if `has_argb_visual` is true):
-    ///    The window was created with a 32-bit ARGB visual. Background transparency
-    ///    is achieved by calling `glClearColor(r, g, b, 0)` - the background becomes
-    ///    transparent but rendered content stays fully opaque.
-    ///    See: https://stackoverflow.com/a/9215724 (inspired by datenwolf/FTB)
-    ///
-    /// 2. **Whole-window transparency** (if `has_argb_visual` is false): Uses
-    ///    `_NET_WM_WINDOW_OPACITY` which affects the entire window including rendered content.
-    ///    Useful for effects like fading tooltips in/out.
-    ///
-    /// For blur effects: X11 has no standard blur protocol - depends on compositor
-    /// (picom, compton, etc.). We use ~88% opacity as a fallback hint.
+    /// Uses ~88% opacity as a fallback blur hint since X11 has no standard blur protocol.
     fn apply_background_material(&mut self, material: azul_core::window::WindowBackgroundMaterial) {
         use azul_core::window::WindowBackgroundMaterial;
 
@@ -8346,12 +6874,7 @@ impl PlatformWindow for X11Window {
         Some(views as &mut dyn crate::desktop::shell2::common::webview::WebViewBackend)
     }
 
-    /// The popup that holds the keyboard is an override-redirect X window
-    /// that never gets the input focus, so its keys arrive HERE and the
-    /// shared rule (`forward_keys_to_popup`) parked them in its mailbox. The
-    /// popup is registered in this process: run its pass now, the way
-    /// Wayland's parent runs its popup's `key_event`, instead of leaving the
-    /// key until something else wakes the popup.
+    /// Run the event pass on an override-redirect popup that received forwarded keys from its parent.
     fn deliver_forwarded_keys(&mut self) {
         let own = self.window as u64;
         for wid in super::registry::get_all_window_ids() {
@@ -8468,9 +6991,7 @@ impl PlatformWindow for X11Window {
     // Timer Management (X11 Implementation - uses timerfd for native OS timer support)
 
     fn flush_a11y_tree_update(&mut self) {
-        // MWA-A3e: push incremental a11y updates (text edits / caret moves)
-        // parked in last_tree_update by the event pass; previously they only
-        // reached AT-SPI on the next full relayout.
+        // Flush incremental accessibility tree updates parked by the event pass.
         #[cfg(feature = "a11y")]
         {
             let pending = self
@@ -8599,7 +7120,7 @@ impl PlatformWindow for X11Window {
         self.pending_window_creates.push(options);
     }
 
-    // REQUIRED: Menu Display
+    // Menu Display
 
     fn show_menu_from_callback(
         &mut self,
@@ -8646,13 +7167,7 @@ impl PlatformWindow for X11Window {
         X11Window::sync_window_state(self);
     }
 
-    /// Hand the drag to the window manager via `_NET_WM_MOVERESIZE`.
-    ///
-    /// The implementation is the inherent one below; this forwarder is what
-    /// makes it REACHABLE. Without it the call in `dispatch_events_propagated`
-    /// bound to the trait's old no-op default and dragging an AzWriter window
-    /// by its titlebar did nothing, while the real code sat here looking
-    /// finished. Same shape as `sync_window_state` above.
+    /// Forward interactive move to `X11Window::handle_begin_interactive_move`.
     fn handle_begin_interactive_move(&mut self) {
         X11Window::handle_begin_interactive_move(self);
     }
@@ -8694,35 +7209,7 @@ impl X11Window {
         links
     }
 
-    /// The user left the menu: take the WHOLE chain down, deepest first.
-    ///
-    /// A menu is transient — it exists only while the user is in it — and it
-    /// is its own X window, which X11 never gives the input focus to (it is
-    /// override-redirect). So the two things that mean "the user left" are
-    /// the owning toplevel's `FocusOut` and a press the menu's own pointer
-    /// grab delivered from outside it, and NEITHER of them can be answered by
-    /// closing one window: the grab belongs to whichever menu took it last,
-    /// and the toplevel is not a menu at all. Nothing in the tree ever closed
-    /// a chain, so menus accumulated — a menu from an earlier right-click was
-    /// still mapped beside a new one on the live run — and every one of them
-    /// stayed live enough to deliver an activation.
-    ///
-    /// Idempotent: a second call finds nothing left to close, so a double
-    /// click, or the focus change that follows the click that already
-    /// dismissed the chain, is a no-op rather than a second teardown.
-    ///
-    /// `close()` ungrabs the pointer for a `Menu` window and destroys its X
-    /// window; the run loop drops it on `!is_open`.
-    /// A menu that is closing takes its chain with it.
-    ///
-    /// Activating an item sets `close_requested` on the window the item
-    /// lives in - the SUBMENU - and the shell then closes exactly that one.
-    /// Its parent stayed on screen, mapped and grabbed, after the user had
-    /// already chosen something. Measured live: after clicking "Delete" in a
-    /// submenu, the 160x133 parent was still there seconds later.
-    ///
-    /// `menus_to_dismiss` already answers "what else goes with this one"; the
-    /// activation path simply never asked.
+    /// Dismiss the entire menu chain if this window is a menu (e.g. after item activation).
     pub(super) fn dismiss_chain_if_menu(&mut self) {
         if self.common.current_window_state().flags.window_type
             == azul_core::window::WindowType::Menu
@@ -8783,11 +7270,10 @@ impl X11Window {
             anchor,         // The node the menu was opened for (drives min-width)
             Some(position), // Position for menu
             None,           // No parent menu
-            // The item picked in it runs in THIS window (run.rs, `run_menu_picks`).
+            // Activated menu items dispatch in this window (see run_menu_picks).
             self.common.menu_picks.clone(),
         );
-        // Parent the menu to THIS window so it reuses our X display (single
-        // shared event pump) and is positioned relative to us.
+        // Parent the menu to this window to share the X display and position relative to it.
         menu_options.parent_window_id = self.window as u64;
 
         // Queue window creation request
@@ -8885,9 +7371,7 @@ impl Drop for X11Window {
         // Unregister from global registry before closing
         super::registry::unregister_window(self.window as u64);
 
-        // The graphics BEFORE the X resources they depend on, then the window
-        // and the display (`close`). A window the loop closed already let
-        // go of both; one dropped open (the end of the run) does it here.
+        // Release graphics before destroying the X window and display.
         self.release_graphics();
         self.close();
     }
@@ -8896,13 +7380,7 @@ impl Drop for X11Window {
 // IME Position Management
 
 impl X11Window {
-    /// Sync ime_position from window state to OS
-    /// Sync IME position to OS (X11 with XIM)
-    /// MWA-C-text_input: keep the XIC focus state in sync with
-    /// editable-focus × window-focus (Wayland/macOS gate their IME the same
-    /// way). The IC was focused once at creation and never released, so the
-    /// input method could pop its candidate window with nothing editable
-    /// focused, and kept it while the window was in the background.
+    /// Keep XIC input focus synced with `(window_focused && has_active_editing)`.
     pub fn sync_ime_focus_state(&mut self) {
         let want = self.common.current_window_state().window_focused
             && self
@@ -8918,19 +7396,7 @@ impl X11Window {
         }
     }
 
-    /// Keep the IME in step with the LIVE focus / editing / caret state.
-    ///
-    /// `sync_ime_focus_state` and the spot update used to run only from
-    /// FocusIn/FocusOut and from the tail of a FULL `regenerate_layout_inner`.
-    /// Clicking into a contenteditable produces a focus restyle, an incremental
-    /// relayout and a re-render — none of which run that tail — so the XIC
-    /// stayed unfocused and a CJK input method never engaged; and while typing,
-    /// the relayout-only frame path never moved the spot, so an over-the-spot
-    /// IME drew its candidate window at a stale position.
-    ///
-    /// Called at the end of every event pass and every frame. The caret-rect
-    /// recompute (a walk of the layout tree) is gated on the focus/editing/caret
-    /// identity actually having changed; the XIC focus call diffs internally.
+    /// Sync XIC focus and IME spot position when window focus, editing node, or caret changes.
     pub(super) fn sync_ime_state(&mut self) {
         let key = {
             let lw = self.common.layout_window.as_ref();
@@ -8955,12 +7421,7 @@ impl X11Window {
         }
     }
 
-    /// Replace the guessed keyboard state with the server's, via `XQueryKeymap`.
-    ///
-    /// The KeymapNotify that follows FocusIn does the same job; this covers the
-    /// case where it never arrives (a WM/compositor that does not deliver it,
-    /// or a build whose libX11 lacks the lenient symbol keeps the cleared
-    /// state, which is still better than a stale one).
+    /// Resync keyboard state from the server via `XQueryKeymap` (fallback if `KeymapNotify` is filtered).
     pub(super) fn resync_keyboard_state_from_server(&mut self) {
         let Some(query) = self.xlib.XQueryKeymap else {
             self.clear_keyboard_state();
@@ -8978,8 +7439,7 @@ impl X11Window {
         use defines::XPoint;
 
         if let ImePosition::Initialized(rect) = self.common.current_window_state().ime_position {
-            // ime_position is logical; the XIM spot / GDK cursor rect are
-            // window-relative PHYSICAL px.
+            // Convert logical ime_position to window-relative physical pixels.
             let scale = self.hidpi();
             // Use XIM if available (preferred over GTK)
             if let Some(ref ime_mgr) = self.ime_manager {
@@ -8988,10 +7448,7 @@ impl X11Window {
                     y: (rect.origin.y * scale) as i16,
                 };
 
-                // XNSpotLocation must be wrapped in an XNPreeditAttributes
-                // nested list per the XIM spec. The IM only consults it when
-                // the negotiated input style is XIMPreeditPosition, but it
-                // costs almost nothing to push for other styles too.
+                // Wrap XNSpotLocation in XNPreeditAttributes as required by the XIM spec.
                 unsafe {
                     let xic = ime_mgr.get_xic();
                     let nested = (self.xlib.XVaCreateNestedList)(
@@ -9034,17 +7491,7 @@ impl X11Window {
 }
 
 impl X11Window {
-    /// Send a `_NET_WM_STATE` client message to add or remove a window manager state atom.
-    ///
-    /// `action`: 0 = remove, 1 = add.
-    /// `atom1_name`: null-terminated atom name (e.g. `b"_NET_WM_STATE_ABOVE\0"`).
-    /// `atom2_name`: optional second atom (used for maximize vert+horz).
-    /// ICCCM 4.1.4: iconify (minimize) by sending a `WM_CHANGE_STATE`
-    /// ClientMessage (IconicState) to the root window. `XUnmapWindow`ing a
-    /// top-level means WITHDRAWN, not iconic — the WM forgets the window
-    /// entirely (no taskbar entry, no Alt-Tab), leaving the user nothing to
-    /// restore. Restore stays `XMapWindow` (mapping an iconic window
-    /// normalizes it, ICCCM).
+    /// Iconify the window via `WM_CHANGE_STATE` (`IconicState`, ICCCM 4.1.4; `XUnmapWindow` withdraws it).
     unsafe fn send_wm_iconify(&self) {
         let screen = (self.xlib.XDefaultScreen)(self.display);
         let root = (self.xlib.XRootWindow)(self.display, screen);
@@ -9106,14 +7553,7 @@ impl X11Window {
         );
     }
 
-    /// MWA-B11: start a WM-managed interactive resize (or move, direction 8)
-    /// via _NET_WM_MOVERESIZE. Mirrors the _NET_WM_STATE ClientMessage
-    /// sender above; the implicit pointer grab from the triggering button
-    /// press MUST be released first, or the WM cannot take the pointer.
-    /// Read the window manager's `_NET_SUPPORTED` list off the root window.
-    ///
-    /// Cached: the list changes only when the WM is replaced, and this is on
-    /// the press path of every titlebar drag.
+    /// Return and cache the WM's `_NET_SUPPORTED` atom list from the root window.
     fn net_supported(&mut self) -> &[std::os::raw::c_ulong] {
         if self.net_supported_cache.is_none() {
             let mut list: Vec<std::os::raw::c_ulong> = Vec::new();
@@ -9170,11 +7610,7 @@ impl X11Window {
         self.net_supported_cache.as_deref().unwrap_or(&[])
     }
 
-    /// Returns whether the drag was actually handed to the WM.
-    ///
-    /// `false` means the WM does not advertise `_NET_WM_MOVERESIZE`: nothing
-    /// was sent, the implicit pointer grab from the triggering press is STILL
-    /// OURS, and the caller must not pretend the pointer left.
+    /// Hand an interactive drag/resize to the WM; returns `false` if unsupported (keeping our grab).
     pub(super) fn begin_net_wm_moveresize(
         &mut self,
         x_root: std::os::raw::c_long,
@@ -9188,10 +7624,7 @@ impl X11Window {
                 0,
             )
         };
-        // ASK BEFORE GIVING ANYTHING AWAY. Releasing the grab, sending the
-        // message and clearing the button state are all irreversible, and on a
-        // WM without EWMH move/resize all three are wrong at once - the window
-        // does not move and the drag is dead until the next press.
+        // Probe _NET_SUPPORTED before releasing our grab or clearing button state.
         if moveresize_handoff(self.net_supported(), moveresize_atom)
             == MoveResizeHandoff::Unsupported
         {
@@ -9232,37 +7665,18 @@ impl X11Window {
         true
     }
 
-    /// Check timers and threads, trigger callbacks if needed.
-    /// This is called on every poll_event() to simulate timer ticks.
-    /// If any timer/thread callback requested a visual update, trigger a redraw
-    /// so that scroll offsets / GPU values are sent to WebRender.
+    /// Run expired timers, thread callbacks, and theme updates; mark redraw if any caused visual changes.
     fn check_timers_and_threads(&mut self) {
         use super::super::common::event::PlatformWindow;
-        // Mark the frame, do not post a synthetic Expose: both callers are
-        // followed by the paced render gate (`poll_event` runs it right
-        // after this; `wait_for_events` returns into it), which draws a
-        // raised `needs_redraw`. The Expose `request_redraw` posts only
-        // exists to wake a loop parked in `poll`, and this runs INSIDE the
-        // loop. Posting it made every timer frame - each step of a CSS
-        // animation - wake the loop once more, and cost a second render.
+        // Mark redraw without a synthetic Expose because the loop's render gate runs right after.
         if self.process_timers_and_threads() {
             self.needs_redraw.raise();
         }
 
-        // A runtime light/dark switch. The system style was read once at window
-        // creation and never again, so toggling the desktop theme did nothing
-        // until the app restarted. `observed_system_theme` is a relaxed atomic
-        // load — the D-Bus work that feeds it (the portal's `SettingChanged`
-        // subscription) lives on a watcher thread, never here, because it
-        // BLOCKS on the session bus and that would freeze the event loop. The
-        // watcher writes an eventfd that `wait_for_events` parks on, so this
-        // read runs in the same run-loop turn the signal arrived in.
+        // Adopt runtime light/dark theme changes signaled by the D-Bus watcher thread's eventfd.
         if let Some(new_style) = super::system_style::adopt_observed_theme(&mut self.common) {
             let _ = self.process_window_events(0);
-            // The desktop's own icons are theme artwork: KDE ships breeze and
-            // breeze-dark as two directories, and the tint comes from the
-            // palette. Re-read them BEFORE the relayout that repaints with
-            // them, or the new palette is drawn around the old glyphs.
+            // Reload theme icons before relayout so the new palette matches the updated icons.
             super::system_icons::refresh_system_icons(
                 &self.resources.icon_provider,
                 &new_style,
@@ -9277,21 +7691,7 @@ impl X11Window {
 
     /// Set the window to always be on top (X11 implementation using _NET_WM_STATE_ABOVE)
     fn set_is_top_level(&mut self, is_top_level: bool) {
-        // EWMH: state changes on a MAPPED window MUST be requested via a
-        // _NET_WM_STATE ClientMessage to the root window — both call sites
-        // (apply_initial_window_state, sync_window_state) run post-map. The
-        // previous implementation edited the property directly, which a WM is
-        // free to ignore once the window is mapped, and violated the Xlib
-        // format=32 contract twice while doing it: XChangeProperty data must
-        // be an array of C `long`s (Xlib packs them to 32 bits on the wire),
-        // and XGetWindowProperty RETURNS format-32 data "as an array of longs
-        // … padded in the upper 4 bytes" (XGetWindowProperty(3)). Reading the
-        // property as u32 interleaved every real atom with a 0 pad word, and
-        // writing the filtered u32 Vec back made Xlib read `len` longs out of
-        // a `len`-u32 buffer — so CLEARING always-on-top could corrupt
-        // _NET_WM_STATE and silently drop unrelated states (maximized,
-        // fullscreen). The existing ClientMessage sender handles both add
-        // (action 1) and remove (action 0); use it.
+        // Update _NET_WM_STATE via ClientMessage to root (mapped changes must use messages and format=32 uses c_long).
         unsafe {
             self.send_wm_state_change(
                 if is_top_level { 1 } else { 0 },
@@ -9546,22 +7946,7 @@ impl X11Window {
 mod moveresize_handoff_tests {
     use super::{moveresize_handoff, MoveResizeHandoff};
 
-    /// HANDING A DRAG TO A WM THAT CANNOT TAKE IT.
-    ///
-    /// `begin_net_wm_moveresize` did three irreversible things before finding
-    /// out whether the WM understands `_NET_WM_MOVERESIZE`: it released the
-    /// implicit pointer grab from the triggering press, sent a ClientMessage
-    /// to the root window, and - in `handle_begin_interactive_move` - cleared
-    /// `left_down`/`right_down`/`middle_down` on the grounds that "the pointer
-    /// is the WM's from here".
-    ///
-    /// On a WM that does not advertise the atom (EWMH is optional; the X11
-    /// audit flagged the missing `_NET_SUPPORTED` probe) all three are wrong at
-    /// once: the window does not move, the grab is gone, and the app now
-    /// believes no button is down WHILE THE USER IS STILL HOLDING ONE - so the
-    /// drag is dead until the next press.
-    ///
-    /// The probe has to come first, and its answer decides all three.
+    /// Verify that `begin_net_wm_moveresize` keeps the pointer grab if `_NET_WM_MOVERESIZE` is unsupported.
     #[test]
     fn a_wm_that_does_not_advertise_moveresize_keeps_its_grab() {
         const MOVERESIZE: u64 = 412;
@@ -9586,11 +7971,7 @@ mod moveresize_handoff_tests {
         );
     }
 
-    /// `XInternAtom` returns `None` - the atom 0 - when it cannot intern.
-    /// Zero is not an atom, and must never match, or a failed intern would
-    /// read as "supported" against any list that happens to contain a 0 word.
-    /// Format-32 properties come back as C `long`s padded in the upper bytes,
-    /// which is exactly how a stray 0 gets into such a list.
+    /// Verify that atom `0` (`None` from `XInternAtom`) never matches `_NET_SUPPORTED`.
     #[test]
     fn the_none_atom_is_never_supported() {
         assert_eq!(
@@ -9607,17 +7988,7 @@ mod net_wm_state_readback_tests {
 
     use super::window_frame_from_net_wm_state;
 
-    /// X11 never reads `_NET_WM_STATE` back - there is no `PropertyNotify`
-    /// handler at all - so after the WINDOW MANAGER changes a window's state
-    /// the client keeps its old belief. Measured on this machine, KDE Plasma,
-    /// 2026-09-05: with the window un-maximized by `wmctrl`, a press in the
-    /// top 8 px still entered the interactive-move path (move-path=1), i.e.
-    /// the CSD resize band stayed disabled, because `flags.frame` was still
-    /// `Maximized`. Un-maximizing through the app's own double-click instead
-    /// gave move-path=0 - the band came back. The user-visible symptom is
-    /// "Alt+F10 the window and its resize edges stop working".
-    ///
-    /// This is the pure half: what a set of state atoms MEANS.
+    /// Verify `_NET_WM_STATE` atom combinations map to the expected [`WindowFrame`].
     #[test]
     fn the_state_atoms_decide_the_frame() {
         // Both maximize axes = maximized. EWMH sets them as a pair.
@@ -9663,12 +8034,7 @@ mod net_wm_state_readback_tests {
 mod error_decode_tests {
     use super::{x11_error_name, x11_request_name};
 
-    /// The handler must turn X11's numbers into names. "Error Code: 9" is
-    /// not actionable; "BadDrawable from CreateGC" is.
-    ///
-    /// NEGATIVE CONTROL: making `x11_error_name` return "<extension error>"
-    /// for everything fails the BadDrawable/BadWindow assertions — run and
-    /// seen.
+    /// Verify `x11_error_name` and `x11_request_name` decode core X11 error and opcode numbers.
     #[test]
     fn x11_errors_and_requests_decode_to_names() {
         assert_eq!(x11_error_name(3), "BadWindow");
@@ -9699,14 +8065,7 @@ mod trackpad_gesture_end_tests {
         poll_timeout_with_trackpad_deadline, trackpad_gesture_ended, TRACKPAD_GESTURE_IDLE,
     };
 
-    /// XI2 has no gesture-end event, so the end of a touchpad scroll is
-    /// inferred from silence. It must not be inferred DURING the gesture:
-    /// libinput reports at 100-1000 Hz, so any gap inside a gesture is
-    /// microseconds, but a threshold that fires on one is a spring-back the
-    /// user's own fingers fight.
-    ///
-    /// NEGATIVE CONTROL: make `trackpad_gesture_ended` answer
-    /// `last_scroll.is_some()` — the mid-gesture assertions fail.
+    /// Verify trackpad gesture end is inferred only after the idle timeout elapses.
     #[test]
     fn a_gesture_ends_only_after_the_scroll_goes_quiet() {
         let start = Instant::now();
@@ -9725,21 +8084,13 @@ mod trackpad_gesture_end_tests {
         ));
     }
 
-    /// No gesture in flight, nothing to end — a mouse-wheel-only session must
-    /// never synthesize one.
+    /// Verify idle check stays inactive when no continuous gesture is in flight.
     #[test]
     fn nothing_ends_when_no_gesture_is_armed() {
         assert!(!trackpad_gesture_ended(None, Instant::now()));
     }
 
-    /// THE load-bearing half. The event loop parks in `poll(-1)` — block
-    /// forever — whenever nothing needs a tick, and a deadline inferred from
-    /// silence has no fd to announce it. Without the clamp the idle budget
-    /// elapses inside a `poll()` nobody wakes, and the rubber band stays
-    /// stretched until the user's next scroll.
-    ///
-    /// NEGATIVE CONTROL: make `poll_timeout_with_trackpad_deadline` return
-    /// `timeout_ms` unchanged — the infinite-park assertion fails.
+    /// Verify an active trackpad gesture shortens an infinite `poll(-1)` timeout.
     #[test]
     fn an_armed_gesture_stops_the_loop_parking_forever() {
         let now = Instant::now();
@@ -9756,8 +8107,7 @@ mod trackpad_gesture_end_tests {
         );
     }
 
-    /// A deadline already reached still has to let `poll()` return — `0` there
-    /// is fine but `-1` would be "block forever" all over again.
+    /// Verify an expired gesture deadline clamps `poll()` timeout to `0`, not `-1`.
     #[test]
     fn an_expired_deadline_never_becomes_an_infinite_park() {
         let now = Instant::now();
@@ -9768,8 +8118,7 @@ mod trackpad_gesture_end_tests {
         );
     }
 
-    /// The clamp only ever SHORTENS the park: the 16 ms thread tick and every
-    /// other reason the loop already had to wake keep working.
+    /// Verify trackpad deadline clamping never lengthens an already shorter `poll()` timeout.
     #[test]
     fn the_clamp_never_lengthens_an_existing_timeout() {
         let now = Instant::now();
@@ -9795,14 +8144,7 @@ mod trackpad_gesture_end_tests {
 mod map_and_configure_tests {
     use super::{absolute_origin_plan, record_map, AbsoluteOriginPlan, MapWork};
 
-    /// The FIRST map owes the whole first frame. Every map after it does not:
-    /// an unminimize, a workspace switch back, or any window-manager
-    /// unmap/map used to force a full `RefreshDom` — layout() re-invoked and
-    /// the StyledDom rebuilt from scratch — to put back pixels that never
-    /// changed.
-    ///
-    /// NEGATIVE CONTROL: make `record_map` always answer `MapWork::FirstMap`
-    /// (i.e. drop the `if *has_been_mapped` arm) — the remap assertions fail.
+    /// Verify only the initial map triggers DOM regeneration, while subsequent remaps only repaint.
     #[test]
     fn only_the_first_map_owes_a_dom_rebuild() {
         let mut mapped = false;
@@ -9811,14 +8153,7 @@ mod map_and_configure_tests {
         assert_eq!(record_map(&mut mapped), MapWork::Remap);
     }
 
-    /// A drag-resize delivers one ConfigureNotify per pixel and each one used
-    /// to pay a synchronous `XTranslateCoordinates` round trip. Only the last
-    /// configure of a burst survives to be rendered, so only it has to ask.
-    ///
-    /// NEGATIVE CONTROL: drop the `queued > 0` guard from
-    /// `absolute_origin_plan` (reuse unconditionally when a cache exists) —
-    /// the final configure below reports `Reuse` and the window's position
-    /// would be one burst stale forever.
+    /// Verify `ConfigureNotify` bursts reuse cached origins until the final queued event translates.
     #[test]
     fn a_resize_burst_costs_one_round_trip_not_one_per_event() {
         let mut resolved = None;
@@ -9858,9 +8193,7 @@ mod map_and_configure_tests {
         );
     }
 
-    /// ICCCM: a synthetic (WM-sent) configure already carries root-absolute
-    /// coordinates, so it never asks — and never wants to, since it is exactly
-    /// how a window MOVE is announced.
+    /// Verify ICCCM synthetic `ConfigureNotify` events use their root-absolute coordinates directly.
     #[test]
     fn a_synthetic_configure_never_round_trips() {
         assert_eq!(
@@ -9873,8 +8206,7 @@ mod map_and_configure_tests {
         );
     }
 
-    /// With no cached answer there is nothing to reuse, however deep the
-    /// queue is.
+    /// Verify the first `ConfigureNotify` translates origin when no cached position exists.
     #[test]
     fn the_first_configure_of_the_session_asks() {
         assert_eq!(
@@ -9883,8 +8215,7 @@ mod map_and_configure_tests {
         );
     }
 
-    /// Without `XTranslateCoordinates` there is nothing to skip: fall back to
-    /// the event's own (parent-relative) coordinates exactly as before.
+    /// Verify fallback to event coordinates when `XTranslateCoordinates` is unavailable.
     #[test]
     fn a_server_without_translate_coordinates_uses_the_event() {
         assert_eq!(
@@ -9915,15 +8246,7 @@ mod x11_seam_tests {
         }
     }
 
-    /// X sends a FocusOut/FocusIn pair with mode `NotifyGrab`/`NotifyUngrab`
-    /// whenever ANY grab activates — including this application's own context
-    /// menus, which grab the pointer. Acting on those fired WindowFocusLost on
-    /// the parent, dropped its XIC (so the IME died) and ran a full pass plus
-    /// restyle every time a menu opened. `detail == NotifyPointer` is likewise
-    /// not a window focus change.
-    ///
-    /// NEGATIVE CONTROL: reduce `is_grab_focus_change` to `false` — the three
-    /// grab assertions fail.
+    /// Verify grab-induced focus changes (`NotifyGrab`/`NotifyUngrab`/`NotifyPointer`) are ignored.
     #[test]
     fn a_grab_is_not_a_focus_change() {
         assert!(is_grab_focus_change(&focus_event(
@@ -9940,10 +8263,7 @@ mod x11_seam_tests {
         )));
     }
 
-    /// ...and a real focus change must still be acted on, or Alt-Tab stops
-    /// producing WindowFocusLost at all.
-    ///
-    /// NEGATIVE CONTROL: reduce `is_grab_focus_change` to `true`.
+    /// Verify real focus changes (`NotifyNormal`) are not treated as grab noise.
     #[test]
     fn a_real_focus_change_is_still_one() {
         assert!(!is_grab_focus_change(&focus_event(
@@ -9952,15 +8272,7 @@ mod x11_seam_tests {
         )));
     }
 
-    /// `KeymapNotify` is X11's own remedy for the stuck-key problem: the server
-    /// reports the FULL keyboard state right after every `FocusIn`, so the
-    /// client can replace its guess with the truth instead of waiting for a
-    /// release it will never receive. It is only delivered if the window
-    /// SELECTS it.
-    ///
-    /// NEGATIVE CONTROL: drop `| KeymapStateMask` from
-    /// `X11_WINDOW_EVENT_MASK` — no KeymapNotify is ever delivered and this
-    /// fails.
+    /// Verify `X11_WINDOW_EVENT_MASK` selects `KeymapStateMask` so focus gains receive `KeymapNotify`.
     #[test]
     fn the_window_selects_keymap_notify() {
         assert_ne!(
@@ -9993,12 +8305,7 @@ mod x11_seam_tests {
         assert_eq!(x11_event_name(34), "MappingNotify");
     }
 
-    /// A mouse wheel reports exactly one detent per click, and one detent is
-    /// the shared 20 px everywhere in the engine.
-    ///
-    /// NEGATIVE CONTROL: drop the negation — `(vert_detents * px) as f32` —
-    /// and the wheel scrolls the wrong way (X11's canonical convention is
-    /// up = +1, while the valuator increases downward).
+    /// Verify a discrete wheel detent (`+/-1`) produces a 20 px upward/downward scroll delta.
     #[test]
     fn one_wheel_detent_is_one_scroll_tick_upward() {
         let (dx, dy, continuous) = smooth_scroll_pixels(0.0, 1.0, false).unwrap();
@@ -10013,14 +8320,7 @@ mod x11_seam_tests {
         assert_eq!(left, 20.0, "button 6 (left) = +1");
     }
 
-    /// A touchpad reports FRACTIONS of a detent. That fraction is the only
-    /// signal XI2 gives for telling a touchpad from a wheel (there is no
-    /// `axis_source` on X11), and it must survive as a proportionally small
-    /// pixel delta — rounding it into whole 20 px detents is what made
-    /// two-finger scrolling jerky.
-    ///
-    /// NEGATIVE CONTROL: make `fractional` `false` (or round the detents before
-    /// the multiply) — the classification flips to a discrete wheel.
+    /// Verify fractional XI2 scroll detents are classified as continuous touchpad deltas and preserve precision.
     #[test]
     fn a_fractional_detent_is_a_touchpad_and_keeps_its_precision() {
         let (_, dy, continuous) = smooth_scroll_pixels(0.0, 0.25, false).unwrap();
@@ -10031,19 +8331,14 @@ mod x11_seam_tests {
         assert!(continuous);
     }
 
-    /// Once a device has shown itself to be continuous the classification must
-    /// not flip back on the occasional whole-detent event, or one gesture is
-    /// half trackpad physics and half wheel physics.
-    ///
-    /// NEGATIVE CONTROL: drop the `device_is_continuous ||` term.
+    /// Verify a latched continuous touchpad device stays continuous on occasional whole-detent events.
     #[test]
     fn a_latched_touchpad_stays_continuous_on_a_whole_detent() {
         let (_, _, continuous) = smooth_scroll_pixels(0.0, 1.0, true).unwrap();
         assert!(continuous);
     }
 
-    /// The valuator ACCUMULATES, so most motion events carry no scroll change
-    /// at all; those must produce no scroll rather than a zero-length one.
+    /// Verify zero valuator movement produces no scroll delta.
     #[test]
     fn no_valuator_movement_is_no_scroll() {
         assert!(smooth_scroll_pixels(0.0, 0.0, false).is_none());
@@ -10051,12 +8346,7 @@ mod x11_seam_tests {
     }
 }
 
-/// Turn an XI 2.4 touchpad gesture into an injected native gesture.
-///
-/// Mirrors the Wayland pointer-gestures path and feeds the same seam
-/// (`inject_native_gesture`), because the two protocols report the same thing
-/// in the same shape: pinch carries an absolute `scale` plus a per-update
-/// angle DELTA in degrees, swipe carries only deltas and is never classified.
+/// Convert an XI 2.4 touchpad gesture (pinch/swipe) into an injected native gesture.
 unsafe fn handle_xi_gesture_event(win: &mut X11Window, cookie: &defines::XGenericEventCookie) {
     use azul_layout::managers::gesture::{
         DetectedLongPress, DetectedPinch, DetectedRotation, GestureDirection, NativeGestureEvent,
@@ -10172,12 +8462,7 @@ unsafe fn handle_xi_gesture_event(win: &mut X11Window, cookie: &defines::XGeneri
     }
 }
 
-/// Turn an `XI_RawMotion` into `EventType::RawMouseMotion`.
-///
-/// Raw events are delivered to every client that selected them on the root,
-/// regardless of focus, so this drops them unless the pointer is actually
-/// locked — otherwise a background window would keep receiving motion while
-/// the user worked in another app, which is both wrong and a privacy leak.
+/// Emit `EventType::RawMouseMotion` from `XI_RawMotion` only while the pointer is locked.
 unsafe fn handle_xi_raw_motion(win: &mut X11Window, cookie: &defines::XGenericEventCookie) {
     if !win
         .common
@@ -10192,11 +8477,7 @@ unsafe fn handle_xi_raw_motion(win: &mut X11Window, cookie: &defines::XGenericEv
         return;
     }
 
-    // The valuator set is SPARSE: `mask` says which axes are present and
-    // `raw_values` is packed to match, so axis N is not at index N. Reading
-    // raw_values[0] and [1] blindly gives the Y delta as X the moment a
-    // device reports only one axis, which a mouse moving purely vertically
-    // does constantly.
+    // XI2 valuators are sparse: read `raw_values` in order of set bits in `mask`, not by axis index.
     let mask =
         core::slice::from_raw_parts(ev.valuators.mask, ev.valuators.mask_len.max(0) as usize);
     let is_set = |axis: usize| -> bool {
@@ -10224,8 +8505,7 @@ unsafe fn handle_xi_raw_motion(win: &mut X11Window, cookie: &defines::XGenericEv
 
     win.pending_raw_motion.0 += dx;
     win.pending_raw_motion.1 += dy;
-    // sourceid is the SLAVE — the physical mouse — where deviceid would be the
-    // master pointer and identify nothing.
+    // Pass slave `sourceid` (physical device) rather than master `deviceid`.
     win.pending_raw_motion_device = ev.sourceid as u64;
 
     // Hand it to the manager that turns it into an event. Kept on the window
@@ -10239,33 +8519,10 @@ unsafe fn handle_xi_raw_motion(win: &mut X11Window, cookie: &defines::XGenericEv
 
 #[cfg(test)]
 mod motif_decoration_tests {
-    //! THE DOUBLE TITLEBAR ON X11.
+    //! Tests for `_MOTIF_WM_HINTS` decoration bitmasks.
     //!
-    //! Measured on Linux Mint 22.2 / Xfwm4 with the AzWidgets demo, which asks
-    //! for `WindowDecorations::NoTitle`:
-    //!
-    //! ```text
-    //! _MOTIF_WM_HINTS(_MOTIF_WM_HINTS) = 0x2, 0x0, 0x6, 0x0, 0x0
-    //! _NET_FRAME_EXTENTS(CARDINAL)     = 2, 2, 36, 2
-    //! ```
-    //!
-    //! `0x6` is `MWM_DECOR_BORDER | MWM_DECOR_RESIZEH` - "no title bit" - and
-    //! the window still came back with a 36 px caption carrying its own
-    //! minimise / maximise / close. Every window manager that reads these
-    //! hints does this: `MWM_DECOR_BORDER` means "this window wants a frame",
-    //! and the frame a WM knows how to draw is the whole one. Xfwm4 and
-    //! Metacity/Marco fold title and border into ONE flag; KWin's `noborder`
-    //! is `!(BORDER | TITLE | ALL)`, so BORDER alone keeps the caption there
-    //! too.
-    //!
-    //! Meanwhile `csd::csd_injection_for` believes no Linux frame can show
-    //! controls without a title, and overlays a software set on top - so the
-    //! window ended up with TWO close buttons, one of them azul's.
-    //!
-    //! X11 has no xdg-decoration to negotiate with. The only request that
-    //! reliably means "no caption" is no decoration bits at all, which is what
-    //! `NoTitle` has to ask for: azul already owns the controls and, once the
-    //! bits are zero, the software resize band as well.
+    //! X11 WMs (xfwm4, Metacity, KWin) treat any border bit as a full server caption, so
+    //! `WindowDecorations::NoTitle` requests `0` bits and relies on client-side controls and resize edges.
 
     use azul_core::window::WindowDecorations;
 
@@ -10288,9 +8545,7 @@ mod motif_decoration_tests {
     /// neither the WM's edges nor ours.
     #[test]
     fn a_window_with_no_server_frame_resizes_itself() {
-        // Every mode whose chrome azul draws itself asks for NO server frame,
-        // because Motif is all-or-nothing: a request for BORDER or TITLE gets
-        // the whole caption, buttons included.
+        // Client-drawn chrome modes request 0 frame bits because Motif hints cannot suppress only the titlebar.
         assert_eq!(motif_decor_bits(WindowDecorations::None), 0);
         assert_eq!(motif_decor_bits(WindowDecorations::NoTitle), 0);
         assert_eq!(motif_decor_bits(WindowDecorations::NoControls), 0);

@@ -1,4 +1,4 @@
-//! Which presses may start a text selection by dragging. No window.
+//! Unit tests for drag-based text selection initiation by contact tool type.
 
 use azul_core::{
     geom::LogicalPosition,
@@ -22,21 +22,19 @@ fn contact(tool_type: TouchToolType) -> TouchPoint {
 
 static AT: Option<LogicalPosition> = Some(LogicalPosition { x: 10.0, y: 20.0 });
 
-/// A fingertip on the glass drags to SCROLL; it does not select text by dragging over it (QA run 45776829730: a
-/// swipe at the top of a page, where there was nothing left to scroll, selected 'fired so far: 0)' through
-/// 'TextArea' with two handles). A selection by finger starts from a double tap, a long press or a handle.
+/// Finger drags scroll rather than drag-selecting text; touch selection starts via double-tap,
+/// long press, or handle drag.
 ///
-/// Mutation: the anchor latched for any press on selectable text, whatever pressed it (the state before).
+/// Mutation: latching the selection anchor for any press on selectable text regardless of tool type.
 #[test]
 fn a_finger_that_presses_on_text_does_not_start_a_selection_drag() {
     assert_eq!(press_selection_anchor(true, false, true, AT), None);
     assert_eq!(press_selection_anchor(true, false, false, AT), AT, "a mouse press on text does");
 }
 
-/// A held selection HANDLE is dragged by a finger: that press does latch the anchor, with or without text under
-/// it (the handle hangs below the line).
+/// Pressing a selection handle latches the anchor even when no text lies directly beneath it.
 ///
-/// Mutation: the handle rule dropped together with the text rule.
+/// Mutation: dropping the handle exemption alongside the text rule.
 #[test]
 fn a_finger_that_presses_a_selection_handle_drags_it() {
     assert_eq!(press_selection_anchor(false, true, true, AT), AT);
@@ -44,18 +42,17 @@ fn a_finger_that_presses_a_selection_handle_drags_it() {
     assert_eq!(press_selection_anchor(false, true, false, AT), AT);
 }
 
-/// A press on nothing selectable latches nothing, for a finger and a mouse alike.
+/// Pressing outside selectable text or handles does not latch a selection anchor for touch or mouse.
 #[test]
 fn a_press_on_nothing_selectable_latches_nothing() {
     assert_eq!(press_selection_anchor(false, false, true, AT), None);
     assert_eq!(press_selection_anchor(false, false, false, AT), None);
 }
 
-/// Which contacts are a finger: a fingertip, and a contact the platform did not name (a phone's touches arrive as
-/// `Unknown` on iOS and X11). A stylus and a mouse reported through the touch stream select by dragging like a
-/// mouse, an eraser and a palm do nothing of the kind.
+/// `Finger` and `Unknown` (used by iOS and X11 touch streams) count as touch; `Mouse`, `Stylus`,
+/// `Eraser`, and `Palm` do not.
 ///
-/// Mutation: a mouse contact counted as a finger (a mouse plugged into a phone could not select by dragging).
+/// Mutation: counting `Mouse` contacts in the touch stream as fingers.
 #[test]
 fn a_fingertip_and_an_unnamed_contact_are_fingers_a_mouse_and_a_stylus_are_not() {
     assert!(finger_is_down(&[contact(TouchToolType::Finger)]));

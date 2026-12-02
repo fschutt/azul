@@ -1,16 +1,8 @@
-//! The services of the App that runs in this process, for the platform code that has no
-//! handle to it.
+//! Process-wide [`AppServices`] slot for OS callbacks and global run-loop collectors that receive
+//! no explicit context pointer (`UNUserNotificationCenter`, AppKit tray, D-Bus, MPRIS, Win32
+//! message windows, `app_events`, `loop_waker`, and hotkey pumps).
 //!
-//! The windows, the callbacks and the backends the pump starts are handed their App's
-//! [`AppServices`] explicitly. A few layers are not: the platform's own callbacks (a
-//! `UNUserNotificationCenter` delegate, an AppKit tray action, a D-Bus signal handler, the MPRIS
-//! thread, a message window's procedure), which the OS calls with no context but the handler they
-//! registered, and the run loops' collectors and wakers (`app_events`, `loop_waker`, the
-//! hotkey pumps), which are themselves process-wide by construction (one loop per process, one
-//! window registry per process). They read the App's services here, where `App::run` put them.
-//!
-//! One App runs per process: a later [`register`] replaces the earlier one (an App's services
-//! live as long as the App, and nothing registered here outlives the next run).
+//! One `App` runs per process; [`register`] replaces any prior services from an earlier run.
 
 use std::sync::RwLock;
 

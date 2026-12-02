@@ -1,14 +1,7 @@
-//! The iOS window's GPU path: the executor of `shell2/common/gpu_lifecycle.rs` on OpenGL ES, and the frame it draws.
+//! iOS OpenGL ES GPU path executing [`GpuLifecycle`] over `EAGLContext` / `CAEAGLLayer` and WebRender.
 //!
-//! The decisions are not here. WHAT happens to the context, the surface and the renderer at each event of the
-//! window and the app is the pure reducer's ([`GpuLifecycle`]: tested against a fake platform that enforces
-//! Apple's rule that a background app issues no GL command); WHICH renderer a window gets and the line the QA
-//! harness reads is `gpu_select`'s. This file performs the reducer's actions on `EAGLContext` / `CAEAGLLayer`
-//! (`ios/gl.rs`) and WebRender, and runs one frame. It is an `impl IOSWindow` in a child module of the shell, so
-//! the window's fields stay private to the shell and the CPU path is left exactly as it is.
-//!
-//! Everything runs on the main thread. A window that does not ask for the GPU never gets an [`IosGpu`], and
-//! every entry point here returns at once for it.
+//! Backend selection comes from `gpu_select` and lifecycle transitions from `GpuLifecycle`.
+//! All methods run on the main thread and no-op for CPU-rendered windows (`self.gpu.is_none()`).
 
 use std::{
     rc::Rc,
@@ -53,9 +46,7 @@ use crate::{
     log_debug, log_error, log_info, log_warn,
 };
 
-/// What a window says about its own presents: the frame times of a scroll, measured where the frame is handed to
-/// the system (`common::frame_stats`: the lines the phone QA reads). The CPU path notes its presents too, so the
-/// two renderers are measured by the same clock.
+/// Tracks frame presentation timings (`common::frame_stats`), matching the CPU path's clock.
 pub(super) struct PresentLog {
     started: Instant,
     stats: crate::desktop::shell2::common::frame_stats::FrameStats,
@@ -108,8 +99,7 @@ pub(super) struct IosGpu {
     diagnostic_frames: u8,
 }
 
-/// The first frames of a window say what the framebuffer holds before it is shown and what `glGetError` thinks of the
-/// frame: "WebRender drew nothing" and "the layer does not show what it drew" are different faults.
+/// Number of initial frames to sample framebuffer contents and `glGetError` for diagnostics.
 const DIAGNOSTIC_FRAMES: u8 = 3;
 
 impl IosGpu {
@@ -134,11 +124,9 @@ impl IosGpu {
 }
 
 impl IOSWindow {
-    // ----- start -------------------------------------------------------------------------------
+    // Initialization
 
-    /// Choose the renderer of this window and, if it is the GPU, bring it up. Called once, at the end of the
-    /// window's construction (its view exists and has its size). Writes the one line the QA harness reads, and the
-    /// one diagnostic of a request for the GPU that fell back.
+    /// Select and initialize the window's renderer after view construction, logging the result.
     pub(super) fn gpu_start(&mut self) {
         // `AZ_BACKEND` first; an app that is not started from a shell with an environment (an iPhone) asks
         // in its Info.plist (`AZBackend`: `gpu`, `auto` or `cpu`) instead
@@ -219,7 +207,7 @@ impl IOSWindow {
         unsafe { msg_send![view, layer] }
     }
 
-    // ----- events and the executor -------------------------------------------------------------
+    // Events and action executor
 
     /// Tell the lifecycle machine what happened and perform its answer. A no-op for a CPU window.
     pub(super) fn gpu_event(&mut self, event: Event) {
@@ -255,9 +243,8 @@ impl IOSWindow {
         self.gpu.as_ref().map_or(true, |gpu| gpu.lifecycle.gl_allowed())
     }
 
-    /// Perform the actions in order, stopping at the first that fails: the failure goes back to the machine,
-    /// which answers with the teardown and the fall back. An answer that ends the machine is performed to its
-    /// end whatever fails in it.
+    /// Execute `actions` in order; on failure, notify the lifecycle machine and run its fallback
+    /// actions (terminal teardown runs all actions to completion regardless of errors).
     fn gpu_perform_all(&mut self, actions: Vec<Action>) {
         let ended = self.gpu.as_ref().map_or(true, |gpu| {
             matches!(gpu.lifecycle.phase(), Phase::Fallen | Phase::Closed)
@@ -425,7 +412,7 @@ impl IOSWindow {
         }
     }
 
-    // ----- the pieces of the bring-up ----------------------------------------------------------
+    // Bring-up stages
 
     /// Open the framework, fill the GL table, make the context and make it current.
     fn gpu_create_context(&mut self) -> Result<(), GpuFallback> {
@@ -490,7 +477,7 @@ impl IOSWindow {
         }
         let notifier = Notifier {
             new_frame_ready: gpu.new_frame_ready.clone(),
-            // the display tick looks at the flag every frame; nothing sleeps that has to be woken
+            // Display tick polls the flag each frame; no wakeup needed.
             wake: None,
         };
         let renderer_started = Instant::now();
@@ -498,11 +485,8 @@ impl IOSWindow {
             window_state: self.common.current_window_state().clone(),
             ..WindowCreateOptions::default()
         };
-        // WebRender asserts about its GL context in places; a panic here is a GPU that cannot be used, not a reason to end the
-        // app: it becomes the stage's failure and the window is drawn on the CPU. ONLY WHERE PANICS UNWIND: the shipped profile is
-        // `panic = "abort"` (Cargo.toml), where this guard is inert and a WebRender assertion ends the process; what protects a
-        // shipped app is the `probe` stage (ES 3.0, texture size) and the `shaders` stage (the engine's programs compile), both
-        // before the first frame (engine ledger G9).
+        // Guard against WebRender GL assertions when panics unwind so creation failures fall back to CPU;
+        // in `panic = "abort"` builds, the `Probe` (ES 3.0) and `Shaders` stages catch incompatibilities earlier.
         let created = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             webrender::create_webrender_instance(
                 gl.clone(),
@@ -543,7 +527,7 @@ impl IOSWindow {
         let document_id = translate_document_id_wr(render_api.add_document(framebuffer_size));
         let id_namespace = translate_id_namespace_wr(render_api.get_namespace_id());
 
-        // the engine's own SVG / FXAA shaders must compile at some GLSL version, or the context is no use
+        // Verify the engine's SVG/FXAA shaders compile at a supported GLSL version.
         let gl_pointer = GlContextPtr::new(RendererType::Hardware, gl.clone());
         if gpu.plan.fails(GpuStage::Shaders) || !gl_pointer.is_gl_usable() {
             renderer.deinit();
@@ -582,7 +566,7 @@ impl IOSWindow {
         if let Some(layout_window) = self.common.layout_window.as_mut() {
             layout_window.renderer_type = Some(RendererType::Software);
         }
-        // the CPU renderer has drawn nothing yet: a full layout, a full raster, a present
+        // Initial CPU-renderer draw: full layout, raster, and present.
         self.common.request_regeneration(RelayoutReason::RefreshDom);
         self.needs_rerender = true;
         if let Err(e) = self.present() {
@@ -590,10 +574,9 @@ impl IOSWindow {
         }
     }
 
-    // ----- the frame ---------------------------------------------------------------------------
+    // Frame loop
 
-    /// The display tick's GPU work: do what is owed (a layout, a repaint, a frame WebRender finished) and, if
-    /// something was, draw and present one frame. Nothing is done while the app is not active.
+    /// Run pending GPU layout/repaint work on the display tick and present if active and ready.
     pub(super) fn gpu_tick(&mut self) {
         self.gpu_report_when_up();
         let Some(gpu) = self.gpu.as_ref() else {
@@ -656,8 +639,7 @@ impl IOSWindow {
         }
         let _ = crate::desktop::shell2::common::webview::sync(self);
 
-        // The first frame of a renderer waits until WebRender has built one (its notifier sets the flag the
-        // tick reads): a render before that draws nothing. Later frames draw what WebRender has, at once.
+        // Wait for WebRender's notifier flag before presenting the first frame; later frames present immediately.
         let built = self.gpu.as_ref().is_some_and(|gpu| {
             gpu.new_frame_ready
                 .0
@@ -683,9 +665,7 @@ impl IOSWindow {
         render_api.flush_scene_builder();
     }
 
-    /// A pass that laid nothing out: scroll offsets, GPU values and image callbacks go as the light
-    /// transaction, unless the display list itself changed (a caret, a selection, an undo, a re-rendered virtual
-    /// view): then it is the full one.
+    /// Submit scroll, GPU-value, and image updates as a lightweight transaction, or a full display list if dirty.
     fn gpu_send_lightweight(&mut self) {
         let display_list_dirty = std::mem::take(&mut self.common.display_list_dirty);
         let (Some(layout_window), Some(render_api), Some(document_id)) = (
@@ -741,8 +721,8 @@ impl IOSWindow {
         let size = webrender::api::units::DeviceIntSize::new(width.max(1), height.max(1));
         self.common.app.startup().mark_once("frame:first_render_begin");
         let started = Instant::now();
-        // a panic while drawing leaves WebRender in an unknown state: it is a lost context (one rebuild, which leaks this
-        // renderer without a GL command, then the CPU), not the end of the app (where panics unwind: see the guard above)
+        // Treat panics during `render` (when unwinding) as a lost context so the renderer is leaked without
+        // issuing GL commands and the window rebuilds or falls back to CPU.
         let results = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| renderer.render(size, 0))) {
             Ok(Ok(results)) => results,
             Ok(Err(errors)) => {
@@ -835,7 +815,7 @@ impl IOSWindow {
         Ok(())
     }
 
-    // ----- what UIKit tells the window ---------------------------------------------------------
+    // UIKit callbacks
 
     /// The view's size or scale changed (`layoutSubviews`): the drawable follows.
     pub(super) fn gpu_resized(&mut self) {
@@ -852,9 +832,7 @@ impl IOSWindow {
     }
 }
 
-/// What the app's own `Info.plist` says about the renderer (`AZBackend`), when the environment does not: a phone
-/// app is started by the home screen, not by a shell that can set `AZ_BACKEND`. `None` when the key is not there
-/// or is not text.
+/// Reads `AZBackend` from the app's `Info.plist` when environment variables are absent on iOS.
 fn plist_backend() -> Option<String> {
     use std::ffi::{CStr, CString};
 

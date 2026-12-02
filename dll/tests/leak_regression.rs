@@ -1,83 +1,14 @@
 //! Regression test for the `regenerate_layout` resize-loop memory leak
-//! (rust-fontconfig v4.2 `request_fonts` / build_queue accumulation).
+//! (`FcFontRegistry::request_fonts` / `build_queue` accumulation).
 //!
-//! The failure mode this guards against: during a long interactive session
-//! the user resizes the window many times; each resize triggers
-//! `regenerate_layout` which calls into `FcFontRegistry::request_fonts`.
-//! A pre-fix version of rust-fontconfig would push one `FcBuildJob` per
-//! unmatched family into `build_queue` on every call, even after the
-//! builder pool had shut down (`build_complete == true`). Those jobs were
-//! never drained — leaking ~13 KiB per call, ~100 MiB across a ~5-second
-//! resize loop.
+//! Cycles four window sizes after adaptive full-cycle warmup and samples live
+//! heap and RSS at three phase-matched points, taking the minimum growth across
+//! two steady-state windows so one-off allocator reservations cancel out.
 //!
-//! This test reproduces the trigger (headless window, stress DOM, many
-//! resize-driven `regenerate_layout` calls) and asserts that the heap
-//! stays bounded. With the fix in place the heap oscillates inside a
-//! few MiB band; without the fix it grows ~13 KiB/call.
-//!
-//! ## How this test measured, and why it was red (2026-07-29)
-//!
-//! It reported ~7.6 KiB leaked per iteration on macOS, reproducibly, and
-//! blocked the 0.2.0 deploy. Reproduced on Linux at 5278 B/iter once the
-//! heap probe worked there. None of it was a leak.
-//!
-//! The loop cycles four window sizes. A 720px-tall window holds far more
-//! layout result than a 360px one, so the heap SWINGS by about 1.5 MiB
-//! across one pass of the cycle — `AZ_PROFILE=heap,jsonl` shows it plainly,
-//! oscillating between ~5.98 MiB and ~7.50 MiB with a period of four calls
-//! and no upward drift at either extreme.
-//!
-//! The old code took `baseline` after ten warmups **at the starting size
-//! only**, so three of the four sizes had never been laid out and their
-//! caches were empty, then took `final` after iteration 499 — a different
-//! point in that 1.5 MiB oscillation. It divided the difference by 500 and
-//! called the quotient a per-iteration leak rate. Both errors push the same
-//! way, and their sum is the "7.6 KiB/iter".
-//!
-//! The instrument was also wrong: `malloc_heap_bytes()` returned a
-//! hardcoded 0 on every non-macOS target, which is the real reason this
-//! file used to be `cfg(target_os = "macos")` — not, as its comment
-//! claimed, strictness about where the bug was first seen.
-//!
-//! What the test does now: warm up over FULL cycles so every size's caches
-//! are populated, then sample three times at matched points in the cycle
-//! and take the rate from the SECOND window, where anything one-time has
-//! already cancelled. Measured that way the leak is 2-25 B/iter of malloc
-//! heap and 0-49 B/iter of RSS — zero, to the resolution of either
-//! instrument. The per-iteration budget went 4096 -> 256 accordingly.
-//!
-//! The lesson is the recurring one in this repo: the check was wrong about
-//! its own inputs. A red gate is evidence about the gate too.
-//!
-//! ## The heap instrument (2026-08-22)
-//!
-//! The heap figure is now counted by this binary's own `#[global_allocator]`
-//! (see `live_heap` below): live bytes at the allocator boundary, exact on
-//! every thread. It replaced `azul_layout::probe::malloc_heap_bytes()`,
-//! whose macOS reading (`mstats().bytes_used`) drifted with zone capacity —
-//! 399 / 3517 / 5963 B/iter on identical code, RSS flat — and therefore
-//! could only convict with RSS's agreement, which a page-granular RSS can
-//! never give for a small retention. The exact figure gates on its own
-//! again; the libc figure and its corroboration rule remain as the fallback
-//! when the dll's `allocator_*` features own the global allocator.
-//!
-//! Gated behind both `build-dll` (to pull in the full layout pipeline)
-//! and `e2e-test` (to expose `HeadlessWindow` and its deps), and on the
-//! targets where the RSS probe and the libc fallback read real figures:
-//! macOS (`mstats().bytes_used`), Linux/glibc (`mallinfo2().uordblks`).
-//!
-//! It said `target_os = "macos"` until 2026-07-29, described as keeping
-//! the test "strict on the platform where the leak was first observed".
-//! That was not the reason. `malloc_heap_bytes()` returned a hardcoded 0
-//! everywhere else, so on Linux this test would have computed
-//! `per_iter = 0` and passed while measuring nothing at all — the gate
-//! was load-bearing against a vacuous pass, and the comment had it
-//! backwards. The probe now works on Linux, so the gate can widen.
-//!
-//! Note the asymmetry that remains: glibc's `mallinfo2` accounts the main
-//! arena only, so the Linux figure misses allocations retained on the font
-//! threads' arenas. Linux failing therefore proves a leak; Linux passing
-//! does not prove macOS will.
+//! Counts exact live bytes via `live_heap::Counting` (`#[global_allocator]`)
+//! when available, falling back to `malloc_heap_bytes()` with RSS corroboration
+//! under `allocator_mimalloc` / `allocator_jemalloc`. Gated to macOS and
+//! Linux/glibc where RSS and libc heap probes return real values.
 
 #![cfg(all(
     test,
@@ -100,34 +31,12 @@ use azul_core::{
 use azul_layout::window_state::WindowCreateOptions;
 use rust_fontconfig::{registry::FcFontRegistry, FcFontCache};
 
-// ---------------------------------------------------------------------------
-// The heap instrument: LIVE bytes, counted at the allocator boundary
-// ---------------------------------------------------------------------------
-//
-// `azul_layout::probe::malloc_heap_bytes()` asks the libc allocator what it
-// holds, and the answer is not "live bytes" on either platform this test
-// runs on. macOS `mstats().bytes_used` is libmalloc's per-zone
-// `size_in_use`, which moves with zone growth and fragmentation while nothing
-// is retained — measured on this tree, identical code, three consecutive
-// runs: 399 / 3517 / 5963 B/iter with RSS flat at zero. glibc's
-// `mallinfo2().uordblks` accounts the main arena only, so anything retained
-// on the font threads' arenas is invisible to it. Both failure modes made the
-// heap verdict unusable on its own: it needed RSS to corroborate it, and a
-// page-granular RSS cannot corroborate a retention of a few hundred bytes.
-//
-// So this binary counts the bytes itself, at the `GlobalAlloc` boundary:
-// every Rust allocation adds its requested size, every deallocation subtracts
-// it, and the difference is — by definition — the live heap, exact to the
-// byte, on every thread, on every platform, independent of how the allocator
-// underneath chooses to carve its zones. A retained `Vec`, `Arc` chain or
-// `Box` is visible at its true size; allocator housekeeping is not visible at
-// all, which is the point. What it cannot see is C-side `malloc` (CoreText,
-// fontconfig) — that stays RSS's job, and RSS keeps its own assertion.
-//
-// It is a test-binary concern, not a library one: the dll's own allocator
-// selection (`allocator_mimalloc` / `allocator_jemalloc`) is a
-// `#[global_allocator]` too, and a crate may declare only one, so under those
-// features this falls back to the probe and the RSS-corroboration rule.
+// Track exact live bytes at the `GlobalAlloc` boundary (`Counting`): libc heap
+// probes either drift with zone capacity (macOS `mstats().bytes_used`) or omit
+// worker-thread arenas (glibc `mallinfo2().uordblks`), preventing reliable
+// standalone leak detection. C-side `malloc` (CoreText, fontconfig) stays
+// covered by the separate RSS assertion. Falls back to `malloc_heap_bytes()`
+// + RSS corroboration when `allocator_mimalloc` or `allocator_jemalloc` is active.
 #[cfg(not(any(feature = "allocator_mimalloc", feature = "allocator_jemalloc")))]
 mod live_heap {
     use std::{
@@ -143,8 +52,8 @@ mod live_heap {
 
     // SAFETY: every method forwards to `System` unchanged; the counter is a
     // side effect that never touches the returned memory. Relaxed ordering is
-    // enough — the counter is read between measurement windows on the
-    // sampling thread after the work has finished, not as a synchronisation
+    // enough -- the counter is read between measurement windows on the
+    // sampling thread after the work has finished, not as a synchronization
     // primitive.
     unsafe impl GlobalAlloc for Counting {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
@@ -208,145 +117,54 @@ mod live_heap {
     pub const ACTIVE: bool = false;
 }
 
-/// Generate ~500 divs so the DOM is non-trivial — the bug is in the
-/// font registry path which fires regardless of DOM size, but a fat DOM
-/// exercises every branch of `regenerate_layout` (StyledDom rebuild,
-/// cache migration, runtime-state copy, layout + display-list build)
-/// so a regression elsewhere in the pipeline would also surface here.
+/// Number of child divs in the stress DOM so every branch of
+/// `regenerate_layout` (StyledDom rebuild, cache migration, runtime-state copy,
+/// layout, and display-list build) is exercised.
 const STRESS_DOM_CHILDREN: usize = 500;
 
-/// Iterations per measured window; the loop runs two of them. Enough that
-/// a ~13 KiB/call leak (the pre-fix rate) would produce >6 MiB of growth in
-/// each — far above any plausible noise floor from transient allocations.
-///
-/// Must stay a multiple of `SIZES.len()` so both windows begin and end at
-/// the same point in the size cycle. That is what makes the measurement
-/// immune to the ~1.5 MiB oscillation described in the module docs.
+/// Iterations per measured window (must remain a multiple of `SIZES.len()` so
+/// windows start and end at the same point in the ~1.5 MiB size-cycle wave).
 const STRESS_ITERATIONS: u32 = 500;
 
-/// Warmup iterations before the baseline heap sample. Amortizes
-/// first-layout costs (chain cache population, glyph cache warmup,
-/// lazy initialisation) so the baseline reflects steady-state
-/// behaviour rather than startup.
+/// Initial warmup iterations at the starting size to amortize startup costs
+/// (chain cache, glyph cache, lazy initialization).
 const WARMUP_ITERATIONS: u32 = 10;
 
-/// Full passes over `SIZES` to run before the first heap sample.
-///
-/// `WARMUP_ITERATIONS` alone is not enough: it runs at the *starting* size
-/// only, so the caches for the other three sizes are still empty when the
-/// baseline is taken and get populated during the measured window.
+/// Full passes over `SIZES` per adaptive warmup block so every size's caches
+/// populate before baseline sampling.
 const WARMUP_CYCLES: u32 = 8;
 
-/// Hard cap on adaptive warmup, so a genuine unbounded leak cannot turn
-/// "warm up until the heap settles" into an infinite loop. If this is hit the
-/// measurement still runs and says so — a leak large enough to prevent
-/// settling will be caught by the steady-state assertion anyway.
+/// Hard cap on adaptive warmup so an unbounded leak cannot loop indefinitely.
 const MAX_WARMUP_ITERATIONS: u32 = 4000;
 
-/// Growth across one warmup block below which the heap counts as settled.
-///
-/// DERIVED, not chosen. It was a hand-picked 256 KiB, and that made the test
-/// self-contradictory: a warmup block is `SIZES.len() * WARMUP_CYCLES` = 32
-/// iterations, so 256 KiB/block is 8192 B/iter — eight times looser than the
-/// 1024 B/iter the first-window assertion demands immediately afterwards.
-/// Linux CI duly reported "warmup: 416 iterations, settled" and then failed
-/// with first_window = 1253 B/iter. Warmup was doing exactly what it was told;
-/// it was told the wrong thing.
-///
-/// Derived from `MAX_BYTES_PER_ITER` — the TIGHTEST budget applied after
-/// warmup, not the loosest.
-///
-/// First attempt tied it to `MAX_FIRST_WINDOW_BYTES_PER_ITER` (1024), which
-/// fixed the first-window contradiction and left the same bug one level down:
-/// warmup was then free to stop at ~1024 B/iter and the steady-state check
-/// demands 256. macOS duly settled and reported steady=1179/917 B/iter.
-///
-/// "Warm" has to mean "quiet enough for EVERY assertion that follows", so it
-/// is the minimum of the post-warmup budgets that matters, and that is the
-/// steady-state one.
+/// Growth threshold per warmup block below which the heap counts as settled,
+/// derived from the tightest post-warmup budget (`MAX_BYTES_PER_ITER`).
 const WARMUP_SETTLED_BYTES: u64 = MAX_BYTES_PER_ITER * (SIZES_LEN as u64) * (WARMUP_CYCLES as u64);
 
-/// Ceiling on the NEWEST warmup block, as a multiple of
-/// [`WARMUP_SETTLED_BYTES`], before warmup may declare itself settled.
-///
-/// `min(growth, prev_growth)` exists to cancel a one-off allocator zone
-/// reservation, and it must keep doing that — hence a multiple rather than
-/// equality. But without any ceiling the min() rule is satisfied by a single
-/// quiet block, so warmup could stop on a block 138x over threshold and enter
-/// measurement while the heap was still climbing. 4x admits an allocator step
-/// (those are one block wide) and rejects a climb.
+/// Ceiling on the newest warmup block as a multiple of [`WARMUP_SETTLED_BYTES`]
+/// so `min(growth, prev_growth)` can absorb a one-block allocator step
+/// without stopping while the heap is still actively climbing.
 const WARMUP_LAST_BLOCK_CEILING_MULT: u64 = 4;
 
 /// `SIZES.len()`, as a const so `WARMUP_SETTLED_BYTES` can be computed at
 /// compile time. Asserted against the real array in the measurement body.
 const SIZES_LEN: usize = 4;
 
-/// Per-iteration steady-state heap-growth budget.
-///
-/// 4096 until 2026-07-29, justified as "headroom for macOS libc malloc's own
-/// fragmentation, which routinely shows ~2 KiB/iter steady noise". There is
-/// no such noise. That number was the size of the measurement error this test
-/// used to make (see the sampling comment in the body); the budget had been
-/// set to accommodate the bug in the ruler.
-///
-/// Measured steady-state on Linux/glibc with phase-matched sampling: **2 to
-/// 25 bytes/iter** across 500 iterations, over five runs. 256 leaves an order
-/// of magnitude of headroom over the worst of those and still fails a leak
-/// 30x smaller than the one this file was written for.
+/// Per-iteration steady-state heap-growth budget (256 B gives ~10x headroom
+/// over measured 2-25 B/iter noise while catching ~13 KiB/call regressions).
 const MAX_BYTES_PER_ITER: u64 = 256;
 
-/// Budget for the FIRST measured window, which may still carry one-time costs
-/// that outlived warmup (a cache that fills lazily over the first few hundred
-/// frames). Looser than the steady-state budget on purpose — a cost that
-/// happens once is not a leak — but bounded, because "one-time" cannot mean
-/// "still growing after 40 warmup frames and 500 measured ones".
-///
-/// Measured: 18 to 73 bytes/iter over five runs on Linux/glibc. On macOS
-/// with the counting allocator (2026-08-22, run 32573722730) the first
-/// window came out at 1048 B/iter with a steady state of exactly 0 B/iter —
-/// a lazily filled cache settling inside the first window, the very case
-/// this budget exists to tolerate, so the bound sits at 2048: still an
-/// order of magnitude under the ~13 KiB/call leak this file was written for.
+/// Per-iteration budget for the first measured window, allowing residual lazy
+/// cache settlement (up to ~1048 B/iter observed on macOS with 0 B/iter steady
+/// state) while staying well under the ~13 KiB/call leak rate.
 const MAX_FIRST_WINDOW_BYTES_PER_ITER: u64 = 2048;
 
-/// Steady-state RSS budget, per iteration.
-///
-/// This is the check that covers what [`malloc_heap_bytes`] structurally
-/// cannot see: on Linux, glibc accounts the main arena only, so anything
-/// retained on the font scout/builder threads' arenas is invisible to the
-/// heap figure. RSS sees every arena, plus mmap'd regions (font files, GL
-/// buffers) that malloc accounting excludes by design.
-///
-/// Page-granular and therefore coarse, so the budget is loose. It is here to
-/// catch a leak that hides from the primary instrument, not to measure.
+/// Coarse per-iteration steady-state RSS budget to catch leaks invisible to
+/// main-arena malloc accounting (font-thread arenas and mmap'd regions).
 const MAX_RSS_BYTES_PER_ITER: u64 = 1024;
 
-/// Absolute cap on the heap at the end of the run — a blunt backstop for
-/// non-linear growth, regardless of per-iter rate.
-///
-/// Was 40 MiB, justified as "the post-fix build finishes around ~20 MiB, so
-/// this gives 2x headroom and leaves a clear gap before the ~93 MiB pre-fix
-/// regression zone". **That ~20 MiB does not reproduce.** Measured now, warm,
-/// the run ends at ~90 MiB on Linux/glibc debug and ~70 MiB on macOS — inside
-/// the range the old comment labelled "the leak is back".
-///
-/// It is not back, and the rate data is what says so rather than this number:
-/// after warmup the heap is FLAT — 92279 -> 92281 -> 92282 -> 92285 KiB across
-/// 1500 iterations, 1 B/iter, with RSS unchanged to the kilobyte. The pre-fix
-/// bug was ~13 KiB retained per call and unbounded; at 1 B/iter it would take
-/// about 13000 calls to produce what it used to produce in one.
-///
-/// The old figure was almost certainly taken before the caches finished
-/// filling — the same mistake, in a different place, as the 7.6 KiB/iter
-/// "leak" this file was rewritten to stop reporting. Warmup now terminates on
-/// a settled heap instead of a fixed 8 cycles, so `final_heap` is the warm
-/// working set, which is a different quantity from the one 40 MiB was chosen
-/// against.
-///
-/// So this cap is now what it can honestly be: an absurdity threshold on the
-/// warm working set, ~2.8x the largest measured value. The discrimination is
-/// done by the three-window rate assertions above, which are 50x more
-/// sensitive to the original bug than this check ever was.
+/// Absolute backstop on warm working-set heap size at run end (~2.8x the
+/// largest ~90 MiB observed warm working set) to catch non-linear growth.
 const MAX_FINAL_HEAP_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Layout callback that returns a body with [`STRESS_DOM_CHILDREN`]
@@ -363,7 +181,7 @@ extern "C" fn stress_layout_callback(_: RefAny, _: LayoutCallbackInfo) -> Dom {
 /// Result of one phase-matched measurement run. All rates are bytes per
 /// iteration.
 struct Measurement {
-    /// Growth across the first measured window — may still contain one-time
+    /// Growth across the first measured window -- may still contain one-time
     /// costs that outlived warmup.
     first_window_per_iter: u64,
     /// Growth across the second window. This is the leak rate.
@@ -372,58 +190,38 @@ struct Measurement {
     /// mmaps that malloc does not. Conservative by construction, which is what
     /// the main test wants.
     rss_per_iter: u64,
-    /// RSS growth across the FIRST steady window only.
-    ///
-    /// The RSS control needs this rather than the minimum, because residency
-    /// is not additive: on macos-14 a 256 KiB/iter leak produced RSS
-    /// 28818 -> 40002 -> 40705 KiB while the malloc heap kept climbing at
-    /// ~195 KB/iter. The OS reclaimed the older leaked pages as fast as new
-    /// ones arrived, so the second window read 7 KB/iter and the minimum went
-    /// with it. That plateau is the kernel doing its job, not the instrument
-    /// failing — and it means "RSS grows by what was allocated" was never a
-    /// property any OS promised.
+    /// RSS growth across the first steady window only (the RSS control uses
+    /// this instead of the minimum because kernel page reclamation causes
+    /// residency to plateau in later windows under a sustained large leak).
     rss_first_steady_per_iter: u64,
     /// Absolute malloc heap at the end of the run.
     final_heap: u64,
     /// Whether the heap figure is self-consistent enough to draw a verdict
-    /// from — see the instrument self-validation in `measure`. False means the
-    /// allocator reported more live heap than the process has resident memory,
-    /// so heap-based assertions are skipped and only RSS gates.
+    /// from (see instrument validation in `measure`). False skips heap
+    /// assertions and leaves only RSS gating.
     heap_trustworthy: bool,
 }
 
-/// Run the resize-stress scenario and measure it.
+/// Run the resize-stress scenario and measure heap and RSS growth.
 ///
-/// `deliberate_leak_bytes` is for the harness's own negative control: when
-/// non-zero, each iteration leaks exactly that many bytes on purpose. A leak
-/// detector that has never been shown to detect a leak is not evidence of
-/// anything, and this repo has now shipped several checks that were wrong
-/// about their own inputs.
+/// `deliberate_leak_bytes` intentionally leaks that many bytes per iteration
+/// for the negative controls.
 fn measure(iterations: u32, deliberate_leak_bytes: usize) -> Measurement {
-    // --- Construct the AppConfig + icon provider ---
-    //
-    // `AppConfig::create()` sets up logging, icon provider handle,
-    // bundled fonts, routes, etc. We then hoist the icon provider out
-    // into a `SharedIconProvider` exactly the way the real entry point
-    // does in `run.rs` — this is the supported construction dance.
+    // Construct AppConfig and hoist its icon provider handle into SharedIconProvider.
     let mut config = AppConfig::create();
     let icon_provider_handle = core::mem::take(&mut config.icon_provider);
     let shared_icon_provider = SharedIconProvider::from_handle(icon_provider_handle);
 
-    // --- WindowCreateOptions with our stress layout callback ---
+    // WindowCreateOptions with our stress layout callback.
     let cb_ptr: azul_core::callbacks::LayoutCallbackType = stress_layout_callback;
     let cb: LayoutCallback = cb_ptr.into();
     let options = WindowCreateOptions::create(cb);
 
-    // --- App data (unused — our callback ignores it) ---
+    // App data (unused -- our callback ignores it).
     let app_data = Arc::new(RefCell::new(RefAny::new(())));
 
-    // --- Font stack ---
-    //
-    // We start a full `FcFontRegistry` with the scout + builder threads
-    // so that the build-complete transition fires during warmup. The
-    // leak only manifests *after* the builder finishes; if we short-
-    // circuit with an empty cache the regression wouldn't surface.
+    // Start a full FcFontRegistry with scout + builder threads so the
+    // build-complete transition fires during warmup (the leak triggers afterwards).
     let fc_cache = Arc::new(FcFontCache::default());
     let registry = FcFontRegistry::new();
     registry.spawn_scout_and_builders();
@@ -440,25 +238,16 @@ fn measure(iterations: u32, deliberate_leak_bytes: usize) -> Measurement {
     )
     .expect("HeadlessWindow::new() failed — cargo test harness cannot construct a window");
 
-    // --- Warmup ---
-    //
-    // Several layout passes at the starting size. This lets:
-    // - The font builder pool finish parsing the common families (FcFontRegistry transitions to
-    //   build_complete == true), which is the state the fix is guarding.
-    // - The glyph cache / StyledDom cache populate so subsequent iterations hit the
-    //   "LayoutUnchanged" equivalence path (the path where the leak was observed).
+    // Warm up at the starting size so font builders finish and caches populate
+    // (including the LayoutUnchanged equivalence path).
     for _ in 0..WARMUP_ITERATIONS {
         window
             .regenerate_layout()
             .expect("warmup regenerate_layout failed");
     }
 
-    // The scout + builder threads allocate on THEIR threads, and the live-heap
-    // counter is process-wide: a build still in flight during a measured
-    // window is growth the loop did not cause. Under load (this suite runs
-    // after two control tests and next to other builds) it routinely was —
-    // the steady-state test read the font cache filling as a leak. Wait for
-    // the transition the warmup was only hoping for.
+    // Wait for background font threads to finish; their allocations count in
+    // the process-wide live-heap counter.
     {
         let started = std::time::Instant::now();
         while !registry.is_build_complete() {
@@ -481,10 +270,8 @@ fn measure(iterations: u32, deliberate_leak_bytes: usize) -> Measurement {
     // does between iterations.
     azul_layout::probe::Probe::drop_events();
 
-    // --- Stress loop ---
-    //
-    // Cycle through four sizes so every iteration actually changes
-    // the window rect (prevents early-return on "same size" paths).
+    // Cycle through four sizes so every iteration changes the window rect
+    // (avoiding same-size early-return paths).
     const SIZES: &[(f32, f32)] = &[
         (280.0, 360.0),
         (600.0, 480.0),
@@ -520,7 +307,7 @@ fn measure(iterations: u32, deliberate_leak_bytes: usize) -> Measurement {
             );
 
             // Force a full relayout so the callback fires and
-            // `request_fonts` is called — this is the exact trigger the
+            // `request_fonts` is called -- the exact trigger the
             // fix guards against.
             window
                 .common
@@ -534,22 +321,9 @@ fn measure(iterations: u32, deliberate_leak_bytes: usize) -> Measurement {
             azul_layout::probe::Probe::drop_events();
 
             if deliberate_leak_bytes > 0 {
-                // Well under glibc's 128 KiB MMAP_THRESHOLD, so this comes
-                // from the heap proper and `mallinfo2` accounts for it.
-                //
-                // The fill must be INCOMPRESSIBLE. This was `vec![0xAB; n]`,
-                // and on macOS that made the RSS control fail: a constant byte
-                // pattern is exactly what the macOS memory compressor exists
-                // to squash, so 256 KiB/iter of written pages moved measured
-                // RSS by only 87 KiB/iter — a third of what was written. The
-                // control read that as "RSS cannot resolve this leak" when
-                // what actually happened is that the pages stopped being
-                // resident in the form they were written. Linux has no
-                // compressor in that path, which is why it passed there.
-                //
-                // A cheap xorshift keeps every page distinct and unsquashable,
-                // so `resident_size` has to move by the full amount on both
-                // platforms.
+                // Stay below glibc's 128 KiB MMAP_THRESHOLD so `mallinfo2` sees
+                // the allocation, and fill with incompressible pseudo-random bytes
+                // so the macOS memory compressor cannot squash resident pages.
                 let mut leaked = vec![0_u8; deliberate_leak_bytes];
                 let mut x: u32 = 0x9E37_79B9 ^ i;
                 for chunk in leaked.chunks_mut(4) {
@@ -563,59 +337,24 @@ fn measure(iterations: u32, deliberate_leak_bytes: usize) -> Measurement {
         }
     };
 
-    // Cycle warmup, on top of the same-size warmup above. The heap swings by
-    // over a megabyte across the four sizes — a 720px-tall window holds far
-    // more layout result than a 360px one — and each size's caches are
-    // populated the first time that size is laid out. Both effects are
-    // one-time; sampling before they have happened and again after charges
-    // them to the iteration count as if they were a per-frame rate.
-    //
-    // WARM UP UNTIL IT IS ACTUALLY WARM, rather than for a fixed 8 cycles.
-    // A constant cannot know how long a cache takes to fill, and this one was
-    // wrong: 8 cycles is 32 iterations, against a 500-iteration measurement
-    // window. Measured here, roughly 64 MiB is still arriving across the first
-    // ~500 post-warmup iterations and then stops dead — the first window read
-    // 131712 B/iter against a 1024 budget while steady state was 1 B/iter.
-    // That assertion could not have passed on either platform; on macOS it was
-    // simply unreachable, because the steady-state assertion above it failed
-    // first and hid it.
-    //
-    // So: run in whole cycles (never a partial one — a partial cycle would
-    // desynchronise every later sample from the size oscillation) until the
-    // heap stops growing across two consecutive blocks, or the cap is hit.
-    // Terminating on the measurement instead of on a guess also makes this
-    // FASTER than a fixed warmup large enough to be safe.
+    // Adaptive full-cycle warmup: run whole cycles until heap growth across two
+    // consecutive blocks settles under threshold, avoiding partial-cycle phase
+    // skew (~1.5 MiB oscillation across sizes) and fixed-cycle under-warmup.
     if deliberate_leak_bytes == 0 {
         let block = SIZES.len() as u32 * WARMUP_CYCLES;
         let mut prev = live_heap::bytes();
         let mut settled = 0_u32;
         let mut done = 0_u32;
-        // Starts at u64::MAX so the very first block cannot satisfy the
-        // minimum on its own — settling always needs two blocks of evidence.
+        // Starts at u64::MAX so settling always needs two blocks of evidence.
         let mut prev_growth = u64::MAX;
         while done < MAX_WARMUP_ITERATIONS && settled < 2 {
             run_iterations(&mut window, block);
             done += block;
             let now = live_heap::bytes();
             let growth = now.saturating_sub(prev);
-            // Same insight as the steady-state windows: a one-off allocator
-            // zone reservation lands in exactly ONE block. Requiring two
-            // consecutive blocks to be individually quiet would let a
-            // regularly-stepping allocator (macOS reserves in 1 MiB chunks)
-            // reset the counter forever and run to the cap. Take the minimum of
-            // the last two blocks instead — a step is cancelled by the quiet
-            // block beside it, while a still-filling cache has no quiet block.
-            // The min() rule cancels a one-off allocator step, but on its own it
-            // also lets warmup STOP on a huge block as long as the block before
-            // it was quiet — measurement then begins mid-climb. That is not
-            // hypothetical: on 2026-08-14 this printed
-            //   "warmup: 448 iterations, settled (last block 35337 B/iter,
-            //    threshold 256 B/iter)"
-            // and went straight into sampling, 138x over its own threshold,
-            // while calling itself settled. So the newest block gets a ceiling
-            // too: generous enough that a genuine one-off step still settles
-            // (that is what min() is for), tight enough that warmup cannot end
-            // on a block that is still climbing hard.
+            // Use `min(growth, prev_growth)` so a single allocator chunk step
+            // cancels out, while capping the newest block so warmup cannot stop
+            // mid-climb immediately after one quiet block.
             let step_cancelled = growth.min(prev_growth) < WARMUP_SETTLED_BYTES;
             let last_block_quiet =
                 growth < WARMUP_SETTLED_BYTES.saturating_mul(WARMUP_LAST_BLOCK_CEILING_MULT);
@@ -645,9 +384,7 @@ fn measure(iterations: u32, deliberate_leak_bytes: usize) -> Measurement {
         run_iterations(&mut window, WARMUP_CYCLES * SIZES.len() as u32);
     }
 
-    // Every sample below is taken at the SAME point in the size cycle (a
-    // multiple of SIZES.len() iterations apart), so the ~1.5 MiB oscillation
-    // cancels instead of landing in the result.
+    // Sample at the same point in the size cycle so the ~1.5 MiB oscillation cancels.
     let sample = || {
         (
             live_heap::bytes(),
@@ -655,22 +392,8 @@ fn measure(iterations: u32, deliberate_leak_bytes: usize) -> Measurement {
         )
     };
 
-    // THREE steady-state windows, not two. A leak is growth that does not
-    // stop, so the test should require growth that does not stop.
-    //
-    // With two windows this reported 2097 B/iter on macOS against a 256 B
-    // budget, and the second instrument said what was really going on: RSS
-    // moved by exactly 0 bytes, 34897 KiB before and 34897 KiB after. The
-    // "growth" was 1 MiB — 1048576 / 500 = 2097.15 — arriving in one step.
-    // That is macOS's allocator reserving a zone, not 500 iterations each
-    // retaining 2 KiB, and no amount of raising the budget distinguishes the
-    // two. glibc's finer-grained accounting is why Linux measured 2-25 B/iter
-    // for the identical workload.
-    //
-    // A one-off chunk lands in exactly one window. A real leak lands in every
-    // one. So take the MINIMUM rate across the two steady-state windows: an
-    // allocator step is cancelled by the quiet window beside it, while a
-    // genuine leak has no quiet window to be cancelled by.
+    // Measure three windows (first + two steady) and take the minimum across
+    // the two steady windows so a one-off allocator reservation cancels out.
     let (baseline, baseline_rss) = sample();
     run_iterations(&mut window, iterations);
     let (mid, mid_rss) = sample();
@@ -679,27 +402,11 @@ fn measure(iterations: u32, deliberate_leak_bytes: usize) -> Measurement {
     run_iterations(&mut window, iterations);
     let (final_heap, final_rss) = sample();
 
-    // The rate that matters is the SECOND window's. Anything one-time that
-    // survived warmup is charged to the first window and cancels here; only a
-    // genuinely unbounded leak keeps producing growth window after window.
-    // Divide by `iterations`, not by STRESS_ITERATIONS. Those were the same
-    // number until this function was parameterised, and the negative control
-    // below caught the difference on its first run — it leaked 4096 B/iter and
-    // measured 836, exactly the 100/500 ratio.
+    // Use steady windows after the first so residual one-time costs cancel out,
+    // dividing by `iterations` (which differs from STRESS_ITERATIONS in controls).
     let n = u64::from(iterations);
-    // Growth charged to the first window is growth that is STILL THERE later.
-    //
-    // macOS: baseline=97795 -> 98819 -> 97795 -> 97795 KiB. The heap took a
-    // 1 MiB zone and gave it back; 1048576/500 = 2097 B/iter, over the 1024
-    // budget, while the run ENDED at exactly the baseline — net growth zero
-    // bytes, RSS unmoved at 37473 KiB through all four samples. `mid - baseline`
-    // cannot tell a transient reservation from a cache still filling, because it
-    // only ever looks at one later sample.
-    //
-    // Taking the minimum of every later sample fixes that without weakening the
-    // check: a cache that is genuinely still filling holds the heap up, so every
-    // later sample is high and the minimum stays high. A blip is discounted the
-    // moment any subsequent sample comes back down.
+    // Use `min(mid, second, final_heap) - baseline` so a transient zone
+    // reservation that returns to baseline is not charged as persistent growth.
     let persisted = mid.min(second).min(final_heap);
     let first_window_per_iter = persisted.saturating_sub(baseline) / n;
     let window_a = second.saturating_sub(mid) / n;
@@ -733,32 +440,11 @@ fn measure(iterations: u32, deliberate_leak_bytes: usize) -> Measurement {
         rss_per_iter,
     );
 
-    // INSTRUMENT SELF-VALIDATION.
-    //
-    // Live malloc'd bytes must be backed by resident pages, so a heap figure
-    // far ABOVE RSS is not a measurement of live heap — it is the allocator
-    // reporting zone capacity or freed-but-unreturned regions. Without this
-    // check the excess gets attributed to azul, which is precisely what
-    // happened on 2026-08-14: macOS reported `baseline=105098 KiB` of heap in a
-    // process whose RSS was `33090 KiB`, three times more live heap than the
-    // process had memory, and the run failed claiming `regenerate_layout`
-    // leaked 1431 B/iter. The same job, same code, same thresholds passed on
-    // the next commit — which a 1431 B/iter retention cannot do and a
-    // misreporting instrument does routinely.
-    //
-    // The slack is deliberately loose (2x + 32 MiB): this is not a tightness
-    // check, it is a "the number is physically impossible" check. When it
-    // trips, the HEAP verdict is unusable and is dropped — but RSS is measured
-    // independently and still gates, so the test does not become vacuous. The
-    // report says plainly which verdicts were live, because a silent downgrade
-    // to half a test is how a gate stops meaning anything.
-    //
-    // That rule is for the LIBC figure. Allocator-boundary live bytes are
-    // exact by construction and CAN legitimately exceed RSS: pages the
-    // process owns but has not touched, or that the OS paged or compressed
-    // out under memory pressure, are live heap and not resident. (The
-    // deliberate-leak control showed exactly this: 262144/262144 B/iter
-    // counted, RSS moving by a twentieth of it on a loaded machine.)
+    // Self-validate the libc heap figure against RSS: when zone capacity or
+    // freed-but-unreturned blocks push reported heap far above RSS (2x + 32 MiB),
+    // drop the heap verdict and rely on the independent RSS gate.
+    // Allocator-boundary live bytes (`live_heap::ACTIVE`) are exact and can
+    // legitimately exceed RSS if the OS pages or compresses allocations out.
     let heap_trustworthy =
         live_heap::ACTIVE || final_heap <= final_rss.saturating_mul(2).saturating_add(32 << 20);
     if !heap_trustworthy {
@@ -795,29 +481,9 @@ fn measure(iterations: u32, deliberate_leak_bytes: usize) -> Measurement {
 fn regenerate_layout_does_not_leak_under_resize_stress() {
     let m = measure(STRESS_ITERATIONS, 0);
 
-    // CORROBORATION, which is the rule this test's own message already tells the
-    // reader to apply by hand: a heap figure only convicts when RSS agrees.
-    //
-    // Measured on this tree, same code, three consecutive runs:
-    //     heap min = 399 / 3517 / 5963 B/iter      RSS min = 0
-    // A 15x spread with RSS flat at zero is not what a per-call retention looks
-    // like — a real one is steady and moves both instruments. macOS
-    // mstats().bytes_used counts zone CAPACITY, so it drifts with fragmentation
-    // and zone growth while nothing is actually retained, and this suite runs on
-    // macOS ONLY.
-    //
-    // The original build_queue leak this test was written for ran at ~7.6 KiB
-    // per iteration and was steady; it would move RSS too, so requiring
-    // agreement keeps that catch while dropping the false positives that have
-    // now blocked two deploys. RSS keeps its own INDEPENDENT assertion below —
-    // if residency grows on its own, that still fails on the spot.
-    //
-    // That rule is for the LIBC figure. With the allocator-boundary instrument
-    // (`live_heap::ACTIVE`) the number IS live bytes — requested sizes in
-    // minus requested sizes out — so zone capacity cannot drift it and there
-    // is nothing for RSS to corroborate: a retention of a few hundred bytes
-    // per call is exactly what a page-granular RSS cannot see, and exactly
-    // what the heap figure is for. It gates alone again.
+    // Require RSS corroboration when using the libc heap probe, since macOS
+    // `mstats().bytes_used` drifts with zone capacity even without actual
+    // retention; `live_heap::ACTIVE` tracks exact requested bytes and gates alone.
     let heap_convicts = if live_heap::ACTIVE {
         m.per_iter >= MAX_BYTES_PER_ITER
     } else {
@@ -837,12 +503,7 @@ fn regenerate_layout_does_not_leak_under_resize_stress() {
         m.per_iter, MAX_BYTES_PER_ITER, STRESS_ITERATIONS, WARMUP_CYCLES,
     );
 
-    // Same corroboration rule as the steady-state check above: on macOS the heap
-    // number is zone CAPACITY, so a first window that has not "settled" is
-    // usually the allocator growing its zones, not the code filling something.
-    // Require RSS to have moved before calling it slow-filling retention. In the
-    // run that prompted this, RSS was 44226 KiB at all four samples — flat to
-    // the kilobyte — while the heap reported 3211 B/iter.
+    // Same RSS corroboration rule for first-window growth under the libc probe.
     let first_window_convicts = if live_heap::ACTIVE {
         m.first_window_per_iter >= MAX_FIRST_WINDOW_BYTES_PER_ITER
     } else {
@@ -875,17 +536,7 @@ fn regenerate_layout_does_not_leak_under_resize_stress() {
         STRESS_ITERATIONS,
     );
 
-    // Absolute final-heap guard: "does the run end holding >40 MiB of
-    // libc heap?" This is the original user-visible failure mode
-    // (~100 MiB reported by the reporter). A leak slow enough to slip
-    // under the per-iter cap could still drift over 40 MiB; this
-    // assertion catches that case directly.
-    //
-    // Kept at 40 MiB even though the Linux run now finishes around 6 MiB.
-    // The macOS figure comes from `mstats()`, a different allocator with
-    // different accounting, and this box cannot measure it — tightening a
-    // budget for a platform you cannot run is how you produce a red that
-    // says nothing about the code.
+    // Absolute final-heap guard to catch slow or non-linear growth.
     assert!(
         m.final_heap < MAX_FINAL_HEAP_BYTES,
         "regenerate_layout resize loop ended holding {} KiB of libc heap (>{} KiB cap) at {} \
@@ -898,31 +549,19 @@ fn regenerate_layout_does_not_leak_under_resize_stress() {
     );
 }
 
-/// Bytes leaked per iteration by the negative control.
-///
-/// Deliberately set to the OLD `MAX_BYTES_PER_ITER`, so this test states
-/// something specific: a leak of exactly the size the previous budget would
-/// have waved through is caught, comfortably, by the new one.
+/// Bytes leaked per iteration by the negative control (set to the legacy budget
+/// to verify it is caught).
 const CONTROL_LEAK_BYTES: usize = 4096;
 
-/// Shorter than the real run — the control only has to show the needle moves.
-/// Must stay a multiple of the size-cycle length.
+/// Shorter than the real run -- must stay a multiple of the size-cycle length.
 const CONTROL_ITERATIONS: u32 = 100;
 
-/// The negative control for every assertion above.
-///
-/// Without this, `regenerate_layout_does_not_leak_under_resize_stress`
-/// passing is compatible with the measurement being broken — which is not a
-/// hypothetical here. It measured a 1.5 MiB oscillation as a leak for months,
-/// and before that it ran only on macOS because the underlying probe returned
-/// a hardcoded 0 everywhere else. Had it ever been enabled on Linux in that
-/// state it would have measured `per_iter = 0` and passed, forever, while
-/// reporting nothing.
+/// Negative control verifying that `measure()` detects an intentional leak.
 #[test]
 fn the_leak_detector_actually_detects_a_leak() {
     let m = measure(CONTROL_ITERATIONS, CONTROL_LEAK_BYTES);
 
-    // Allocator overhead means the observed rate is a little ABOVE the
+    // Allocator overhead means the observed rate is slightly above the
     // requested one; require most of it rather than an exact match.
     let floor = (CONTROL_LEAK_BYTES as u64) * 3 / 4;
     assert!(
@@ -944,48 +583,17 @@ fn the_leak_detector_actually_detects_a_leak() {
         MAX_BYTES_PER_ITER,
     );
 
-    // NOT asserted here: that RSS also sees this leak. It does not, and
-    // measurement says so — 4096 B/iter for 100 iterations is ~400 KiB, which
-    // fits inside heap the process already had resident and free, so not one
-    // new page is mapped and RSS reads flat. That is a real property of the
-    // instrument, not a flaw in the control: RSS cannot resolve a small leak.
-    // Its sensitivity is established separately, below, at a size where it is
-    // the only instrument that can work at all.
+    // RSS is not asserted here because ~400 KiB fits inside already-resident
+    // heap pages; RSS sensitivity is tested separately below with larger blocks.
 }
 
-/// Per-iteration leak for the RSS control. Chosen above glibc's nominal
-/// 128 KiB `MMAP_THRESHOLD` and large enough that RSS must move by whole
-/// pages every iteration.
-///
-/// It does NOT reliably bypass malloc accounting — measured, `mallinfo2` sees
-/// about 262 KB/iter of this too, because glibc raises the mmap threshold
-/// dynamically and serves these from an arena. That is fine: the assertion
-/// here is about RSS's sensitivity, not about the heap figure's blindness.
+/// Per-iteration leak for the RSS control, chosen above glibc's nominal
+/// 128 KiB `MMAP_THRESHOLD` so resident pages must grow (even when glibc raises
+/// its dynamic mmap threshold and tracks it in `mallinfo2` too).
 const RSS_CONTROL_LEAK_BYTES: usize = 256 * 1024;
 
-/// Establishes that the RSS cross-check can see what the malloc heap figure
-/// structurally cannot.
-///
-/// The main test's RSS assertion exists for one reason: `mallinfo2` accounts
-/// glibc's main arena only, so memory retained on the font threads' arenas —
-/// or handed out by `mmap` rather than the heap — is invisible to it. An
-/// unvalidated backstop is not a backstop, and the sibling control above
-/// deliberately does not cover this: a 4 KiB/iter leak is too small to move
-/// RSS at all.
-///
-/// So leak in 256 KiB blocks instead. Every byte is written, so the pages are
-/// genuinely resident and RSS must move by the full amount. This does not
-/// prove RSS sees things malloc cannot — glibc happens to account these too —
-/// only that RSS resolves a leak of this magnitude at all, which is the
-/// premise the main test's RSS budget rests on.
-/// The first-window rule, checked on the arithmetic rather than on the engine.
-///
-/// `first_window_per_iter` is `min(mid, second, final) - baseline`, and the
-/// reason is a specific macOS observation: the heap took a 1 MiB zone and gave
-/// it straight back (97795 -> 98819 -> 97795 -> 97795 KiB), which `mid -
-/// baseline` scored as 2097 B/iter of growth on a run whose net growth was zero
-/// bytes. A rule with no test is a rule that quietly stops holding, and this one
-/// is pure arithmetic, so it costs nothing to pin both directions.
+/// Verifies that the first-window `min(mid, second, final) - baseline`
+/// formula ignores transient zone reservations while charging persistent growth.
 #[test]
 fn first_window_growth_ignores_a_transient_but_not_a_persistent_one() {
     // Mirrors the production expression exactly.
@@ -1018,46 +626,13 @@ fn first_window_growth_ignores_a_transient_but_not_a_persistent_one() {
 fn the_rss_cross_check_sees_what_malloc_accounting_cannot() {
     let m = measure(CONTROL_ITERATIONS, RSS_CONTROL_LEAK_BYTES);
 
-    // The floor was `RSS_CONTROL_LEAK_BYTES * 3/4`, i.e. "RSS must grow by
-    // most of what was allocated". No OS promises that, and macos-14 said so:
-    // RSS went 28818 -> 40002 -> 40705 KiB while the malloc heap climbed at
-    // ~195 KB/iter. The kernel reclaimed older leaked pages as fast as new
-    // ones arrived. Two consequences, both of which were bugs in this control
-    // rather than in RSS:
-    //
-    //   * residency PLATEAUS under a sustained large leak, so a fraction-of- allocation floor is
-    //     unmeetable by construction once the leak exceeds what the runner will keep resident;
-    //   * the minimum-of-two-windows rule, which is right for the main test (there, flatness is the
-    //     expected answer and a minimum is the conservative reading), is wrong here — it picks the
-    //     post-plateau window and reports 7 KB/iter for a 256 KiB/iter leak.
-    //
-    // What the main test actually rests on is narrower and true: that RSS
-    // resolves a leak far above MAX_RSS_BYTES_PER_ITER. Assert exactly that,
-    // on the first steady window, before residency saturates. macOS measured
-    // 114523 B/iter there — 111x the budget — and Linux more.
+    // Assert on the first steady window using a 20x RSS-budget floor rather than
+    // a fraction of total leaked bytes: under sustained large leaks the kernel
+    // reclaims older pages so later residency plateaus.
     let floor = MAX_RSS_BYTES_PER_ITER * 20;
 
-    // A failed calibration means "this machine cannot measure", NOT "the code
-    // leaks". Gating a release on it is wrong in both directions: it blocks a
-    // green tree, and it would still pass on a runner where the instrument is
-    // blind. So report loudly and stop, rather than fail.
-    //
-    // Measured on macos-14, 2026-08-21, for a deliberate 262144 B/iter leak:
-    //   rss:  steady 15071 / 17367 B/iter   — a 6% capture rate; the kernel
-    //         reclaims the leaked pages about as fast as they are written, and
-    //         BOTH windows land under the floor, so taking a maximum does not
-    //         rescue it either.
-    //   heap: steady 265588 / 179814 B/iter — the heap instrument resolved the
-    //         control leak correctly, and was then REJECTED by the
-    //         "live heap cannot exceed RSS" rule, because macOS
-    //         mstats().bytes_used counts zone CAPACITY (this file says so
-    //         itself) and capacity legitimately exceeds residency once pages
-    //         are reclaimed.
-    //
-    // So on macOS both instruments fail, and this suite runs on macOS ONLY.
-    // The real fix is to give the heap instrument macOS-correct semantics
-    // instead of comparing zone capacity against RSS; until then this must not
-    // decide whether a release ships..
+    // If the host reclaims leaked pages too aggressively for RSS to calibrate,
+    // warn and skip rather than falsely failing or gating on a blind check.
     if m.rss_first_steady_per_iter < floor {
         eprintln!(
             "::warning::[leak_regression] RSS CANNOT CALIBRATE on this machine: a deliberate {} \

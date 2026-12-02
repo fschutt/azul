@@ -1,19 +1,10 @@
-//! Opus voice coding - the `AudioEncoder` / `AudioDecoder` handles.
+//! Opus voice encoding and decoding via [`AudioEncoder`] and [`AudioDecoder`].
 //!
-//! A call sends its microphone as 20 ms packets. As 16-bit PCM that is 768 kbit/s for one mono
-//! 48 kHz voice (AzMeet sends every packet three times on the latest-wins frame path); as Opus it
-//! is about 32 kbit/s, with the codec's own loss concealment behind it. These handles turn
-//! [`AudioFrame`]s into Opus packets and back.
+//! Encodes [`AudioFrame`] input into raw RFC 6716 Opus packets (~32 kbit/s at 20 ms / 48 kHz)
+//! and decodes them back, resampling to/from each handle's configured sample rate.
 //!
-//! **Native per platform**, like `VideoEncoder` (`video_codec/mod.rs`): the codec is whatever the
-//! platform ships - Apple: **AudioToolbox**'s Opus `AudioConverter` (dlopen'd, no build-time
-//! link; see `opus_apple.rs`); elsewhere none yet. The handles are honest: `create` hands out a
-//! CLOSED handle (`is_open()` false) wherever no engine opens, says why on stderr once, and a
-//! closed handle takes nothing and gives nothing back - so an app keeps its PCM path there.
-//!
-//! Packets are raw Opus packets (RFC 6716), one per [`OPUS_FRAME_MS`] of audio, at 48 kHz (Opus's
-//! own rate). An encoder takes frames at its config's rate and converts (AudioConverter
-//! resamples); a decoder hands frames out at its config's rate.
+//! Uses Apple's AudioToolbox `AudioConverter` (loaded via `dlopen`); unsupported platforms return
+//! closed handles (`is_open() == false`) so callers keep their PCM fallback path.
 
 use core::ffi::c_void;
 use std::collections::VecDeque;
@@ -129,10 +120,12 @@ impl EncoderInner {
     }
 }
 
-/// An Opus encoder handle: [`AudioFrame`]s in, Opus packets out.
+/// An Opus encoder handle: `AudioFrame`s in, Opus packets out.
 #[repr(C)]
 pub struct AudioEncoder {
+    /// Opaque pointer to the underlying `AudioEncoder` state.
     pub ptr: *mut c_void,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -155,8 +148,16 @@ impl Default for AudioEncoder {
 }
 
 impl AudioEncoder {
-    /// An Opus encoder for frames in `config` (sample rate, 1 or 2 channels) at `bitrate_kbps`
-    /// (32 is good for one voice). A closed handle wherever this build has no Opus engine.
+    /// Creates an Opus encoder for `config` (sample rate and 1 or 2 channels) at `bitrate_kbps` (32 kbps is suitable for speech), returning a closed handle when built without Opus support.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - Config parameter (`AudioConfig`, passed as `AudioConfig`).
+    /// * `bitrate_kbps` - Bitrate kbps value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `AudioEncoder` instance ready for configuration or use.
     pub fn create(config: AudioConfig, bitrate_kbps: u32) -> AudioEncoder {
         match EncoderInner::open(config, bitrate_kbps) {
             Ok(inner) => AudioEncoder {
@@ -171,6 +172,10 @@ impl AudioEncoder {
     }
 
     /// The engine this build would use ("AudioToolbox", or "none").
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     pub fn backend_name() -> AzString {
         AzString::from_const_str(if cfg!(any(target_os = "macos", target_os = "ios")) {
             "AudioToolbox"
@@ -180,14 +185,23 @@ impl AudioEncoder {
     }
 
     /// Whether the encoder opened.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     pub fn is_open(&self) -> bool {
         !self.ptr.is_null()
     }
 
-    /// Hands `frame` (interleaved `f32`, in the config's rate and channels) to the encoder.
-    /// Every [`OPUS_FRAME_MS`] of audio it has taken comes out as one packet
-    /// ([`recv_packet`](Self::recv_packet)). False when the encoder is not open or the frame is
-    /// in another format.
+    /// Submits an interleaved `f32` `AudioFrame` for Opus encoding (retrieve packets with `recv_packet`), returning `false` if closed or mismatched.
+    ///
+    /// # Arguments
+    ///
+    /// * `frame` - Frame parameter (`AudioFrame`, passed as `AudioFrame`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `encode` succeeded or matched, or `false` otherwise.
     pub fn encode(&mut self, frame: AudioFrame) -> bool {
         let Some(inner) = (unsafe { (self.ptr as *mut EncoderInner).as_mut() }) else {
             return false;
@@ -203,6 +217,10 @@ impl AudioEncoder {
     }
 
     /// The next Opus packet, or `None` when no whole packet is ready yet.
+    ///
+    /// # Returns
+    ///
+    /// `OptionU8Vec::Some(U8Vec)` when available, or `OptionU8Vec::None` if absent.
     pub fn recv_packet(&mut self) -> OptionU8Vec {
         match unsafe { (self.ptr as *mut EncoderInner).as_mut() } {
             Some(inner) => inner.packets.pop_front().into(),
@@ -273,10 +291,12 @@ impl DecoderInner {
     }
 }
 
-/// An Opus decoder handle: Opus packets in, [`AudioFrame`]s out.
+/// An Opus decoder handle: Opus packets in, `AudioFrame`s out.
 #[repr(C)]
 pub struct AudioDecoder {
+    /// Opaque pointer to the underlying `AudioDecoder` state.
     pub ptr: *mut c_void,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -299,8 +319,15 @@ impl Default for AudioDecoder {
 }
 
 impl AudioDecoder {
-    /// An Opus decoder that hands frames out in `config` (the output's sample rate, 1 or 2
-    /// channels). A closed handle wherever this build has no Opus engine.
+    /// Creates an Opus decoder outputting frames matching `config` (sample rate and 1 or 2 channels), returning a closed handle when built without Opus support.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - Config parameter (`AudioConfig`, passed as `AudioConfig`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `AudioDecoder` instance ready for configuration or use.
     pub fn create(config: AudioConfig) -> AudioDecoder {
         match DecoderInner::open(config) {
             Ok(inner) => AudioDecoder {
@@ -315,13 +342,23 @@ impl AudioDecoder {
     }
 
     /// Whether the decoder opened.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     pub fn is_open(&self) -> bool {
         !self.ptr.is_null()
     }
 
-    /// Decodes one Opus packet into its audio (20 ms for AzMeet's packets; the first packet of a
-    /// stream may give less, the decoder's look-ahead), in the config's rate and channels.
-    /// `None` when the decoder is not open or the packet does not decode.
+    /// Decodes an Opus packet into an `AudioFrame` at the configured sample rate and channel count, returning `None` if closed or invalid.
+    ///
+    /// # Arguments
+    ///
+    /// * `packet` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionAudioFrame::Some(AudioFrame)` when available, or `OptionAudioFrame::None` if absent.
     pub fn decode(&mut self, packet: U8Vec) -> OptionAudioFrame {
         let Some(inner) = (unsafe { (self.ptr as *mut DecoderInner).as_mut() }) else {
             return OptionAudioFrame::None;
@@ -402,9 +439,7 @@ mod opus_tests {
         at_hz / (n / 2.0 * energy)
     }
 
-    /// One second of a voice-like tone goes through Opus and back: every 20 ms is one small
-    /// packet (a few dozen bytes, not the 1920 of 16-bit PCM), and what the decoder gives back is
-    /// that tone at that loudness. Where this build has no Opus engine the handles are closed.
+    /// Verifies 1 s of 440 Hz tone round-trips through Opus in 20 ms packets (or closed handles off Apple).
     #[test]
     fn a_tone_goes_through_opus_in_small_packets_and_comes_back_the_same_tone() {
         let config = AudioConfig::new(RATE, 1);
@@ -493,7 +528,7 @@ mod opus_tests {
         );
     }
 
-    /// A closed handle (a default one, or one off Apple) takes nothing and gives nothing.
+    /// Verifies closed handles reject input and produce no output.
     #[test]
     fn a_closed_codec_handle_takes_nothing_and_gives_nothing() {
         let mut encoder = AudioEncoder::default();

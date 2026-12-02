@@ -1,13 +1,10 @@
-//! The permission flow of the Android shell, pinned in source (the JVM and a device cannot run where the tests
-//! run; the rules that can are tested as pure code in `extra/permission/android_table_test.rs`). What the audit of
-//! 2026-11-28 found (ledger rows AN-3, AN-4, AN-5 of briefs/mobile_capabilities_ledger_2026-11-28.md):
+//! Source-level contract tests for the Android permission flow (where JVM/device execution is
+//! unavailable; pure logic lives in `extra/permission/android_table_test.rs`).
 //!
-//! * the permission manager was NEVER told what the system says: `probe_status` had no caller, so a permission that
-//!   was granted by an earlier run, in the settings or with `pm grant` read NotDetermined for ever (AN-3);
-//! * two requests in flight: the system cancels the second one unasked (empty result arrays), and the glue turned
-//!   that into a DENIAL, remembered for good (AN-4);
-//! * a location subscription made in the same layout pass as the permission request found no permission, returned
-//!   silently, and nothing started it after the grant: no fix until the app was started a second time (AN-5).
+//! Verifies that:
+//! - `handle_event` probes current OS status (`probe_status`) before requesting;
+//! - concurrent requests queue one dialog at a time and system-cancelled dialogs are not recorded as denials;
+//! - geolocation subscriptions queued while a permission dialog is open start once granted.
 //!
 //!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_permission_flow_contract.rs -o /tmp/t && /tmp/t
 
@@ -64,12 +61,8 @@ fn count(haystack: &str, needle: &str) -> usize {
     haystack.matches(needle).count()
 }
 
-/// ONE permission dialog at a time: a request made while another dialog is on the screen is cancelled by the
-/// system without being shown (its result arrays are empty). A camera tile and a microphone tile mounted in the
-/// same frame, or a location probe and a first notification, are the ordinary case. The requests wait for each other,
-/// in the order they were made, and the next one starts when the answer to the one before it has arrived.
-///
-/// Mutation: `request` calling `activity.requestPermissions(permissions, requestCode)` itself (the state of 46d6ad5ffd).
+/// Queues permission requests so only one `Activity.requestPermissions` dialog is active at a time
+/// (concurrent OS calls cancel pending dialogs with empty result arrays).
 #[test]
 fn permission_requests_wait_for_the_dialog_of_the_one_before() {
     let java = java_code("scripts/android/AzulPermissions.java");
@@ -100,12 +93,8 @@ fn permission_requests_wait_for_the_dialog_of_the_one_before() {
     );
 }
 
-/// A request the system DROPPED (empty result arrays: the user pressed Home, the activity was paused, the framework
-/// refused to start it) is not a "no": nothing is remembered as a denial, and the manager goes back to what the
-/// system says, instead of being told Denied for a question nobody answered.
-///
-/// Mutation: the empty-array branch calling `nativeOnPermissionResult(requestCode, false, false)` (the state of
-/// 46d6ad5ffd: the request was answered Denied, and the diff path never asked again in that process).
+/// System-dropped requests (empty result arrays) invoke `nativeOnPermissionCancelled` and re-probe
+/// OS state without recording a user denial.
 #[test]
 fn a_request_the_system_dropped_is_not_a_denial() {
     let java = java_code("scripts/android/AzulPermissions.java");
@@ -135,12 +124,8 @@ fn a_request_the_system_dropped_is_not_a_denial() {
     assert!(cancelled.contains("pending.remove("), "the waiting worker is released");
 }
 
-/// The manager is told what the system says when a capability is subscribed: a permission granted by an earlier run,
-/// in the settings or with `pm grant`, reads Granted at once, a remembered refusal reads Denied (the app can offer the
-/// settings); it used to read NotDetermined for ever because `probe_status` had no caller. An unknown
-/// (NotDetermined) is not parked: it never replaces a known state.
-///
-/// Mutation: `handle_event` without the `probe_status` seed (the state of 46d6ad5ffd).
+/// `handle_event` probes OS permission state first and seeds known grants/denials into the manager
+/// without overwriting known state with `NotDetermined`.
 #[test]
 fn a_subscribe_tells_the_manager_what_the_system_says() {
     let rust = rust_code("dll/src/desktop/extra/permission/android.rs");
@@ -155,12 +140,8 @@ fn a_subscribe_tells_the_manager_what_the_system_says() {
     );
 }
 
-/// A dialog is marked Requested BEFORE it is made (its answer, a refusal to start included, comes after it in the
-/// queue), a second ask for the same capability joins the first instead of making another, and a request that
-/// could not be started puts the manager back to what the system says instead of leaving it Requested.
-///
-/// Mutation: `park(capability, Requested)` after `request_permissions` (a refused start was overwritten by Requested:
-/// the manager waited for an answer for ever, and the 100 ms pump timer ran for ever with it).
+/// Marks the capability `Requested` before calling `request_permissions`, joins in-flight dialogs,
+/// and reverts to `probe_status` if the JNI launch fails.
 #[test]
 fn a_dialog_is_marked_requested_first_and_never_made_twice() {
     let rust = rust_code("dll/src/desktop/extra/permission/android.rs");
@@ -177,11 +158,8 @@ fn a_dialog_is_marked_requested_first_and_never_made_twice() {
     );
 }
 
-/// A worker thread that needs a permission (the camera tile, the microphone tile, the recogniser) goes through
-/// `ensure`: granted -> on, refused -> stop and never ask again from there, undecided -> ask ONCE and wait for
-/// the answer. It waits for the request to be answered or dropped, not for a guess of a time.
-///
-/// Mutation: `ensure` without the `request_pending` wait (the worker opened the device while the dialog was up).
+/// Worker permission checks via `ensure` return settled state immediately or prompt once and block
+/// until `request_pending` clears (bounded by `patience`).
 #[test]
 fn a_worker_asks_once_and_waits_for_the_answer() {
     let rust = rust_code("dll/src/desktop/extra/permission/android.rs");
@@ -204,11 +182,8 @@ fn a_worker_asks_once_and_waits_for_the_answer() {
     );
 }
 
-/// A location subscription made before its permission (the probe node and the permission request come from the
-/// same layout pass: the dialog is still up when `subscribe` runs) is REMEMBERED, and starts when the answer arrives.
-/// A refusal is told to the engine as an error. An answer about another capability changes nothing.
-///
-/// Mutation: `subscribe` returning without storing `waitingHandle` (the state of 46d6ad5ffd: no fix until the second start).
+/// Geolocation subscriptions requested while the permission dialog is open are remembered in
+/// `waitingHandle` and started on grant (or cleared on release/denial).
 #[test]
 fn a_location_subscription_made_before_the_answer_starts_at_the_grant() {
     let java = java_code("scripts/android/AzulGeolocation.java");
@@ -248,12 +223,8 @@ fn a_location_subscription_made_before_the_answer_starts_at_the_grant() {
     );
 }
 
-/// A camera tile, a microphone tile and the speech recogniser need a permission nobody asked for, and a phone never
-/// puts a stand-in in the place of the real thing: each asks ONCE, when it is mounted / when the app listens (not at
-/// launch), waits for the answer, and a "no" opens NOTHING (a handle whose reads end at once), never `0`: `0` made the
-/// widget show its colour-cycle test pattern / feed a 440 Hz test tone, and the app was told nothing (ledger AN-6).
-///
-/// Mutation: `open` returning `0` for a refusal (the state of 46d6ad5ffd: a refused camera showed a changing colour).
+/// Camera, microphone, and speech recognition prompt once on first use and fail closed (`NOT_OPENED`
+/// / `Denied`) on refusal instead of returning handle `0` (test patterns or test tones).
 #[test]
 fn camera_microphone_and_speech_ask_once_and_never_stand_in_for_a_refusal() {
     let camera = rust_code("dll/src/desktop/extra/camera/android.rs");
@@ -301,11 +272,7 @@ fn camera_microphone_and_speech_ask_once_and_never_stand_in_for_a_refusal() {
     assert!(listen.contains("HeardStatus::Denied"), "a refusal is an answer: Denied");
 }
 
-/// A location listener went on in the background (nothing paused it): battery for an app nobody looks at, the system's location
-/// indicator lit, fixes with no window to go to (O-10 of the review). `onPause` stops the updates and keeps the subscription,
-/// `onResume` starts it again with the options it had; a released subscription stays released.
-///
-/// Mutation: `AzulGeolocation.pause()` removed from `onPause` (the state of 6ce827b284).
+/// Geolocation updates pause in `onPause` and resume in `onResume` unless the subscription was released.
 #[test]
 fn location_updates_stop_with_the_activity_and_come_back_with_it() {
     let activity = java_code("scripts/android/AzulActivity.java");

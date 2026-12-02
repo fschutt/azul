@@ -1,14 +1,8 @@
 //! Accessibility types for screen reader support.
 //!
-//! Key types:
-//! - [`AccessibilityInfo`] — full accessibility metadata for a UI element
-//! - [`SmallAriaInfo`] — lightweight alternative for common cases (label + role + description)
-//! - [`AccessibilityRole`] — element purpose (button, link, checkbox, etc.)
-//! - [`AccessibilityState`] — dynamic state (focused, checked, expanded, etc.)
-//! - [`AccessibilityAction`] — actions performable on an element (click, scroll, etc.)
-//!
-//! These types are consumed by `layout/src/managers/a11y.rs` and mapped to
-//! platform accessibility backends in `dll/src/desktop/shell2/`.
+//! Includes [`AccessibilityInfo`], [`SmallAriaInfo`], [`AccessibilityRole`],
+//! [`AccessibilityState`], and [`AccessibilityAction`], consumed by
+//! `layout/src/managers/a11y.rs` and platform backends in `dll/src/desktop/shell2/`.
 
 use alloc::vec::Vec;
 
@@ -18,8 +12,7 @@ use azul_css::{
 
 use crate::{dom::OptionDomNodeId, geom::LogicalPosition, window::OptionVirtualKeyCodeCombo};
 
-/// Holds information about a UI element for accessibility purposes (e.g., screen readers).
-/// This is a wrapper for platform-specific accessibility APIs like MSAA.
+/// Holds information about a UI element for accessibility purposes (e.g., screen readers). This is a wrapper for platform-specific accessibility APIs like MSAA.
 #[derive(Debug, Clone, PartialEq, Eq, Ord, PartialOrd, Hash)]
 #[repr(C)]
 pub struct AccessibilityInfo {
@@ -45,13 +38,9 @@ pub struct AccessibilityInfo {
     pub labelled_by: OptionDomNodeId,
     /// ID of another node that describes this one (for `aria-describedby`).
     pub described_by: OptionDomNodeId,
-    /// A grid or table cell's row in the WHOLE grid, 1-based
-    /// (`aria-rowindex`): a virtualised grid renders a window of its rows, so
-    /// the DOM position does not say which row a cell is in. Maps to
-    /// accesskit's `row_index`.
+    /// 1-based row index in the full grid or table (`aria-rowindex`, mapped to accesskit `row_index`), used when virtualized rendering omits earlier rows from the DOM.
     pub row_index: OptionUsize,
-    /// A grid or table cell's column in the WHOLE grid, 1-based
-    /// (`aria-colindex`). Maps to accesskit's `column_index`.
+    /// 1-based column index in the full grid or table (`aria-colindex`, mapped to accesskit `column_index`).
     pub column_index: OptionUsize,
     /// The element's role (e.g., link, static text, checkbox).
     pub role: AccessibilityRole,
@@ -61,7 +50,16 @@ pub struct AccessibilityInfo {
 }
 
 impl AccessibilityInfo {
-    /// Creates an `AccessibilityInfo` with a name and a role.
+    /// Creates an `AccessibilityInfo` with `name` and `role`, leaving all other fields at default.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `role` - Role parameter (`AccessibilityRole`, passed as `AccessibilityRole`).
+    ///
+    /// # Returns
+    ///
+    /// A new `AccessibilityInfo` instance initialized via `named` (for example `AccessibilityInfo::named(...)`).
     #[must_use]
     pub fn named(name: impl Into<AzString>, role: AccessibilityRole) -> Self {
         Self {
@@ -71,7 +69,7 @@ impl AccessibilityInfo {
         }
     }
 
-    /// Creates an `AccessibilityInfo` labelled by another DOM node ID.
+    /// Creates an `AccessibilityInfo` labeled by another DOM node ID.
     #[must_use]
     pub fn labelled_by_node(label: crate::dom::DomNodeId, role: AccessibilityRole) -> Self {
         Self {
@@ -81,7 +79,11 @@ impl AccessibilityInfo {
         }
     }
 
-    /// Overlays `patch` onto `self`, updating only the fields explicitly set in `patch`.
+    /// Overlays explicitly set fields from `patch` onto `self` without clearing unspecified fields (`None`, empty vectors, `Unknown`, and `false` live-region flags).
+    ///
+    /// # Arguments
+    ///
+    /// * `patch` - Patch parameter (`AccessibilityInfo`, passed as `AccessibilityInfo`).
     #[allow(clippy::needless_pass_by_value)] // by value: crosses the FFI, where the argument
                                              // arrives owned
     pub fn assign(&mut self, patch: Self) {
@@ -126,14 +128,30 @@ impl AccessibilityInfo {
         }
     }
 
-    /// [`AccessibilityInfo::assign`] as a builder: returns the merged value.
+    /// `AccessibilityInfo::assign` as a builder: returns the merged value.
+    ///
+    /// # Arguments
+    ///
+    /// * `patch` - Patch parameter (`AccessibilityInfo`, passed as `AccessibilityInfo`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `AccessibilityInfo` value from `AccessibilityInfo::assigned`.
     #[must_use]
     pub fn assigned(mut self, patch: Self) -> Self {
         self.assign(patch);
         self
     }
 
-    /// Attach a live value — a slider's position, a progress percentage.
+    /// Attach a live value - a slider's position, a progress percentage.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Value string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `AccessibilityInfo` with `value` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_value(mut self, value: impl Into<AzString>) -> Self {
         self.accessibility_value = OptionString::Some(value.into());
@@ -259,13 +277,7 @@ impl_option!(
     [Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash]
 );
 
-/// Defines the element's purpose for accessibility APIs, informing assistive technologies
-/// like screen readers about the function of a UI element.
-///
-/// Each variant corresponds to a
-/// standard control type or UI structure.
-///
-/// For more details, see the [MSDN Role Constants page](https://docs.microsoft.com/en-us/windows/winauto/object-roles).
+/// Standard accessibility role exposed to assistive technologies (matching platform control types and ARIA roles).
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
 pub enum AccessibilityRole {
@@ -399,18 +411,11 @@ pub enum AccessibilityRole {
     Nothing,
     /// Unknown or unspecified role.
     Unknown,
-    /// Represents an interactive grid of cells the user moves a cell cursor
-    /// through and edits in place - a spreadsheet (WAI-ARIA `grid`). APPENDED
-    /// at the end for ABI stability.
+    /// Interactive cell grid navigated by cell cursor and edited in place, such as a spreadsheet (WAI-ARIA `grid`).
     Grid,
-    /// Represents one cell of a `Grid` (WAI-ARIA `gridcell`); pair it with
-    /// `AccessibilityInfo::row_index` / `column_index`. APPENDED at the end
-    /// for ABI stability.
+    /// Single cell within a `Grid` (WAI-ARIA `gridcell`), paired with `AccessibilityInfo::row_index` and `column_index`.
     GridCell,
-    /// Represents an on/off switch (WAI-ARIA `switch`): a two-state control
-    /// a screen reader announces as "switch, on", where a `CheckButton` is a
-    /// check box. Pair it with `CheckedTrue` / `CheckedFalse`. APPENDED at the
-    /// end for ABI stability.
+    /// Two-state on/off toggle switch (WAI-ARIA `switch`), announced as a switch rather than a `CheckButton` checkbox; pair with `CheckedTrue` or `CheckedFalse`.
     Switch,
 }
 
@@ -420,11 +425,7 @@ impl_option!(
     [Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash]
 );
 
-/// Defines the current state of an element for accessibility APIs (e.g., focused, checked).
-/// These states provide dynamic information to assistive technologies about the element's
-/// condition.
-///
-/// See the [MSDN State Constants page](https://docs.microsoft.com/en-us/windows/win32/winauto/object-state-constants) for more details.
+/// Dynamic accessibility state flags exposed to assistive technologies (such as focused, checked, or expanded).
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[repr(C)]
 pub enum AccessibilityState {
@@ -496,11 +497,7 @@ impl_vec_eq!(AccessibilityState, AccessibilityStateVec);
 impl_vec_ord!(AccessibilityState, AccessibilityStateVec);
 impl_vec_hash!(AccessibilityState, AccessibilityStateVec);
 
-/// Compact accessibility information for common use cases.
-///
-/// This is a lighter-weight alternative to `AccessibilityInfo` for cases where
-/// only basic accessibility properties are needed. Developers must explicitly
-/// pass `None` if they choose not to provide accessibility information.
+/// Lightweight accessibility metadata alternative to `AccessibilityInfo` for basic controls; pass `None` explicitly when omitting accessibility metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub struct SmallAriaInfo {
@@ -520,7 +517,15 @@ impl_option!(
 );
 
 impl SmallAriaInfo {
-    /// Creates a `SmallAriaInfo` with the given accessible label.
+    /// Creates a `SmallAriaInfo` carrying only an accessible name.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `SmallAriaInfo` instance initialized via `label` (for example `SmallAriaInfo::label(...)`).
     pub fn label<S: Into<AzString>>(text: S) -> Self {
         Self {
             label: OptionString::Some(text.into()),
@@ -529,14 +534,30 @@ impl SmallAriaInfo {
         }
     }
 
-    /// Builder method for setting self.role
+    /// Returns a copy with the given accessibility role.
+    ///
+    /// # Arguments
+    ///
+    /// * `role` - Role parameter (`AccessibilityRole`, passed as `AccessibilityRole`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SmallAriaInfo` with `role` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_role(mut self, role: AccessibilityRole) -> Self {
         self.role = OptionAccessibilityRole::Some(role);
         self
     }
 
-    /// Builder method for setting self.description
+    /// Returns a copy with the given accessible description.
+    ///
+    /// # Arguments
+    ///
+    /// * `desc` - Desc string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SmallAriaInfo` with `description` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_description<S: Into<AzString>>(mut self, desc: S) -> Self {
         self.description = OptionString::Some(desc.into());
@@ -567,10 +588,7 @@ impl SmallAriaInfo {
     }
 }
 
-/// Accessibility information for a `<progress>` indicator.
-///
-/// Mirrors HTML's `<progress value max>` plus an `indeterminate` flag for
-/// progress bars whose end is unknown. Maps to `AccessibilityRole::ProgressBar`.
+/// Accessibility metadata for a `<progress>` indicator (`value`, `max`, and `indeterminate`), mapped to `AccessibilityRole::ProgressBar`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct ProgressAriaInfo {
@@ -594,7 +612,16 @@ impl_option!(
 );
 
 impl ProgressAriaInfo {
-    /// Creates a `ProgressAriaInfo` with only an accessible label.
+    /// Creates a `DialogAriaInfo` with the given accessible label. Defaults
+    /// to a non-modal dialog with role `Dialog`.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DialogAriaInfo` instance ready for configuration or use.
     #[must_use]
     pub const fn create(label: AzString) -> Self {
         Self {
@@ -607,6 +634,14 @@ impl ProgressAriaInfo {
     }
 
     /// Returns a copy with the given current value.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Value value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ProgressAriaInfo` with `current value` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_current_value(mut self, value: f32) -> Self {
         self.current_value = OptionF32::Some(value);
@@ -614,6 +649,14 @@ impl ProgressAriaInfo {
     }
 
     /// Returns a copy with the given maximum value.
+    ///
+    /// # Arguments
+    ///
+    /// * `max` - Max value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ProgressAriaInfo` with `max` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_max(mut self, max: f32) -> Self {
         self.max = OptionF32::Some(max);
@@ -621,6 +664,14 @@ impl ProgressAriaInfo {
     }
 
     /// Returns a copy with the indeterminate flag set.
+    ///
+    /// # Arguments
+    ///
+    /// * `indeterminate` - Boolean flag controlling `indeterminate` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ProgressAriaInfo` with `indeterminate` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_indeterminate(mut self, indeterminate: bool) -> Self {
         self.indeterminate = indeterminate;
@@ -628,6 +679,14 @@ impl ProgressAriaInfo {
     }
 
     /// Returns a copy with the given description.
+    ///
+    /// # Arguments
+    ///
+    /// * `desc` - Desc string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ProgressAriaInfo` with `description` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_description(mut self, desc: AzString) -> Self {
         self.description = OptionString::Some(desc);
@@ -663,11 +722,7 @@ impl ProgressAriaInfo {
     }
 }
 
-/// Accessibility information for a `<meter>` gauge.
-///
-/// Unlike `<progress>`, `<meter>` always carries a known `value`/`min`/`max`
-/// triple, so those fields are required at construction time. Maps to
-/// `AccessibilityRole::Indicator`.
+/// Accessibility metadata for a `<meter>` gauge requiring known `value`, `min`, and `max` fields at construction, mapped to `AccessibilityRole::Indicator`.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct MeterAriaInfo {
@@ -698,6 +753,17 @@ impl_option!(
 
 impl MeterAriaInfo {
     /// Creates a `MeterAriaInfo` with the required label and value/range triple.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `current_value` - Current value value as `f32` (for example `1.0`).
+    /// * `min` - Min value as `f32` (for example `1.0`).
+    /// * `max` - Max value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `MeterAriaInfo` instance ready for configuration or use.
     #[must_use]
     pub const fn create(label: AzString, current_value: f32, min: f32, max: f32) -> Self {
         Self {
@@ -713,6 +779,14 @@ impl MeterAriaInfo {
     }
 
     /// Returns a copy with the given low threshold.
+    ///
+    /// # Arguments
+    ///
+    /// * `low` - Low value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `MeterAriaInfo` with `low` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_low(mut self, low: f32) -> Self {
         self.low = OptionF32::Some(low);
@@ -720,6 +794,14 @@ impl MeterAriaInfo {
     }
 
     /// Returns a copy with the given high threshold.
+    ///
+    /// # Arguments
+    ///
+    /// * `high` - High value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `MeterAriaInfo` with `high` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_high(mut self, high: f32) -> Self {
         self.high = OptionF32::Some(high);
@@ -727,13 +809,29 @@ impl MeterAriaInfo {
     }
 
     /// Returns a copy with the given optimum value.
+    ///
+    /// # Arguments
+    ///
+    /// * `optimum` - Optimum value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `MeterAriaInfo` with `optimum` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_optimum(mut self, optimum: f32) -> Self {
         self.optimum = OptionF32::Some(optimum);
         self
     }
 
-    /// Returns a copy with the given description.
+    /// Returns a copy with the given inline description.
+    ///
+    /// # Arguments
+    ///
+    /// * `desc` - Desc string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DialogAriaInfo` with `description` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_description(mut self, desc: AzString) -> Self {
         self.description = OptionString::Some(desc);
@@ -761,12 +859,7 @@ impl MeterAriaInfo {
     }
 }
 
-/// Accessibility information for a `<dialog>` element.
-///
-/// Captures the modal/non-modal distinction and a reference to a separate
-/// node that describes the dialog (`aria-describedby`). The `role` defaults
-/// to `AccessibilityRole::Dialog` but can be overridden (e.g., for alert
-/// dialogs).
+/// Accessibility metadata for a `<dialog>` element capturing modal state, `aria-describedby` target node, and an overridable `role` (defaulting to `AccessibilityRole::Dialog`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct DialogAriaInfo {
@@ -792,6 +885,14 @@ impl_option!(
 impl DialogAriaInfo {
     /// Creates a `DialogAriaInfo` with the given accessible label. Defaults
     /// to a non-modal dialog with role `Dialog`.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DialogAriaInfo` instance ready for configuration or use.
     #[must_use]
     pub const fn create(label: AzString) -> Self {
         Self {
@@ -804,6 +905,14 @@ impl DialogAriaInfo {
     }
 
     /// Returns a copy with the given modality flag.
+    ///
+    /// # Arguments
+    ///
+    /// * `modal` - Boolean flag controlling `modal` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DialogAriaInfo` with `modal` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_modal(mut self, modal: bool) -> Self {
         self.modal = modal;
@@ -811,13 +920,29 @@ impl DialogAriaInfo {
     }
 
     /// Returns a copy with `aria-describedby` pointing at the given node ID.
+    ///
+    /// # Arguments
+    ///
+    /// * `described_by` - Described by string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DialogAriaInfo` with `described by` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_described_by(mut self, described_by: AzString) -> Self {
         self.described_by = OptionString::Some(described_by);
         self
     }
 
-    /// Returns a copy with the given role (defaults to `Dialog`).
+    /// Returns a copy with the given accessibility role.
+    ///
+    /// # Arguments
+    ///
+    /// * `role` - Role parameter (`AccessibilityRole`, passed as `AccessibilityRole`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DialogAriaInfo` with `role` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_role(mut self, role: AccessibilityRole) -> Self {
         self.role = role;
@@ -825,6 +950,14 @@ impl DialogAriaInfo {
     }
 
     /// Returns a copy with the given inline description.
+    ///
+    /// # Arguments
+    ///
+    /// * `desc` - Desc string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DialogAriaInfo` with `description` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_description(mut self, desc: AzString) -> Self {
         self.description = OptionString::Some(desc);

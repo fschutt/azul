@@ -101,8 +101,7 @@ const MOVED_LESS_THAN: f32 = 0.01;
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum BottomSheetEventKind {
-    /// The sheet is being dragged: `height` is where it is now. Fires for every step; an app that
-    /// does not follow the drag loses nothing.
+    /// Sheet drag progress event with the current `height`; safe to ignore if live drag tracking is unneeded.
     Dragged,
     /// The sheet was let go (a tap, a key, a release): `detent` is where it rests, `height` its
     /// height there.
@@ -122,6 +121,16 @@ pub struct BottomSheetEvent {
 }
 
 /// Callback invoked for every step of a drag and for every settling.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `BottomSheetEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type BottomSheetOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, BottomSheetEvent) -> Update;
 impl_widget_callback!(
@@ -168,12 +177,9 @@ pub struct BottomSheet {
     pub peek_height: f32,
     /// The collapsed detent's height, px; 0 is 30.
     pub collapsed_height: f32,
-    /// The room the full detent leaves above the sheet, px (the status bar, the search bar a map
-    /// keeps in view); 0 is 15 % of the container (the full detent is 85 % of it).
+    /// Margin in px reserved above the sheet at full detent (for example, for a status or search bar); `0.0` defaults to 15% of container height (85% full detent).
     pub top_margin: f32,
-    /// How far the sheet's lower edge lies above the container's: the on-screen keyboard. The detents are heights of the room above
-    /// it (half of it, the room less the top margin): a sheet drawn up to its full height ends under the app's bar, not under the
-    /// keyboard.
+    /// Bottom inset in px (for example, on-screen keyboard height) subtracted before computing detents so the sheet's full height stops below `top_margin` and above the inset.
     pub bottom_inset: f32,
     /// The room the content keeps at its end: the home indicator, the navigation bar.
     pub safe_bottom: f32,
@@ -187,6 +193,14 @@ impl_option!(BottomSheet, OptionBottomSheet, copy = false, [Debug, Clone]);
 
 impl BottomSheet {
     /// A sheet of `content` at its peek.
+    ///
+    /// # Arguments
+    ///
+    /// * `content` - Content parameter (`Dom`, for example `Dom::create_div()`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `BottomSheet` instance ready for configuration or use.
     #[must_use]
     pub const fn create(content: Dom) -> Self {
         Self {
@@ -352,6 +366,11 @@ impl BottomSheet {
     }
 
     /// Every step of a drag and every settling.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_event` - Callback of type `BottomSheetOnEventCallback` invoked by `BottomSheet::set_on_event` (`BottomSheetOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<BottomSheetOnEventCallback>>(&mut self, data: RefAny, on_event: C) {
         self.on_event = OptionBottomSheetOnEvent::Some(BottomSheetOnEvent {
             refany: data,
@@ -359,7 +378,16 @@ impl BottomSheet {
         });
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// `set_on_event` for the builder chain.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_event` - Callback of type `BottomSheetOnEventCallback` invoked by `BottomSheet::with_on_event` (`BottomSheetOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `BottomSheet` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<BottomSheetOnEventCallback>>(
         mut self,
@@ -378,6 +406,10 @@ impl BottomSheet {
     }
 
     /// The sheet's DOM.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `BottomSheet::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         build(self)

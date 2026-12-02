@@ -62,6 +62,16 @@ static BREADCRUMB_SEPARATOR_CLASS: &[IdOrClass] = &[Class(AzString::from_const_s
 pub(crate) const SEPARATOR_GLYPH: AzString = AzString::from_const_str("/");
 
 /// Callback function type invoked when a (non-current) crumb is clicked.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `BreadcrumbState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type BreadcrumbOnNavigateCallbackType =
     extern "C" fn(RefAny, CallbackInfo, BreadcrumbState) -> Update;
 impl_widget_callback!(
@@ -89,19 +99,13 @@ azul_core::impl_managed_callback! {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct Breadcrumb {
+    /// Wrapped breadcrumb click state and navigation callback.
     pub breadcrumb_state: BreadcrumbStateWrapper,
     /// The crumb labels, in order (the last is the current, non-clickable page).
     pub labels: StringVec,
-    /// Style for the row container, or `None` for "no opinion" — in which case
-    /// the widget's default applies.
-    ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// Style overrides for the breadcrumb row container; `None` (default) uses the widget default, while `Some(empty)` sets an empty property list.
     pub container_style: OptionCssPropertyWithConditionsVec,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme override (`with_theme`), or `None` to follow the application theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
@@ -124,6 +128,7 @@ pub(crate) struct BreadcrumbLook {
     pub marker: Option<&'static str>,
 }
 
+/// Retained FFI state wrapper holding the clicked breadcrumb index and navigation callback.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct BreadcrumbStateWrapper {
@@ -131,14 +136,11 @@ pub struct BreadcrumbStateWrapper {
     pub inner: BreadcrumbState,
     /// Optional: function to call when a crumb is clicked.
     pub on_navigate: OptionBreadcrumbOnNavigate,
-    /// Optional: with it every crumb - the current page too - is followed
-    /// by a CHEVRON that is a button, reporting the crumb's index in
-    /// `selected_index`: a file manager opens that folder's entries beside
-    /// it (`CallbackInfo::open_menu_for_hit_node`).
+    /// Optional callback invoked when a per-crumb chevron button is clicked, receiving that crumb's index in `selected_index` (for example, to open a submenu via `CallbackInfo::open_menu_for_hit_node`).
     pub on_segment_menu: OptionBreadcrumbOnNavigate,
 }
 
-/// State of a [`Breadcrumb`]: the index of the most recently clicked crumb.
+/// State of a `Breadcrumb`: the index of the most recently clicked crumb.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
 pub struct BreadcrumbState {
@@ -242,6 +244,14 @@ pub(crate) static BREADCRUMB_SEPARATOR_STYLE: &[CssPropertyWithConditions] = &[
 
 impl Breadcrumb {
     /// Creates a breadcrumb from the given labels (the last is the current page).
+    ///
+    /// # Arguments
+    ///
+    /// * `labels` - Labels parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Breadcrumb` instance ready for configuration or use.
     #[must_use]
     pub fn create(labels: StringVec) -> Self {
         Self {
@@ -252,14 +262,13 @@ impl Breadcrumb {
         }
     }
 
-    /// Pin the widget theme: the breadcrumb keeps this look whatever the app
-    /// theme is. Unset (`None`), it follows the app theme.
+    /// Sets the widget theme (uses the default UI theme when unset).
     #[inline]
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
@@ -281,6 +290,7 @@ impl Breadcrumb {
             })
     }
 
+    /// Swaps `self` with an empty `Breadcrumb` and returns the previous instance.
     #[inline]
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
@@ -289,6 +299,12 @@ impl Breadcrumb {
         s
     }
 
+    /// Registers a callback fired when a breadcrumb ancestor link is clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_navigate` - Callback of type `BreadcrumbOnNavigateCallback` invoked by `Breadcrumb::set_on_navigate` (`BreadcrumbOnNavigateCallback` callback wrapper).
     #[inline]
     pub fn set_on_navigate<C: Into<BreadcrumbOnNavigateCallback>>(
         &mut self,
@@ -302,6 +318,16 @@ impl Breadcrumb {
         .into();
     }
 
+    /// Attaches an `on_navigate` callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_navigate` - Callback of type `BreadcrumbOnNavigateCallback` invoked by `Breadcrumb::with_on_navigate` (`BreadcrumbOnNavigateCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Breadcrumb` with `on navigate` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_navigate<C: Into<BreadcrumbOnNavigateCallback>>(
@@ -315,7 +341,12 @@ impl Breadcrumb {
 
     /// The segment menus: every crumb, the current page too, is followed by
     /// a chevron that reports the crumb's index (see
-    /// [`BreadcrumbStateWrapper::on_segment_menu`]).
+    /// `BreadcrumbStateWrapper::on_segment_menu`).
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_segment_menu` - Callback of type `BreadcrumbOnNavigateCallback` invoked by `Breadcrumb::set_on_segment_menu` (`BreadcrumbOnNavigateCallback` callback wrapper).
     #[inline]
     pub fn set_on_segment_menu<C: Into<BreadcrumbOnNavigateCallback>>(
         &mut self,
@@ -329,7 +360,16 @@ impl Breadcrumb {
         .into();
     }
 
-    /// [`Self::set_on_segment_menu`] for the builder chain.
+    /// Builder method for `set_on_segment_menu`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_segment_menu` - Callback of type `BreadcrumbOnNavigateCallback` invoked by `Breadcrumb::with_on_segment_menu` (`BreadcrumbOnNavigateCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Breadcrumb` with `on segment menu` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_segment_menu<C: Into<BreadcrumbOnNavigateCallback>>(
@@ -341,10 +381,11 @@ impl Breadcrumb {
         self
     }
 
-    /// Converts this breadcrumb into its DOM (classed
-    /// `__azul-native-breadcrumb`). The look comes from the theme module
-    /// (`themes::flat::breadcrumb` / `themes::flora::breadcrumb`); `None` carries both
-    /// looks, each in its `@theme(<name>)` block, and the app theme picks.
+    /// Converts this breadcrumb into a `__azul-native-breadcrumb` DOM, embedding either the pinned theme or both `@theme(<name>)` rule sets when `theme` is `None`.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Breadcrumb::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

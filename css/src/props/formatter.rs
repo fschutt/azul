@@ -1,8 +1,5 @@
-//! Trait and implementations for formatting CSS properties back into strings.
-//!
-//! This module defines `FormatAsCssValue` (zero-alloc, `fmt::Formatter`-based)
-//! and re-exports `PrintAsCssValue` (from `css.rs`, returns `String`).
-//! `PrintAsCssValue` impls for border, padding, margin, and gap types live here.
+//! CSS value formatting traits (`FormatAsCssValue`, re-exported `PrintAsCssValue`)
+//! and implementations for border, padding, margin, and gap types.
 
 use alloc::string::String;
 use core::fmt;

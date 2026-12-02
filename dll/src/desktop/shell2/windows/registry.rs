@@ -20,16 +20,10 @@ thread_local! {
     /// Windows are created and destroyed on the same thread.
     static WINDOW_REGISTRY: RefCell<WindowRegistry> = RefCell::new(WindowRegistry::new());
 
-    /// Windows whose `WM_DESTROY` has run and which have been removed from the
-    /// registry, parked for deferred drop.
+    /// Windows whose `WM_DESTROY` has run and which were unregistered, parked for deferred drop.
     ///
-    /// They cannot be freed at their unregister site: `WM_DESTROY` is dispatched
-    /// *inside* `DestroyWindow`, which itself runs inside the window procedure —
-    /// and the event loop holds a `&mut Win32Window` across that dispatch, so
-    /// dropping the box there frees the window out from under both frames. The
-    /// raw `Box` pointers are parked here and reclaimed by
-    /// [`drain_closed_windows`] once the event loop is back at a safe point —
-    /// the same deferred-drop strategy the macOS backend uses.
+    /// Freed later by [`drain_closed_windows`] because `WM_DESTROY` runs synchronously inside
+    /// `DestroyWindow` while the event loop still holds a `&mut Win32Window` borrow.
     static PENDING_WINDOW_FREES: RefCell<Vec<*mut super::Win32Window>> =
         RefCell::new(Vec::new());
 }

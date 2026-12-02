@@ -1,26 +1,12 @@
-//! A vsync tick reaches the main thread while an animation's frames overrun
-//! their interval.
+//! Regression test verifying that `vsync_ticks::deliver` still reaches the macOS main run loop
+//! promptly when animation timer steps overrun their 16.7 ms frame interval.
 //!
-//! An animation is stepped by a timer at the frame interval, and each step
-//! lays the window out again. When a step takes longer than the interval,
-//! the timer is due again the moment its callback returns. The frame the
-//! step produced is only shown once the display link's tick
-//! (`vsync_ticks::deliver`) has run on the main thread. The tick must get
-//! there before the next step: a tick that waits behind further steps lets
-//! the window lay itself out again and again with nothing on the screen,
-//! which is how AzDrive's ribbon content opened in two or three visible
-//! frames.
+//! Uses `harness = false` because `vsync_ticks` and the macOS run loop under test must run on
+//! the process main thread rather than a `libtest` worker thread.
 //!
-//! The main thread here runs the run loop the way azul's macOS event loop
-//! does: zero-timeout `nextEventMatchingMask:` polls, then one blocking
-//! `runMode:beforeDate:`. A one-shot timer stands for the animation's step
-//! (20 ms of work, armed again for one frame interval after it began, so it
-//! is due at once), a repeating 16 ms timer for another frame-paced timer of
-//! the window. A thread delivers a tick every 16.7 ms and notes how many
-//! steps had begun; each tick must run with at most one more step begun.
-//!
-//! A test of its own (`harness = false`): the run loop and the queue under
-//! test are the MAIN thread's, which libtest's worker threads are not.
+//! Simulates a 20 ms step timer re-arming one frame after start alongside a 16 ms repeating timer
+//! and a 16.7 ms vsync tick thread, asserting each tick executes with at most one additional step
+//! started.
 
 #[cfg(target_os = "macos")]
 mod macos {

@@ -1,30 +1,15 @@
-//! The X11 backend on a host whose own toolkit is something else.
+//! Cross-platform X11 host configuration and pure helpers (compiled with or without `az_x11`).
 //!
-//! `shell2/linux/x11` is the Linux X11 backend. With the `x11-macos` feature
-//! (part of `build-dll`) it is ALSO compiled into the macOS build, and `AZ_BACKEND=x11` (or
-//! `AZ_WINDOW=x11`) then runs that same backend - the same `X11Window`, the
-//! same window loop in `run.rs` - against XQuartz instead of opening AppKit
-//! windows. The point is reach: an X11 bug reproduces on a Mac, and because
-//! an XQuartz window is a real macOS window the Mac's own tools
-//! (`scripts/cgevent_input.py`, `screencapture`) drive and capture it. The
-//! how-to is the "X11 on macOS" section of `doc/guide/en/debugging.md`.
-//!
-//! Whether the backend is compiled in at all is the build-script cfg
-//! `az_x11` (Linux always; macOS with `x11-macos`). What differs by HOST lives
-//! here, as data and small pure functions, so it compiles - and its tests run -
-//! in every build, with or without the backend. A file gated to the backend is
-//! a file whose tests never run on the machine that has no backend:
-//!
-//! - [`library_candidates`]: where each library of the X11 stack is found.
-//! - [`host_windowing`]: whether the environment asks a macOS build for X11.
-//! - [`active`]: whether X11 drives THIS process's windows on a non-Linux host - what the few
-//!   window-system policies above the backend consult instead of `target_os`.
+//! Enables Linux X11 backend (`shell2/linux/x11`) support on macOS via the `x11-macos` feature
+//! (`AZ_WINDOW=x11` or `AZ_BACKEND=x11`) targeting XQuartz. Keeping these policies and lookups pure
+//! allows host tests to run on all platforms:
+//! - [`library_candidates`]: platform library search order (`dlopen`).
+//! - [`host_windowing`]: environment-based AppKit vs. X11 selection on macOS.
+//! - [`active`]: runtime check for whether X11 drives this process on a non-Linux host.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-// ============================================================================
 // Library names
-// ============================================================================
 
 /// One library of the X11 stack, as the X11 backend and its helpers load it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -75,24 +60,13 @@ impl LibHost {
     }
 }
 
-/// The names to hand `dlopen`, in order, for `lib` on `host`.
+/// Returns `dlopen` candidate names in priority order for `lib` on `host`.
 ///
-/// **Linux** keeps exactly the sonames the loaders always used.
-///
-/// **macOS** asks for XQuartz's copy by full path first, then by leaf name.
-/// The path is not a shortcut around `DYLD_LIBRARY_PATH`: dyld consults that
-/// variable for the LEAF name even when it is handed a path, so an override
-/// still wins, and the leaf-name entry covers `DYLD_FALLBACK_LIBRARY_PATH`.
-///
-/// Every library that is handed a `Display*` comes from XQuartz only, never
-/// from Homebrew. Each of them links its own libX11 by install name; loading
-/// Homebrew's libXi next to XQuartz's libX11 puts two copies of Xlib in the
-/// process, and the second one reads the first one's `Display` struct. Only
-/// libxkbcommon, which never talks to an X server, may also come from
-/// Homebrew (`brew install libxkbcommon`); XQuartz ships none.
-///
-/// Empty means "not on this host": GTK on macOS is the Quartz build, and its
-/// input-method context knows nothing about X.
+/// On macOS, searches XQuartz full paths before leaf names (allowing `DYLD_LIBRARY_PATH`
+/// overrides). Libraries taking an Xlib `Display*` must never load from Homebrew (to avoid two
+/// incompatible `libX11` copies in one process); `libxkbcommon` is the sole exception since
+/// XQuartz omits it and it never touches `Display*`. Returns empty when unsupported (e.g., GTK
+/// on macOS uses Quartz).
 #[must_use]
 pub(crate) fn library_candidates(lib: X11Lib, host: LibHost) -> &'static [&'static str] {
     match host {
@@ -139,14 +113,12 @@ pub(crate) fn candidates(lib: X11Lib) -> &'static [&'static str] {
     library_candidates(lib, LibHost::current())
 }
 
-// ============================================================================
-// Which windowing system a macOS build was asked for
-// ============================================================================
+// macOS windowing system selection
 
 /// What the environment asks a macOS build to open its windows with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HostWindowing {
-    /// AppKit: the default, and the answer to `auto` or to nothing at all.
+    /// AppKit (default when `auto` or unset).
     Native,
     /// The X11 backend, against XQuartz. Needs the `x11-macos` feature.
     X11,
@@ -156,18 +128,11 @@ pub(crate) enum HostWindowing {
     Unsupported(String),
 }
 
-/// Read the windowing request the way `LinuxWindow::select_backend` does on
-/// Linux: `AZ_WINDOW` wins, then the legacy `AZ_BACKEND=x11|wayland`, whose
-/// RENDER values (`cpu`, `gpu`, `auto`, `headless`, `web://...`) are a
-/// different axis and are skipped. Matching ignores case and nothing else -
-/// no trimming, an empty `AZ_WINDOW` is still an `AZ_WINDOW` - so whenever
-/// this answers `X11`, `select_backend` in the X11 loop it hands over to
-/// answers `X11` too.
+/// Parses the requested macOS windowing mode (`AZ_WINDOW` takes precedence over legacy
+/// `AZ_BACKEND=x11|wayland`), ignoring render-backend values (`cpu`, `gpu`, `auto`, `headless`, `web://...`).
 ///
-/// What is deliberately missing is Linux's auto-detection. Linux picks X11
-/// when `DISPLAY` is set; on a Mac with XQuartz installed its launchd agent
-/// exports `DISPLAY` to every process in the login session, so it says nothing
-/// about what this app wants. Only an explicit `x11` leaves AppKit.
+/// Matches case-insensitively without trimming (consistent with `LinuxWindow::select_backend`).
+/// Deliberately omits `DISPLAY`-based auto-detection because XQuartz exports `DISPLAY` globally.
 #[must_use]
 pub(crate) fn host_windowing(az_window: Option<&str>, az_backend: Option<&str>) -> HostWindowing {
     let legacy =
@@ -180,35 +145,22 @@ pub(crate) fn host_windowing(az_window: Option<&str>, az_backend: Option<&str>) 
     }
 }
 
-// ============================================================================
-// Is X11 driving this process?
-// ============================================================================
+// Runtime X11 host activation
 
 /// Set once, by the macOS `run()`, when it hands the process to the X11 loop.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// Hand this process's windows to the X11 backend on a non-Linux host.
-///
-/// Called before the first window exists: the monitor list, the frame rules
-/// and the menu bar of that very first window already read [`active`]. The
-/// keyboard shortcuts switch with them - Ctrl, not Cmd, is the primary
-/// modifier of an X11 window (`azul_core::window::mac_shortcut_conventions`).
+/// Enables the X11 backend on a non-Linux host and switches macOS shortcut conventions to Ctrl.
+/// Must be called before creating the first window so monitor, frame, and menu policies see [`active`].
 pub(crate) fn activate() {
     ACTIVE.store(true, Ordering::Release);
     azul_core::window::use_linux_shortcuts_on_macos();
 }
 
-/// Is X11 drawing this process's windows on a host whose native toolkit is
-/// something else?
+/// Returns true when X11 drives windows on a non-Linux host.
 ///
-/// A handful of choices above the backend are made per `target_os` but are
-/// really about the WINDOW SYSTEM: which monitor list sizes a window
-/// (`display.rs`), whether a frame can show its controls without a title
-/// (`csd.rs`), whether the window carries a software menu bar (`layout.rs`).
-/// Those ask this instead, so an X11 window on a Mac gets the X11 answer.
-///
-/// Constant `false` on Linux, where X11 is native and the Linux answers are
-/// compiled in, and in every build without the backend.
+/// Window-system policies (monitor enumeration, CSD controls, software menu bars) query this
+/// instead of `target_os` so X11-on-macOS behaves like X11. Always `false` on Linux or without `az_x11`.
 pub(crate) fn active() -> bool {
     cfg!(all(az_x11, not(target_os = "linux"))) && ACTIVE.load(Ordering::Acquire)
 }
@@ -220,17 +172,9 @@ pub(crate) fn linux_window_rules() -> bool {
     cfg!(target_os = "linux") || active()
 }
 
-// ============================================================================
-// MIT-SHM: how the CPU present gets its pixels to the X server
-// ============================================================================
-//
-// Plain `XPutImage` writes every damaged pixel INTO the protocol stream (the
-// socket), and the server then copies it again into the window. MIT-SHM
-// (`XShmPutImage`) lets the server read a SysV shared memory segment both
-// processes have attached - no pixel crosses the socket, one request per
-// damaged rect. It only works when the server can attach OUR segment: a local
-// server on the same machine and IPC namespace. The decisions below are pure
-// so their tests run in every build; `linux/x11` drives them.
+// MIT-SHM shared-memory upload helpers (pure policy; driven by `linux/x11`).
+// Allows local X servers in the same IPC namespace to read SysV shared memory instead of copying
+// pixels through `XPutImage` over the socket.
 
 /// Why a CPU present uploads with plain `XPutImage` instead of MIT-SHM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,15 +200,14 @@ pub(crate) enum X11Upload {
     PutImage(PutImageWhy),
 }
 
-/// Is `display` (Xlib's `[protocol/][host]:display[.screen]`, or a socket
-/// path) a server on THIS machine reached through a local socket?
+/// Returns true if `display` (`[protocol/][host]:display[.screen]` or socket path) refers to a local socket.
 #[must_use]
 pub(crate) fn display_is_local(display: &str) -> bool {
     // A socket path (`/tmp/.X11-unix/X0`, XQuartz's launchd socket).
     if display.starts_with('/') {
         return true;
     }
-    // `host:display[.screen]` - the host is everything before the LAST ':'.
+    // `host:display[.screen]` -- host precedes the final `:`.
     let Some(colon) = display.rfind(':') else {
         return false;
     };
@@ -316,10 +259,8 @@ pub(crate) fn x11_upload(
     }
 }
 
-/// Can a segment made for `segment` (w, h) pixels carry a `want` (w, h) frame
-/// - it holds it, and is not more than twice the size it needs (a shrink
-/// gives the memory back)? A reusable segment survives a resize drag without
-/// a new `shmget` / attach per configure.
+/// Returns true if an existing SHM segment of `segment` dimensions can hold `want` without
+/// exceeding twice the required area (allowing reuse across resize drags while shrinking large drops).
 #[must_use]
 pub(crate) fn shm_segment_reusable(segment: (u32, u32), want: (u32, u32)) -> bool {
     let (sw, sh) = (u64::from(segment.0), u64::from(segment.1));
@@ -327,11 +268,8 @@ pub(crate) fn shm_segment_reusable(segment: (u32, u32), want: (u32, u32)) -> boo
     ww > 0 && wh > 0 && ww <= sw && wh <= sh && sw * sh <= 2 * ww * wh
 }
 
-/// The segment-reuse law: `XShmPutImage` requests that READ the segment and
-/// whose `ShmCompletion` has not arrived yet. The client may only write into
-/// the segment when none is pending - or right after an `XSync`, which
-/// guarantees the server has processed every earlier request (their
-/// completions still arrive later and are counted off then).
+/// Tracks in-flight `XShmPutImage` requests whose `ShmCompletion` event has not yet arrived.
+/// The segment may be rewritten only when `pending == 0` or immediately after `XSync`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ShmPending {
     pending: u32,
@@ -420,10 +358,8 @@ mod tests {
         }
     }
 
-    /// Two copies of Xlib in one process read each other's `Display` structs.
-    /// Anything that is handed a `Display*` therefore comes from XQuartz or
-    /// from a `DYLD_*` path the user chose - never from a guessed Homebrew
-    /// prefix. xkbcommon talks to no X server and is the one exception.
+    /// Libraries accepting a `Display*` must load from XQuartz (or `DYLD_*`), never Homebrew,
+    /// to avoid mixing two copies of Xlib (`libxkbcommon` has no `Display*` and is exempt).
     #[test]
     fn nothing_that_takes_a_display_is_taken_from_homebrew() {
         for lib in ALL {
@@ -442,8 +378,7 @@ mod tests {
         assert!(xkb.contains(&"/opt/homebrew/lib/libxkbcommon.0.dylib"));
     }
 
-    /// GTK on macOS is the Quartz build: an IM context from it cannot see X
-    /// key events. Nothing is loaded rather than something wrong.
+    /// GTK on macOS uses Quartz and lacks X11 input-method support, so no candidates are returned.
     #[test]
     fn gtk_is_not_loaded_on_macos() {
         assert!(library_candidates(X11Lib::Gtk3, LibHost::MacOs).is_empty());
@@ -457,8 +392,7 @@ mod tests {
         assert_eq!(host_windowing(Some("auto"), None), HostWindowing::Native);
     }
 
-    /// The vocabulary is Linux's: `AZ_BACKEND=x11` is the legacy spelling,
-    /// `AZ_WINDOW=x11` the current one, and case does not matter.
+    /// Both `AZ_WINDOW=x11` and legacy `AZ_BACKEND=x11` select X11 case-insensitively.
     #[test]
     fn x11_is_asked_for_by_either_variable() {
         assert_eq!(host_windowing(None, Some("x11")), HostWindowing::X11);
@@ -466,9 +400,7 @@ mod tests {
         assert_eq!(host_windowing(Some("x11"), None), HostWindowing::X11);
     }
 
-    /// `AZ_WINDOW` wins, as on Linux: an explicit `auto` keeps AppKit even
-    /// when the legacy variable says `x11`, and the two axes combine - X11
-    /// windows with a GPU render request.
+    /// `AZ_WINDOW=auto` overrides legacy `AZ_BACKEND=x11`, while render values combine orthogonally with X11.
     #[test]
     fn az_window_wins_over_the_legacy_variable() {
         assert_eq!(
@@ -478,8 +410,7 @@ mod tests {
         assert_eq!(host_windowing(Some("x11"), Some("gpu")), HostWindowing::X11);
     }
 
-    /// `AZ_BACKEND`'s render values say nothing about windowing; they are not
-    /// a request for anything this function decides.
+    /// Render-mode values in `AZ_BACKEND` do not select X11 windowing.
     #[test]
     fn a_render_value_is_not_a_windowing_request() {
         for render in ["cpu", "gpu", "auto", "headless", "web://127.0.0.1:8080"] {
@@ -515,8 +446,7 @@ mod tests {
         );
     }
 
-    /// Nothing activates the flag in a test process, and on Linux it is
-    /// compiled to `false`: the Linux rules come from `target_os` there.
+    /// `active()` stays false until `activate()` is called (and compiles to `false` on Linux).
     #[test]
     fn the_flag_is_off_until_the_run_loop_raises_it() {
         assert!(!super::active());

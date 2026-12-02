@@ -1,32 +1,21 @@
-//! Which Android runtime permissions a capability needs, and what their answers mean, by API level.
+//! Pure API-level lookup tables mapping capabilities to Android runtime permissions (JNI lives in `android.rs`).
 //!
-//! Pure tables, compiled on every host (the JNI that asks the system is in `android.rs`). The shell asked
-//! for ONE permission per capability whatever the API level, which is wrong in each of these ways, all
-//! from the platform documentation:
-//!
-//! * Location: "don't request the ACCESS_FINE_LOCATION permission by itself. Instead, request both
-//!   ACCESS_FINE_LOCATION and ACCESS_COARSE_LOCATION in a single runtime request. If you try to request
-//!   only ACCESS_FINE_LOCATION, the system ignores the request on some releases of Android 12"
-//!   (developer.android.com/develop/sensors-and-location/location/permissions/runtime). A user may grant
-//!   the approximate one only: that is `Granted(Reduced)`, not a denial.
-//! * Notifications: POST_NOTIFICATIONS exists from API 33. Below it nothing is asked and notifications are
-//!   allowed (`areNotificationsEnabled`): the request was made for an unknown permission and answered
-//!   `Denied` on every Android 7-12 phone.
-//! * Photos: READ_MEDIA_IMAGES is API 33; below it the photo library is READ_EXTERNAL_STORAGE.
-//! * Bluetooth: BLUETOOTH_CONNECT is API 31; below it BLUETOOTH is an install-time permission.
-//! * Nearby Wi-Fi: NEARBY_WIFI_DEVICES is API 33; before it Wi-Fi scans need the fine location.
-//! * Background location is its own request, never together with the foreground one ("If you request a
-//!   foreground location permission and the background location permission at the same time, the system
-//!   ignores the request"), and below API 29 it comes with the foreground permission.
+//! - Location: requests both `ACCESS_FINE_LOCATION` and `ACCESS_COARSE_LOCATION` together (Android 12+
+//!   may ignore fine-only requests); approximate-only grants map to `Granted(Reduced)`.
+//! - Background location: separate request on API 29+; included with foreground below API 29.
+//! - Notifications: `POST_NOTIFICATIONS` on API 33+; install-time (`NothingToAsk`) below API 33.
+//! - Photos: `READ_MEDIA_IMAGES` on API 33+; `READ_EXTERNAL_STORAGE` below API 33.
+//! - Bluetooth: `BLUETOOTH_CONNECT` on API 31+; install-time below API 31.
+//! - Nearby Wi-Fi: `NEARBY_WIFI_DEVICES` on API 33+; `ACCESS_FINE_LOCATION` below API 33.
 
 use azul_layout::managers::permission::{Capability, PermissionQuality, PermissionState};
 
-/// What a capability needs at an API level.
+/// Required Android permission action at a given API level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Needs {
-    /// Nothing to ask: an install-time permission, or none at this API level. The capability is usable.
+    /// Install-time permission or unnecessary at this API level; capability is usable immediately.
     NothingToAsk,
-    /// Runtime permissions to ask for TOGETHER, in ONE request.
+    /// Runtime permissions to request together in a single prompt.
     Ask(&'static [&'static str]),
     /// Not a runtime permission of Android (a consent dialog, a concept of another platform).
     NotAPermission,
@@ -97,8 +86,8 @@ pub fn needs(capability: Capability, sdk_int: u32) -> Needs {
     }
 }
 
-/// The state from a CHECK (`checkSelfPermission` of each permission of the request, in order) and
-/// `shouldShowRequestPermissionRationale` (true only after a real denial of one of them).
+/// Maps `checkSelfPermission` results (in requested permission order) and
+/// `shouldShowRequestPermissionRationale` to `PermissionState`.
 #[must_use]
 pub fn state_of_check(capability: Capability, granted: &[bool], rationale: bool) -> PermissionState {
     if !granted.is_empty() && granted.iter().all(|g| *g) {
@@ -116,15 +105,11 @@ pub fn state_of_check(capability: Capability, granted: &[bool], rationale: bool)
     }
 }
 
-/// Whether a permission DIALOG may be started for a capability in `state`, and by whom.
+/// Returns whether a permission dialog may be shown for `state`.
 ///
-/// A permission dialog comes from a user action, once: the diff-driven path (a probe node entered the DOM:
-/// `reask == false`) asks only while the state is `NotDetermined`; a denial is remembered (the state stays `Denied`)
-/// and the app is told, it does not get asked again behind the user's back. An explicit request a person made
-/// (`reask == true`: a button the app showed after explaining) asks again after ONE denial, while Android still offers
-/// a rationale (`rationale`: `shouldShowRequestPermissionRationale`); a permission denied for good ("don't ask
-/// again", or denied twice) shows no dialog at all and the system answers a request with a denial at once: the app
-/// sends the user to the settings instead.
+/// Diff-driven probes (`reask == false`) prompt once while `NotDetermined`; explicit user
+/// actions (`reask == true`) may prompt again after an initial denial while `rationale` is true
+/// (after "don't ask again" / double-denial, Android stops showing dialogs).
 #[must_use]
 pub fn may_show_dialog(state: PermissionState, rationale: bool, reask: bool) -> bool {
     match state {
@@ -134,13 +119,12 @@ pub fn may_show_dialog(state: PermissionState, rationale: bool, reask: bool) -> 
     }
 }
 
-/// What a WORKER thread that needs a capability to do its job (a camera tile opening the camera, the microphone
-/// tile, the speech recogniser) does first.
+/// Initial action for a worker thread requiring a capability (camera, microphone, speech recognizer).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gate {
-    /// Granted: go on.
+    /// Granted: proceed.
     Go,
-    /// Not decided yet (or a dialog for it is up): ask ONCE and wait for the answer.
+    /// Not decided yet (or prompt active): request permission once and await the result.
     Ask,
     /// Refused, by the user or by a policy: stop, and never ask again from here. The app tells the user and offers
     /// the settings; the worker does not open the device and does not stand in for it with a test pattern.
@@ -157,8 +141,8 @@ pub const fn gate(state: PermissionState) -> Gate {
     }
 }
 
-/// The state from the answer to a request: whether every permission of it was granted, and whether any
-/// was. A user who grants the approximate location only has granted a REDUCED location, not denied it.
+/// Maps a permission-request response to `PermissionState`, returning `Granted(Reduced)` when
+/// only approximate location was granted.
 #[must_use]
 pub fn state_of_result(capability: Capability, all_granted: bool, any_granted: bool) -> PermissionState {
     if all_granted {

@@ -1,7 +1,4 @@
-//! WebRender type translation functions for shell2
-//!
-//! This module provides translations between azul-core types and WebRender types,
-//! plus hit-testing integration.
+//! WebRender type translation, display-list submission, and resource management for `shell2`.
 
 use alloc::{collections::BTreeMap, sync::Arc};
 use std::{
@@ -67,10 +64,8 @@ impl AsyncHitTester {
         match self {
             AsyncHitTester::Resolved(r) => r.clone(),
             AsyncHitTester::Requested(_) => {
-                // Safety: we read out the old value and immediately write back the
-                // resolved replacement. No intermediate drop can observe invalid state
-                // because we hold &mut self (exclusive access) and the write happens
-                // before returning.
+                // Safety: we read out the old value and immediately write back the resolved
+                // replacement; exclusive `&mut self` ensures no intermediate drop observes invalid state.
                 let taken = unsafe { core::ptr::read(self) };
                 let arc = match taken {
                     AsyncHitTester::Requested(r) => r.resolve(),
@@ -90,12 +85,9 @@ impl AsyncHitTester {
 #[derive(Clone)]
 pub struct Notifier {
     pub new_frame_ready: Arc<(Mutex<bool>, Condvar)>,
-    /// Platform wake hook, invoked from WebRender's backend thread whenever a
-    /// frame finishes building. Without it the condvar signalled NOBODY on
-    /// backends whose loop blocks in the OS wait (WaitMessage / poll):
-    /// the final frame of an interaction stayed unpresented until the next
-    /// input event. X11/Wayland write an eventfd in their poll set; Win32
-    /// posts a message; macOS's display cycle consumes the flag.
+    /// Platform wake hook invoked from WebRender's backend thread when a frame finishes building.
+    /// Needed on loops that block in OS waits (`WaitMessage` / `poll` via eventfd or Win32
+    /// messages); macOS's display cycle consumes the flag directly.
     pub wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -140,15 +132,8 @@ impl WrRenderNotifier for Notifier {
     }
 }
 
-/// Create a ProgramCache backed by an on-disk shader cache.
-///
-/// Queries the GL context for renderer + version strings, creates a
-/// `ShaderDiskCache` keyed on that info, loads any previously-cached
-/// binaries, and returns the `Rc<ProgramCache>` ready to be passed
-/// into `WebRenderOptions.cached_programs`.
-///
-/// Returns `None` if the cache directory cannot be created or GL
-/// strings are unavailable (e.g. CPU fallback).
+/// Create an on-disk `ProgramCache` keyed on the GL renderer and version strings, preloading any
+/// cached shader binaries. Returns `None` if GL strings are unavailable or cache creation fails.
 pub fn create_program_cache(
     gl: &Rc<azul_core::gl::GenericGlContext>,
 ) -> Option<Rc<webrender::ProgramCache>> {
@@ -220,19 +205,12 @@ pub fn create_program_cache_with_status(
     (Some(program_cache), status)
 }
 
-/// Shared cell that receives WebRender's buffer-age-widened TOTAL damage
-/// region for the frame being rendered (current frame's dirty rect unioned
-/// with the dirty rects of the previous `buffer_age - 1` frames, from WR's
-/// internal `BufferDamageTracker`). WR writes it via the
-/// [`webrender::PartialPresentCompositor`] hook immediately before
-/// compositing to the main framebuffer; the platform presenter `take()`s it
-/// after `renderer.render(size, buffer_age)` and passes it to
-/// `eglSwapBuffersWithDamage[KHR|EXT]`.
+/// Shared cell holding WebRender's buffer-age-widened damage region for the current frame
+/// (populated via [`webrender::PartialPresentCompositor`] before compositing and consumed via
+/// `take()` after `renderer.render` for `eglSwapBuffersWithDamage`).
 ///
-/// Rects are physical device px, top-left origin (the EGL presenter must
-/// y-flip them to bottom-left origin). `take()` returning `None` means WR
-/// did not report a partial region this frame — present in FULL (per
-/// DAMAGE_REGION_PLAN §3: "PresentDamage must never silently become ∅").
+/// Rectangles are physical device pixels with top-left origin (EGL presenters must Y-flip).
+/// `None` from `take()` means full-surface present (present damage must never become empty).
 #[derive(Clone, Default)]
 pub struct PartialPresentDamage {
     inner: Arc<Mutex<Option<Vec<DeviceIntRect>>>>,
@@ -253,11 +231,9 @@ impl webrender::PartialPresentCompositor for PartialPresentDamage {
     }
 }
 
-/// Clamp WebRender device rects (physical px, TOP-LEFT origin, i32) to a
-/// `fb_w`×`fb_h` framebuffer and convert to `(x, y, w, h)` u32 present
-/// rects for swap-with-damage. Degenerate/off-buffer rects are dropped — an
-/// empty result must be treated as FULL by the presenter (present damage
-/// never silently shrinks to ∅, DAMAGE_REGION_PLAN §3).
+/// Clamp WebRender device rects (physical pixels, top-left origin) to a `fb_w` x `fb_h`
+/// framebuffer and convert to `(x, y, w, h)` `u32` rects for swap-with-damage. Drops degenerate or
+/// off-buffer rects; callers must treat an empty return as a full-frame present.
 pub fn device_rects_to_present_rects(
     rects: &[DeviceIntRect],
     fb_w: u32,
@@ -279,40 +255,13 @@ pub fn device_rects_to_present_rects(
         .collect()
 }
 
-/// Default WebRender renderer options
+/// Configure WebRender texture cache slice sizes and retention budgets.
 ///
-/// `partial_present`: pass `Some(cell)` on backends that query the back
-/// buffer's age (EGL_EXT_buffer_age) and feed it into
-/// `renderer.render(size, buffer_age)`. WR then accumulates dirty regions
-/// over the buffer's age (`draw_previous_partial_present_regions`), scissors
-/// its composite to that total region, and reports it through the cell for
-/// swap-with-damage. Backends without buffer-age support pass `None` and get
-/// today's behavior unchanged.
-/// WebRender's `TextureCacheConfig::DEFAULT` sizes its shared atlases for a
-/// desktop-browser workload: 2048² color-linear + 2048² glyph + 2048²
-/// alpha-glyph slices, so the first glyph/image of each format reserves a
-/// 16 MB (RGBA) or 4 MB (alpha) atlas slice — ~37 MB of GPU/driver memory for
-/// even a hello-world window (audit §3.3b). Azul passes no config, so it
-/// inherits that. This picks smaller slice dimensions (~10 MB ceiling, and
-/// lazily grown — WR allocates additional shared textures on demand, so
-/// steady-state is far less). `AZ_WR_ATLAS_SIZE` overrides the large-atlas
-/// dimension: 2048 restores WR's default (for heavy scroll/zoom atlas churn),
-/// 512 gives a mobile profile. Clamped to [512, 4096] (WR requires ≥512).
-///
-/// The atlas size is also what WebRender derives its EVICTION threshold from:
-/// a third of one atlas (1.4 MB of images at 1024 px), two thirds for glyphs
-/// (0.7 MB). Above it, whatever the last frames did not draw is evicted, the
-/// harder the fuller - at 7 thresholds after two frames. A window that shows
-/// more than that (a map on a 2x display: 44 tiles of 1 MB, 1,567 halo
-/// pictures of 28 KB, 2 to 4 MB of glyphs) lost, with every frame that redrew
-/// only a part of it (a tile, a strip of a pan, a hover), the images and
-/// glyphs of the rest, and the next frame that drew all of it - the first step
-/// of a zoom - uploaded some 90 MB and rasterised every glyph again (audit
-/// A4-30). azul deletes the images its lists no longer name itself, so what is
-/// in the cache is what the window shows: it is kept up to a budget,
-/// `AZ_WR_IMAGE_BUDGET_MB` (256) and `AZ_WR_GLYPH_BUDGET_MB` (16); 0 gives
-/// WebRender's rule. A budget is a bound on what is KEPT, nothing is allocated
-/// for it.
+/// Uses smaller lazy slices (`AZ_WR_ATLAS_SIZE`, default 1024, clamped to `[512, 4096]`) than
+/// WebRender's 2048px desktop-browser defaults (~37 MB initial reservation -> ~10 MB ceiling).
+/// Sets retention limits via `AZ_WR_IMAGE_BUDGET_MB` (default 256) and `AZ_WR_GLYPH_BUDGET_MB`
+/// (default 16) because eviction at small atlas thirds would otherwise drop off-viewport tiles;
+/// `0` restores WebRender's default eviction rule.
 fn azul_texture_cache_config() -> webrender::TextureCacheConfig {
     let big = std::env::var("AZ_WR_ATLAS_SIZE")
         .ok()
@@ -348,10 +297,8 @@ pub fn default_renderer_options(
     default_renderer_options_with_text(options, cached_programs, partial_present, true, true)
 }
 
-/// [`default_renderer_options`] with the text antialiasing the window asks for (`AppConfig::text_antialiasing`, resolved by
-/// `gpu_renderer::webrender_text_aa`): `enable_aa` off draws aliased text, `enable_subpixel_aa` off draws grayscale text where
-/// the renderer would draw LCD text (it does so wherever the device has dual-source blending, a phone's GPU included). The
-/// desktop shells keep calling [`default_renderer_options`], which is LCD text as it always was.
+/// /// [`default_renderer_options`] with configurable text antialiasing (`enable_aa` and
+/// `enable_subpixel_aa` for grayscale vs. LCD subpixel AA when dual-source blending is present).
 pub fn default_renderer_options_with_text(
     options: &azul_layout::window_state::WindowCreateOptions,
     cached_programs: Option<Rc<webrender::ProgramCache>>,
@@ -362,13 +309,8 @@ pub fn default_renderer_options_with_text(
     use azul_core::window::WindowBackgroundMaterial;
     use webrender::ShaderPrecacheFlags;
 
-    // THE clear colour (`common::window_clear_color`), as far as it is known
-    // before the window exists: a material clears to transparent so the
-    // effect shows through; an opaque window to its `background_color`, which
-    // every GPU shell has seeded for the mode it will show
-    // (`resolve_initial_background_color`) by now. This is only the first
-    // frame's: `CommonWindowState::sync_renderer_clear_color` keeps the
-    // renderer on the same function from then on, so a mode change moves it.
+    // Initial clear color: transparent for material/blur windows, seeded `background_color` for
+    // opaque windows (later updates go through `CommonWindowState::sync_renderer_clear_color`).
     let bg = crate::desktop::shell2::common::window_clear_color(
         options.window_state.background_color,
         options.window_state.mode,
@@ -387,44 +329,24 @@ pub fn default_renderer_options_with_text(
         enable_subpixel_aa,
         clear_color: wr_translate_color_f(CssColorF::from(bg)),
         enable_multithreading: false,
-        // AZ_OVERLAY is merged in, so the webrender verbs (overdraw, profiler,
-        // primitives, ...) can be switched on from the environment exactly like
-        // the hit-test overlay — without a rebuild, and in release builds too.
-        // The window's own DebugState still wins where it asked for something.
+        // Merge `AZ_OVERLAY` env flags on top of `debug_state` so debug overlays can be enabled at runtime.
         debug_flags: wr_translate_debug_flags(&merge_overlay_env(options.window_state.debug_state)),
-        // Shader precaching: use EMPTY to avoid blocking startup with full compilation.
-        // Shaders will be compiled on-demand when first needed by the renderer.
-        // When a disk cache is present, shaders are loaded via glProgramBinary
-        // which is near-instant (<1ms per shader).
+        // Precache empty to avoid blocking startup; shaders compile on demand or load via `glProgramBinary` (<1 ms).
         precache_flags: ShaderPrecacheFlags::EMPTY,
         cached_programs,
-        // Partial present composites only the dirty rect into the back buffer,
-        // so it needs to know what that buffer still holds. With a
-        // `partial_present` cell (EGL backends with buffer-age),
-        // `draw_previous_partial_present_regions: true` makes WR union the
-        // current dirty rect with the tracked damage of the previous
-        // `buffer_age - 1` frames. Unknown age (0) or age beyond WR's 4-frame
-        // history degrades to Full.
-        //
-        // Without one (WGL, CGL) the back buffer is undefined after a swap, and
-        // drawing only the dirty rect presents stale or black pixels everywhere
-        // else: the GPU backends flickered. Those compose every frame in full.
+        // Partial present requires buffer-age support (EGL) to composite dirty rects over preserved
+        // back-buffer history (up to 4 frames); backends with undefined swap buffers (WGL, CGL) draw in full.
         compositor_config: webrender::CompositorConfig::Draw {
             max_partial_present_rects: if partial_present.is_some() { 1 } else { 0 },
             draw_previous_partial_present_regions: partial_present.is_some(),
             partial_present: partial_present
                 .map(|p| Box::new(p) as Box<dyn webrender::PartialPresentCompositor>),
         },
-        // Smaller shared-atlas slices than WR's browser-tuned default (−~27 MB
+        // Smaller shared-atlas slices than WR's browser-tuned default (-~27 MB
         // GPU memory on a hello-world window). See azul_texture_cache_config.
         texture_cache_config: azul_texture_cache_config(),
-        // A view's zoom is served by the tiles the renderer has: with this the
-        // renderer keeps the tiles below a frame that is being zoomed at the
-        // scale they were drawn at and scales them in the compositor (audit
-        // A4-29; `compositor2::zoom_frames_enabled`, `AZ_WR_ZOOM_TILES=0`).
-        // It also makes the compositor sample picture tiles linearly; a tile
-        // shown at its own scale at a whole-pixel offset - every tile that is
-        // not being zoomed - is sampled at its texel centres, i.e. unchanged.
+        // Keep picture tiles at their rasterized scale and sample linearly during pinch-zoom
+        // (`compositor2::zoom_frames_enabled`, `AZ_WR_ZOOM_TILES=0`); 1:1 tiles sample exact texels.
         low_quality_pinch_zoom: crate::desktop::compositor2::zoom_frames_enabled(),
         // The Tracy profiler's library, loaded by the first renderer of a `profiler` build.
         tracy_path: azul_css::env::EnvSource::var(&crate::env::ProcessEnv::new(), "WR_TRACY_PATH"),
@@ -432,10 +354,7 @@ pub fn default_renderer_options_with_text(
     }
 }
 
-/// Compositor for external image handling (textures, etc.)
-///
-/// This allows WebRender to use externally-managed OpenGL textures (e.g., from ImageCallbacks)
-/// by looking them up in the global texture cache.
+/// External image handler resolving WebRender `ExternalImageId` lookups from `gl_texture_cache`.
 #[derive(Debug, Default, Copy, Clone)]
 pub struct Compositor {}
 
@@ -480,16 +399,11 @@ impl webrender::api::ExternalImageHandler for Compositor {
     }
 
     fn unlock(&mut self, _key: webrender::api::ExternalImageId, _channel_index: u8) {
-        // Single-threaded renderer, nothing to unlock
-        // Textures are managed by the global cache with refcounting
+        // Single-threaded renderer; textures are refcounted in the global cache.
     }
 }
 
-/// OR the `AZ_OVERLAY` environment verbs into a window's `DebugState`.
-///
-/// Read once per process — see `compositor2::show_hit_test_overlay` for the same
-/// reasoning. Union rather than override: a program that deliberately enabled a
-/// flag keeps it, and the environment can only add.
+/// OR process-wide `AZ_OVERLAY` flags into `state` (read once per process; only adds flags).
 fn merge_overlay_env(mut state: DebugState) -> DebugState {
     static ENV: std::sync::OnceLock<DebugState> = std::sync::OnceLock::new();
     let env = ENV.get_or_init(|| DebugState::from_lookup(&crate::env::ProcessEnv::new()));
@@ -617,12 +531,8 @@ pub fn translate_id_namespace_wr(
     azul_core::resources::IdNamespace(id_namespace.0)
 }
 
-/// Translate PipelineId from azul-core to WebRender
-/// Whether the renderer's current frame holds the document `document_id`:
-/// WebRender builds a frame after the pass that sent its display list and
-/// publishes the document's epoch with it, so until a later
-/// `Renderer::update` took that frame in, a render shows only the clear
-/// colour.
+/// True once `renderer` has published an epoch for `document_id` (until the first
+/// `Renderer::update` completes, renders show only the clear color).
 pub fn renderer_shows_document(
     renderer: &webrender::Renderer,
     document_id: DocumentId,
@@ -661,15 +571,8 @@ pub fn translate_world_point(
     webrender::api::units::WorldPoint::new(pos.x, pos.y)
 }
 
-/// Translate ScrollbarHitId to WebRender ItemTag
-///
-/// Encoding scheme using the type-safe hit_test_tag system:
-/// - tag.0 (u64): DomId (upper 32 bits) | NodeId (lower 32 bits)
-/// - tag.1 (u16): TAG_TYPE_SCROLLBAR (0x0200) | component type (lower byte)
-///   - 0x0200 = Vertical Track
-///   - 0x0201 = Vertical Thumb
-///   - 0x0202 = Horizontal Track
-///   - 0x0203 = Horizontal Thumb
+/// Translate [`ScrollbarHitId`] to a WebRender `ItemTag` (`tag.0 = (DomId << 32) | NodeId`,
+/// `tag.1 = TAG_TYPE_SCROLLBAR | component`: 0x0200 VTrack, 0x0201 VThumb, 0x0202 HTrack, 0x0203 HThumb).
 pub fn wr_translate_scrollbar_hit_id(
     hit_id: azul_core::hit_test::ScrollbarHitId,
 ) -> (webrender::api::ItemTag, webrender::api::units::LayoutPoint) {
@@ -694,17 +597,8 @@ pub fn wr_translate_scrollbar_hit_id(
     )
 }
 
-/// Perform WebRender-based hit testing
-///
-/// This is the main hit-testing function that uses WebRender's hit tester to determine
-/// which DOM nodes are under the cursor. It handles nested virtualized views and builds a complete
-/// hit test result with all hovered nodes.
-/// Convert CPU hit test results to `FullHitTest` format.
-///
-/// Thin delegation to [`azul_layout::headless::convert_cpu_hit_test_to_full`],
-/// which is where the implementation lives so that the desktop shells and the
-/// headless E2E runner resolve "which node did the pointer land on" through the
-/// SAME code. Keeping a second copy here is how the two hosts would drift.
+/// Delegate CPU hit-test conversion to [`azul_layout::headless::convert_cpu_hit_test_to_full`] so
+/// desktop shells and the headless E2E runner share identical hit-test resolution.
 pub fn convert_cpu_hit_test_to_full(
     tester: &azul_layout::headless::CpuHitTester,
     hits: &[(DomId, NodeId, azul_core::geom::LogicalPosition)],
@@ -724,13 +618,7 @@ pub fn convert_cpu_hit_test_to_full(
         resolve_transform,
     )
 }
-// `fullhittest_new_webrender` lived here: a SECOND hit-test producer, used
-// whenever a backend had a WebRender tester. It disagreed with the layout-based
-// one (different coordinate space, off by padding + border, and neither added
-// the box's own scroll), so which node a click resolved to depended on the
-// render backend. Hit testing now goes through `CommonWindowState::
-// perform_hit_test` on every backend and render mode, and this had no callers
-// left.
+// Hit testing uses `CommonWindowState::perform_hit_test` uniformly across all backends.
 
 // Display list translation and resource management
 
@@ -741,7 +629,7 @@ use azul_core::resources::{
 };
 use azul_layout::window::LayoutWindow;
 
-// ==== What the GPU path does for a frame, counted (audit A4) ====
+// Per-frame GPU instrumentation counters
 
 use azul_layout::window::GpuFrameCounters;
 
@@ -875,15 +763,9 @@ fn gpu_frame_requested() {
     GPU_FRAME_OPEN.with(|open| open.set(true));
 }
 
-/// The frame was drawn: what this thread counted for it, with what the
-/// renderer's threads did since the last published frame, becomes the
-/// window's last GPU frame (`FrameClock::note_gpu`: the frame report's
-/// `gpu_last`, `FrameTimings::gpu_*`). `blocked_us`: how long the UI thread
-/// waited for the renderer's threads; `render_us`: how long the draw took.
-///
-/// Called by a shell right after `renderer.render`. A shell that does not call
-/// it has its frames published late and without the two times
-/// ([`publish_stale_gpu_frame`]).
+/// Finalize the current GPU frame's counters and timing (`blocked_us`, `render_us`, `draw_calls`)
+/// into `layout_window.frame_clock`. Shells call this immediately after `renderer.render`;
+/// omitted frames fall back to [`publish_stale_gpu_frame`] on the next transaction.
 pub fn publish_gpu_frame(
     layout_window: &LayoutWindow,
     blocked_us: u64,
@@ -911,12 +793,8 @@ pub fn publish_gpu_frame(
     layout_window.frame_clock.note_gpu(&frame);
 }
 
-/// The transaction a pass just sent is not drawn by that pass: its frame is
-/// drawn when the renderer has built it, by a later pass (audit A4-31,
-/// `shell2::common::frame_schedule`). What this thread counted for it stays
-/// counted and is published with the frame that shows it
-/// ([`publish_gpu_frame`]); until then the builders of the passes in between
-/// do not publish it as a frame of its own ([`publish_stale_gpu_frame`]).
+/// Keep the open frame's counters accumulated when the submitted transaction renders on a later
+/// pass (`shell2::common::frame_schedule`), preventing [`publish_stale_gpu_frame`] from flushing early.
 pub fn gpu_frame_is_drawn_later() {
     GPU_FRAME_OPEN.with(|open| open.set(false));
 }
@@ -950,12 +828,8 @@ const HALOS_DRAWN_ANYWAY: usize = 2;
 /// How long a frame goes on drawing text halos after those (the time it spends
 /// drawing them, `TextHaloStore::within_halo_budget`).
 const HALO_FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(12);
-/// The most frames in a row that are made only to draw the text halos the scan
-/// before them left (a quarter of a minute at 60 frames a second, and every one
-/// draws at least [`HALOS_DRAWN_ANYWAY`]). A backstop: a scan drops no halo it
-/// uses (audit A5-01), so each follow-up leaves fewer than the one before and the
-/// chain ends by itself; a halo that cannot be kept is not left, and owes no frame
-/// but the one whose scan may drop the frame before's pictures (audit A5-19).
+/// Maximum consecutive follow-up frames scheduled solely to finish remaining text halos
+/// (at least [`HALOS_DRAWN_ANYWAY`] per frame; prevents indefinite wake loops).
 const HALO_FOLLOW_UPS_MAX: u32 = 900;
 
 #[cfg(test)]
@@ -989,20 +863,10 @@ pub(crate) fn draw_this_many_halos_a_frame_in_this_thread(free: usize) {
     TEST_HALO_BUDGET.with(|b| b.set(Some((free, std::time::Duration::ZERO))));
 }
 
-/// Collects all ImageRefs from display lists and creates AddImage ResourceUpdates
-/// for images that aren't already registered.
+/// Collect `AddImage` updates and live `ImageRefHash` set from display lists (for tests only).
 ///
-/// Unlike fonts, ImageKeys are generated directly from ImageRefHash using
-/// image_ref_hash_to_image_key(), so no separate mapping table is needed.
-///
-/// FOR TESTS. No frame is made with this: a frame's images are registered by
-/// `register_image_resources`, which makes the ONE scan of the frame for text
-/// halos. This function begins a scan of its own (it is that scan without the
-/// registration), so a caller that used it next to `register_image_resources`
-/// in one frame would age the kept halos twice per frame and drop pictures a
-/// frame early. It is `pub` only because `dll/tests/image_lifecycle.rs` - a
-/// crate of its own - reads the image adds and the live set through it;
-/// nothing else outside this file calls it, and it is not in `api.json`.
+/// Production frames must use `register_image_resources` instead, because this runs an unguarded
+/// text-halo scan that would advance halo aging if called alongside `register_image_resources`.
 #[doc(hidden)]
 pub fn collect_image_resource_updates(
     layout_window: &LayoutWindow,
@@ -1012,9 +876,8 @@ pub fn collect_image_resource_updates(
         azul_core::resources::ImageRefHash,
         azul_core::resources::AddImageMsg,
     )>,
-    // The full set of image hashes referenced by ANY display list this frame —
-    // the authoritative "live set" for image GC (a superset of the returned
-    // AddImage messages, which only cover *newly*-seen images).
+    // Full set of image hashes referenced by any display list this frame --
+    // authoritative live set for image GC (superset of AddImage updates).
     azul_core::FastBTreeSet<azul_core::resources::ImageRefHash>,
 ) {
     let (updates, live, _halos) =
@@ -1039,15 +902,9 @@ struct KeptNames {
 }
 
 thread_local! {
-    /// [`ListNames`] by the list's allocation. The `Weak` is what makes the
-    /// address an identity: while it is held the allocation is not given to
-    /// another list, and a list that has a `Weak` is not changed in place by
-    /// `Arc::get_mut` (it refuses) or `Arc::make_mut` (it moves the list to a
-    /// new allocation). ONE writer writes under a `Weak`, on purpose: a pan
-    /// moves a `VirtualView` item's `content_offset`
-    /// (`LayoutWindow::patch_virtual_view_content_offset`), which is neither
-    /// a font nor an image nor an index: the same address with a living list
-    /// is the same names.
+    /// Cached [`ListNames`] keyed by display-list `Arc` pointer. The `Weak` guard keeps the
+    /// allocation unique and prevents `Arc::get_mut` / `Arc::make_mut` from mutating font or image
+    /// items in place (only `patch_virtual_view_content_offset` mutates under a `Weak`).
     static LIST_NAMES: RefCell<Vec<KeptNames>> = const { RefCell::new(Vec::new()) };
     /// Tests: how many lists [`list_names`] walked on this thread.
     #[cfg(test)]
@@ -1060,12 +917,8 @@ pub(crate) fn list_name_walks() -> usize {
     LIST_NAME_WALKS.with(std::cell::Cell::get)
 }
 
-/// The fonts and the image items of `list`: one walk of its items, kept while
-/// the list lives. The scans of a frame's resources asked every list of the
-/// window for its fonts and for its images in every transaction that scans
-/// (a full one, and every frame that still draws text halos), also the lists
-/// that had not changed - two walks of the 17,495 items of a map view each time
-/// (audit A4-10g). Lists that are gone are forgotten here.
+/// Return cached font hashes and image item indices for `list`, scanning its items once while alive
+/// and pruning dropped lists.
 pub(crate) fn list_names(
     list: &std::sync::Arc<azul_layout::solver3::display_list::DisplayList>,
 ) -> std::rc::Rc<ListNames> {
@@ -1126,10 +979,8 @@ struct HaloScan {
     null_images: bool,
 }
 
-/// [`collect_image_resource_updates`] and the text halos of the lists. The
-/// pictures of the halos are in the live set and NOT among the images to add:
-/// a halo is painted from a slot, whose key outlives the picture it shows
-/// ([`register_text_halos`]).
+/// [`collect_image_resource_updates`] plus text-halo rasterization; halo textures enter `live`
+/// via slot keys rather than `AddImage` updates ([`register_text_halos`]).
 fn collect_image_resource_updates_and_halos(
     layout_window: &LayoutWindow,
     renderer_resources: &azul_core::resources::RendererResources,
@@ -1149,13 +1000,8 @@ fn collect_image_resource_updates_and_halos(
         layout_window.layout_results.len()
     );
 
-    // Collect all unique ImageRefs from display lists: the pictures, the image
-    // masks and the mask of a stroke (the GPU backend paints a stroke as a
-    // colour through that mask - it has no vector rasteriser - so the mask is
-    // uploaded like any other image; the CPU backend ignores it and strokes the
-    // outline directly). ONE definition of which items those are, the image
-    // GC's and the e2e runner's too (`LayoutWindow::image_of_item`); which
-    // items of a list have one is kept while the list lives (`list_names`).
+    // Collect unique ImageRefs (pictures, image masks, GPU stroke masks) via `list_names` and
+    // `LayoutWindow::image_of_item` so resource registration and image GC share one definition.
     let images_in_display_list: FastBTreeSet<ImageRef> = layout_window
         .layout_results
         .values()
@@ -1171,27 +1017,12 @@ fn collect_image_resource_updates_and_halos(
         .cloned()
         .collect();
 
-    // The text shadows the compositor paints as kept pictures: drawn here the
-    // first time they are seen, and live while a list holds them. A halo is a
-    // CPU raster of a label's glyphs, and a frame that found 25 new ones spent
-    // 5.0 s drawing them on the UI thread before anything else could run: a
-    // frame draws HALOS_DRAWN_ANYWAY of them however long they take and then
-    // only while HALO_FRAME_BUDGET lasts; a shadow whose halo is left for a
-    // later frame is painted with a stand-in (a spread shadow: `TextHalo::stand_in`,
-    // an image of this list like the halo itself) or by WebRender's own blur
-    // until then - the frames the platform loop goes on making
-    // (`GpuStateManager::halos_owed`) draw the rest. The scan uses every picture
-    // the translation of these lists will find, so each is in the live set below.
+    // Rasterize CPU text halos within budget (`HALOS_DRAWN_ANYWAY` min, then `HALO_FRAME_BUDGET`);
+    // deferred halos use stand-ins until `GpuStateManager::halos_owed` runs follow-ups.
     let dpi = layout_window.current_window_state.size.get_hidpi_factor().inner.get();
     let (free, time) = halo_budget();
     let mut painted: Vec<(DomId, Vec<azul_layout::cpurender::TextHalo>)> = Vec::new();
-    // A window nobody sees, whose pictures were given back
-    // (`release_text_halo_images`, audit A5-20): no halo is drawn and none is
-    // looked up - registering the pictures its store still holds (the ones its
-    // lists painted until they were given back) would bring this window's back
-    // one by one. Its lists are translated to the renderer's own shadows
-    // meanwhile. The first scan after it shows again draws a small picture for
-    // every label.
+    // Skip halo lookup/drawing while hidden; WebRender renders native shadows until shown again.
     let release = layout_window.gpu_state_manager.halo_release;
     let halos_held_back = release == azul_layout::managers::gpu_state::HaloRelease::Hidden;
     let halo_store = &layout_window.text_halo_store;
@@ -1214,12 +1045,7 @@ fn collect_image_resource_updates_and_halos(
             }
         })
     };
-    // A scan that drew or dropped a picture, or showed one that waited, changed
-    // what the shadows it had looked at before are painted with: the picture
-    // that stood in for a shape is another one now, a slot shows another
-    // picture. What the lists paint is then asked once more, the way their
-    // translation asks (without fonts: nothing is drawn, nothing counted twice),
-    // so that what is registered is what a translation finds.
+    // Re-collect halo descriptors (without drawing fonts) if stand-ins changed so registrations match translation.
     if !halos_held_back && halo_store.halo_scan_changed_pictures() {
         painted.clear();
         for (dom_id, layout_result) in &layout_window.layout_results {
@@ -1259,11 +1085,7 @@ fn collect_image_resource_updates_and_halos(
         crate::desktop::gl_texture_integration::insert_into_active_gl_textures,
     );
 
-    // A GL image goes into the texture cache once, when it is first added;
-    // the cache frees a texture two epochs after the last list that drew it
-    // was sent. So every list that still draws one renews its stamp here:
-    // WebRender looks the texture up at each render, and one the cache let go
-    // is drawn from texture 0 - black.
+    // Renew texture-cache epochs for GL textures in active display lists so `remove_old_epochs` keeps them.
     for image in images_in_display_list.iter().filter(|image| image.is_gl_texture()) {
         let _ = crate::desktop::gl_texture_cache::keep_alive(
             &layout_window.document_id,
@@ -1290,13 +1112,9 @@ fn collect_image_resource_updates_and_halos(
     )
 }
 
-/// This scans all display lists for Text items, extracts their font_hashes,
-/// loads the fonts from the FontManager, and creates AddFont + AddFontInstance ResourceUpdates.
-/// Also returns the hash of every font a display list draws: the live set of
-/// the font GC ([`collect_stale_font_deletes`]).
-///
-/// CRITICAL: FontKey is generated deterministically from font hash to ensure
-/// consistency between layout (which uses hash) and rendering (which uses key).
+/// Scan display lists for `Text` items, emit `AddFont`/`AddFontInstance` updates for new fonts,
+/// and return the live font-hash set for [`collect_stale_font_deletes`]. `FontKey` is derived
+/// deterministically from the font hash to match layout.
 pub fn collect_font_resource_updates(
     layout_window: &LayoutWindow,
     renderer_resources: &azul_core::resources::RendererResources,
@@ -1340,12 +1158,7 @@ pub fn collect_font_resource_updates(
         let font_needs_registration = !renderer_resources.font_hash_map.contains_key(&font_hash);
 
         if font_needs_registration {
-            // First try to get embedded font (e.g. Material Icons)
-            // Then fall back to parsed font (fontconfig-loaded)
-            // THE font lookup — the same one the CPU renderer uses. Both pools
-            // (loaded faces + `StyleFontFamily::Ref` embedded faces) can shape
-            // text, so both must be searched, and by ONE function so the GPU and
-            // CPU paths cannot drift apart.
+            // Resolve via `FontManager::resolve_font_by_hash` (embedded + fontconfig) to match CPU rendering.
             let font_ref = layout_window.font_manager.resolve_font_by_hash(font_hash);
 
             if let Some(font_ref) = font_ref {
@@ -1589,12 +1402,8 @@ fn translate_add_font_instance(add_instance: AddFontInstance) -> Option<WrAddFon
     let font_size_au = add_instance.glyph_size.0;
     let dpi_factor = add_instance.glyph_size.1.inner.get();
 
-    // Convert Au to logical pixels (1 Au = 1/60 px), then multiply by DPI factor
-    // to get the physical pixel size for rasterization.
-    // NOTE: azul_layout outputs coordinates in CSS pixels (logical pixels) and the
-    // translation scales them to device pixels itself; the fork draws with a global device
-    // pixel scale of 1.0 (`frame_builder.rs`). So a font instance is made at its device size
-    // here, like every other length: nothing downstream scales it.
+    // Convert Au (1/60 px) to physical device pixels; WebRender uses global scale 1.0, so glyphs
+    // are pre-scaled here and never scaled downstream.
     let glyph_size_px = (font_size_au.0 as f32) / 60.0 * dpi_factor;
 
     log_debug!(
@@ -1630,12 +1439,7 @@ fn translate_add_font_instance(add_instance: AddFontInstance) -> Option<WrAddFon
     })
 }
 
-/// Translate ImageKey from azul-core to WebRender.
-///
-/// Azul's `ImageKey.key` is a `u64` so pointer-derived hashes round-trip
-/// losslessly internally; webrender's slot is a `u32`, so we narrow at this
-/// FFI boundary. Collision risk is bounded to a single frame's add/delete
-/// pairing within webrender's own namespace+u32 ID space.
+/// Translate [`ImageKey`] to WebRender, narrowing `key` from `u64` to WebRender's `u32` slot.
 pub fn translate_image_key(key: ImageKey) -> WrImageKey {
     WrImageKey(wr_translate_id_namespace(key.namespace), key.key as u32)
 }
@@ -1667,10 +1471,7 @@ fn translate_font_key(key: FontKey) -> WrFontKey {
     WrFontKey(wr_translate_id_namespace(key.namespace), key.key as u32)
 }
 
-/// Translate ImageData from azul-core to WebRender's ImageData
-///
-/// Note: Both types now use SharedRawImageData for the Raw variant,
-/// so we only need to translate the External variant's structure.
+/// Translate [`azul_core::resources::ImageData`] (wrapping `External` texture metadata).
 fn translate_image_data(data: azul_core::resources::ImageData) -> webrender::api::ImageData {
     use azul_core::resources::ImageData as AzImageData;
 
@@ -1715,13 +1516,8 @@ fn wr_translate_synthetic_italics(italics: SyntheticItalics) -> WrSyntheticItali
     }
 }
 
-/// Collect font + image resources referenced by the current display lists,
-/// register them into `layout_window.renderer_resources` (so `push_text` /
-/// image rendering can resolve `FontKey` / `FontInstanceKey` / `ImageKey` from
-/// hashes), and add the translated WebRender resources to `txn`.
-///
-/// Shared by [`generate_frame`] and [`build_webrender_transaction`], which both
-/// previously inlined this identical font+image registration block.
+/// Collect, register, and garbage-collect font and image resources referenced by current display
+/// lists, appending updates to `txn`. Shared by [`generate_frame`] and [`build_webrender_transaction`].
 pub(crate) fn register_frame_resources(
     layout_window: &mut LayoutWindow,
     txn: &mut WrTransaction,
@@ -1732,8 +1528,7 @@ pub(crate) fn register_frame_resources(
     let (font_updates, live_font_hashes) =
         collect_font_resource_updates(layout_window, &layout_window.renderer_resources, dpi);
 
-    // --- Font GC: delete the fonts gone from every display list ---
-    // BEFORE the adds: a delete never targets a font this frame draws.
+    // Font GC before adds so deleted keys never target newly added fonts.
     let font_deletes = collect_stale_font_deletes(layout_window, &live_font_hashes);
     if !font_deletes.is_empty() {
         let wr_font_deletes: Vec<webrender::ResourceUpdate> = font_deletes
@@ -1745,9 +1540,7 @@ pub(crate) fn register_frame_resources(
         }
     }
 
-    // Update font_hash_map + currently_registered_fonts as we process resources.
-    // This is CRITICAL for push_text() to look up FontKey / FontInstanceKey from
-    // the font hash + glyph size.
+    // Register font keys and instances so `push_text()` can resolve hashes.
     for resource in &font_updates {
         match resource {
             ResourceUpdate::AddFont(ref add_font) => {
@@ -1784,11 +1577,8 @@ pub(crate) fn register_frame_resources(
         }
     }
 
-    // --- Video tiles: in-place-replaced node images, under their stable keys ---
-    // BEFORE the display-list scan, so their frames are found registered and
-    // are not added again under a per-frame key. A slot keyed for the first
-    // time is named by no list WebRender holds: the caller sends the lists
-    // again (the return value).
+    // Register in-place overlay images before scanning display lists so slots are recognized and
+    // newly created slot keys trigger display-list resubmission.
     let overlay_new_slot = upload_overlay_images(layout_window, txn).new_slot;
 
     register_image_resources(layout_window, txn);
@@ -1796,15 +1586,8 @@ pub(crate) fn register_frame_resources(
     overlay_new_slot
 }
 
-/// The images of the display lists: register them with the renderer (a
-/// text halo drawn here included, see [`collect_image_resource_updates`]), add
-/// the ones it does not hold and delete the ones no list names any more.
-/// Records in `GpuStateManager::halos_owed` whether this scan left halos for a
-/// later frame. A scan that starts while halos are owed is a follow-up, and the
-/// chain of them ends after [`HALO_FOLLOW_UPS_MAX`] at the latest. (Lists that
-/// name more halos than can be kept do not keep the window awake: a scan drops
-/// none of the halos it uses, and one it has no room for is not left for a
-/// later frame.)
+/// Register display-list images and text halos with WebRender, garbage-collect stale images, and
+/// update `GpuStateManager::halos_owed` (bounded by [`HALO_FOLLOW_UPS_MAX`]).
 fn register_image_resources(layout_window: &mut LayoutWindow, txn: &mut WrTransaction) {
     let follow_up = layout_window.gpu_state_manager.halos_owed;
     // --- Images ---
@@ -1820,10 +1603,7 @@ fn register_image_resources(layout_window: &mut LayoutWindow, txn: &mut WrTransa
         }
     }
 
-    // --- Text halos: each slot's picture under the slot's key ---
-    // BEFORE the image GC below: a slot that shows a new picture forgets the
-    // old one here (`release_frame`), so the GC does not delete the slot's key
-    // for a picture the key no longer shows.
+    // Register text halos before image GC so slots with replaced pictures release old hashes first.
     register_text_halos(layout_window, txn, &halos);
 
     // --- The places of pictures to come (nodes that show a null image) ---
@@ -1848,13 +1628,8 @@ fn register_image_resources(layout_window: &mut LayoutWindow, txn: &mut WrTransa
             .insert(add_image_msg.0.key, *image_ref_hash);
     }
 
-    // --- Image GC: DeleteImage for images gone from every display list ---
-    // Without this the texture cache grows unboundedly for any window that
-    // swaps images each frame (the ~1 GB video leak, audit §3.4). We keep an
-    // image for IMAGE_GC_KEEP_EPOCHS frames after it was last referenced (so a
-    // one-frame blip during re-layout doesn't churn a delete+re-upload), then
-    // DeleteImage it and drop both registry entries. Aliasing-safe: ImageRefHash
-    // is a never-reused id, so a freed key can't collide with a future image.
+    // Image GC: delete unreferenced images after `IMAGE_GC_KEEP_EPOCHS` frames to prevent unbounded
+    // texture-cache growth while avoiding single-frame churn (ImageRefHash is never reused).
     let image_deletes = collect_stale_image_deletes(layout_window, &live_image_hashes);
     if !image_deletes.is_empty() {
         forget_deleted_halo_slots(&mut layout_window.renderer_resources, &image_deletes);
@@ -1889,28 +1664,10 @@ fn register_image_resources(layout_window: &mut LayoutWindow, txn: &mut WrTransa
     }
 }
 
-/// The text halos of a scan, registered with the renderer: every SLOT the lists
-/// paint a halo from (`TextHalo::slot`) has one image key for as long as it is
-/// painted, and the key shows the slot's picture - `add_image` the first time,
-/// `update_image` when the slot shows another picture (the label's own, drawn
-/// into the place of the one that stood in for it, `cpurender::text_halo`).
-/// The picture's hash resolves to the slot's key, which is how the translation
-/// finds it (`compositor2`, `PushTextShadow`).
-///
-/// Then what each DOM's list paints of halos - per shadow the key, the rect,
-/// the colour - is compared, as a digest, with what the scan before found
-/// (`GpuStateManager::text_halo_digests`), and a DOM for which it differs is
-/// marked: its list goes again (`stale_display_lists`, [`submit_display_lists`]).
-/// So a list is sent again exactly when the translation of its halos would
-/// come out different. A scan that only replaced pictures under their keys
-/// marks nothing, every list stays where it is, and its transaction carries
-/// image updates and nothing else (audit A4, the frames after a zoom settles:
-/// each one translated every list and built a scene, 17,495 items a frame on a
-/// municipal map, to say "this label's halo is that picture now").
-///
-/// The order of a slot's updates across transactions - its `add_image` before
-/// every `update_image` - holds because a transaction with resource updates
-/// never skips the scene builder ([`skip_scene_builder_unless_it_carries_resources`]).
+/// Upload text-halo slot images (`add_image` on first use, `update_image` on replacement) and
+/// mark only DOMs whose halo key/rect/color digest changed as stale in `stale_display_lists`.
+/// Updates that only replace pixels under an existing slot key do not resend display lists;
+/// ordering holds because resource-bearing transactions never skip the scene builder.
 fn register_text_halos(layout_window: &mut LayoutWindow, txn: &mut WrTransaction, halos: &HaloScan) {
     use azul_core::resources::ImageSlot;
 
@@ -1984,22 +1741,10 @@ fn register_text_halos(layout_window: &mut LayoutWindow, txn: &mut WrTransaction
     state.text_halo_digests = found;
 }
 
-/// A node that shows a null image (`ImageRef::null_image`: a size and no
-/// pixels - the place of a picture to come, a map tile that is being drawn) is
-/// given the key of its slot NOW, showing one clear pixel
-/// (`ImageRefHash::PLACE`), and the translation paints the node from that key
-/// (`compositor2`, `Image`). The node's first picture (`change_node_image`) is
-/// then what every later one already was: `update_image` under the key the
-/// display list names (`plan_overlay_image_uploads` finds the slot keyed), with
-/// no list sent and no scene built. Before, the first picture gave the slot
-/// its key (`new_slot`), and every display list of the window was translated
-/// and sent again for it: per arriving tile of a map, its 17,495 items and a
-/// scene build (audit A4-09).
-///
-/// A place whose node shows no null image any more is deleted - unless the
-/// node's first picture took it, which makes it the node's slot like any
-/// other. A DOM in which a place is new is marked: its list is translated
-/// with the place from now on (`stale_display_lists`).
+/// Pre-allocate stable slot keys containing a 1x1 transparent placeholder (`ImageRefHash::PLACE`)
+/// for nodes rendering `ImageRef::null_image`, deleting placeholders once no longer referenced.
+/// Marks affected DOMs stale once so subsequent `change_node_image` frames use `update_image`
+/// without rebuilding display lists.
 fn reserve_image_places(
     layout_window: &mut LayoutWindow,
     txn: &mut WrTransaction,
@@ -2106,38 +1851,11 @@ fn reserve_image_places(
     }
 }
 
-/// Gives back the pictures this window's display lists paint text halos from,
-/// for a window nobody sees (the Dock, a hidden app; audit A5-20): into `txn` a
-/// `DeleteImage` for the key of every halo slot, and the display lists that
-/// painted from them once more, translated WITHOUT them. Returns how many keys
-/// it deleted; when that is not 0 the caller sends `txn` (and then lets the
-/// window's store forget what its lists painted,
-/// `TextHaloStore::text_halos_forget_use`).
-///
-/// Why the keys: the renderer holds a picture's bytes as the image's template -
-/// the same allocation the kept picture has - for as long as the key lives, so
-/// only `DeleteImage` frees a picture that a list paints (est. 44-55 MB of them
-/// for a municipal map on a 2x display).
-///
-/// Why the lists go with it: so that the scene the renderer holds names no key
-/// that is gone. The registry forgets the pictures first, so the translation
-/// finds none registered and emits the renderer's own shadow for every label
-/// (`compositor2`, `PushTextShadow`); the render backend swaps that scene in
-/// before it applies the transaction's deletes. No frame is asked for: nobody
-/// sees one, and the frame on screen stays the last one that was presented.
-/// (A list that is not the one the renderer holds - a layout made and not sent
-/// yet - is not sent here: its fonts and images are registered by the pass that
-/// owes it, which sends it; until then the held scene names deleted keys, which
-/// the renderer skips, and no frame of a hidden window is presented.)
-///
-/// From here on the window is [`HaloRelease::Hidden`]: its scans draw and look up
-/// no halo (`collect_image_resource_updates_and_halos`), so a list sent while it
-/// is hidden - a colour patch, a layout after a resize - names no deleted key
-/// either, and nothing is drawn for a window nobody sees. When it is shown again
-/// the shell calls `GpuStateManager::halos_return`: a frame is owed, its scan
-/// draws a small picture for every label (`draw_every_small_halo_in_the_next_scan`)
-/// and the labels' own by the frame's budget, registers them under new keys, and
-/// the lists go with them in that transaction.
+/// Release GPU text-halo images for a hidden window by deleting their `ImageKey`s and
+/// resubmitting held display lists without halo textures (falling back to WebRender shadows
+/// while preserving the last presented screen frame). Transitions `halo_release` to
+/// [`HaloRelease::Hidden`] so hidden-state edits do not re-register deleted keys; returns the
+/// number of deleted keys.
 ///
 /// [`HaloRelease::Hidden`]: azul_layout::managers::gpu_state::HaloRelease::Hidden
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
@@ -2151,9 +1869,7 @@ pub(crate) fn release_text_halo_images(
     match layout_window.gpu_state_manager.halo_release {
         HaloRelease::Kept => {}
         HaloRelease::Hidden => return 0,
-        // Shown and hidden again before a pass brought the pictures back:
-        // there is nothing to delete, and the frame owed for them is not owed
-        // to a window nobody sees.
+        // Hidden before a pass restored halos: clear pending flag without deleting keys.
         HaloRelease::Returning => {
             let state = &mut layout_window.gpu_state_manager;
             state.halo_release = HaloRelease::Hidden;
@@ -2244,7 +1960,7 @@ fn forget_deleted_halo_slots(
         .retain(|slot, key| !(matches!(slot, ImageSlot::TextHalo(_)) && deleted.contains(&*key)));
 }
 
-// ==== Video tiles: one renderer image per tile, updated in place ====
+// Video tiles: one renderer image per tile, updated in place
 
 /// The Cb,Cr plane of one [`OverlayImageUpload`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2278,24 +1994,13 @@ pub struct OverlayImageUpload {
     /// another pixel shape, else the region the app said it repainted
     /// (`CallbackInfo::change_node_image_rect`), clipped to the frame.
     pub dirty: ImageDirtyRect,
-    /// The key holds a frame of another colour model than this one (an NV12
-    /// frame of another matrix or range): the display list says how a YUV
-    /// image is converted, so the lists that name the key go again.
+    /// True when pixel color model changed (e.g. NV12 matrix/range), requiring list resubmission.
     pub relist: bool,
 }
 
-/// Plan the uploads of this frame's in-place-replaced images.
-///
-/// `frames` are the content overlay's images by slot (a node's image, a
-/// background layer's callback frame), each with the region of it the
-/// renderer has not uploaded yet (`ContentOverlay::image_dirty`). Every raw
-/// frame that is not registered yet goes under its slot's stable key: the
-/// slot's first frame mints the key (an `add_image`), every later one UPDATES
-/// it (pixels only - no new key, so neither the display list nor the scene is
-/// rebuilt), and only its dirty region when the key already holds a frame of
-/// the same pixel shape. The frame's hash resolves to the key, and the frame
-/// the key showed before is forgotten (never `DeleteImage`d: the key lives
-/// on). An NV12 frame gets a second stable key for its chroma plane.
+/// Plan `add_image` / `update_image` uploads for in-place-replaced content overlay slots (video
+/// tiles, background callbacks), updating only `dirty` rects when pixel layout matches and
+/// allocating a second stable key for NV12 chroma planes without deleting live slot keys.
 pub fn plan_overlay_image_uploads<'a, I>(
     frames: I,
     rr: &mut azul_core::resources::RendererResources,
@@ -2321,15 +2026,8 @@ where
         if shown_here {
             continue;
         }
-        // A text halo's picture that the key of ANOTHER halo slot shows, in a
-        // slot that has no key yet: the keeper of the pictures gave the picture
-        // a new slot (another window on this thread drew a picture into its
-        // place; the kept pictures are a thread's, the keys a window's). The key
-        // goes with the picture: the list that names it paints what it painted,
-        // nothing is uploaded, and the old slot's key is not left behind showing
-        // a picture that is registered elsewhere, which no GC reaches (audit
-        // A5-16). One window alone never comes here: there a slot that lost its
-        // picture was given another in the same scan.
+        // If another window on this thread moved a shared text-halo picture to a new slot, adopt
+        // its existing key here so it is not orphaned from image GC.
         if matches!(slot, azul_core::resources::ImageSlot::TextHalo(_))
             && !rr.image_slots.contains_key(&slot)
         {
@@ -2417,18 +2115,8 @@ where
         if let Some(old) = rr.image_key_map.get(&key).copied() {
             if old != hash {
                 if matches!(slot, azul_core::resources::ImageSlot::TextHalo(_)) {
-                    // A halo's picture is one slot's (`TextHalo::slot`): no other
-                    // key shows it, and `release_frame` would look at every key
-                    // of the window to find that out - for each of the pictures
-                    // a frame replaces (2,200 keys x 40 pictures a frame on a
-                    // municipal map).
-                    // Unless the picture is painted from another slot by now and
-                    // that slot was planned before this one (two windows on one
-                    // thread share the kept pictures: the other's scan put a new
-                    // picture into this slot and the old one got a new slot at
-                    // its next use): its registration is then that slot's, and
-                    // removing it left the label that paints it without a halo
-                    // for good (audit A5-15).
+                    // Drop the old halo hash only if it still points to this key (another slot on
+                    // this thread may have taken ownership of that picture).
                     if rr
                         .currently_registered_images
                         .get(&old)
@@ -2483,10 +2171,8 @@ pub(crate) fn translate_dirty_rect(
     }
 }
 
-/// The two WebRender descriptors of an NV12 image: the R8 luma plane and the
-/// RG8 chroma plane, both views into the one buffer (the chroma plane starts
-/// at `offset = y_len`), so neither plane is copied out. `None` for a format
-/// that is not NV12 or a size WebRender cannot take.
+/// Build R8 luma and RG8 chroma WebRender descriptors aliasing a single NV12 buffer (chroma
+/// starts at `offset = y_len`). Returns `None` for non-NV12 formats or overflowing dimensions.
 pub fn nv12_plane_descriptors(
     descriptor: &azul_core::resources::ImageDescriptor,
 ) -> Option<(WrImageDescriptor, WrImageDescriptor)> {
@@ -2558,15 +2244,12 @@ fn nv12_add_images(
 pub struct OverlayUploads {
     /// A frame was uploaded: the transaction changes what is on screen.
     pub changed: bool,
-    /// A tile got its key in THIS transaction, so the display list
-    /// WebRender holds does not reference it yet and must be resent once.
+    /// True when a slot received a new `ImageKey`, requiring display lists to be resent once.
     pub new_slot: bool,
 }
 
-/// Upload the content overlay's new raw frames (video tiles, canvases, a
-/// background layer's callback frames drawn on the CPU) into their slots'
-/// stable keys: `add_image` the first time, `update_image` after - of the
-/// dirty rect only, when the app named one.
+/// Upload changed overlay frames (video tiles, canvases, CPU background layers) under stable slot
+/// keys (`add_image` initially, `update_image` for subsequent dirty-rect updates).
 fn upload_overlay_images(layout_window: &mut LayoutWindow, txn: &mut WrTransaction) -> OverlayUploads {
     let namespace = layout_window.id_namespace;
     let LayoutWindow {
@@ -2637,17 +2320,11 @@ fn upload_overlay_images(layout_window: &mut LayoutWindow, txn: &mut WrTransacti
     result
 }
 
-/// Number of frames an image may be absent from every display list before it
-/// is `DeleteImage`d. ≥2 mirrors the GL texture cache's "current + previous"
-/// double-buffer retention (`gl_texture_cache::remove_old_epochs`) so an image
-/// that flickers out for a frame isn't needlessly re-uploaded.
+/// Frames an image may stay unreferenced before `DeleteImage` (>= 2 matches GL double-buffering).
 const IMAGE_GC_KEEP_EPOCHS: u32 = 2;
 
-/// Mark this frame's live images, then return `DeleteImage`s for every
-/// registered image not seen for more than [`IMAGE_GC_KEEP_EPOCHS`] frames,
-/// evicting them from `currently_registered_images` / `image_key_map` /
-/// `image_last_seen_epoch` as it goes. `pub` so the image-lifecycle test can
-/// drive the GC without standing up a WebRender transaction.
+/// Update live image epochs and return `DeleteImage` updates for entries absent longer than
+/// [`IMAGE_GC_KEEP_EPOCHS`] frames (evicting from registry maps). `pub` for `image_lifecycle` tests.
 pub fn collect_stale_image_deletes(
     layout_window: &mut LayoutWindow,
     live_image_hashes: &azul_core::FastBTreeSet<azul_core::resources::ImageRefHash>,
@@ -2662,10 +2339,8 @@ pub fn collect_stale_image_deletes(
         rr.image_last_seen_epoch.insert(*hash, now);
     }
 
-    // A registered image with no (or a too-old) stamp is stale. `now` wraps at
-    // ~u32::MAX (Epoch::increment), a ~2-year runtime at 60 fps; treat a
-    // last-seen that is *ahead* of `now` (only possible right after a wrap) as
-    // "just seen" so a wrap can't mass-delete live images.
+    // Entries with no stamp or older than `IMAGE_GC_KEEP_EPOCHS` are stale (treat timestamps
+    // ahead of `now` from u32 wraparound as recently seen).
     let mut to_delete: Vec<azul_core::resources::ImageRefHash> = Vec::new();
     for hash in rr.currently_registered_images.keys() {
         if live_image_hashes.contains(hash) {
@@ -2673,7 +2348,7 @@ pub fn collect_stale_image_deletes(
         }
         let stale = match rr.image_last_seen_epoch.get(hash) {
             Some(&last) => now >= last && now.saturating_sub(last) > IMAGE_GC_KEEP_EPOCHS,
-            None => true, // registered but never stamped → from before GC existed
+            None => true, // registered before GC epochs were tracked
         };
         if stale {
             to_delete.push(*hash);
@@ -2710,13 +2385,8 @@ pub fn collect_stale_image_deletes(
 /// deleted from the renderer: [`IMAGE_GC_KEEP_EPOCHS`]' rule, for fonts.
 const FONT_GC_KEEP_EPOCHS: u32 = 2;
 
-/// Mark this frame's live fonts (by hash), then delete every registered font
-/// not drawn for more than [`FONT_GC_KEEP_EPOCHS`] frames: its instances and
-/// the font itself ([`azul_core::resources::RendererResources::delete_font`]).
-/// Before, a window kept every font it had ever drawn - and a document that
-/// brings its own fonts (the pages of a PDF, each with its subset fonts)
-/// added new ones on every page. `pub` so a test can drive the GC without a
-/// WebRender transaction.
+/// Update live font epochs and delete fonts/instances absent longer than [`FONT_GC_KEEP_EPOCHS`]
+/// frames via [`azul_core::resources::RendererResources::delete_font`]. `pub` for tests.
 pub fn collect_stale_font_deletes(
     layout_window: &mut LayoutWindow,
     live_font_hashes: &azul_core::FastBTreeSet<u64>,
@@ -2726,8 +2396,7 @@ pub fn collect_stale_font_deletes(
     for hash in live_font_hashes.iter() {
         rr.font_last_seen_epoch.insert(*hash, now);
     }
-    // As for images: a last-seen AHEAD of `now` (only right after the epoch
-    // wrapped) counts as just seen.
+    // Treat timestamps ahead of `now` (after u32 wraparound) as recently seen.
     let stale: Vec<u64> = rr
         .font_hash_map
         .keys()
@@ -2753,10 +2422,7 @@ pub fn collect_stale_font_deletes(
     deletes
 }
 
-/// Generate a new WebRender frame
-///
-/// This function sets up the scene and tells WebRender to render.
-/// Uses DomId-based pipeline management for virtualized view support.
+/// Build and enqueue a WebRender frame, updating pipelines, resources, scroll offsets, and animations.
 pub fn generate_frame(
     txn: &mut WrTransaction,
     layout_window: &mut LayoutWindow,
@@ -2772,30 +2438,23 @@ pub fn generate_frame(
 
     // Don't render if window is minimized (width/height = 0)
     if framebuffer_size.width == 0 || framebuffer_size.height == 0 {
-        // Nothing is drawn, so no frame is owed for the halos either: the
-        // pass that follows the window's return scans the lists again.
+        // Skip drawing while minimized; clear `halos_owed` so showing again re-scans lists.
         layout_window.gpu_state_manager.halos_owed = false;
         return;
     }
 
-    // A full frame rebuilds the scene, so "identical to what I sent last time"
-    // is the wrong question for the property values, the images and the scroll
-    // offsets: they go across again regardless. (The display lists are another
-    // matter: WebRender keeps the ones it has, `submit_display_lists`.)
+    // A full frame rebuilds the scene, so re-send property values, images, and scroll digests
+    // (WebRender still retains unchanged display lists via `submit_display_lists`).
     layout_window
         .gpu_state_manager
         .invalidate_submitted_digests();
 
-    // The frame's content first - every callback whose inputs changed draws
-    // its frame with this frame's GL context, into the display lists - and
-    // its GL textures under their slots' keys, before anything below
-    // registers the lists' images or translates them: a frame produced after
-    // the translation would show one frame late. A slot keyed for the first
-    // time is named by no list WebRender holds: the lists go again.
+    // Run GL content callbacks and register overlay textures before scanning display lists or
+    // translating them so new slots trigger list resubmission in the same frame.
     let lists_rebuilt = prepare_frame_content_gl(layout_window, gl_context);
     let textures = register_overlay_textures(layout_window, txn);
-    // A view whose zoom frame is no longer a scale and a translation gets its
-    // list again in this transaction (audit A4-29): it is marked stale here.
+    // Mark stale views whose zoom frame is no longer scale-and-translation so
+    // their display list is rebuilt in this transaction.
     keep_zoom_promises(layout_window);
     // Text halos a scan left for a later frame are drawn by the scan of this one
     // (`GpuStateManager::halos_owed`): its lists are translated again with them.
@@ -2805,11 +2464,10 @@ pub fn generate_frame(
         || layout_window.gpu_state_manager.halos_owed
         || !layout_window.gpu_state_manager.stale_display_lists.is_empty();
 
-    // CRITICAL: Build display list FIRST, then set root pipeline (matching upstream WebRender
-    // order)
+    // Build display lists before setting root pipeline (required by WebRender ordering).
     let root_pipeline_id = wr_translate_pipeline_id(PipelineId(0, layout_window.document_id.id));
 
-    // If display list was rebuilt, add resources and display lists to this transaction FIRST
+    // Add resources and display lists before setting root pipeline.
     if display_list_was_rebuilt {
         log_debug!(
             LogCategory::Rendering,
@@ -2822,10 +2480,7 @@ pub fn generate_frame(
         let dpi = layout_window.current_window_state.size.get_hidpi_factor();
         let overlay_new_slot = register_frame_resources(layout_window, txn, dpi);
 
-        // Translate the DOMs' display lists the renderer does not hold yet and
-        // add them to the transaction (a DOM whose list it holds is neither
-        // translated nor sent: see `submit_display_lists`). A slot keyed for the
-        // first time names an image the held lists do not: they go again.
+        // Translate and submit unheld display lists (new slot keys force resubmission).
         let submission = submit_display_lists(
             txn,
             layout_window,
@@ -2853,7 +2508,7 @@ pub fn generate_frame(
         let _ = skip_scene_builder_unless_it_carries_resources(txn);
     }
 
-    // CRITICAL: Set root pipeline AFTER display list (matching upstream WebRender order)
+    // Set root pipeline after display lists (required by WebRender ordering).
     log_debug!(
         LogCategory::Rendering,
         "[generate_frame] Setting root pipeline to {:?}",
@@ -2871,14 +2526,9 @@ pub fn generate_frame(
         view_rect,
         hidpi_factor.inner.get()
     );
-    // NOTE: azul_layout outputs coordinates in CSS pixels (logical pixels), like a HTML
-    // engine, and the TRANSLATION makes device pixels of them: every coordinate of a list
-    // is multiplied by the factor (`compositor2`: `x * dpi`), every bound transform's shift
-    // and every scroll offset too. WebRender does not scale the content by the factor
-    // handed over here: the fork's frame builder draws with a global device pixel scale of
-    // 1.0 whatever the document's view says (`webrender/core/src/frame_builder.rs`,
-    // `global_device_pixel_scale`). The factor is passed so that the view is described
-    // truthfully, nothing is drawn through it.
+    // `compositor2` pre-scales layout coordinates, transforms, and scroll offsets by HiDPI;
+    // WebRender uses `global_device_pixel_scale = 1.0`, so `set_document_view` describes the view
+    // without applying a second scale factor.
     txn.set_document_view(view_rect, DevicePixelScale::new(hidpi_factor.inner.get()));
 
     // Process VirtualView updates (if any callbacks requested re-rendering)
@@ -2889,7 +2539,7 @@ pub fn generate_frame(
 
     // Synchronize GPU values (transforms, opacities, etc.)
     let _ = synchronize_gpu_values(layout_window, txn);
-    // A view's zoom that began or came to rest (audit A4-29).
+    // Report zoom gestures that started or came to rest.
     let _ = follow_zoom_gestures(txn, layout_window, zoom_clock_us());
 
     log_debug!(
@@ -2908,11 +2558,8 @@ pub fn generate_frame(
     );
 }
 
-/// Synchronize scroll positions from ScrollManager to WebRender.
-///
-/// Returns `true` if the offsets DIFFER from the ones last pushed. Unchanged
-/// offsets are still written into the transaction (cheap, and keeps WebRender's
-/// view authoritative) but are not, by themselves, a reason to build a frame.
+/// Sync scroll offsets from `ScrollManager` to `txn`. Always writes offsets so WebRender stays
+/// authoritative, returning `true` only if the digest changed from the previous frame.
 pub fn scroll_all_nodes(layout_window: &mut LayoutWindow, txn: &mut WrTransaction) -> bool {
     use webrender::api::{units::LayoutVector2D as WrLayoutVector2D, SampledScrollOffset};
 
@@ -2926,8 +2573,7 @@ pub fn scroll_all_nodes(layout_window: &mut LayoutWindow, txn: &mut WrTransactio
         .inner
         .get();
 
-    // Digest of everything pushed below, so an identical set of offsets can be
-    // recognised as "not a reason to draw".
+    // Digest pushed offsets to detect scroll-only changes without triggering spurious repaints.
     let mut digest = FrameDigest::new();
 
     // Iterate through all DOMs
@@ -2981,12 +2627,8 @@ pub fn scroll_all_nodes(layout_window: &mut LayoutWindow, txn: &mut WrTransactio
         }
     }
 
-    // A `VirtualView` has no scroll frame of its own in the parent list: its
-    // child dom is an iframe pipeline pushed at the host item's bounds
-    // (`compositor2`, `DisplayListItem::VirtualView`). WebRender gives every
-    // iframe pipeline a root scroll frame, `ExternalScrollId(0, pipeline)`,
-    // and moving that frame here, with the other offsets, slides the rows
-    // to the pixel without a new display list.
+    // Slide `VirtualView` child iframe pipelines via their root scroll frame
+    // `ExternalScrollId(0, pipeline)` without rebuilding display lists.
     for (child_dom_id, offset) in layout_window.virtual_view_frame_scroll_offsets() {
         let pipeline_id = PipelineId(child_dom_id.inner as u32, layout_window.document_id.id);
         let scroll_offset =
@@ -3012,26 +2654,15 @@ pub fn scroll_all_nodes(layout_window: &mut LayoutWindow, txn: &mut WrTransactio
         .submitted_digest_changed(SubmittedDigest::ScrollOffsets, digest.finish())
 }
 
-/// `AZ_WALK_GPU_VALUES=1`: [`synchronize_gpu_values`] walks and hashes the bound
-/// values on every frame, as it did before it could tell from the write
-/// generation that none was written (A6-26), and sends them when the walk finds
-/// another set than the one sent. The switch for the real window: a value that
-/// is shown late or not at all without it and at once with it was written
-/// around its stamp. Read once per process.
+/// `AZ_WALK_GPU_VALUES=1`: diagnostic flag forcing [`synchronize_gpu_values`] to walk and hash
+/// bound GPU values every frame even when `value_generation` is unchanged (read once per process).
 fn walk_gpu_values_every_frame() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("AZ_WALK_GPU_VALUES").is_ok_and(|v| !v.is_empty() && v != "0"))
 }
 
-/// Synchronize GPU-animated values (transforms, opacities) to WebRender.
-///
-/// Returns `true` if anything was actually written into `txn` — that is, if the
-/// property set DIFFERS from the one last handed to the renderer. Re-sending an
-/// identical set is not a reason to draw, and treating it as one is what made
-/// an idle window repaint at vsync forever: the lightweight transaction pushed
-/// the same two floats, asked for a frame, WebRender signalled `new_frame_ready`,
-/// the backend presented, and the present ran the lightweight path again.
-/// See `GpuStateManager::gpu_values_changed`.
+/// Sync GPU-animated transforms, opacities, and colors to `txn`. Returns `true` only if the
+/// property digest differs from the last submission so idle frames do not trigger repaint loops.
 #[must_use]
 pub fn synchronize_gpu_values(layout_window: &mut LayoutWindow, txn: &mut WrTransaction) -> bool {
     use webrender::api::{DynamicProperties, PropertyValue};
@@ -3048,13 +2679,8 @@ pub fn synchronize_gpu_values(layout_window: &mut LayoutWindow, txn: &mut WrTran
         .inner
         .get();
 
-    // (A6-26) Nothing the digest is made of is another thing than when it was taken: no
-    // value or key of any DOM was written (every bound value stamps itself, whoever writes
-    // it: `GpuStateManager::value_generation`), the scale is the same, every DOM shows the
-    // very list it showed, and the digest kept is still that one (a full frame forgets it).
-    // The walk below would give that digest and answer "not news": a release build does not
-    // make it. A debug build makes it anyway and holds the answer against it (two asserts
-    // below): a wrong skip would leave WebRender painting the old values.
+    // Skip walking in release when `value_generation`, scale, DOMs, and digest match; debug
+    // builds still walk and assert digest equivalence.
     let values_as_digested = layout_window
         .gpu_state_manager
         .gpu_values_are_the_digested_ones(&layout_window.layout_results, dpi_scale);
@@ -3062,19 +2688,8 @@ pub fn synchronize_gpu_values(layout_window: &mut LayoutWindow, txn: &mut WrTran
         return false;
     }
 
-    // FIRST WALK: is the set the one last sent? Nothing is allocated for the
-    // answer - a pan, a tile, a hover and every frame of a fade's hold ask it
-    // and get "yes". Every bound value, from THE shared source the CPU
-    // renderer reads too (`GpuValueCache::for_each_bound_value`): scrollbar
-    // thumbs and fades, CSS transforms and opacities, the animation channel,
-    // and the backgrounds whose colour fades (`DisplayList::color_bindings`).
-    //
-    // The digest is a SUM of one hash per (kind, key, value): the values come
-    // out of `HashMap`s, whose order is not a promise, and a sum does not
-    // depend on it (the lists used to be collected, copied and sorted for
-    // that, 320 KB for a map view's 2 000 transforms on every frame). Floats go
-    // in bitwise: a NaN opacity must compare equal to itself, or the idle loop
-    // this exists to break is back.
+    // Pass 1 (zero-alloc): order-independent sum hash over `GpuValueCache::for_each_bound_value`
+    // (bitwise float hashing keeps NaN equal to itself so idle checks stay stable).
     let (mut transform_sum, mut transform_count) = (0u64, 0usize);
     let (mut float_sum, mut float_count) = (0u64, 0usize);
     let (mut color_sum, mut color_count) = (0u64, 0usize);
@@ -3118,7 +2733,7 @@ pub fn synchronize_gpu_values(layout_window: &mut LayoutWindow, txn: &mut WrTran
         });
     }
 
-    // Nothing collected at all: nothing to send, nothing changed.
+    // No bound values to send.
     if transform_count == 0 && float_count == 0 && color_count == 0 {
         debug_assert!(
             !values_as_digested,
@@ -3161,8 +2776,7 @@ pub fn synchronize_gpu_values(layout_window: &mut LayoutWindow, txn: &mut WrTran
     }
     layout_window.gpu_state_manager.last_gpu_value_digest = Some(digest);
 
-    // SECOND WALK, only for a set that differs: the values as WebRender takes
-    // them, in lists of the size the first walk counted.
+    // Pass 2 (only on digest mismatch): collect `DynamicProperties` vectors for WebRender.
     let mut properties = DynamicProperties {
         transforms: Vec::with_capacity(transform_count),
         floats: Vec::with_capacity(float_count),
@@ -3176,10 +2790,8 @@ pub fn synchronize_gpu_values(layout_window: &mut LayoutWindow, txn: &mut WrTran
             *dom_id,
             |key, transform| {
                 use webrender::api::units::LayoutTransform;
-                // Translation scaled by DPI: compositor2 lays items out in
-                // logical px x dpi_scale, and a transform acts in that space.
-                // The perspective column is divided by it, as in the list's
-                // own value (`compositor2`, `PushReferenceFrame`; A2-gpu-01).
+                // Scale translation by `dpi_scale` (and divide perspective column) to match
+                // `compositor2`'s physical-pixel `PushReferenceFrame` coordinates.
                 let wr_transform = LayoutTransform::new(
                     transform.m[0][0],
                     transform.m[0][1],
@@ -3223,12 +2835,8 @@ pub fn synchronize_gpu_values(layout_window: &mut LayoutWindow, txn: &mut WrTran
         });
     }
 
-    // The set REPLACES the one WebRender holds: `append_dynamic_properties`
-    // alone only ever adds to its pending list (`SceneProperties::add_properties`
-    // extends it, and nothing but a reset empties it), so every changed frame
-    // left the whole set behind once more - a map view's 2 000 label
-    // transforms per zoom step, kept twice, compared, hashed and cloned again
-    // on every later frame (audit A4-01).
+    // Replace pending dynamic properties rather than appending, since `append_dynamic_properties`
+    // accumulates entries across frames.
     txn.reset_dynamic_properties();
     txn.append_dynamic_properties(properties);
     gpu_count(|c| {
@@ -3412,8 +3020,6 @@ fn wr_translate_layouted_glyphs(glyphs: &[GlyphInstance]) -> Vec<WrGlyphInstance
         .collect()
 }
 
-/// Translate border radius from azul-css to WebRender
-
 /// Translate border style from azul-css to WebRender
 #[inline]
 fn wr_translate_border_style(
@@ -3570,10 +3176,7 @@ pub fn get_webrender_border(
             }),
     );
 
-    // `rect_size` is the border box in device px, and WebRender takes the
-    // widths and radii in device px too. A width is snapped to whole device
-    // pixels (rounded down, but never below one for a visible line), as
-    // Chrome snaps it, so a 1px hairline stays one crisp line at any scale.
+    // Snap border widths to whole device pixels (floor, min 1px if non-zero) matching Chrome hairline snapping.
     let hidpi = if hidpi.is_finite() && hidpi > 0.0 {
         hidpi
     } else {
@@ -3683,8 +3286,7 @@ pub fn build_webrender_transaction(
     build_full_transaction(txn, layout_window, gl_context)
 }
 
-/// [`build_webrender_transaction`] itself. It asks nothing of the renderer's
-/// handle, so a test without a renderer builds a frame's transaction with it.
+/// Renderer-handle-free entry point for [`build_webrender_transaction`] (also usable in tests without a renderer).
 pub(crate) fn build_full_transaction(
     txn: &mut WrTransaction,
     layout_window: &mut LayoutWindow,
@@ -3706,17 +3308,10 @@ pub(crate) fn build_full_transaction(
     // Get root pipeline ID
     let root_pipeline_id = wr_translate_pipeline_id(PipelineId(0, layout_window.document_id.id));
 
-    // Step 0: the frame's content - every callback whose inputs changed
-    // draws its frame with this frame's GL context - before anything below
-    // registers the display lists' images or translates them (which this
-    // transaction does in any case).
+    // Step 0: Run changed GL render callbacks before image registration or display-list translation.
     let _ = prepare_frame_content_gl(layout_window, gl_context);
 
-    // Step 0.5: the overlay's GL textures (callback frames of image nodes and
-    // background layers) under their slots' keys, BEFORE the display-list
-    // scan below, so their frames are found registered and not added again
-    // under a per-frame key (the raw ones go the same way, first thing in
-    // `register_frame_resources`).
+    // Step 0.5: Register overlay GL textures under stable slot keys before scanning display lists.
     log_debug!(
         LogCategory::Rendering,
         "[build_atomic_txn] Step 0.5: Registering the overlay's GL textures"
@@ -3734,11 +3329,8 @@ pub(crate) fn build_full_transaction(
     );
     let overlay_new_slot = register_frame_resources(layout_window, txn, dpi);
 
-    // Step 1.7: Pre-populate scrollbar opacity keys in GPU cache BEFORE building
-    // display lists. The display list generator reads opacity_key from the GPU cache
-    // to embed PropertyBinding references into ScrollBarStyled items. If we don't
-    // populate these keys first, the display list will have opacity_key=None and
-    // WebRender won't be able to animate the scrollbar opacity via DynamicProperties.
+    // Step 1.7: Populate scrollbar opacity keys in GPU cache before building display lists so
+    // `ScrollBarStyled` items embed valid `PropertyBinding` references.
     {
         let system_callbacks = azul_layout::callbacks::ExternalSystemCallbacks::rust_internal();
         for (dom_id, layout_result) in &layout_window.layout_results {
@@ -3759,9 +3351,7 @@ pub(crate) fn build_full_transaction(
         }
     }
 
-    // Step 1.8: Pre-populate scrollbar transform keys in GPU cache BEFORE building
-    // display lists, so the display list can embed the correct PropertyBinding keys
-    // for GPU-animated thumb positioning.
+    // Step 1.8: Populate scrollbar transform keys in GPU cache before building display lists.
     {
         let LayoutWindow {
             ref layout_results,
@@ -3779,10 +3369,7 @@ pub(crate) fn build_full_transaction(
         }
     }
 
-    // Step 2: Build and add the display lists the renderer does not hold to the
-    // transaction. A slot keyed for the first time names an image the held
-    // lists do not: they go again. So does the list of a view whose zoom frame
-    // is no longer a scale and a translation (audit A4-29).
+    // Step 2: Translate and submit display lists not held by WebRender (or all if new keys were added).
     keep_zoom_promises(layout_window);
     set_display_lists(txn, layout_window, textures.new_slot || overlay_new_slot)?;
 
@@ -3804,10 +3391,8 @@ pub(crate) fn build_full_transaction(
         view_rect,
         hidpi_factor.inner.get()
     );
-    // NOTE: azul_layout outputs coordinates in CSS pixels (logical pixels); the translation
-    // multiplies them by the factor (`compositor2`). WebRender draws with a global device
-    // pixel scale of 1.0 whatever is handed over here (`frame_builder.rs`): the factor
-    // describes the view, it is not applied to the content a second time.
+    // `compositor2` pre-scales layout coordinates by DPI; WebRender uses global scale 1.0, so
+    // `set_document_view` describes the view without applying a second scale.
     txn.set_document_view(view_rect, DevicePixelScale::new(hidpi_factor.inner.get()));
 
     build_webrender_transaction_tail(txn, layout_window)
@@ -3829,16 +3414,8 @@ pub(crate) struct DisplayListSubmission {
     pub(crate) zoom_frames: Vec<(DomId, Option<DeclaredZoomFrame>)>,
 }
 
-/// What every display list is translated against besides the list itself: the
-/// renderer's scale (every coordinate is scaled by it). A held list is held
-/// only while this is what it was translated against.
-///
-/// The text halos were part of it, as the NUMBER of halos drawn so far (a
-/// shadow is translated to its picture once it has one): every halo a frame
-/// drew sent every list of the window again. What a list paints of halos is
-/// now followed per DOM ([`register_text_halos`], `stale_display_lists`): a picture
-/// that takes the place of its stand-in - the same key, the same rect - sends
-/// no list, and one that does not sends the list of its DOM.
+/// Translation environment key (currently the HiDPI scale bits) used to detect when held
+/// display lists must be re-translated; halo changes are tracked per DOM via `stale_display_lists`.
 pub(crate) fn translation_env(layout_window: &LayoutWindow) -> u64 {
     let scale = u64::from(
         layout_window
@@ -3867,7 +3444,7 @@ fn note_display_lists_submitted(layout_window: &mut LayoutWindow) {
     gpu_state_manager.stale_display_lists.clear();
 }
 
-// ==== A view's zoom frame (audit A4-29) ====
+// View zoom frames
 
 /// The zoom frame a view's list was translated with: its transform key, the
 /// node it is of, and its scale then (bitwise, so that a submission compares).
@@ -3885,10 +3462,8 @@ fn zoom_clock_us() -> u64 {
     elapsed_us(*START.get_or_init(std::time::Instant::now))
 }
 
-/// The scale of the frame of `node` in `dom_id` as its bound value is NOW, if
-/// the frame is still bound to `key` and its value is a uniform scale and a 2D
-/// translation (`compositor2::uniform_scale_translation`); `None` when the
-/// promise a zoom frame makes no longer holds.
+/// Current uniform scale of `node`'s zoom frame in `dom_id` if still bound to `key` and
+/// representing a uniform scale + 2D translation (`compositor2::uniform_scale_translation`).
 fn zoom_frame_now(
     layout_window: &LayoutWindow,
     dom_id: DomId,
@@ -3912,27 +3487,14 @@ fn zoom_scale_now(
     crate::desktop::compositor2::uniform_scale_translation(&matrix)
 }
 
-/// How long the scale of a zoom frame has to stand still before the renderer
-/// is told that the zoom has come to rest and draws the tiles below it at the
-/// scale they are shown at. Longer than an app's own settle (the map editor
-/// renders its view again 140 ms after the last step): the new list then
-/// arrives first, and the tiles are drawn once, not twice.
+/// Settle delay before clearing async zoom on a frame (longer than the 140 ms app settle so
+/// rebuilt lists arrive before tiles re-rasterize).
 pub(crate) const ZOOM_SETTLE_US: u64 = 300_000;
 
-/// THE GESTURE of a zoom frame, followed after a transaction's values are in
-/// it. The renderer keeps the tiles below a frame at the scale they were
-/// drawn at - and scales them in the compositor - only while it has been told
-/// that the frame is being zoomed (`SetIsTransformAsyncZooming`; without it
-/// every new scale is a new raster scale: every tile and, since the glyphs of
-/// a slice are rasterised at its scale, every glyph drawn again per step).
-/// So: the first transaction that carries another SCALE of a view's zoom frame
-/// tells the renderer "zooming" (a shift alone needs nothing: the compositor
-/// moves the tiles); `GpuStateManager::zoom_gesture_running` then keeps the
-/// platform loop coming back (`frames_owed`; a pass that changed nothing sends
-/// nothing); and the pass that finds the scale unchanged for
-/// [`ZOOM_SETTLE_US`] tells it "not zooming" - returned as `true`, a reason
-/// for a frame: that frame draws the tiles once, sharp, at the scale reached.
-/// A new list for the view ends the gesture too ([`note_zoom_frames`]).
+/// Track pinch/zoom gestures via `SetIsTransformAsyncZooming` so WebRender scales existing
+/// tiles in the compositor during scale changes instead of re-rasterizing every step, clearing
+/// the flag once the scale holds steady for [`ZOOM_SETTLE_US`] (returning `true` to trigger a
+/// sharp final frame).
 pub(crate) fn follow_zoom_gestures(
     txn: &mut WrTransaction,
     layout_window: &mut LayoutWindow,
@@ -3972,13 +3534,8 @@ pub(crate) fn follow_zoom_gestures(
     settled
 }
 
-/// The zoom frame the list of `dom_id` is translated with, as the index of its
-/// `PushReferenceFrame` and what is recorded of it: the list's one candidate
-/// (`compositor2::zoom_frame_candidate`: by the list alone) whose bound value
-/// is, right now, a uniform scale and a translation. `None` for the window's
-/// own list, with `AZ_WR_ZOOM_TILES=0`, for a list without a candidate (also
-/// one without a node mapping), and for a frame whose value is anything else:
-/// that frame is then translated like every other, undeclared.
+/// Return the active zoom frame `(item_index, DeclaredZoomFrame)` for `dom_id` if enabled
+/// (`AZ_WR_ZOOM_TILES != 0`, non-root DOM) and bound to a uniform scale + translation, else `None`.
 pub(crate) fn zoom_frame_of(
     layout_window: &LayoutWindow,
     dom_id: DomId,
@@ -4000,14 +3557,8 @@ pub(crate) fn zoom_frame_of(
     ))
 }
 
-/// THE PROMISE of a zoom frame, kept before a transaction decides which lists
-/// it sends: the renderer was told that the frame is a 2D scale / translation
-/// (it hangs a picture cache below it), so it must never be handed another
-/// kind of value while it holds that list. A view whose zoom frame is now
-/// bound to a rotation, a skew, two different scales - or to no value, or
-/// whose node is gone - is marked stale: its list goes again in THIS
-/// transaction, translated without a zoom frame ([`zoom_frame_of`] finds
-/// none), together with the value. One lookup per view that has a zoom frame.
+/// Mark any DOM whose declared zoom frame is no longer a uniform 2D scale + translation as
+/// stale so its display list is re-translated without a zoom frame in this transaction.
 pub(crate) fn keep_zoom_promises(layout_window: &mut LayoutWindow) {
     let broken: Vec<DomId> = layout_window
         .gpu_state_manager
@@ -4021,12 +3572,8 @@ pub(crate) fn keep_zoom_promises(layout_window: &mut LayoutWindow) {
     }
 }
 
-/// The renderer is handed the lists of `submission`: what it holds of zoom
-/// frames from now on. A translated view has the zoom frame its new list
-/// declares, or none; the frame of the list before is not being zoomed any
-/// more (its spatial node lives on when the new list opens the same key, and
-/// with it the renderer's "zooming" mark: taken back in this transaction).
-/// A DOM that is gone has no frame.
+/// Update tracked zoom-frame state from `submission`, clearing async-zooming flags on replaced
+/// zoom frames and pruning removed DOMs.
 fn note_zoom_frames(
     txn: &mut WrTransaction,
     layout_window: &mut LayoutWindow,
@@ -4067,21 +3614,8 @@ fn note_zoom_frames(
         gpu_state_manager.zoom_frames.values().any(|zoom| zoom.zooming);
 }
 
-/// Translate the DOMs' display lists and put them into `txn` at the current
-/// epoch, EACH DOM'S LIST ONCE and only if the renderer does not hold it.
-///
-/// `WebRender` keeps every pipeline's list until another replaces it
-/// (`Scene::set_display_list`), and a `VirtualView` is an iframe of the
-/// child DOM's own pipeline. So the list a DOM had when it was last sent is
-/// still what `WebRender` draws, and a frame that changed only the host's list
-/// (a hover, the caret) sends the host's list and leaves the child's where it
-/// is: a map's 5 000-item child was translated TWICE per frame before (once
-/// inline by the host's translation, once as a DOM of its own), and again for a
-/// restyle that did not touch it. `force_all` sends everything (an image a held
-/// list names was keyed anew).
-///
-/// The caller records what was sent ([`note_display_lists_submitted`]) once
-/// the transaction is complete.
+/// Translate and submit each unheld DOM display list (including `VirtualView` iframe pipelines)
+/// once at the current epoch; pass `force_all = true` when new slot keys require list resubmission.
 fn submit_display_lists(
     txn: &mut WrTransaction,
     layout_window: &LayoutWindow,
@@ -4123,8 +3657,7 @@ fn submit_display_lists(
             dom_id.inner as u32,
             layout_window.document_id.id,
         ));
-        // A view's zoom, if its list has one and its value is one now, is
-        // opened above a slice of its own (audit A4-29).
+        // Open an active view zoom frame above its own display-list slice.
         let zoom_frame = zoom_frame_of(layout_window, *dom_id, &layout_result.display_list);
         let translation = {
             let _timed = gpu_time(GpuTime::Translate);
@@ -4181,10 +3714,7 @@ fn submit_display_lists(
     submission
 }
 
-/// Put the display lists the renderer does not hold into `txn` (see
-/// [`submit_display_lists`]) and record what it now holds. The display-list
-/// half of a full transaction, and what the lightweight one sends when a video
-/// tile got its stable image key and WebRender's list does not name it yet.
+/// Submit unheld display lists via [`submit_display_lists`] and record submitted state and zoom frames.
 fn set_display_lists(
     txn: &mut WrTransaction,
     layout_window: &mut LayoutWindow,
@@ -4239,7 +3769,7 @@ fn build_webrender_transaction_tail(
         "[build_atomic_txn] Step 6: Synchronizing GPU values"
     );
     let _ = synchronize_gpu_values(layout_window, txn);
-    // A view's zoom that began or came to rest (audit A4-29).
+    // Report zoom gestures that started or came to rest.
     let _ = follow_zoom_gestures(txn, layout_window, zoom_clock_us());
 
     // Step 7: Generate frame
@@ -4261,25 +3791,8 @@ fn build_webrender_transaction_tail(
     Ok(())
 }
 
-/// Build a lightweight WebRender transaction that ONLY re-invokes image callbacks,
-/// updates scroll offsets, and generates a frame — WITHOUT rebuilding display lists.
-///
-/// This is used when the DOM structure hasn't changed (detected by `is_layout_equivalent`),
-/// so the display lists from the previous frame are still valid. Only GL texture content
-/// (from image callbacks) may have changed.
-///
-/// Compared to `build_webrender_transaction`, this skips:
-/// - Font resource collection (fonts haven't changed)
-/// - Image resource collection (static images haven't changed)
-/// - Display list translation (layout positions haven't changed)
-/// - Root pipeline setup (already set from previous frame)
-///
-/// This reduces frame time from ~5-15ms to ~0.1-0.5ms for unchanged DOMs.
-/// What a lightweight ("nothing was rebuilt") transaction turned out to be.
-///
-/// `changed == false` means the transaction carries nothing the renderer does
-/// not already have: no frame was requested, and the caller should drop it
-/// rather than send it. See `submit_lightweight_frame`.
+/// Result of [`build_image_only_transaction`]; if `changed` is `false`, the transaction adds
+/// no visual changes and can be dropped rather than sent (see `submit_lightweight_frame`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct LightweightFrame {
     /// Does this transaction change what is on screen?
@@ -4295,9 +3808,7 @@ pub fn build_image_only_transaction(
     build_lightweight_transaction(txn, layout_window, gl_context)
 }
 
-/// [`build_image_only_transaction`] itself. It asks nothing of the renderer's
-/// handle, so a test without a renderer makes the pass of a frame that laid
-/// nothing out with it.
+/// Renderer-handle-free entry point for [`build_image_only_transaction`] (usable in tests without a renderer).
 pub(crate) fn build_lightweight_transaction(
     txn: &mut WrTransaction,
     layout_window: &mut LayoutWindow,
@@ -4316,19 +3827,11 @@ pub(crate) fn build_lightweight_transaction(
     let lists_rebuilt = prepare_frame_content_gl(layout_window, gl_context);
     let textures = register_overlay_textures(layout_window, txn);
 
-    // Step 1.5: Video tiles. A new frame of an in-place-replaced node image
-    // (`change_node_image`, the content overlay) goes into the node's stable
-    // key: `update_image`, pixels only. After the callbacks, so a callback's
-    // raw frame is picked up in the same transaction.
+    // Step 1.5: Upload changed overlay frames (video tiles, raw callbacks) under stable slot keys.
     let overlay = upload_overlay_images(layout_window, txn);
     let images_changed = textures.changed || overlay.changed;
 
-    // Step 1.6: Text halos. A scan that ran out of its budget left halos for the
-    // frames that follow (`GpuStateManager::halos_owed`, which keeps the platform
-    // loop asking for them): this one scans again and draws the next ones. A
-    // picture drawn into the place of its stand-in is an image update under the
-    // key the lists name, and no list goes; a DOM whose list would be translated
-    // differently now is marked and its list goes below (`register_text_halos`).
+    // Step 1.6: Continue budgeted text-halo rasterization if `halos_owed` is set.
     let resources_before_the_scan = txn.resource_updates.len();
     if layout_window.gpu_state_manager.halos_owed {
         let _timed = gpu_time(GpuTime::Resources);
@@ -4339,15 +3842,8 @@ pub(crate) fn build_lightweight_transaction(
     // reach the renderer, whatever else it carries.
     let scan_registered_images = txn.resource_updates.len() != resources_before_the_scan;
 
-    // Step 2: Skip scene builder (display lists haven't changed) - unless a
-    // slot got its key in this transaction (the display list WebRender holds
-    // names the slot's previous image) or the content step built a list
-    // again: then the lists go once more, at a new epoch.
-    // A list patched in place since the last submission (a colour or a
-    // gradient fade, a content patch) goes too: nothing else tells the
-    // renderer, which kept drawing the list as it was.
-    // (So does the list of a view whose zoom frame is no longer a scale and a
-    // translation, audit A4-29: marked stale here, sent with the value.)
+    // Step 2: Skip scene builder unless new slot keys, rebuilt/patched lists, env changes, or
+    // broken zoom promises require resubmitting display lists.
     keep_zoom_promises(layout_window);
     let env_changed = layout_window.gpu_state_manager.submitted_translation_env
         != translation_env(layout_window);
@@ -4358,13 +3854,7 @@ pub(crate) fn build_lightweight_transaction(
             .display_lists_unsubmitted(&layout_window.layout_results);
     let lists_sent = overlay.new_slot || textures.new_slot || lists_rebuilt || lists_unsubmitted;
     if lists_sent {
-        // The lists go at a new epoch, and the texture cache frees a GL
-        // texture two epochs after the last list that drew it was SENT
-        // (`gl_texture_cache::remove_old_epochs`, after every render). The
-        // full transaction renews the stamps while it registers the images;
-        // this one registers nothing, so a GL image of a list lost its
-        // texture at the first list patched in place (a caret's blink, a
-        // colour fade) and was drawn from texture 0, black (audit A4-22).
+        // Renew GL texture-cache epochs for lists being resent so `remove_old_epochs` keeps them.
         renew_gl_textures_of_the_lists(layout_window);
         set_display_lists(txn, layout_window, overlay.new_slot || textures.new_slot)?;
         layout_window.epoch.increment();
@@ -4375,10 +3865,7 @@ pub(crate) fn build_lightweight_transaction(
     // Step 3: Add scroll offsets (scroll position may have changed)
     let scroll_changed = scroll_all_nodes(layout_window, txn);
 
-    // Step 3.5: Update scrollbar thumb transforms based on current scroll offsets.
-    // This must happen AFTER scroll_all_nodes (which updates WebRender scroll frames)
-    // and BEFORE synchronize_gpu_values (which pushes transforms to WebRender).
-    // We destructure to satisfy the borrow checker (disjoint field borrows).
+    // Step 3.5: Update scrollbar thumb transforms after `scroll_all_nodes` and before `synchronize_gpu_values`.
     {
         let LayoutWindow {
             ref layout_results,
@@ -4419,26 +3906,12 @@ pub(crate) fn build_lightweight_transaction(
 
     // Step 4: Synchronize GPU values (opacity/transform animations)
     let gpu_values_changed = synchronize_gpu_values(layout_window, txn);
-    // Step 4.5: a view's zoom that began with these values, or came to rest:
-    // the renderer is told (audit A4-29). Coming to rest is a reason for a
-    // frame - the tiles are drawn at the scale the zoom reached.
+    // Step 4.5: notify the renderer of zoom gestures that started or came to
+    // rest so tiles re-rasterize at the settled scale.
     let zoom_settled = follow_zoom_gestures(txn, layout_window, zoom_clock_us());
 
-    // Step 5: Generate a frame ONLY if this transaction actually changes what
-    // is on screen.
-    //
-    // Asking for one unconditionally is what made an idle GPU window repaint
-    // forever: WebRender built the frame, `new_frame_ready` woke the backend,
-    // the backend presented, and the present ran this path again — measured at
-    // 1087 identical submissions and 58.6 fps on an X11 window nobody was
-    // touching. Nothing here is a reason to draw unless the images, the scroll
-    // offsets or the animated GPU values differ from what the renderer already
-    // has.
-    //
-    // A transaction that carries display lists IS a change: a list patched in place
-    // (the caret's blink, a halo that was drawn) alters no property value, scroll
-    // offset or image, and sent without a frame it was dropped with the rest of the
-    // idle pass - the renderer never drew it, while the lists were recorded as sent.
+    // Step 5: Only request a frame when images, scroll offsets, GPU values, display lists,
+    // registered halo resources, or settled zoom changed so idle windows do not loop at vsync.
     let changed = images_changed
         || scroll_changed
         || gpu_values_changed
@@ -4467,21 +3940,8 @@ pub(crate) fn build_lightweight_transaction(
     Ok(LightweightFrame { changed })
 }
 
-/// A transaction without a display list may skip the scene builder thread
-/// and go straight to the render backend - unless it carries resource
-/// updates. Returns whether it skips.
-///
-/// A transaction that skips "can race ahead of transactions that don't"
-/// (`Transaction::skip_scene_builder`): an `update_image` sent directly could
-/// reach the render backend before the `add_image` of the same key that is
-/// still on its way through the scene builder, and the backend panics on an
-/// update of an image it does not hold (`ResourceCache::update_image_template`).
-/// Today every shell waits for both threads after every send
-/// (`flush_scene_builder`), which hides the race; with this rule every
-/// transaction that adds, updates or deletes a resource takes the same queue,
-/// so add-before-update holds by construction, flush or no flush (audit
-/// A4-24, A5's H8). A transaction with resources and no list costs the scene
-/// builder nothing but the hop: it builds a scene only for a display list.
+/// Skip the scene-builder thread only when `txn` carries no resource updates; resource updates
+/// must stay ordered through the scene builder so `update_image` cannot race ahead of `add_image`.
 fn skip_scene_builder_unless_it_carries_resources(txn: &mut WrTransaction) -> bool {
     if txn.resource_updates.is_empty() {
         txn.skip_scene_builder();
@@ -4491,10 +3951,7 @@ fn skip_scene_builder_unless_it_carries_resources(txn: &mut WrTransaction) -> bo
     }
 }
 
-/// Every GL texture a display list of the window draws is stamped with the
-/// epoch the lists are about to be sent at: it lives while a list that draws
-/// it is sent (see `collect_image_resource_updates`, which does the same for
-/// a full transaction).
+/// Stamp GL textures referenced by display lists with the current epoch so `remove_old_epochs` retains them.
 fn renew_gl_textures_of_the_lists(layout_window: &LayoutWindow) {
     for image in layout_window
         .images_in_display_lists()
@@ -4508,14 +3965,8 @@ fn renew_gl_textures_of_the_lists(layout_window: &LayoutWindow) {
     }
 }
 
-/// The frame's content on the GL path: every render callback whose inputs
-/// changed draws its frame - image nodes and background layers, with this
-/// frame's GL context - and the frames go through the content chokepoint
-/// into the display lists (`LayoutWindow::prepare_frame_gl`, the twin of the
-/// CPU hosts' `prepare_frame_cpu`). One call per submitted frame, before the
-/// frame's images are registered or its lists translated. Returns whether a
-/// display list was built again (a material's sheen layer appeared or went):
-/// the lists must go to `WebRender` anew.
+/// Run changed GL render callbacks (`LayoutWindow::prepare_frame_gl`) before resource registration
+/// or translation; returns `true` if any display list was rebuilt.
 #[must_use]
 fn prepare_frame_content_gl(
     layout_window: &mut LayoutWindow,
@@ -4523,10 +3974,7 @@ fn prepare_frame_content_gl(
 ) -> bool {
     let lists_rebuilt = layout_window.prepare_frame_gl(gl_context);
 
-    // Callbacks may have left arbitrary GL state behind: flush the pending
-    // commands BEFORE WebRender samples the produced textures (without it
-    // some drivers show incomplete frames), and reset the bindings WebRender
-    // assumes clean.
+    // Flush callback GL commands and reset GL bindings before WebRender samples the textures.
     #[cfg(feature = "gl_context_loader")]
     if let Some(gl) = gl_context.as_ref() {
         use gl_context_loader::gl;
@@ -4541,21 +3989,9 @@ fn prepare_frame_content_gl(
     lists_rebuilt
 }
 
-/// Register the content overlay's GL textures - the callback frames of image
-/// nodes and of background layers - each under its slot's STABLE key: the
-/// slot's first frame is an `add_image`, every later one an `update_image`
-/// (pixels only, so neither the display list nor the scene is rebuilt). A
-/// background frame the key already holds is not sent again: a background
-/// layer's frame never changes under its `ImageRef`. A node's is - a canvas
-/// may draw into the texture it handed over before. The frame's hash
-/// resolves to the key, and the frame the key showed before is forgotten -
-/// never `DeleteImage`d (the image GC would delete the shared key), the key
-/// lives on. Every texture is stamped with this epoch in the texture cache:
-/// it lives while its slot shows it.
-///
-/// `changed`: the set of textures handed to `WebRender` differs from the one
-/// handed over last time. `new_slot`: a key was added, so the display lists
-/// `WebRender` holds do not name it yet and must go again.
+/// Register content-overlay GL textures (image-node callbacks, background layers) under stable
+/// slot keys (`add_image` initially, `update_image` thereafter) and renew texture-cache epochs.
+/// Sets `changed` when textures differ from the last frame and `new_slot` when a new key is created.
 fn register_overlay_textures(
     layout_window: &mut LayoutWindow,
     txn: &mut WrTransaction,
@@ -4614,14 +4050,8 @@ fn register_overlay_textures(
         );
 
         let rr = &mut layout_window.renderer_resources;
-        // The slot's image key is its own, minted from the counter the images
-        // take their keys from (`RendererResources::image_slots`, as for the
-        // frames in memory, which may share the slot: a node shows one or the
-        // other). It was the slot's external image id - the DOM in the high
-        // and the node in the low 32 bits, or a hash - and the renderer takes
-        // the low 32 bits of a key: the texture of node 7 had the key of the
-        // seventh image ever made, and of node 7 of every other DOM (audit
-        // A4-11). The external image id stays what it was: the texture cache's.
+        // Mint slot keys from `ImageKey::unique_image_slot` (WebRender uses the low 32 bits of
+        // `ImageKey.key`, while `ExternalImageId` stays derived from `(DomId, NodeId)` or slot hash).
         let image_key = match rr.image_slots.get(&slot) {
             Some(&key) if rr.image_key_map.contains_key(&key) => key,
             _ => {
@@ -4649,9 +4079,7 @@ fn register_overlay_textures(
         match shown {
             Some(previous) => {
                 txn.update_image(wr_key, wr_descriptor, wr_data, &DirtyRect::All);
-                // The key shows this frame now: the previous one resolves only
-                // through another slot's key that still shows it, and the image
-                // GC must not delete this key for the old hash.
+                // Release old frame hash unless another slot still references it.
                 if previous != produced_hash {
                     rr.release_frame(image_key, previous);
                 }
@@ -4682,29 +4110,8 @@ fn register_overlay_textures(
     result
 }
 
-/// Process VirtualView updates requested by callbacks
-///
-/// This function handles manual VirtualView re-rendering triggered by
-/// `trigger_virtual_view_rerender()`. It rebuilds display lists for VirtualViews that were already
-/// re-rendered during layout, then submits only those pipelines to WebRender without rebuilding the
-/// entire scene.
-///
-/// # Architecture
-///
-/// Each VirtualView gets its own WebRender pipeline with a stable PipelineId based on
-/// (dom_id, node_id). When a VirtualView needs updating:
-///
-/// 1. The VirtualView callback was already re-invoked during the layout phase
-/// 2. The layout result for that VirtualView's DOM exists in layout_results
-/// 3. We just need to rebuild and submit that specific VirtualView's display list
-/// 4. Other pipelines remain untouched
-///
-/// This allows efficient updates without full scene rebuilds.
-///
-/// # Arguments
-///
-/// * `layout_window` - The layout window with VirtualView state
-/// * `txn` - The WebRender transaction to add updates to
+/// Rebuild and submit WebRender display lists for `VirtualView` pipelines queued in
+/// `pending_virtual_view_updates` without rebuilding the root scene.
 fn process_virtual_view_updates(layout_window: &mut LayoutWindow, txn: &mut WrTransaction) {
     // Check if there are any pending VirtualView updates
     if layout_window.pending_virtual_view_updates.is_empty() {
@@ -4727,8 +4134,7 @@ fn process_virtual_view_updates(layout_window: &mut LayoutWindow, txn: &mut WrTr
     let mut child_dom_ids = Vec::new();
 
     for (parent_dom_id, node_ids) in &layout_window.pending_virtual_view_updates {
-        // MWA-C-virtual_view: the pending map now carries per-node reasons;
-        // this GPU display-list rebuild only needs the node ids.
+        // Only the child node IDs are needed here for display-list rebuilding.
         for node_id in node_ids.keys() {
             if let Some(child_dom_id) = layout_window
                 .virtual_view_manager
@@ -4847,10 +4253,7 @@ fn process_virtual_view_updates(layout_window: &mut LayoutWindow, txn: &mut WrTr
         .any(|zoom| zoom.zooming);
 }
 
-/// A video tile's frames on the GPU path: one renderer image per tile for its
-/// whole life, whose pixels each new frame replaces (`update_image`), instead
-/// of a new image key, a new texture and a display-list + scene rebuild per
-/// frame.
+/// Tests that video-tile overlay frames reuse a single stable `ImageKey` via `update_image`.
 #[cfg(test)]
 mod overlay_upload_tests {
     use azul_core::{
@@ -4925,11 +4328,7 @@ mod overlay_upload_tests {
         assert!(again.is_empty(), "a frame already up uploads nothing");
     }
 
-    /// The CPU render cache hands identical surfaces (one material, size and light) one frame,
-    /// so two slots may show one ImageRef. Each holds it under its own key: when one slot's
-    /// frame changes, the other's items still resolve to a key that shows the frame (they lost
-    /// it when the frame lived only under the first slot's key, whose pixels the change
-    /// replaced).
+    /// Verify two slots sharing an `ImageRef` use independent keys so updating one leaves the other valid.
     #[test]
     fn two_slots_showing_one_frame_keep_it_when_one_of_them_moves_on() {
         const OTHER: ImageSlot = ImageSlot::Node(DomId { inner: 0 }, NodeId::new(4));
@@ -5110,9 +4509,7 @@ mod overlay_upload_tests {
 
 #[cfg(test)]
 mod gl_texture_lifetime_tests {
-    //! A GL texture WebRender draws lives as long as a display list draws it.
-    //! WebRender looks an external image up at every render, and an image
-    //! the texture cache no longer holds is drawn from texture 0: black.
+    //! Tests verifying GL textures remain in `gl_texture_cache` as long as active display lists reference them.
 
     use std::rc::Rc;
 
@@ -5199,11 +4596,7 @@ mod gl_texture_lifetime_tests {
         }
     }
 
-    /// A4-22. A list patched in place (a caret's blink, a colour fade) is sent
-    /// by the lightweight transaction, at a new epoch, without the image
-    /// registration of a full one. The GL image the list draws keeps its
-    /// texture over any number of such sends. Mutation: without
-    /// `renew_gl_textures_of_the_lists` the texture is gone after the first.
+    /// Verify GL textures survive repeated lightweight epoch increments via `renew_gl_textures_of_the_lists`.
     #[test]
     fn a_gl_image_keeps_its_texture_while_its_list_is_only_sent_again() {
         let image = gl_image();
@@ -5229,17 +4622,7 @@ mod gl_texture_lifetime_tests {
         }
     }
 
-    /// A4-11. The image key of a canvas' slot is its own. It was the slot's
-    /// external image id - the DOM in the high and the node in the low 32 bits -
-    /// and the renderer's key is the low 32 bits: the canvas at node n of the
-    /// window's DOM had key n, which is the key of the image with id n (an
-    /// image's key is its id, a counter from 1). Here the canvas IS the node
-    /// whose index is the id of a picture the same window shows: one renderer
-    /// image for two pictures, and whichever was added last was drawn for both.
-    ///
-    /// Mutation: `key: external_image_id.inner` back in
-    /// `register_overlay_textures` gives both the picture's key (when the
-    /// picture's id is small enough to make a DOM of: under 4,096).
+    /// Verify canvas slot `ImageKey`s use `unique_image_slot` and never collide with regular image `u32` keys.
     #[test]
     fn a_canvas_slot_has_an_image_key_no_image_has() {
         use azul_core::{
@@ -5345,15 +4728,8 @@ mod gl_texture_lifetime_tests {
 
 #[cfg(test)]
 mod display_list_submission_tests {
-    //! Which display lists a transaction translates and sends.
-    //!
-    //! A `VirtualView` is an iframe of its child DOM's own pipeline, and
-    //! `WebRender` keeps every pipeline's list until another replaces it. A map
-    //! window is a host list (the sidebars, the toolbar) and a child (the tiles,
-    //! 5 000 items): the child was translated TWICE per frame (inline by the
-    //! host's translation, and as a DOM of its own), and again for every
-    //! restyle of the host that did not touch it (a hover, the caret blink:
-    //! 2.3 s of a 38 000-item window, 0.27 s of a map frame in logging alone).
+    //! Tests verifying per-DOM display-list caching so unchanged `VirtualView` child pipelines are
+    //! not re-translated when only the host DOM updates.
 
     use azul_core::{
         callbacks::{VirtualViewCallback, VirtualViewCallbackInfo, VirtualViewReturn},
@@ -5470,8 +4846,7 @@ mod display_list_submission_tests {
         assert_eq!(again.held, vec![DomId::ROOT_ID, child]);
     }
 
-    /// REGRESSION: a hover or a caret blink rebuilds the HOST's list. The child
-    /// is the same list: it is neither translated nor sent again.
+    /// Verify rebuilding the host display list (e.g. hover or caret blink) keeps the child pipeline cached.
     #[test]
     fn a_rebuilt_host_list_sends_the_host_and_holds_the_view() {
         let mut lw = window();
@@ -5528,9 +4903,7 @@ mod display_list_submission_tests {
 
 #[cfg(test)]
 mod audit_a4_tests {
-    //! The GPU path's counters of a frame (audit A4, `## Counters`): what a
-    //! transaction translated and held is what the window reports for the
-    //! frame, and a frame starts at zero.
+    //! Tests for per-frame GPU instrumentation counters and scene-builder skipping rules.
 
     use azul_core::{
         dom::{Dom, DomId},
@@ -5568,10 +4941,7 @@ mod audit_a4_tests {
         lw
     }
 
-    /// A4-24. Only a transaction without resource updates goes straight to the
-    /// render backend: one that deletes (adds, updates) an image takes the scene
-    /// builder's queue like the transaction that added it.
-    /// Mutation: skipping unconditionally returns `true` for the second.
+    /// Verify transactions containing resource updates (adds, updates, or deletes) do not skip the scene builder.
     #[test]
     fn a_transaction_with_resource_updates_does_not_skip_the_scene_builder() {
         let mut plain = WrTransaction::new();
@@ -5589,7 +4959,7 @@ mod audit_a4_tests {
     #[test]
     fn a_frame_counts_its_lists_items_and_transaction_and_the_next_starts_at_zero() {
         let mut lw = window(32);
-        // Whatever this thread counted before this test is not this frame's.
+        // Reset thread-local counters from prior tests before starting this frame.
         publish_gpu_frame(&lw, 0, 0, 0);
         let before = lw.frame_clock.gpu_total().items_translated;
 
@@ -5612,8 +4982,7 @@ mod audit_a4_tests {
         );
         assert_eq!(lw.frame_timings().gpu_items_translated, items, "what an app reads");
 
-        // The renderer holds the list now: the next frame's transaction
-        // translates nothing, and its counters do not carry the last frame's.
+        // Held lists emit zero translations and reset frame counters cleanly.
         let mut txn = WrTransaction::new();
         let again = set_display_lists(&mut txn, &mut lw, false).expect("ok");
         assert!(again.translated.is_empty());

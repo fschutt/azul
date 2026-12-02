@@ -81,7 +81,7 @@ pub struct ActionSheetItem {
     pub tag: usize,
     /// A destructive action: its label and icon are red (`system:danger`).
     pub danger: bool,
-    /// Why the action cannot run now; empty: it can. A disabled row is dimmed and runs nothing.
+    /// Human-readable reason why the action is currently disabled (empty = enabled); disabled rows render dimmed and ignore activation.
     pub disabled_reason: AzString,
 }
 
@@ -101,6 +101,16 @@ impl_vec_mut!(ActionSheetItem, ActionSheetItemVec);
 
 impl ActionSheetItem {
     /// An action `label` with `icon`, called `tag` by the app.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `icon` - Icon string (for example `"Hello"`).
+    /// * `tag` - Tag value as `usize` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ActionSheetItem` instance ready for configuration or use.
     #[must_use]
     pub const fn create(label: AzString, icon: AzString, tag: usize) -> Self {
         Self {
@@ -160,6 +170,16 @@ pub struct ActionSheetEvent {
 }
 
 /// Callback invoked for the chosen row and for the dismissal.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `ActionSheetEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ActionSheetOnEventCallbackType = extern "C" fn(RefAny, CallbackInfo, ActionSheetEvent) -> Update;
 impl_widget_callback!(
     ActionSheetOnEvent,
@@ -194,18 +214,22 @@ pub struct ActionSheet {
     pub items: ActionSheetItemVec,
     /// Whether the sheet shows.
     pub open: bool,
-    /// Desktop or phone: `Auto` asks the window. A desktop draws nothing.
+    /// Form factor override (`Auto` queries the window); renders only in phone layout and produces an empty node on desktop.
     pub form: FormFactor,
     /// What the sheet is painted with.
     pub surface: SidebarSurface,
     /// The chosen row and the dismissal.
     pub on_event: OptionActionSheetOnEvent,
-    /// The widget theme this sheet is PINNED to, or `None` to follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
 }
 
 impl ActionSheet {
     /// A closed sheet with no rows.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ActionSheet` instance ready for configuration or use.
     #[must_use]
     pub const fn create() -> Self {
         Self {
@@ -296,6 +320,11 @@ impl ActionSheet {
     }
 
     /// The chosen row and the dismissal.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_event` - Callback of type `ActionSheetOnEventCallback` invoked by `ActionSheet::set_on_event` (`ActionSheetOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<ActionSheetOnEventCallback>>(&mut self, data: RefAny, on_event: C) {
         self.on_event = OptionActionSheetOnEvent::Some(ActionSheetOnEvent {
             refany: data,
@@ -303,7 +332,16 @@ impl ActionSheet {
         });
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// `set_on_event` for the builder chain.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_event` - Callback of type `ActionSheetOnEventCallback` invoked by `ActionSheet::with_on_event` (`ActionSheetOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ActionSheet` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<ActionSheetOnEventCallback>>(mut self, data: RefAny, on_event: C) -> Self {
         self.set_on_event(data, on_event);
@@ -316,8 +354,11 @@ impl ActionSheet {
         self.open && self.form.is_phone()
     }
 
-    /// The sheet's DOM: a node that fills the nearest positioned ancestor (the frame) with the
-    /// scrim and the sheet at its bottom, or a node with no size when it shows nothing.
+    /// Renders the action sheet into a `Dom` subtree filling its nearest positioned ancestor with a scrim and bottom sheet, or a zero-sized node when closed or on desktop.
+    ///
+    /// # Returns
+    ///
+    /// Rendered `Dom` subtree for this `ActionSheet`.
     #[must_use]
     pub fn dom(self) -> Dom {
         build(self)

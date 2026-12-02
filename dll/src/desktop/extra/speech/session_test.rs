@@ -1,6 +1,4 @@
-//! The session through its public face: the chain with scripted recognizers (the same chain code
-//! a real run uses), the answers as the repr(C) types the C API hands out, the status lines, the
-//! handles that share one session, and what `AZ_SPEECH_SCRIPT` makes of a test run.
+//! Tests for `SpeechSession`: scripted recognizer chain execution, status reporting, handle sharing, and `AZ_SPEECH_SCRIPT`.
 
 use std::sync::{
     atomic::{AtomicU32, Ordering},
@@ -147,7 +145,7 @@ fn the_limits_are_kept_to_and_can_be_changed() {
 
 #[test]
 fn a_scripted_session_registers_nothing_real_and_answers_from_the_script() {
-    // The script has a built-in recognizer: a registration is answered Ready and loads nothing.
+    // Script includes a built-in recognizer: registration reports `Ready` without loading files.
     let with_builtin = session(vec![Step::Silence], vec![Step::Silence]);
     assert_eq!(
         with_builtin.set_builtin_files(AzString::from("/no/engine".to_string()), AzString::from("/no/model".to_string())),
@@ -209,10 +207,7 @@ fn a_test_run_follows_the_script_its_hook_names() {
     drop(std::fs::remove_dir_all(&dir));
 }
 
-/// Without a script a headless run is the old stand-in: what `AZ_SPEECH_HEARD` holds is heard at
-/// once on every call, now with timed words and the scripted recognizer named. (The text itself
-/// is the headless module's process-wide one, which its own tests set: this takes the answer
-/// that module gave and checks what the chain makes of it.)
+/// Verifies headless fallback output receives timed words and `SpeechRecognizer::Scripted` attribution.
 #[test]
 fn the_old_stand_in_answer_gets_timed_words_and_a_quiet_one_stays_quiet() {
     let heard = with_timed_words(heard_to_answer(&SpeechHeard::heard("open the file", 1.0)), ORIGIN);
@@ -446,13 +441,13 @@ fn watched_session(native: Vec<Step>) -> (SpeechSession, MicKeeper, Arc<AtomicU3
 fn the_state_goes_from_cold_through_armed_and_warm_to_listening_and_back() {
     let (session, keeper, closed) = watched_session(vec![say(100, "first")]);
     assert_eq!(session.state(), SpeechState::Cold, "nothing was done yet");
-    // Arming opens the microphone: armed, whatever was initialised.
+    // Arming opens the microphone immediately regardless of prior initialization.
     assert_eq!(session.arm().as_str(), "", "armed");
     assert_eq!(session.state(), SpeechState::Armed);
     assert!(keeper.is_held());
     session.disarm();
     assert_eq!((session.state(), closed.load(Ordering::SeqCst)), (SpeechState::Cold, 1));
-    // A call initialises the recognizer (a scripted one does not touch the microphone).
+    // A call initializes the recognizer (scripted recognizers do not open a microphone).
     drop(ask(&session, "en"));
     assert_eq!(session.state(), SpeechState::Warm, "initialised, microphone closed");
     // A call that kept the microphone leaves the session armed until it is let go.
@@ -479,7 +474,7 @@ fn the_state_goes_from_cold_through_armed_and_warm_to_listening_and_back() {
 #[test]
 fn the_standby_decides_what_stays_open_and_arm_says_why_when_it_cannot() {
     let (session, keeper, _closed) = watched_session(vec![say(100, "first"), say(100, "second"), say(100, "third")]);
-    // Off: nothing is kept, and an arm says so.
+    // `Off`: no standby microphone is retained, and `arm()` reports the reason.
     session.set_standby(SpeechStandby::Off);
     assert!(session.arm().as_str().contains("off"), "{}", session.arm().as_str());
     drop(ask(&session, "en"));
@@ -542,9 +537,7 @@ fn a_session_and_a_stream_print_their_state_and_counters_and_nothing_else() {
     assert_eq!(format!("{:?}", SpeechStream::default()), "SpeechStream(closed)");
 }
 
-/// The handles are moved to threads and shared between them: the session is made for it (a worker
-/// listens while the window cancels or asks its state) and the generated bindings say so too. Each
-/// handle goes to a thread of its own here; `Send` and `Sync` are checked by the compiler.
+/// Verifies `SpeechSession` and `SpeechStream` can be moved to and shared across threads.
 #[test]
 fn the_session_and_stream_handles_are_moved_to_threads_and_shared_between_them() {
     fn is_send<T: Send>() {}
@@ -586,11 +579,9 @@ fn the_session_and_stream_handles_are_moved_to_threads_and_shared_between_them()
     waiting.join().expect("the waiting thread");
 }
 
-// ---- the model the session fetches ----
+// Model download and cache management
 
-/// The built-in recognizer of a session that finds its files looks for the model where the program is, and
-/// then among the files of the model store. A call that the recognizer refuses is remembered by the chain;
-/// when the model's download ends the session takes the recognizer up again, so the next call asks it.
+/// Verifies that completing a model download re-enables a previously unavailable built-in recognizer.
 #[test]
 fn a_model_that_finishes_downloading_makes_the_refused_built_in_recognizer_a_candidate_again() {
     use super::{
@@ -604,7 +595,7 @@ fn a_model_that_finishes_downloading_makes_the_refused_built_in_recognizer_a_can
 
     let dir = scratch("session-takes-up");
     std::fs::create_dir_all(&dir).expect("a scratch folder");
-    // A file where the engine library is looked for (nothing loads it here), and no model.
+    // Placeholder engine file (not loaded here) with no model present.
     std::fs::write(dir.join(engine_file_name(std::env::consts::OS)), b"only a file").expect("a file");
     let fake = Fake::new(body());
     let model = ModelStore::new(&TEST_MODEL, fake.clone(), Some(dir.join("models")));
@@ -633,8 +624,7 @@ fn a_model_that_finishes_downloading_makes_the_refused_built_in_recognizer_a_can
     drop(std::fs::remove_dir_all(&dir));
 }
 
-/// The app's face of the model: the policy, the consent, offline, the folder and the state, as the C API
-/// hands them out.
+/// Verifies model download policy, consent, offline mode, and folder configuration APIs.
 #[test]
 fn the_model_api_drives_the_store_and_reports_its_state() {
     use super::{

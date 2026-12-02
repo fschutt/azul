@@ -1,12 +1,5 @@
-//! Every holder of a node's data is re-pointed by a rebuild's merge.
-//!
-//! A dataset merge keeps one of two allocations, and every clone of the other
-//! must then point at the one kept, or what holds the clone writes where the
-//! app no longer looks. One walk reaches the clones: a type that holds a
-//! `RefAny`, or holds a type that does, implements `RefAnyHolder`, and its
-//! walk names each such field. This test reads the sources of core, layout
-//! and the dll and fails on a holder the walk does not reach, unless the list
-//! below says why it need not.
+//! Static source audit verifying every struct/enum holding a `RefAny` (directly or transitively)
+//! implements `RefAnyHolder` so dataset merges repoint all clones, unless listed in `NOT_WALKED`.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -309,8 +302,7 @@ fn field_head(line: &str) -> Option<(&str, &str)> {
     (!ty.starts_with(':')).then_some((name, ty))
 }
 
-/// The tuple fields of a line that declares an enum variant: what follows
-/// its `(`, or nothing for a variant of another shape.
+/// Returns the remaining tuple field slice after `(` for a tuple variant, or empty for unit/struct variants.
 fn variant_head(line: &str) -> Option<&str> {
     let rest = line.trim_start();
     if !rest.starts_with(|c: char| c.is_ascii_uppercase()) {
@@ -452,8 +444,7 @@ fn names_in(ty: &str) -> Vec<&str> {
     names
 }
 
-/// Whether a field `name` of type `ty` holds a `RefAny` or a walked type:
-/// a borrow or a pointer holds nothing.
+/// Returns `true` if field `name: ty` holds an owned `RefAny` or walked type (ignoring references, pointers, and callables).
 fn holds(name: &str, ty: &str, walked: &BTreeSet<String>) -> bool {
     !FOREIGN_CALLABLES.contains(&name)
         && !ty.trim_start().starts_with(['&', '*'])

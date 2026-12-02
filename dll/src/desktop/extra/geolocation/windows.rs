@@ -1,32 +1,10 @@
-//! Windows geolocation backend (MWA-C-geolocation): classic COM Location
-//! API (`LocationApi.dll`, Windows 7+, still present on Win11).
+//! Windows geolocation backend using the classic COM Location API (`LocationApi.dll`, Windows 7+).
 //!
-//! Dependency policy D9 (dlopen + hand-rolled, no windows-rs) rules out
-//! the WinRT `Windows.Devices.Geolocation.Geolocator` route for now — its
-//! `PositionChanged` event needs combase activation plus hand-written
-//! `IAsyncOperation`/event-token vtables. The classic COM `ILocation`
-//! interface gives the same GPS/WiFi/IP position source through two
-//! small vtables and a poll:
-//!
-//! ```text
-//! CoInitializeEx → CoCreateInstance(CLSID_Location)
-//!   → ILocation::RequestPermissions(NULL, &IID_ILatLongReport, 1, FALSE)
-//!   → loop: ILocation::GetReport(IID_ILatLongReport) → ILatLongReport::
-//!       GetLatitude/GetLongitude/GetErrorRadius/GetAltitude/GetAltitudeError
-//!   → the app's `GeolocationChannel::push_fix(...)`
-//! ```
-//!
-//! The poll runs on a one-shot worker thread (same lifecycle pattern as
-//! the GeoClue thread in `linux.rs`: Subscribe starts it, Release sets a
-//! stop flag, Reconfigure restarts). Results park in the process-global
-//! channel; the capability pump (MWA-A1b) folds them into the manager and
-//! fires `GeolocationFix` events. Poll cadence 1s — the Location API
-//! coalesces sensor updates internally, and the pump's 200ms drain cadence
-//! bounds delivery latency after that.
-//!
-//! The location consent verdict itself is read by the permission backend
-//! (`extra/permission/windows.rs`, ConsentStore registry); `GetReport`
-//! failing with access-denied simply produces no fixes here.
+//! Uses `dlopen` (`ole32.dll`) and hand-rolled `ILocation` / `ILatLongReport` COM vtables rather
+//! than WinRT `Geolocator` event callbacks. A worker thread started on `Subscribe` (restarted on
+//! `Reconfigure`, stopped on `Release`) polls `GetReport` every 1 s and pushes fixes into the
+//! `GeolocationChannel` drained by the capability pump. Consent status is read separately from the
+//! registry by `extra/permission/windows.rs`; denied permissions cause `GetReport` to fail silently.
 
 use azul_layout::managers::geolocation::GeolocationDiffEvent;
 
@@ -48,8 +26,7 @@ mod imp {
 
     use azul_layout::managers::geolocation::{GeolocationChannel, GeolocationDiffEvent, LocationFix};
 
-    /// Stop flag of the currently-running poll thread (if any) — same
-    /// lifecycle shape as the GeoClue loop in linux.rs.
+    /// Stop flag of the active poll thread, if running.
     static ACTIVE: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
     pub fn handle_event(event: &GeolocationDiffEvent, channel: &Arc<GeolocationChannel>) {
@@ -88,8 +65,7 @@ mod imp {
         }
     }
 
-    // ---- minimal COM plumbing (D9: dlopen ole32/LocationApi, hand-rolled
-    // vtables; no windows-rs) ------------------------------------------------
+    // Minimal COM plumbing via `dlopen` (`ole32`) and hand-rolled vtables.
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -125,8 +101,7 @@ mod imp {
     type Hresult = i32;
     type ComPtr = *mut core::ffi::c_void;
 
-    /// ILocation vtable (IUnknown + the documented method order of
-    /// locationapi.h — do NOT reorder).
+    /// `ILocation` vtable (`IUnknown` + `locationapi.h` method order; do not reorder).
     #[repr(C)]
     struct ILocationVtbl {
         query_interface: unsafe extern "system" fn(ComPtr, *const Guid, *mut ComPtr) -> Hresult,
@@ -179,7 +154,7 @@ mod imp {
         *(ptr as *const *const T)
     }
 
-    /// COINIT_APARTMENTTHREADED — the Location API is an STA citizen.
+    /// `COINIT_APARTMENTTHREADED` (the Location API requires an STA thread).
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
     const CLSCTX_INPROC_SERVER: u32 = 0x1;
     const S_OK: Hresult = 0;
@@ -237,9 +212,8 @@ mod imp {
             }
             let loc_vtbl = vtbl::<ILocationVtbl>(location);
 
-            // Surface the consent prompt if needed (fWaitForPermissions =
-            // FALSE keeps this non-blocking; a denied state just means
-            // GetReport keeps failing below).
+            // Trigger the consent prompt non-blockingly (`fWaitForPermissions = 0`); denied
+            // permission simply causes `GetReport` below to fail.
             let mut report_ids = [IID_ILATLONG_REPORT];
             let _ = ((*loc_vtbl).request_permissions)(
                 location,
@@ -266,8 +240,7 @@ mod imp {
                     let _ = ((*rep_vtbl).get_altitude_error)(report, &mut alt_err);
 
                     if lat_ok && lon_ok && lat.is_finite() && lon.is_finite() {
-                        // MWA-C-geolocation: real wall-clock stamp (other
-                        // backends hardcoded 0 — fixed alongside this).
+                        // Wall-clock timestamp in Unix epoch milliseconds.
                         let timestamp_ms = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .map(|d| d.as_millis() as u64)

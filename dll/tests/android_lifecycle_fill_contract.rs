@@ -1,6 +1,5 @@
-//! What the Android shell tells an app of the activity's coming and going (the app's lifecycle handler, ledger AN-18), pinned in
-//! source: the pairs are `android_core::lifecycle::AppPhase`'s (tested on every host), this file pins that the loop's arms use it
-//! and that the app hears `Paused` before the system may end the process.
+//! Source-level contract tests verifying that the Android event loop routes activity lifecycle
+//! events through `android_core::lifecycle::AppPhase` and delivers `Paused` before window close.
 //!
 //!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_lifecycle_fill_contract.rs -o /tmp/t && /tmp/t
 
@@ -40,11 +39,9 @@ fn body<'a>(src: &'a str, signature: &str) -> &'a str {
     panic!("unbalanced braces after `{signature}`");
 }
 
-/// The app's handler hears `Paused` when the activity pauses (and when the surface goes without a `Pause` first), `Resumed` only
-/// after a pause, `LowMemory` at `onLowMemory` and at every trim from the running-low level, `WillTerminate` once before the window
-/// closes (a window that never heard `Paused` hears it first). Each goes through `AppPhase` and `tell_app`.
-///
-/// Mutation: `MainEvent::Pause` left a no-op (the state of 6ce827b284: AzWriter wrote its document at no event at all).
+/// Verify Android `MainEvent`/`UiEvent` handlers drive `AppPhase` and `tell_app`:
+/// `Paused` on pause or early surface teardown, `Resumed` only after a pause, `LowMemory`
+/// on low-memory trims, and `WillTerminate` (preceded by `Paused` if needed) before close.
 #[test]
 fn the_loop_tells_the_app_through_the_phase_tracker() {
     let shell = rust_code("dll/src/desktop/shell2/android/mod.rs");
@@ -64,8 +61,8 @@ fn the_loop_tells_the_app_through_the_phase_tracker() {
     assert!(body(&shell[trim..], "=>").contains("window.app_phase.on_trim(level)"));
 }
 
-/// `tell_app` maps each thing told to the engine's event and raises it against THIS window on the loop thread; what the handler asked
-/// for is applied like any other callback's changes.
+/// Verify `tell_app` maps each `Tell` variant to `LifecycleEvent`, raises it on the window,
+/// and applies callback UI results.
 #[test]
 fn tell_app_raises_the_engines_events() {
     let shell = rust_code("dll/src/desktop/shell2/android/mod.rs");

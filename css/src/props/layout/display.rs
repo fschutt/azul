@@ -10,18 +10,25 @@ use crate::{corety::AzString, props::formatter::PrintAsCssValue};
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum LayoutDisplay {
+    /// CSS `display: none` layout formatting mode.
     // Basic display types
     None,
+    /// CSS `display: block` layout formatting mode.
     // +spec:display-property:7d945d - outer display defaults to block, inner defaults to flow
     #[default]
     Block,
+    /// CSS `display: inline` layout formatting mode.
     Inline,
+    /// CSS `display: inline-block` layout formatting mode.
     InlineBlock,
 
+    /// CSS `display: flex` layout formatting mode.
     // Flex layout
     Flex,
+    /// CSS `display: inline-flex` layout formatting mode.
     InlineFlex,
 
+    /// CSS `display: table` layout formatting mode.
     // +spec:display-property:03b26a - Table display types mapping document elements to CSS table
     // model +spec:display-property:d40388 - layout-internal display types set both inner and
     // outer display +spec:display-property:dcf7f5 - table display values (table,
@@ -30,42 +37,53 @@ pub enum LayoutDisplay {
     // +spec:display-property:1554ad - Layout-internal display types for table layout
     // +spec:table-layout:6cc828 - <display-internal> and <display-legacy> table display types
     Table,
+    /// CSS `display: inline-table` layout formatting mode.
     InlineTable,
+    /// CSS `display: table-row-group` layout formatting mode.
     TableRowGroup,
+    /// CSS `display: table-header-group` layout formatting mode.
     TableHeaderGroup,
+    /// CSS `display: table-footer-group` layout formatting mode.
     TableFooterGroup,
+    /// CSS `display: table-row` layout formatting mode.
     TableRow,
+    /// CSS `display: table-column-group` layout formatting mode.
     TableColumnGroup,
+    /// CSS `display: table-column` layout formatting mode.
     TableColumn,
+    /// CSS `display: table-cell` layout formatting mode.
     TableCell,
+    /// CSS `display: table-caption` layout formatting mode.
     TableCaption,
 
+    /// CSS `display: flow-root` layout formatting mode.
     FlowRoot,
 
+    /// CSS `display: list-item` layout formatting mode.
     // List layout
     ListItem,
 
+    /// CSS `display: run-in` layout formatting mode.
     // Special displays
     RunIn,
+    /// CSS `display: marker` layout formatting mode.
     Marker,
 
+    /// CSS `display: grid` layout formatting mode.
     // CSS3 additions
     Grid,
+    /// CSS `display: inline-grid` layout formatting mode.
     InlineGrid,
 
+    /// CSS `display: contents` layout formatting mode.
     // display:contents - element generates no box, children promoted to parent
     Contents,
 
-    /// `display: inline list-item` (CSS Display 3 s2.4): an inline box that is
-    /// a list item. It steps its list's `list-item` counter and starts with
-    /// its `::marker`, a node the styled DOM generates for it. Appended last
-    /// for ABI stability.
+    /// CSS `display: inline list-item` (CSS Display 3 section 2.4): inline box acting as a list
+    /// item, stepping `list-item` and generating a leading `::marker` node.
     InlineListItem,
-    /// `display: inline flow-root list-item` (CSS Display 3 s2.4): an
-    /// inline-block that is a list item. It sits in its line like an
-    /// inline-block, steps its list's `list-item` counter, and the block
-    /// inside it carries the `::marker` a block list item has. Appended last
-    /// for ABI stability.
+    /// CSS `display: inline flow-root list-item` (CSS Display 3 section 2.4): inline-block box
+    /// acting as a list item, stepping `list-item` and containing a `::marker` node.
     InlineBlockListItem,
 }
 
@@ -93,7 +111,7 @@ impl LayoutDisplay {
         matches!(self, Self::Table | Self::InlineTable)
     }
 
-    /// Returns true for layout-internal display types (CSS Display 3 §2.4):
+    /// Returns true for layout-internal display types (CSS Display 3 section 2.4):
     /// table-row-group, table-header-group, table-footer-group, table-row,
     /// table-column-group, table-column, table-cell, table-caption.
     #[must_use]
@@ -130,14 +148,11 @@ impl LayoutDisplay {
         )
     }
 
-    /// Returns true for an ATOMIC inline-level box (CSS Display 3 §2.2 / §5.1):
-    /// `inline-block`, `inline-flex`, `inline-table`, `inline-grid`. These are
-    /// inline-level but establish their own independent formatting context and
-    /// participate in their parent's IFC as a single opaque unit — unlike a
-    /// (non-atomic) inline box (`Inline`), whose content flows directly into the
-    /// IFC. `is_inline_level` covers both; this predicate is the distinction
-    /// between them (which the enum has variants for but previously had no way to
-    /// query).
+    /// Returns true for an atomic inline-level box (CSS Display 3 section 2.2 / 5.1):
+    /// `inline-block`, `inline-flex`, `inline-table`, or `inline-grid`.
+    ///
+    /// Unlike `Inline`, atomic inline boxes establish an independent formatting context and
+    /// participate in their parent's IFC as a single opaque unit (`is_inline_level` covers both).
     #[must_use]
     pub const fn is_atomic_inline(&self) -> bool {
         matches!(
@@ -150,7 +165,7 @@ impl LayoutDisplay {
         )
     }
 
-    /// Returns true for a list item (CSS Display 3 §2.4: `list-item` among
+    /// Returns true for a list item (CSS Display 3 section 2.4: `list-item` among
     /// the keywords): a box that steps the `list-item` counter and carries a
     /// marker.
     #[must_use]
@@ -200,16 +215,17 @@ impl PrintAsCssValue for LayoutDisplay {
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum LayoutFloat {
+    /// CSS `float: left`.
     Left,
+    /// CSS `float: right`.
     Right,
+    /// CSS `float: none`.
     #[default]
     None,
-    /// `float: footnote` (CSS Generated Content for Paged Media, "Footnotes":
-    /// "An element becomes a footnote by applying `float: footnote` to that
-    /// element"): on paged media the element is taken out of the flow and
-    /// placed in the footnote area at the bottom of the page its place in
-    /// the flow lands on. It is no float of CSS 2.1 9.5: nothing flows
-    /// around it. In continuous media it behaves as `none`.
+    /// CSS `float: footnote` (CSS Generated Content for Paged Media).
+    ///
+    /// Moves the element out of flow into the page footnote area on paged media without wrapping
+    /// surrounding content; behaves as `none` in continuous media.
     Footnote,
 }
 
@@ -224,7 +240,7 @@ impl PrintAsCssValue for LayoutFloat {
     }
 }
 
-// --- PARSERS ---
+// Parsers
 
 #[cfg(feature = "parser")]
 #[derive(Clone, PartialEq, Eq)]
@@ -240,10 +256,12 @@ impl_display! { LayoutDisplayParseError<'a>, {
     InvalidValue(val) => format!("Invalid display value: \"{}\"", val),
 }}
 
+/// Owned parse error returned when parsing a CSS `layout display` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum LayoutDisplayParseErrorOwned {
+    /// Invalid or unrecognized `layout display` token.
     InvalidValue(AzString),
 }
 
@@ -364,10 +382,12 @@ impl_display! { LayoutFloatParseError<'a>, {
     InvalidValue(val) => format!("Invalid float value: \"{}\"", val),
 }}
 
+/// Owned parse error returned when parsing a CSS `layout float` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum LayoutFloatParseErrorOwned {
+    /// Invalid or unrecognized `layout float` token.
     InvalidValue(AzString),
 }
 
@@ -618,11 +638,9 @@ mod autotest_generated {
 
     #[test]
     fn creates_block_context_matches_an_exact_variant_set() {
-        // NOTE (spec deviation, pinned as *current* behaviour): CSS 2.1 §9.4.1
-        // also gives inline-blocks, table-cells and table-captions a new block
-        // formatting context, and flex/grid containers establish flex/grid
-        // formatting contexts rather than block ones. This implementation uses
-        // the narrower set below.
+        // Spec deviation (pinned behavior): CSS 2.1 section 9.4.1 also treats inline-blocks,
+        // table-cells, and table-captions as BFC roots, and flex/grid containers establish
+        // flex/grid contexts rather than block ones.
         const EXPECTED: [LayoutDisplay; 6] = [
             LayoutDisplay::Block,
             LayoutDisplay::FlowRoot,
@@ -1022,10 +1040,8 @@ mod autotest_generated {
 
     #[test]
     fn parsers_are_ascii_case_sensitive() {
-        // NOTE (spec deviation, pinned as *current* behaviour): CSS keywords are
-        // ASCII case-insensitive, so `display: BLOCK` is valid CSS. These
-        // parsers match exactly; the requirement asserted here is only that they
-        // reject deterministically instead of panicking.
+        // Spec deviation (pinned behavior): CSS keywords are ASCII case-insensitive, while these
+        // parsers match exact case and deterministically reject mismatched casing.
         for bad in ["BLOCK", "Block", "bLoCk", "INLINE-FLEX", "Table-Cell"] {
             assert!(
                 parse_layout_display(bad).is_err(),
@@ -1060,9 +1076,8 @@ mod autotest_generated {
 
     #[test]
     fn parsers_trim_unicode_whitespace_but_not_zero_width_characters() {
-        // `str::trim` uses the Unicode `White_Space` property, a strict superset
-        // of CSS whitespace (space, tab, LF, CR, FF). NBSP / ideographic space /
-        // line separator therefore pass as padding - pinned as current behaviour.
+        // `str::trim` uses Unicode `White_Space` (a superset of CSS whitespace), so NBSP,
+        // ideographic space, and line separator are trimmed (pinned behavior).
         assert_eq!(
             parse_layout_display("\u{a0}block\u{a0}"),
             Ok(LayoutDisplay::Block)

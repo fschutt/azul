@@ -1,5 +1,4 @@
-//! The shell's frame arithmetic is the engine's: `android_core::metrics` copies three small functions so
-//! that it can be tested with nothing built; here, where the engine is built, they are compared with it.
+//! Cross-checks `android_core::metrics` helpers against `azul_layout::window::present_geometry`.
 
 use azul_layout::window::present_geometry;
 
