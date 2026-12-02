@@ -98,4 +98,6 @@ for app in AzCalendar AzMeet; do
 done
 
 ls -la "$out"
+# what a download would cost: every picture with its size in bytes
+find "$out" -name '*.png' -printf '%s %p\n' | sort -k2 | head -300
 exit "$status"
