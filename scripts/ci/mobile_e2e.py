@@ -207,14 +207,17 @@ def e2e_session(args):
     run.step("e00-baseline", "the launcher before the app starts", s_baseline)
 
     # ---- start the app with the server on
-    def s_start(s):
+    def launch_app():
+        """(Re)start the app with the debug server on and the knobs of AZ_QA_EXTRA_ENV: Android forwards the port and sets the property `debug.az.env`, iOS passes the environment. -> the launch answer"""
         if args.platform == "android":
             dev.adb("forward", f"tcp:{args.port}", f"tcp:{args.port}")
             dev.sh(f"setprop debug.az.env '{android_env_property(args.port, qa_extra_env())}'")
-            out = dev.launch(cold=True)
-        else:
-            out = dev.launch(extra_env=dict({"AZ_DEBUG": str(args.port), "AZ_DUMP_PRESENT": "1"}, **qa_extra_env()), cold=True)
-            out = json.dumps({k: v for k, v in out.items() if k != "console"})
+            return dev.launch(cold=True)
+        out = dev.launch(extra_env=dict({"AZ_DEBUG": str(args.port), "AZ_DUMP_PRESENT": "1"}, **qa_extra_env()), cold=True)
+        return json.dumps({k: v for k, v in out.items() if k != "console"})
+
+    def s_start(s):
+        out = launch_app()
         s.note(f"launch: {str(out).strip()[:160]}")
         t = dev.wait_for_front(timeout=args.first_frame_timeout)
         s.check("the app shows a first frame", t is not None, f"after {t:.1f} s" if t is not None else "no frame")
@@ -841,7 +844,20 @@ def e2e_session(args):
     for i, path in enumerate(args.scenario or []):
         name = Path(path).stem
 
-        def s_scenario(s, path=path, name=name):
+        def s_scenario(s, path=path, name=name, i=i):
+            if i > 0 and fresh_app_per_scenario():
+                # the file before left its state in the page (tab_touch_phone.json ends with Pixel 8 selected: the click of tab_label_frames.json on "Pixel 8" then changed nothing): a fresh process
+                # per file, as the matrix harness gives every file
+                if args.platform == "android":
+                    dev.sh(f"am force-stop {args.package}")
+                    dev.home()
+                    time.sleep(2.0)
+                launch_app()
+                t_front = dev.wait_for_front(timeout=args.first_frame_timeout)
+                s.check("a fresh start of the app for this scenario file shows a frame", t_front is not None, f"after {t_front:.1f} s" if t_front is not None else "no frame")
+                took, answer0 = srv.ready(args.server_timeout)
+                s.check("the debug server answers after the fresh start", took is not None, f"after {took:.1f} s" if took is not None else f"never: {answer0}")
+                dev.settle(2.0)
             tests = json.loads(Path(path).read_text(encoding="utf-8"))
             if isinstance(tests, dict):
                 tests = tests.get("tests", [tests])
@@ -979,6 +995,12 @@ def e2e_session(args):
     run.step("e70-logs", "the log of the whole session", s_logs)
     run.write()
     return run
+
+
+def fresh_app_per_scenario():
+    """AZ_QA_FRESH_APP=1: every scenario file after the first runs in a FRESH process of the app (the files of a run share one page otherwise and see what the file before left behind).
+    scripts/ci/e2e_job.sh sets it."""
+    return os.environ.get("AZ_QA_FRESH_APP", "") not in ("", "0")
 
 
 def qa_extra_env(text=None):
