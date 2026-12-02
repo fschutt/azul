@@ -401,11 +401,11 @@ impl NumberInput {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks};
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flora) => flora::number_input(self),
             Some(UiTheme::Flat) => flat::number_input(self),
             None => theme_blocks::follow_app_theme(self, flat::number_input, flora::number_input),
-        }
+        })
     }
 
     /// Wires the numeric validation into the wrapped [`TextInput`] and

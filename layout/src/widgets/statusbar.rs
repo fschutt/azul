@@ -1902,14 +1902,14 @@ impl StatusBar {
     /// Resulting `Dom` value from `StatusBar::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(theme) => self.build_in(theme),
             None => crate::widgets::themes::theme_blocks::follow_app_theme(
                 self,
                 Self::flat_look,
                 Self::flora_look,
             ),
-        }
+        })
     }
 
     /// The bar in the flat look (a `follow_app_theme` builder).

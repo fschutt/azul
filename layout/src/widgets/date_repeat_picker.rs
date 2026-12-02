@@ -767,7 +767,7 @@ impl DateRepeatPicker {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks};
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flora) => flora::date_repeat_picker(self),
             Some(UiTheme::Flat) => flat::date_repeat_picker(self),
             None => theme_blocks::follow_app_theme(
@@ -775,7 +775,7 @@ impl DateRepeatPicker {
                 flat::date_repeat_picker,
                 flora::date_repeat_picker,
             ),
-        }
+        })
     }
 }
 

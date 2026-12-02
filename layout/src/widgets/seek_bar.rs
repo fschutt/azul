@@ -346,11 +346,11 @@ impl SeekBar {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks};
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flat) => flat::seek_bar(self),
             Some(UiTheme::Flora) => flora::seek_bar(self),
             None => theme_blocks::follow_app_theme(self, flat::seek_bar, flora::seek_bar),
-        }
+        })
     }
 
     /// Updates a mounted `SeekBar` at `node` to `position_s` seconds in place (skipped while dragging; `false` if invalid).
