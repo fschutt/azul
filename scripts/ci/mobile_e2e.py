@@ -132,23 +132,43 @@ def walk_nodes(obj, out=None):
     return out
 
 
-def layout_overflow(layout_answer, width, scroll_answer=None, height=None):
+def not_applicable_here(test, platform):
+    """A test whose `only_on` names other platforms runs no step on this one: not a failure of the app (SIDEBAR's phone_sections.json says only_on linux / windows / macos and was reported
+    'FAIL (0 steps)' on an Android emulator, 2 Dec 2026)."""
+    only = (test or {}).get("only_on")
+    return bool(only) and platform not in only
+
+
+def layout_overflow(layout_answer, width, scroll_answer=None, height=None, html_answer=None):
     """The nodes of `get_all_nodes_layout` whose rect crosses the window's right edge: the page does not fit a phone's width
     (a toolbar that cannot wrap, a card or video of a fixed 480 px). -> (count, [(tag, id, classes, x, y, w, h), ...] the
     widest first, without the nodes inside an offender that starts at the same place). With the answer of `get_scroll_states`:
     not the nodes inside a scroll container that scrolls sideways and fits the window itself (a chips row: its content is
     reached by scrolling): the nodes that start inside such a container, and the nodes inside those. With `height` (the window's): only a ROW counts as such a container (at most
-    half the window's height, scripts/ci/layout_audit.py SIDEWAYS_ROW_MAX_SHARE): a tall scroller that scrolls sideways is the page, whose overflow is the finding."""
+    half the window's height, scripts/ci/layout_audit.py SIDEWAYS_ROW_MAX_SHARE): a tall scroller that scrolls sideways is the page, whose overflow is the finding.
+    With the answer of `get_html_string` the DOM itself says what lies inside such a scroller (a tab of the ribbon's row that stands past the row's box, 2 Dec 2026):
+    a node it knows is excused when an ancestor is one, wherever the node stands, and not otherwise; without it the geometry alone decides (what starts inside the box)."""
     data = (layout_answer or {}).get("data") or {}
     nodes = ((data.get("value") or {}).get("nodes") if isinstance(data, dict) else None) or []
     by_id = {n.get("node_id"): n for n in nodes}
-    scrollers = []
+    scrollers, scroller_ids = [], set()
+    parents = la.html_parents(html_answer) if html_answer else {}
     sdata = (scroll_answer or {}).get("data") or {}
     for st in ((sdata.get("value") or {}).get("scroll_states") if isinstance(sdata, dict) else None) or []:
         r = (by_id.get(st.get("node_id")) or {}).get("rect")
         if st.get("max_scroll_x", 0.0) > 1.0 and r and r.get("width", 0) > 0 and r["x"] >= -1.0 and r["x"] + r["width"] <= width + 1.0 \
                 and (not height or r.get("height", 0) <= la.SIDEWAYS_ROW_MAX_SHARE * height):
             scrollers.append((r["x"], r["y"], r["x"] + r["width"], r["y"] + r["height"]))
+            scroller_ids.add(st.get("node_id"))
+
+    def inside_a_scroller(node_id):
+        cur, hops = parents.get(node_id), 0
+        while cur is not None and hops < 500:
+            if cur in scroller_ids:
+                return True
+            cur, hops = parents.get(cur), hops + 1
+        return False
+
     over, scrolled = [], []
     for n in nodes:
         r = n.get("rect")
@@ -156,7 +176,11 @@ def layout_overflow(layout_answer, width, scroll_answer=None, height=None):
             continue
         if r["x"] < width and r["x"] + r["width"] > width + 1.0:
             box = (r["x"], r["y"], r["x"] + r["width"], r["y"] + r["height"])
-            if any(box[0] >= l - 1.0 and box[0] < rr and box[1] >= t - 1.0 and box[3] <= b + 1.0 for l, t, rr, b in scrollers):
+            if n.get("node_id") in parents:
+                excused = inside_a_scroller(n.get("node_id"))
+            else:
+                excused = any(box[0] >= l - 1.0 and box[0] < rr and box[1] >= t - 1.0 and box[3] <= b + 1.0 for l, t, rr, b in scrollers)
+            if excused:
                 scrolled.append(box)
                 continue
             over.append((n.get("tag"), n.get("id"), n.get("classes") or [], r["x"], r["y"], r["width"], r["height"]))
@@ -277,7 +301,11 @@ def e2e_session(args):
                     scrolls = json.loads((run.logs_dir / "scroll-states.json").read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     scrolls = None
-                count, top = layout_overflow(layout, float(width), scrolls, float(find_key(state.get("get_state"), "logical_height") or 0) or None)
+                try:
+                    dom_answer = json.loads((run.logs_dir / "dom.html.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    dom_answer = None
+                count, top = layout_overflow(layout, float(width), scrolls, float(find_key(state.get("get_state"), "logical_height") or 0) or None, dom_answer)
                 first = ", ".join(f"{t[0]}{'#' + t[1] if t[1] else ''} x {t[3]:.0f}..{t[3] + t[5]:.0f} at y {t[4]:.0f}" for t in top[:4])
                 s.check(f"the page fits the window's width ({float(width):.0f} logical px): no node crosses the right edge", count == 0,
                         f"{count} nodes cross it; widest: {first}", required=False)
@@ -686,16 +714,16 @@ def e2e_session(args):
             s.note("the layers key is #__azmaps_layers: the refactored AzMaps (no sidebar)")
             dev.settle(2.0)
             popover = device_shot(s, "maps-layers-popover")
-            # the popover of a phone is WP-P's (it does not show on the emulator yet: the picture equals the one before), so these two are informational until it lands
+            # the layers key opens nothing on the phone (the picture equals the one before) and WP-P's inline popups are on master since 964f022e73: an OPEN QUESTION FOR WP-E2 (asked 2 Dec 2026), so these two stay informational until it answers
             s.check("the layers key opens something (the picture changes)", q.sig_diff(popover, before) > q.SAME_BELOW, f"the picture differs {q.sig_diff(popover, before):.3f}; "
-                    "the popover of a phone is WP-P's", required=False)
+                    "an open question for WP-E2: WP-P's inline popups are on master", required=False)
             pick = tap_node(s, "#__azmaps_style-1")
             dev.settle(3.0)
             styled = device_shot(s, "maps-style-picked")
             styles = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZMAPS_STYLE", since=mark)
             s.note(f"AZMAPS_STYLE after a pick: {styles}; the picture differs {q.sig_diff(styled, popover):.3f}")
             s.check("a style pick in the popover changes the map (AZMAPS_STYLE, and the picture)", bool(pick) and (bool(styles) or q.sig_diff(styled, popover) > q.SAME_BELOW),
-                    f"the pick found {pick}; printed {styles}; the popover of a phone is WP-P's", required=False)
+                    f"the pick found {pick}; printed {styles}; an open question for WP-E2: WP-P's inline popups are on master", required=False)
             mark_chip = dev.now_mark()
             chip = tap_node(s, "#__azmaps_chip-0")
             dev.settle(3.0)
@@ -710,6 +738,15 @@ def e2e_session(args):
             up = dev.ime_shown()
             s.check("a tap into the search field raises the soft keyboard", bool(field) and up, f"the field found {field}; the window system says {'shown' if up else 'hidden'}", required=False)
             if up:
+                # WP-E2 (via main, 2 Dec 2026): a REAL tap on the first suggestion; the keyboard should go away and the sheet settle at the bottom
+                # (the engine frames of a scenario that types are taken with the keyboard up and are not comparable with the host's: the sheet is lifted by the keyboard's inset)
+                row = tap_node(s, "#__azmaps_place-0")
+                dev.settle(2.5)
+                row_up = dev.ime_shown()
+                device_shot(s, "maps-first-suggestion-tapped")
+                s.check("a real tap on the first suggestion takes the keyboard down", bool(row) and not row_up,
+                        f"the row found {row}; the window system says {'shown' if row_up else 'hidden'}", required=False)
+            if dev.ime_shown():
                 dev.hide_ime()
                 dev.settle(1.0)
             last = typed
@@ -800,7 +837,7 @@ def e2e_session(args):
         log = dev.adb("logcat", "-d", "-v", "threadtime", timeout=60)
         scrolled, moved = q.marker_values(log, "AZCODE_SCROLLED", since=mark), q.marker_values(log, "AZCODE_CARET", since=mark)
         device_shot(s, "code-swiped")
-        s.check("a swipe over the code scrolls it (AZCODE_SCROLLED)", bool(scrolled), f"printed {scrolled}", required=False)
+        s.check("a swipe over the code scrolls it (AZCODE_SCROLLED)", bool(scrolled), f"printed {scrolled}")
         s.check("a swipe over the code selects nothing and leaves the caret (no AZCODE_CARET)", not moved, f"printed {moved}")
         # the input method types into the editor
         # the keys `adb shell input text` injects reach the engine as IME commits (a letter at a time)
@@ -836,7 +873,7 @@ def e2e_session(args):
         s.check("the status bar's Problems opens the panel at Problems (AZCODE_PANEL_TAB problems)", bool(problems) and "problems" in panel, f"at {problems}, printed {panel}")
 
         # the system BACK closes the topmost thing, ONE per press and never the app while something is open (the phone UI of the app, 2 Dec 2026: palette, drawer, sheet, find / go-to bars).
-        # Not required until a run on the phone UI has shown it: the nodes are named by the app's ids, `#__azcode_sheet` (the panel on a phone) and `#__azcode_drawer`.
+        # Required since the first run on the phone UI showed it (46953070151 on 06052fe90a, 2 Dec 2026: one press each): the nodes are named by the app's ids, `#__azcode_sheet` (the panel on a phone) and `#__azcode_drawer`.
         def node_present(selector):
             try:
                 answer = srv.op("get_node_layout", selector=selector, timeout=30)
@@ -849,7 +886,7 @@ def e2e_session(args):
         dev.settle(1.5)
         device_shot(s, "code-after-back-sheet")
         s.check("the system BACK closes the sheet: one press, its node is gone, the app is still in front", sheet_up and not node_present("#__azcode_sheet") and dev.alive(),
-                f"the sheet stood: {sheet_up}", required=False)
+                f"the sheet stood: {sheet_up}")
         tap_node(s, "#__azcode_drawer-button")
         dev.settle(2.0)
         drawer_up = node_present("#__azcode_drawer")
@@ -857,7 +894,7 @@ def e2e_session(args):
         dev.settle(1.5)
         device_shot(s, "code-after-back-drawer")
         s.check("the system BACK closes the drawer: one press, its node is gone, the app is still in front", drawer_up and not node_present("#__azcode_drawer") and dev.alive(),
-                f"the drawer stood: {drawer_up}", required=False)
+                f"the drawer stood: {drawer_up}")
 
     def s_script_notes(s):
         """AzNotes on a phone (a WRITING app on the widget family, WP-B): the first start has no data; the app's own op loads the sample (a phone has no
@@ -1008,11 +1045,14 @@ def e2e_session(args):
                 s.note(f"scroll_node_by: {str(ex)[:120]}")
         if args.platform == "android":
             # a real finger through the OS: up (the page scrolls down), then down again (it comes back)
-            dev.swipe(w * 0.5, h * 0.7, w * 0.5, h * 0.3, 350)
+            # the finger goes down in the page's MARGIN (x 4 % of the width: left of the cards), not at the middle of the screen: the page changed on 2 Dec 2026 and a swipe that starts at
+            # (50 %, 70 %) lands on the Inputs card's SLIDER, which takes the touch (its thumb moved, the page did not: e05 failed in runs 46926669367 and 46948032295)
+            sx = w * 0.04
+            dev.swipe(sx, h * 0.7, sx, h * 0.3, 350)
             dev.settle(1.5)
             down = device_shot(s, "after-adb-swipe-up")
             s.check("an adb swipe up (a real touch through Android's input) scrolls the page", q.sig_diff(down, after) > q.SAME_BELOW, f"differs {q.sig_diff(down, after):.3f}")
-            dev.swipe(w * 0.5, h * 0.3, w * 0.5, h * 0.7, 350)
+            dev.swipe(sx, h * 0.3, sx, h * 0.7, 350)
             dev.settle(1.5)
             back = device_shot(s, "after-adb-swipe-back")
             s.check("an adb swipe down scrolls it back", q.sig_diff(back, down) > q.SAME_BELOW, f"differs {q.sig_diff(back, down):.3f}")
@@ -1057,9 +1097,13 @@ def e2e_session(args):
             if results is None and isinstance(data, dict) and isinstance(data.get("value"), dict):
                 results = data["value"].get("results")
             s.check("the server ran the scenario", results is not None, json.dumps(answer)[:200] if results is None else f"{len(results)} test(s)")
+            by_name = {t.get("name"): t for t in tests if isinstance(t, dict)}
             for r in results or []:
                 steps = r.get("steps") or []
                 bad = [st for st in steps if st.get("status") not in ("pass", "ok")]
+                if not steps and not_applicable_here(by_name.get(r.get("name")), args.platform):
+                    s.check(f"test {r.get('name', '?')[:70]}", True, f"not applicable on {args.platform}: only_on {by_name[r.get('name')].get('only_on')} (0 steps ran)")
+                    continue
                 s.check(f"test {r.get('name', '?')[:70]}", r.get("status") == "pass",
                         f"{len(steps)} steps" + (f"; first failing: {json.dumps(bad[0])[:240]}" if bad else ""))
             dev.settle(1.0)
