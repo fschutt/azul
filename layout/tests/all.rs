@@ -1523,3 +1523,5 @@ mod a_touch_the_system_cancelled_fires_no_click_no_long_press_no_drag;
 mod the_system_gesture_regions_and_the_rects_an_app_excludes;
 #[path = "the_keyboard_never_covers_the_focused_field_of_a_scrolling_page.rs"]
 mod the_keyboard_never_covers_the_focused_field_of_a_scrolling_page;
+#[path = "a_window_that_resizes_by_the_keyboard_ends_its_root_above_it.rs"]
+mod a_window_that_resizes_by_the_keyboard_ends_its_root_above_it;

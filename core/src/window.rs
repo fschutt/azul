@@ -1716,6 +1716,11 @@ pub struct WindowFlags {
     pub system_bars: crate::display_features::SystemBarsOptions,
     /// Overrides display geometry (insets, cutouts, bars, rounded corners, sensors) to simulate a mobile device such as a Pixel 8 or iPhone on desktop hosts for testing and screenshots. Defaults to `Off`.
     pub display_preset: crate::display_features::DisplayPreset,
+    /// Whether the root layout ends above the on-screen keyboard instead of running under it (default: `false`).
+    ///
+    /// - `false`: The keyboard overlays the window. A scroll container reveals the focused field above it, and `get_safe_area_insets().keyboard` tells the app how much of the window it covers.
+    /// - `true` (like Android's `adjustResize`): The root viewport loses the keyboard's height at its bottom edge, so a bottom bar or a chat input sits above the keyboard on its own. An app that sets it keeps its bottom bar where it is and does not lift it by the keyboard as well.
+    pub resize_by_keyboard: bool,
 }
 
 impl_option!(
@@ -1832,6 +1837,7 @@ impl Default for WindowFlags {
             },
             display_preset: crate::display_features::DisplayPreset::Off,
             tab_content_hidden: false,
+            resize_by_keyboard: false,
         }
     }
 }
