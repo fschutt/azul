@@ -1245,7 +1245,7 @@ impl CellGrid {
         use crate::widgets::themes::UiTheme;
         let theme = self.theme.into_option();
         let resolved = resolve(self);
-        match theme {
+        let dom = match theme {
             Some(UiTheme::Flora) => crate::widgets::themes::flora::cell_grid(resolved),
             Some(UiTheme::Flat) => crate::widgets::themes::flat::cell_grid(resolved),
             None => crate::widgets::themes::theme_blocks::follow_app_theme(
@@ -1253,7 +1253,11 @@ impl CellGrid {
                 crate::widgets::themes::flat::cell_grid,
                 crate::widgets::themes::flora::cell_grid,
             ),
-        }
+        };
+        // The rows are boxes of a fixed px height and the columns a fixed px wide (a view laid out on a px grid, as CodeView and TerminalView
+        // are): text the system's text size made twice as tall would overlap the rows around it. The grid's size is the app's own setting
+        // (`with_zoom`, `with_font_size`: an app that follows the system's text size multiplies its zoom by it).
+        dom.pin_text_scale()
     }
 }
 
@@ -4606,3 +4610,7 @@ mod cell_grid_tests {
 #[cfg(test)]
 #[path = "cell_grid_dots_test.rs"]
 mod cell_grid_dots_test;
+
+#[cfg(test)]
+#[path = "cell_grid_text_scale_test.rs"]
+mod cell_grid_text_scale_test;
