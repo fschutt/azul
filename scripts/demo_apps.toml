@@ -486,9 +486,23 @@ weight = 1
 [[app]]
 package = "AzShow"
 dir = "examples/azul-show"
-description = "a presentation editor with a slide rail, a presenter view and a show"
-platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
+description = "a presentation editor: open decks, thumbnails beside the slide, notes on demand, a presenter view"
+platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
+mobile_lib = "mobile"
+e2e = true   # the QA variant too: the scenario files of examples/azul-show/e2e run in the host e2e (the desktop build) and on the phones
+
+# What AzShow opens ("Open with", "Share to"): its own `.show` file, a deck as one JSON file (its pictures inside). A viewer type: the app
+# reads a COPY, keeps the deck in its own folder (show/<id>/deck.json) and never writes back into the origin. The type is the app's own, so
+# its identifier is declared to the system (conforming to public.json: a deck is JSON). PowerPoint files are not read or written by the app, so they are
+# not declared.
+[[app.documents]]
+name = "AzShow presentation"
+role = "viewer"
+extensions = ["show"]
+mime = ["application/vnd.azul.azshow+json"]
+uti = "com.azul.azshow.deck"
+uti_conforms_to = ["public.json"]
 
 [[app]]
 package = "AzTasks"

@@ -9,7 +9,6 @@ azshow-presentation = Präsentation
 azshow-presenter-title = Referentenansicht - AzShow
 azshow-saved = { $path } gespeichert
 azshow-not-saved = Nicht gespeichert: { $why }
-azshow-exported-to = Exportiert nach { $path }
 azshow-not-exported = Nicht exportiert: { $why }
 azshow-opened = Geöffnet
 azshow-open-failed = Die Präsentation konnte nicht geöffnet werden: { $why }
@@ -174,27 +173,12 @@ azshow-outline-title = Titel
 azshow-outline-slide-title = Titel von Folie { $n }
 azshow-outline-bullets = Aufzählungspunkte, einer pro Zeile
 azshow-outline-slide-text = Text von Folie { $n }
-azshow-format-of = Format: { $name }
 azshow-size-position = Größe und Position
 azshow-width = Breite
 azshow-height = Höhe
 azshow-rotation = Drehung
 azshow-fill = Füllung
-azshow-accent = Akzent
-azshow-accent-2 = Akzent 2
-azshow-accent-3 = Akzent 3
-azshow-none = Keine
-azshow-objects-selected = { $count ->
-    [one] { $count } Objekt ausgewählt
-   *[other] { $count } Objekte ausgewählt
- }
-azshow-format-background = Hintergrund formatieren
-azshow-ground-theme = Design
-azshow-ground-soft = Weich
 azshow-gradient = Farbverlauf
-azshow-transition = Übergang
-azshow-animation-pane = Animationsbereich
-azshow-no-animations = Keine Animationen auf dieser Folie.
 azshow-status-no-deck = KEINE PRÄSENTATION
 azshow-status-slide = FOLIE { $n } VON { $count }
 azshow-status-language = ENGLISCH (VEREINIGTE STAATEN)
@@ -225,7 +209,6 @@ azshow-cut = Ausschneiden
 azshow-decrease-font-size = Schriftgrad verkleinern
 azshow-decrease-list-level = Listenebene verringern
 azshow-delete = Löschen
-azshow-drawing = Zeichnung
 azshow-duplicate = Duplizieren
 azshow-editing = Bearbeiten
 azshow-fill-2 = Füllung 2
@@ -278,15 +261,11 @@ azshow-show = Anzeigen
 azshow-soft-ground = Weicher Hintergrund
 azshow-start-slide-show = Bildschirmpräsentation starten
 azshow-strikethrough = Durchgestrichen
-azshow-tab-animations = ANIMATIONEN
 azshow-tab-design = ENTWURF
 azshow-tab-file = DATEI
 azshow-tab-format = FORMAT
 azshow-tab-home = START
 azshow-tab-insert = EINFÜGEN
-azshow-tab-slide-show = BILDSCHIRMPRÄSENTATION
-azshow-tab-transitions = ÜBERGÄNGE
-azshow-tab-view = ANSICHT
 azshow-table = Tabelle
 azshow-tables = Tabellen
 azshow-text-box = Textfeld
@@ -304,3 +283,54 @@ azshow-zoom = Zoom
 azshow-zoom-in = Vergrößern
 azshow-zoom-out = Verkleinern
 azshow-apply-to-all = Für alle übernehmen
+
+## Das Fenster: die Seitenleiste, die Leiste, der Ort, das Blatt, der Notizenbereich
+
+azshow-sidebar-label = Präsentationen und Folien
+azshow-slide-untitled = Folie ohne Titel
+azshow-slide-hidden = ausgeblendet
+azshow-slides-more = { $count ->
+    [one] { $count } weitere Folie
+   *[other] { $count } weitere Folien
+ }
+azshow-status-slides-label = Folien
+azshow-status-slides-detail = { $count ->
+    [one] Die Präsentation hat { $count } Folie.
+   *[other] Die Präsentation hat { $count } Folien.
+ }
+azshow-location-presentations = Präsentationen
+azshow-sheet-show = Anzeigen
+azshow-sheet-collab-on = Zusammenarbeit einschalten
+azshow-sheet-collab-off = Zusammenarbeit ausschalten
+azshow-sheet-export-pdf = Als PDF exportieren
+azshow-sheet-export-deck = Kopie als .show speichern
+azshow-sheet-close = Schließen
+azshow-pane-notes = Notizen
+azshow-pane-find = Suchen und Ersetzen
+azshow-close-pane = Bereich schließen
+azshow-quick-next-layout = Nächstes Layout
+azshow-quick-next-theme = Nächste Designfarbe
+azshow-quick-play = Präsentation starten
+azshow-tab-present = PRÄSENTIEREN
+azshow-shapes = Formen
+azshow-preview-transition = Vorschau des Übergangs
+azshow-preview-animation = Vorschau der Animation
+azshow-animation-order = Reihenfolge
+azshow-thumbnails = Miniaturen
+azshow-status-saving = WIRD GESPEICHERT
+azshow-shortcuts-view = Ansicht
+azshow-shortcut-notes = Den Notizenbereich ein- oder ausblenden
+
+## Grenzen und Dateien
+
+azshow-notes-too-long = Die Notizen einer Folie umfassen höchstens { $count } Zeichen.
+azshow-title-cut = Der Titel wurde auf { $count } Zeichen gekürzt.
+azshow-title-blank = Ein Titel darf nicht leer sein: Die Präsentation behält ihren Titel.
+azshow-too-many-slides = Eine Präsentation umfasst höchstens { $count } Folien.
+azshow-open-file = Eine Datei öffnen...
+azshow-importing = { $path } wird geöffnet...
+azshow-imported = { $name } geöffnet
+azshow-import-failed = Die Datei konnte nicht geöffnet werden: { $why }
+azshow-show-files = AzShow-Präsentationen
+azshow-export-deck-about = Speichert eine Kopie der Präsentation als .show-Datei in show/exports/: eine Datei, die ein anderes AzShow öffnet (die Bilder bleiben im Datenordner).
+azshow-save-copy = Kopie als .show speichern

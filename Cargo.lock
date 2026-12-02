@@ -384,6 +384,7 @@ dependencies = [
  "azul-appkit",
  "azul-dll",
  "azul-storage",
+ "ctor",
  "pulldown-cmark",
  "serde",
  "serde_json",

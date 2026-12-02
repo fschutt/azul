@@ -1462,7 +1462,7 @@ impl Deck {
         // something, dropped when empty.
         out.extend(
             old.into_iter()
-                .filter(|e| e.body().map_or(true, |b| !b.is_empty())),
+                .filter(|e| e.body().is_none_or(|b| !b.is_empty())),
         );
         out.extend(free);
         let slide = &mut self.slides[index];
@@ -1542,6 +1542,18 @@ impl Deck {
             return Err(format!(
                 "deck.json version {} is newer than this app reads ({DECK_VERSION})",
                 deck.version
+            ));
+        }
+        // a file is what a stranger wrote: a deck with no slide has nothing to show (the editor
+        // indexes the current slide), one with more than the cap is more than a person made
+        if deck.slides.is_empty() {
+            return Err(String::from("a deck needs at least one slide"));
+        }
+        if deck.slides.len() > crate::limits::MAX_SLIDES {
+            return Err(format!(
+                "a deck holds at most {} slides, this one has {}",
+                crate::limits::MAX_SLIDES,
+                deck.slides.len()
             ));
         }
         Ok(deck)
@@ -2353,3 +2365,7 @@ mod tests {
         assert_eq!(body.text(), "one\ntwo");
     }
 }
+
+#[cfg(test)]
+#[path = "model_test.rs"]
+mod model_test;
