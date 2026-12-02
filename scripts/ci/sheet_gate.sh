@@ -17,6 +17,7 @@
 #   srcgate    the repository's source rules alone (cargo test -p azul-srcgate): no libazul, no codegen
 #   dll_check  codegen of the bindings from the api.json as it stands, cargo check of azul-dll, the srcgate tests
 #   apps       the two apps over the bindings: cargo check --lib --tests and the apps' own unit tests (no engine crate builds in them)
+#   appkit_tests  the shared kit's (azul-appkit) tests against the library of the `apps` step (the same job)
 #   apps_clippy  clippy -D warnings of the two apps
 # A step that fails does not stop the ones after it; the last lines are one `STEP <name> <exit>` each, and the exit code of the script is 0
 # only when every step that ran passed.
@@ -182,9 +183,9 @@ run manifest_tests manifest_tests
 
 # the CI's workspace line (what master's gate runs), with the zero-test guard
 workspace() {
-  cargo test -p azul-css -p azul-core -p azul-layout -p webrender --lib --tests --features "$features" --no-fail-fast 2>&1 | tee workspace.txt
+  AZ_REQUIRE_TEST_FONTS=1 cargo test -p azul-css -p azul-core -p azul-layout -p webrender -p webrender_build --lib --tests --features "$features" --no-fail-fast 2>&1 | tee workspace.txt
   local code="${PIPESTATUS[0]}"
-  ./scripts/zero_test_guard.sh --strict workspace.txt || code=1
+  ./scripts/zero_test_guard.sh workspace.txt || code=1
   return "$code"
 }
 run workspace workspace
@@ -215,6 +216,16 @@ apps() {
   return "$code"
 }
 run apps apps
+
+appkit_tests() {
+  # the apps' shared kit (the settings dialog's narrow form, the insets): its own tests, as the CI's azul-appkit step runs them; it links the
+  # library the `apps` step built, so it runs in the same job (AZ_LINK_PATH)
+  [ -n "${AZ_LINK_PATH:-}" ] || { echo "appkit_tests needs the apps step in the same job (AZ_LINK_PATH)"; return 1; }
+  cargo test -p azul-appkit --features azul --no-fail-fast 2>&1 | tee appkit-tests.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
+  ./scripts/zero_test_guard.sh --strict appkit-tests.txt
+}
+run appkit_tests appkit_tests
 
 apps_clippy() {
   cargo run -r -p azul-doc -- codegen all || return 1

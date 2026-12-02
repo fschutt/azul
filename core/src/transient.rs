@@ -551,6 +551,11 @@ pub fn extract_subtree_as_dom(
     let mut dom = build_subtree(styled_dom, root, true, 0)?;
     // The container inside its own window is just a block.
     dom.root.set_node_type(NodeType::Div);
+    // The app's unscoped `*` rules are in no node's matched properties (`CssPropertyCache::global_css_props`): they go
+    // along as one sheet on the copy's root, below everything baked into the nodes, as they rank in the page.
+    if let Some(sheet) = global_rules_sheet(styled_dom) {
+        dom.add_component_css(sheet);
+    }
     // Content the node builds when it is shown: asked for now.
     if let Some(content) = dom.root.take_transient_content() {
         dom.add_child(content.callback.invoke(content.refany));
@@ -704,6 +709,34 @@ mod audit_a3_solver_tests {
     }
 }
 
+/// The properties of the app's unscoped `*` rules as one stylesheet (author priority, `*` path), or `None` when there
+/// are none.
+fn global_rules_sheet(styled_dom: &crate::styled_dom::StyledDom) -> Option<azul_css::css::Css> {
+    use azul_css::css::{rule_priority, Css, CssDeclaration, CssPath, CssPathSelector, CssRuleBlock};
+
+    let global = &styled_dom.get_css_property_cache().global_css_props;
+    if global.is_empty() {
+        return None;
+    }
+    Some(Css {
+        rules: vec![CssRuleBlock {
+            path: CssPath {
+                selectors: vec![CssPathSelector::Global].into(),
+            },
+            declarations: global
+                .iter()
+                .cloned()
+                .map(CssDeclaration::Static)
+                .collect::<Vec<_>>()
+                .into(),
+            conditions: Vec::new().into(),
+            priority: rule_priority::AUTHOR,
+        }]
+        .into(),
+        ..Css::default()
+    })
+}
+
 /// Clones `id` and its descendants into a fresh `Dom`, styles baked in.
 fn build_subtree(
     styled_dom: &crate::styled_dom::StyledDom,
@@ -739,44 +772,74 @@ fn build_subtree(
 /// its matched author properties (preserving `:hover`/`:active`/`:focus` conditions) and the
 /// extracted root also receives all computed inheritable properties so ancestor styles carry
 /// across the window boundary.
+///
+/// The copy must answer what the parent's cascade answers, and there a node's own inline declaration beats
+/// every stylesheet rule up to its own priority (`rule_priority::INLINE`) and loses only to a rule above it.
+/// Inline rules resolve in source order, the last one winning, so the baked rules of the first kind go BEFORE
+/// the node's own rules and those of the second kind after them. (They were all appended after them: a widget's
+/// component sheet - `margin-bottom: 0` at AUTHOR priority, the paragraph reset of `widget_p` - then beat the
+/// skin's own `margin-bottom: 12px`, and a dialog's title came out 12 px closer to its content in a popup
+/// window than in the page it was made for.)
 fn bake_resolved_style(
     styled_dom: &crate::styled_dom::StyledDom,
     id: crate::id::NodeId,
     is_root: bool,
     data: &mut crate::dom::NodeData,
 ) {
-    use azul_css::dynamic_selector::{CssPropertyWithConditions, DynamicSelector, PseudoStateType};
+    use azul_css::{
+        css::{rule_priority, CssDeclaration, CssPath, CssRuleBlock},
+        dynamic_selector::{CssPropertyWithConditions, DynamicSelector, PseudoStateType},
+    };
 
     let cache = styled_dom.get_css_property_cache();
     let i = id.index(); // `get_slice` is empty past the end, so no guard needed
-    let with_state = |p: &crate::prop_cache::StatefulCssProperty| CssPropertyWithConditions {
-        property: p.property.clone(),
-        apply_if: if p.state == PseudoStateType::Normal {
-            Vec::new().into()
-        } else {
-            vec![DynamicSelector::PseudoState(p.state)].into()
+    // One baked declaration as a rule of the copy's own style (inline priority, as `NodeData::add_css_property`).
+    let rule = |p: CssPropertyWithConditions| CssRuleBlock {
+        path: CssPath {
+            selectors: Vec::new().into(),
         },
+        declarations: vec![CssDeclaration::Static(p.property)].into(),
+        conditions: p.apply_if,
+        priority: rule_priority::INLINE,
     };
+    let mut before: Vec<CssRuleBlock> = Vec::new();
+    let mut after: Vec<CssRuleBlock> = Vec::new();
     // Apply inherited properties before matched rules so own rules win on tie. Only
     // inheritable properties from `computed_values` may cross the root boundary (for example,
     // keeping resolved `px` font sizes while excluding non-inheritable positioning like `position: absolute`).
     if is_root {
-        {
-            // The store is inheritable-only by invariant, but the filter stays:
-            // it states the requirement locally rather than trusting a caller.
-            for (prop_type, p) in cache.computed_values.values_for(i) {
-                if prop_type.is_inheritable() {
-                    data.add_css_property(CssPropertyWithConditions {
-                        property: p.property.clone(),
-                        apply_if: Vec::new().into(),
-                    });
-                }
+        // The store is inheritable-only by invariant, but the filter stays:
+        // it states the requirement locally rather than trusting a caller.
+        for (prop_type, p) in cache.computed_values.values_for(i) {
+            if prop_type.is_inheritable() {
+                before.push(rule(CssPropertyWithConditions {
+                    property: p.property.clone(),
+                    apply_if: Vec::new().into(),
+                }));
             }
         }
     }
     for p in cache.css_props.get_slice(i) {
-        data.add_css_property(with_state(p));
+        let baked = rule(CssPropertyWithConditions {
+            property: p.property.clone(),
+            apply_if: if p.state == PseudoStateType::Normal {
+                Vec::new().into()
+            } else {
+                vec![DynamicSelector::PseudoState(p.state)].into()
+            },
+        });
+        // A rule above inline priority overrules the node's own declarations (`inline_overruled`); every other
+        // one is overruled by them.
+        if p.priority > rule_priority::INLINE {
+            after.push(baked);
+        } else {
+            before.push(baked);
+        }
     }
+    let own = core::mem::take(&mut data.style.rules).into_library_owned_vec();
+    before.extend(own);
+    before.extend(after);
+    data.style.rules = before.into();
 }
 
 /// Clamps the root box of a transient window's content to `cap` along any axis where the root

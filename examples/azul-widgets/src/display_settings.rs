@@ -12,23 +12,9 @@
 //! The same file runs on a desktop, an emulator and a Simulator (the system's settings change under
 //! it; `set_system_accessibility` of the E2E ops says them without touching the system).
 
-use azul::{
-    prelude::*,
-    str::{String as AzString, StringPair},
-    vec::StringPairVec,
-    widgets::*,
-};
+use azul::{prelude::*, str::String as AzString, widgets::*};
 
-use crate::{captioned, section};
-
-/// The words of the "Language" block, one Fluent resource per language the page speaks
-/// (`AppConfig::fluent_locales`): English first, the engine's fallback.
-pub(crate) fn language_resources() -> StringPairVec {
-    StringPairVec::from_vec(vec![
-        StringPair::create("en", include_str!("../resources/en.ftl")),
-        StringPair::create("de", include_str!("../resources/de.ftl")),
-    ])
-}
+use crate::{captioned, keep, section};
 
 /// The language the window speaks: two Fluent keys of the DOM (translated into the system's language by
 /// the layout pass, and again in place when the system's language changes), and the tag the page was built
@@ -48,6 +34,21 @@ fn language_block(locale: &str) -> Dom {
             Dom::create_span_with_text(format!("language of this window: {locale}"))
                 .with_css("font-size: 12px; color: system:tertiary-text;"),
         )
+}
+
+/// The section's state. Lives in `Showcase::display`: the sample box of the "Edges, rings and rules" row is an ordinary
+/// check box, so its value is kept where every other check box of the page keeps its own (the page is rebuilt from the
+/// host's state at every layout, and a box built from a literal would snap back).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DisplayDemo {
+    /// Whether the sample box is ticked.
+    box_checked: bool,
+}
+
+impl Default for DisplayDemo {
+    fn default() -> Self {
+        Self { box_checked: true }
+    }
 }
 
 /// A line that is there only while `query` (the inside of `@media (..)`) holds. Every feature names its value
@@ -154,8 +155,8 @@ fn frosted_panel() -> Dom {
         )
 }
 
-/// Chrome whose edges are light: a card, a ring, a rule, a button, a switch.
-fn controls(theme: UiTheme) -> Dom {
+/// Chrome whose edges are light: a card, a ring, a rule, a button, a check box.
+fn controls(data: &RefAny, demo: &DisplayDemo, theme: UiTheme) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 14px; align-items: center;")
         .with_child(
@@ -175,7 +176,18 @@ fn controls(theme: UiTheme) -> Dom {
                 .with_child(Dom::create_span_with_text("A ring")),
         )
         .with_child(Button::create("A button").with_theme(theme).dom())
-        .with_child(CheckBox::create(true).with_accessibility_name("A checked box").with_theme(theme).dom())
+        .with_child(
+            CheckBox::create(demo.box_checked)
+                .with_accessibility_name("A checked box")
+                .with_on_toggle(data.clone(), on_sample_box)
+                .with_theme(theme)
+                .dom(),
+        )
+}
+
+/// The sample box was toggled: the value is the host's, as for every check box of the page.
+extern "C" fn on_sample_box(mut data: RefAny, _: CallbackInfo, state: CheckBoxState) -> Update {
+    keep(&mut data, |s| s.display.box_checked = state.checked)
 }
 
 /// One status chip: a coloured fill, its word, and a glyph that comes with
@@ -197,13 +209,19 @@ fn chip(word: &str, glyph: &str, fill: &str, ink: &str, edge_when_colourless: &s
 fn status_chips() -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 10px;")
-        .with_child(chip("Saved", "\u{2713}", "#2e7d4f", "#ffffff", "solid"))
-        .with_child(chip("Failed", "\u{2715}", "#b3261e", "#ffffff", "dashed"))
-        .with_child(chip("Pending", "\u{2026}", "#f2b134", "#1a1a1a", "dotted"))
+        .with_child(chip("Saved", "\u{2713}", "system:success", "system:success-text", "solid"))
+        .with_child(chip("Failed", "\u{2715}", "system:danger", "system:danger-text", "dashed"))
+        .with_child(chip("Pending", "\u{2026}", "system:warning", "system:warning-text", "dotted"))
 }
 
 /// The section's card.
-pub(crate) fn display_settings_section(theme: UiTheme, readout: &str, locale: &str) -> Dom {
+pub(crate) fn display_settings_section(
+    data: &RefAny,
+    demo: &DisplayDemo,
+    theme: UiTheme,
+    readout: &str,
+    locale: &str,
+) -> Dom {
     section(
         "Display settings",
         vec![
@@ -215,7 +233,7 @@ pub(crate) fn display_settings_section(theme: UiTheme, readout: &str, locale: &s
             captioned("What this window reads", what_this_window_reads()),
             captioned("Text: the system's text size", text_samples()),
             captioned("A frosted surface: the transparency effects", frosted_panel()),
-            captioned("Edges, rings and rules: the contrast", controls(theme)),
+            captioned("Edges, rings and rules: the contrast", controls(data, demo, theme)),
             captioned("Status that does not rely on colour: differentiate without colour", status_chips()),
             captioned("Words: the system's language", language_block(locale)),
         ],

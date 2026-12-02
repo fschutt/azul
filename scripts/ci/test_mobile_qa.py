@@ -1329,6 +1329,22 @@ class LayoutOverflowTests(unittest.TestCase):
         count, top = e.layout_overflow(answer, 411.4)                      # without the scroll states the old answer: the chip, its text and the card
         self.assertEqual(count, 3)
 
+    def test_a_scroller_as_tall_as_the_page_that_scrolls_sideways_is_the_finding_not_an_excuse(self):
+        import mobile_e2e as e
+        # 2 Dec 2026: the AzWidgets page scroller (x 0..411, 704 dp tall in a 914 dp window) scrolls sideways by 195 dp: what is inside it that crosses the edge is the overflow
+        nodes = [
+            {"node_id": 27, "tag": "div", "id": None, "classes": [], "rect": {"x": 0.0, "y": 0.0, "width": 411.4, "height": 704.5}},
+            {"node_id": 40, "tag": "div", "id": "dialog", "classes": [], "rect": {"x": 43.0, "y": 100.0, "width": 400.0, "height": 231.0}},
+        ]
+        answer = {"status": "ok", "data": {"type": "all_nodes_layout", "value": {"nodes": nodes}}}
+        scroll = {"status": "ok", "data": {"value": {"scroll_states": [{"node_id": 27, "max_scroll_x": 195.3}]}}}
+        self.assertEqual(e.layout_overflow(answer, 411.4, scroll)[0], 0)                        # without a height: the geometric rule alone excuses what starts inside the scroller's box (the old behaviour)
+        self.assertEqual(e.layout_overflow(answer, 411.4, scroll, 914.3)[0], 1)                 # with the window's height only a row excuses: the page does not
+        row = [dict(nodes[0], rect={"x": 0.0, "y": 0.0, "width": 411.4, "height": 48.0}), nodes[1]]
+        row[1] = dict(nodes[1], rect={"x": 43.0, "y": 10.0, "width": 400.0, "height": 30.0})
+        answer_row = {"status": "ok", "data": {"type": "all_nodes_layout", "value": {"nodes": row}}}
+        self.assertEqual(e.layout_overflow(answer_row, 411.4, scroll, 914.3)[0], 0)             # a 48 dp strip that scrolls sideways does excuse what is inside it
+
 
 class ExitReasonTests(unittest.TestCase):
     EXIT = """ACTIVITY MANAGER PROCESS EXIT INFO (dumpsys activity exit-info)
@@ -1511,7 +1527,7 @@ class TextSizeHardTests(unittest.TestCase):
         old = os.environ.get("AZ_QA_TEXT_SIZE_HARD")
         try:
             os.environ.pop("AZ_QA_TEXT_SIZE_HARD", None)
-            self.assertFalse(q.text_size_hard())
+            self.assertTrue(q.text_size_hard())               # the default since WP-A11Y is on master
             os.environ["AZ_QA_TEXT_SIZE_HARD"] = "0"
             self.assertFalse(q.text_size_hard())
             os.environ["AZ_QA_TEXT_SIZE_HARD"] = "1"
@@ -1543,6 +1559,22 @@ class TextSizeHardTests(unittest.TestCase):
 
     def test_the_step_is_an_android_audit_step_like_the_dark_mode_one(self):
         self.assertIn('if args.platform == "android" and args.audit_only:\n        run.step("e31-system-text-size"', self.E2E)
+
+
+class LiveLanguageTests(unittest.TestCase):
+    """e35 with WP-A11Y's live language (E11): the running switch must equal the cold start, English must come back without a restart; both required while the system settings are followed"""
+    E2E = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+
+    def test_the_running_switch_the_cold_start_and_the_way_back_are_checked_and_required(self):
+        body = self.E2E[self.E2E.index("def s_locale(s):"):self.E2E.index('if args.platform == "android" and args.audit_only:\n        run.step("e35-language-de-and-back"')]
+        self.assertIn("locale_running equals locale_cold", body)
+        self.assertIn("setting English again while the app runs gives the English words again, without a restart", body)
+        self.assertIn('"the words changed with the language (texts of the same nodes differ)"', body)
+        self.assertGreaterEqual(body.count("required=q.text_size_hard()"), 3)
+
+    def test_the_restart_in_english_is_only_the_fallback_of_a_language_that_did_not_come_back(self):
+        body = self.E2E[self.E2E.index("def s_locale(s):"):self.E2E.index('if args.platform == "android" and args.audit_only:\n        run.step("e35-language-de-and-back"')]
+        self.assertLess(body.index("if lb[\"changed\"] == 0:\n            return"), body.index("a cold start back in English"))
 
 
 class HoverProbeTests(unittest.TestCase):

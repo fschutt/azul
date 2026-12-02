@@ -1,7 +1,7 @@
 [
   {
     "name": "azul_widgets_display_settings_system",
-    "description": "The 'Display settings' section of the widget page under the settings the SYSTEM has (nothing is overridden): one picture of the section and the answer of get_system_accessibility. The matrix session of a phone runs this file once per system setting (Android: settings put system font_scale, secure high_text_contrast_enabled, global animator_duration_scale; iOS: simctl ui content_size, increase_contrast) and so shows what the real setting does.",
+    "description": "The 'Display settings' section of the widget page under the settings the SYSTEM has (nothing is overridden): one picture of the section and the answer of get_system_accessibility. The scroll is asserted before the picture (the page's own scroller is past the top: an instant scroll is applied with the next frame, and a page that animates nothing is 'settled' at once, so the picture would otherwise be of the old place). The matrix session of a phone runs this file once per system setting (Android: settings put system font_scale, secure high_text_contrast_enabled, global animator_duration_scale; iOS: simctl ui content_size, increase_contrast) and so shows what the real setting does.",
     "steps": [
       {
         "op": "wait_frame"
@@ -13,7 +13,21 @@
         "behavior": "instant"
       },
       {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled"
+      },
+      {
+        "op": "get_scroll_states"
+      },
+      {
+        "op": "assert_response",
+        "path": "scroll_states[0].scroll_y",
+        "at_least": 100
       },
       {
         "op": "take_screenshot"

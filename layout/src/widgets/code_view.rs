@@ -67,6 +67,19 @@
 //! press on a line number selects the line, the wheel scrolls whole lines
 //! (Shift: columns), the scroll bar's thumb drags through all lines.
 //!
+//! TOUCH (the shells map the first finger to the mouse's left button, and
+//! the touch points are in the window state): a tap places the caret on its
+//! LIFT and brings the soft keyboard up (the engine raises it by itself only
+//! for an editable node, and this view's text is the app's), a double tap
+//! selects the word, a pan - a finger past the 8 px touch slop - scrolls
+//! whole rows and columns with the text following the finger and is no tap
+//! (the engine's own pan drives the scroll boxes under a finger, and this
+//! view scrolls by lines, not by a pixel offset). Nothing drags a selection
+//! under a finger. A touch is delivered to the node under the finger only, so
+//! a pan that leaves the view keeps scrolling it: the pan's move, end and
+//! cancel are listened to as the window's, and the view acts on a finger only
+//! when that finger went down on it.
+//!
 //! ACCESSIBILITY: the view is a `Text`-role node named by
 //! [`CodeView::with_accessibility_name`]; its value says where the caret is
 //! ("Line 12 of 400, byte 5").
@@ -77,10 +90,11 @@
 use alloc::{string::String, vec::Vec};
 use core::fmt::Write as _;
 
+use crate::widgets::cell_grid::PinTextScale;
 use azul_core::{
     callbacks::{CoreCallbackData, Update, VirtualViewCallback, VirtualViewCallbackInfo, VirtualViewReturn},
     dom::{Dom, DomVec, EventFilter, HoverEventFilter, IdOrClass, IdOrClass::Class, IdOrClassVec},
-    events::FocusEventFilter,
+    events::{FocusEventFilter, WindowEventFilter},
     geom::{LogicalPosition, LogicalRect},
     refany::RefAny,
     window::VirtualKeyCode,
@@ -2573,6 +2587,122 @@ pub(crate) fn drag_event(cv: &CodeView, geo: &Geometry, lines: &dyn Lines, x: f3
     }
 }
 
+/// A finger's tap at `hit`: what a press there does, but nothing keeps hold of the pointer - no selection
+/// to drag (the finger's pan is the wheel's: it scrolls) and no scroll-bar thumb to carry.
+pub(crate) fn tap_event(
+    cv: &CodeView,
+    geo: &Geometry,
+    lines: &dyn Lines,
+    hit: Hit,
+    y: f32,
+) -> CodeViewEvent {
+    let mut event = press_event(cv, geo, lines, hit, Mods::default(), y);
+    event.view.drag = CodeViewDragKind::None;
+    event
+}
+
+/// What a finger may wander from where it landed before its contact is a pan and no longer a tap, in px (the
+/// touch slop of every touch toolkit: 8 dp).
+const TOUCH_SLOP: f32 = 8.0;
+
+/// What a finger on the view has done so far. A touchscreen reaches the view as the mouse's left button (the
+/// shells map the first finger to it), so the view tells a finger's press from a mouse's by the touch points the
+/// window has at that moment, and keeps what a mouse press does at once - the caret, the drag - for the finger's
+/// LIFT: a finger that has just landed has not yet chosen between a tap and a pan. The pan is the view's own
+/// (the engine's pan scrolls the scroll boxes under a finger, and this view is not one: it scrolls by lines):
+/// the touch points carry it, a finger past its slop scrolls whole rows and columns and is no tap, whatever the
+/// shell's mouse does with its lift.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Finger {
+    /// The last press was a finger's: a double tap raises the keyboard as a tap does.
+    pub touch: bool,
+    /// Where it landed (px in the view) and has not lifted as a tap yet.
+    pub landed: Option<(f32, f32)>,
+    /// The finger's window position at the last report, while one is down on the view.
+    pub last: Option<(f32, f32)>,
+    /// Where that finger went down (window position): the slop is measured from here.
+    pub start: (f32, f32),
+    /// The part of a row and of a column the pan has moved and not scrolled yet.
+    pub carry: (f32, f32),
+    /// The finger left its slop: its contact is a pan, never a tap.
+    pub panned: bool,
+}
+
+impl Finger {
+    /// A press: a finger's lands (`touch`), a mouse's clears what a finger left. A press is a new contact: a pan
+    /// the shell cancelled (its lift never reaches the view as a release) must not take this tap away; where the
+    /// finger is (`last`, `start`) is kept, the touch points may arrive before the press does.
+    pub(crate) const fn press(&mut self, touch: bool, at: (f32, f32)) {
+        self.touch = touch;
+        self.landed = if touch { Some(at) } else { None };
+        self.panned = false;
+        if !touch {
+            self.last = None;
+        }
+    }
+
+    /// The finger lifted: where it landed when that was a tap, `None` for anything else (a pan, a mouse).
+    pub(crate) const fn lifted(&mut self) -> Option<(f32, f32)> {
+        self.last = None;
+        let landed = self.landed.take();
+        if self.panned {
+            self.panned = false;
+            return None;
+        }
+        landed
+    }
+
+    /// A double tap selects a word: the tap that began it must not move the caret again on its lift.
+    pub(crate) const fn doubled(&mut self) {
+        self.landed = None;
+    }
+
+    /// A finger went down at the window position `at`.
+    pub(crate) const fn touch_start(&mut self, at: (f32, f32)) {
+        self.start = at;
+        self.last = Some(at);
+        self.carry = (0.0, 0.0);
+        self.panned = false;
+    }
+
+    /// The finger is at the window position `to`: the whole rows and columns the pan scrolls (`row` and `column`
+    /// are the px of one; the text follows the finger, so a finger moving up scrolls DOWN the text: positive rows).
+    /// Nothing while it stays within [`TOUCH_SLOP`] of where it went down; past it, the contact is a pan for good.
+    #[allow(clippy::cast_possible_truncation)]
+    pub(crate) fn dragged(&mut self, to: (f32, f32), row: f32, column: f32) -> (i64, i64) {
+        let Some(last) = self.last else {
+            return (0, 0);
+        };
+        if !self.panned {
+            let distance = (to.0 - self.start.0).hypot(to.1 - self.start.1);
+            if distance.is_nan() || distance <= TOUCH_SLOP {
+                return (0, 0);
+            }
+            self.panned = true;
+        }
+        self.last = Some(to);
+        if !(row > 0.0 && column > 0.0) {
+            return (0, 0);
+        }
+        self.carry.0 += last.0 - to.0;
+        self.carry.1 += last.1 - to.1;
+        let whole = |carry: &mut f32, unit: f32| {
+            let n = (*carry / unit).trunc();
+            *carry -= n * unit;
+            // a pan far past anything a screen holds is clamped: the scroll lands at the text's edge anyway
+            n.clamp(-1.0e6, 1.0e6) as i64
+        };
+        let columns = whole(&mut self.carry.0, column);
+        let rows = whole(&mut self.carry.1, row);
+        (rows, columns)
+    }
+
+    /// The finger left the screen.
+    pub(crate) const fn touch_end(&mut self) {
+        self.last = None;
+    }
+}
+
 /// The drag ended.
 pub(crate) fn drag_end(cv: &CodeView) -> Option<CodeViewEvent> {
     if cv.view.drag == CodeViewDragKind::None {
@@ -2929,11 +3059,12 @@ pub(crate) fn build(resolved: CodeViewResolved, look: &CodeViewLook) -> Dom {
     // also when they are rendered again without a rebuild of the window (a
     // scroll), where no window pass has entered one.
     let theme = azul_core::app_theme::current_theme();
-    let shared = RefAny::new(CodeViewShared { cv, geo, theme });
+    let shared = RefAny::new(CodeViewShared { cv, geo, theme, finger: Finger::default() });
     Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_vec(classes))
         .with_id(id)
         .with_css_props(CssPropertyWithConditionsVec::from_vec(props))
+        .pin_text_scale()
         .with_tab_index(azul_core::dom::TabIndex::Auto)
         .with_accessibility_info(a11y)
         .with_callbacks(code_view_callbacks(&shared).into())
@@ -3068,10 +3199,12 @@ pub(crate) fn build_lines(resolved: CodeViewResolved, look: &CodeViewLook) -> Do
             Dom::create_div()
                 .with_ids_and_classes(IdOrClassVec::from_const_slice(TRACK_CLASS))
                 .with_css_props(CssPropertyWithConditionsVec::from_vec(track))
-                .with_accessibility_info(AccessibilityInfo::named(
-                    AzString::from_const_str("Lines"),
-                    AccessibilityRole::ScrollBar,
-                ))
+                .with_accessibility_info(AccessibilityInfo {
+                    accessibility_name: azul_css::OptionString::Some(AzString::from_const_str("Lines")),
+                    role: AccessibilityRole::ScrollBar,
+                    accessibility_value: azul_css::OptionString::Some(AzString::from(scrolled_percent(view.top_line, cv.line_count).to_string())),
+                    ..Default::default()
+                })
                 .with_child(
                     Dom::create_div()
                         .with_ids_and_classes(IdOrClassVec::from_const_slice(THUMB_CLASS))
@@ -3086,7 +3219,21 @@ pub(crate) fn build_lines(resolved: CodeViewResolved, look: &CodeViewLook) -> Do
     Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_const_slice(LINES_CLASS))
         .with_css_props(CssPropertyWithConditionsVec::from_vec(root))
+        // the lines are a DOM of their own (the `VirtualView`'s): the cap is declared where they are built as well
+        .pin_text_scale()
         .with_children(DomVec::from_vec(children))
+}
+
+/// How far down the text the view is scrolled, in whole percent (the value of the scroll bar a screen reader announces): the first
+/// line shown against the last line the view can be scrolled to (the view never scrolls past the last line).
+fn scrolled_percent(top_line: u32, line_count: u32) -> u32 {
+    let last = line_count.saturating_sub(1);
+    if last == 0 {
+        return 0;
+    }
+    let percent = u64::from(top_line.min(last)) * 100 / u64::from(last);
+    // at most 100 by construction
+    u32::try_from(percent).unwrap_or(100)
 }
 
 /// The lines of `resolved` in the view's look: the theme it is pinned to,
@@ -3166,6 +3313,8 @@ pub(crate) struct CodeViewShared {
     /// The app theme the view node was built under (the lines are built
     /// under it).
     pub theme: AzString,
+    /// What a finger on the view has done so far.
+    pub finger: Finger,
 }
 
 /// A copy of the view and its geometry from a handler's payload.
@@ -3179,6 +3328,30 @@ fn store_view(data: &mut RefAny, view: &CodeViewView) {
     if let Some(mut s) = data.downcast_mut::<CodeViewShared>() {
         s.cv.view = view.clone();
     }
+}
+
+/// A press, as the finger's state hears it.
+fn press_finger(data: &mut RefAny, touch: bool, at: (f32, f32)) {
+    if let Some(mut s) = data.downcast_mut::<CodeViewShared>() {
+        s.finger.press(touch, at);
+    }
+}
+
+/// The first finger down on the window, by its window position.
+fn first_touch(info: &CallbackInfo) -> Option<(f32, f32)> {
+    info.get_current_window_state()
+        .touch_state
+        .touch_points
+        .as_ref()
+        .first()
+        .map(|p| (p.position.x, p.position.y))
+        .filter(|(x, y)| x.is_finite() && y.is_finite())
+}
+
+/// The finger lifted: where it landed when that was a tap (and whether the last press was a finger's).
+fn finger_lifted(data: &mut RefAny) -> (bool, Option<(f32, f32)>) {
+    data.downcast_mut::<CodeViewShared>()
+        .map_or((false, None), |mut s| (s.finger.touch, s.finger.lifted()))
 }
 
 /// Hands `event` to the app.
@@ -3265,6 +3438,29 @@ pub(crate) fn code_view_callbacks(shared: &RefAny) -> Vec<CoreCallbackData> {
             shared.clone(),
             on_wheel as usize
         ),
+        CoreCallbackData::create(
+            EventFilter::Hover(HoverEventFilter::TouchStart),
+            shared.clone(),
+            on_touch_start as usize
+        ),
+        // The move and the end of a pan are the WINDOW's: a touch is delivered to the node under the finger only, and a pan
+        // that leaves the view (over the tab strip, the key row, the status bar) would stop scrolling and never hear its lift.
+        // Which finger is the view's is known from its start (`Finger::last`), the first thing both handlers ask.
+        CoreCallbackData::create(
+            EventFilter::Window(WindowEventFilter::TouchMove),
+            shared.clone(),
+            on_touch_move as usize
+        ),
+        CoreCallbackData::create(
+            EventFilter::Window(WindowEventFilter::TouchEnd),
+            shared.clone(),
+            on_touch_end as usize
+        ),
+        CoreCallbackData::create(
+            EventFilter::Window(WindowEventFilter::TouchCancel),
+            shared.clone(),
+            on_touch_end as usize
+        ),
     ]
 }
 
@@ -3298,13 +3494,14 @@ fn measure(cv: &mut CodeView, geo: &mut Geometry, info: &CallbackInfo) {
 /// window's fonts, divided by 64 (`None` when the window cannot measure).
 #[cfg(feature = "std")]
 fn measured_char_width(cv: &CodeView, info: &CallbackInfo) -> Option<f32> {
-    let probe = crate::widgets::widget_p_with_text(AzString::from("0".repeat(64))).with_css_props(
-        CssPropertyWithConditionsVec::from_vec(alloc::vec![
+    // measured under the same cap as the lines it stands for: a column is as wide as the text that is drawn in it
+    let probe = crate::widgets::widget_p_with_text(AzString::from("0".repeat(64)))
+        .with_css_props(CssPropertyWithConditionsVec::from_vec(alloc::vec![
             simple(CssProperty::const_font_family(MONO_FAMILY)),
             simple(CssProperty::const_font_size(StyleFontSize::px(cv.font_size))),
             simple(CssProperty::WhiteSpace(CssPropertyValue::Exact(StyleWhiteSpace::Pre))),
-        ]),
-    );
+        ]))
+        .pin_text_scale();
     let size = info.measure_dom_shrink_to_fit(probe, azul_core::geom::LogicalSize::new(8192.0, 1024.0));
     (size.width > 0.0).then(|| size.width / 64.0)
 }
@@ -3423,6 +3620,15 @@ extern "C" fn on_mouse_down(mut data: RefAny, mut info: CallbackInfo) -> Update 
     let Some((x, y)) = crate::widgets::cell_grid::cursor_in(&info) else {
         return Update::DoNothing;
     };
+    let node = info.get_hit_node();
+    // A finger: the view takes the focus now, the caret (and the keyboard) wait for the lift - a pan is for
+    // scrolling, not for a selection, and must not raise the keyboard on its way.
+    let touch = info.get_current_window_state().touch_state.num_touches > 0;
+    press_finger(&mut data, touch, (x, y));
+    if touch {
+        info.set_focus(azul_core::callbacks::FocusTarget::Id(node));
+        return Update::DoNothing;
+    }
     measure(&mut cv, &mut geo, &info);
     let ks = info.get_current_keyboard_state();
     let mods = Mods {
@@ -3435,7 +3641,6 @@ extern "C" fn on_mouse_down(mut data: RefAny, mut info: CallbackInfo) -> Update 
         let hit = hit_test(&cv, &geo, &lines, x, y);
         press_event(&cv, &geo, &lines, hit, mods, y)
     };
-    let node = info.get_hit_node();
     info.set_focus(azul_core::callbacks::FocusTarget::Id(node));
     if event.view.drag != CodeViewDragKind::None {
         info.capture_pointer(node);
@@ -3463,9 +3668,20 @@ extern "C" fn on_mouse_move(mut data: RefAny, info: CallbackInfo) -> Update {
 
 /// The drag ends.
 extern "C" fn on_mouse_up(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some((cv, _)) = shared_of(&mut data) else {
+    let Some((mut cv, mut geo)) = shared_of(&mut data) else {
         return Update::DoNothing;
     };
+    // A finger that lifts where it landed is a tap: the caret goes there and the keyboard comes up.
+    if let (_, Some((x, y))) = finger_lifted(&mut data) {
+        measure(&mut cv, &mut geo, &info);
+        let event = {
+            let lines = lines_of(&cv);
+            let hit = hit_test(&cv, &geo, &lines, x, y);
+            tap_event(&cv, &geo, &lines, hit, y)
+        };
+        info.request_soft_keyboard(true);
+        return deliver(&mut data, &cv, info, event);
+    }
     let Some(event) = drag_end(&cv) else {
         return Update::DoNothing;
     };
@@ -3474,13 +3690,21 @@ extern "C" fn on_mouse_up(mut data: RefAny, mut info: CallbackInfo) -> Update {
 }
 
 /// A double-click selects the word under the pointer.
-extern "C" fn on_double_click(mut data: RefAny, info: CallbackInfo) -> Update {
+extern "C" fn on_double_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((cv, geo)) = shared_of(&mut data) else {
         return Update::DoNothing;
     };
     let Some((x, y)) = crate::widgets::cell_grid::cursor_in(&info) else {
         return Update::DoNothing;
     };
+    // The second tap of a double tap lifts after this: it must not move the caret back.
+    let touch = data.downcast_mut::<CodeViewShared>().is_some_and(|mut s| {
+        s.finger.doubled();
+        s.finger.touch
+    });
+    if touch {
+        info.request_soft_keyboard(true);
+    }
     let event = {
         let lines = lines_of(&cv);
         let hit = hit_test(&cv, &geo, &lines, x, y);
@@ -3520,6 +3744,55 @@ extern "C" fn on_wheel(mut data: RefAny, mut info: CallbackInfo) -> Update {
         Some(event) => deliver(&mut data, &cv, info, event),
         None => Update::DoNothing,
     }
+}
+
+/// A finger lands: where it is, to measure its pan from.
+extern "C" fn on_touch_start(mut data: RefAny, info: CallbackInfo) -> Update {
+    if let (Some(at), Some(mut s)) = (first_touch(&info), data.downcast_mut::<CodeViewShared>()) {
+        s.finger.touch_start(at);
+    }
+    Update::DoNothing
+}
+
+/// A finger moves (anywhere in the window: see where the handler is registered): past its slop it scrolls the lines
+/// (whole rows and columns, the text following it) and is no tap any more. A finger that did not go down on this view
+/// is none of its business - asked first, before anything is measured.
+extern "C" fn on_touch_move(mut data: RefAny, info: CallbackInfo) -> Update {
+    let Some(at) = first_touch(&info) else {
+        return Update::DoNothing;
+    };
+    if data
+        .downcast_ref::<CodeViewShared>()
+        .is_none_or(|s| s.finger.last.is_none())
+    {
+        return Update::DoNothing;
+    }
+    let Some((mut cv, mut geo)) = shared_of(&mut data) else {
+        return Update::DoNothing;
+    };
+    measure(&mut cv, &mut geo, &info);
+    let (row, column) = (geo.line_height.max(1.0), geo.char_width.max(1.0));
+    let Some((rows, columns)) = data
+        .downcast_mut::<CodeViewShared>()
+        .map(|mut s| s.finger.dragged(at, row, column))
+    else {
+        return Update::DoNothing;
+    };
+    if rows == 0 && columns == 0 {
+        return Update::DoNothing;
+    }
+    match scroll_event(&cv, rows, columns) {
+        Some(event) => deliver(&mut data, &cv, info, event),
+        None => Update::DoNothing,
+    }
+}
+
+/// The finger leaves the screen, or the shell takes the touch away (the mouse's release decides whether that was a tap).
+extern "C" fn on_touch_end(mut data: RefAny, _info: CallbackInfo) -> Update {
+    if let Some(mut s) = data.downcast_mut::<CodeViewShared>() {
+        s.finger.touch_end();
+    }
+    Update::DoNothing
 }
 
 impl From<CodeView> for Dom {

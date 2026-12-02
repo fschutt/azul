@@ -1,7 +1,7 @@
 [
   {
     "name": "azul_widgets_display_settings",
-    "description": "The 'Display settings' section under each option, said by set_system_accessibility (a window's own override: the same file runs on a desktop, the emulator and the Simulator): default, text sizes 1.3 / 2.0 / ax5, bold text, increased contrast in light and in dark, reduced transparency, differentiate without colour, reduced motion. One picture each. The text of the section grows with the text size (a box in px does not), the 'What this window reads' list names the setting, a light edge is seen at 4.5:1 under increased contrast, the frosted panel is opaque without the blur under reduced transparency, and the chips get a glyph and an edge style under differentiate without colour.",
+    "description": "The 'Display settings' section under each option, said by set_system_accessibility (a window's own override: the same file runs on a desktop, the emulator and the Simulator): default, text sizes 1.3 / 2.0 / ax5, bold text, increased contrast in light and in dark, reduced transparency, differentiate without colour, reduced motion. One picture each. The text of the section grows with the text size (a box in px does not), the 'What this window reads' list names the setting, a light edge is seen at 4.5:1 under increased contrast, the frosted panel is opaque without the blur under reduced transparency, and the chips get a glyph and an edge style under differentiate without colour. Before every picture the section is scrolled to the top again (two frames after the scroll: an instant scroll is applied with the next frame): a setting changes the height of the page, a scroll offset stays what it was and is clamped, so without it the pictures after the largest text size showed the end of the page (desktop run 46933431291).",
     "steps": [
       {
         "op": "wait_frame"
@@ -11,6 +11,12 @@
         "text": "Display settings",
         "block": "start",
         "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_settled"
@@ -30,6 +36,9 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled"
       },
       {
@@ -37,6 +46,12 @@
         "text": "Display settings",
         "block": "start",
         "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_settled"
@@ -59,6 +74,9 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled"
       },
       {
@@ -66,6 +84,12 @@
         "text": "Display settings",
         "block": "start",
         "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_settled"
@@ -81,6 +105,9 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled"
       },
       {
@@ -88,6 +115,12 @@
         "text": "Display settings",
         "block": "start",
         "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_settled"
@@ -99,6 +132,24 @@
         "op": "set_system_accessibility",
         "reset": true,
         "bold_text": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "Display settings",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_frame"
@@ -118,6 +169,24 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "Display settings",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled"
       },
       {
@@ -126,6 +195,21 @@
       {
         "op": "set_mode",
         "mode": "dark"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "Display settings",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_settled"
@@ -149,6 +233,24 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "Display settings",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled"
       },
       {
@@ -158,6 +260,24 @@
         "op": "set_system_accessibility",
         "reset": true,
         "differentiate_without_color": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "Display settings",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_frame"
@@ -177,6 +297,24 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "Display settings",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled"
       },
       {
@@ -185,6 +323,9 @@
       {
         "op": "set_system_accessibility",
         "reset": true
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_frame"

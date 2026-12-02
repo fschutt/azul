@@ -627,6 +627,29 @@ pub mod thread;
 #[allow(clippy::non_canonical_partial_ord_impl)]
 pub mod timer;
 pub mod transient;
+/// The reconcile pass of a window's transient windows: what is open, how big its content is, where
+/// it goes - for a desktop's OS windows and for a phone's overlays alike.
+#[cfg(feature = "text_layout")]
+pub mod transient_reconcile;
+/// What the OS would give a window of its own, given to the popup a one-surface window shows over
+/// its page: the layer style and the chrome of a sheet.
+#[cfg(all(feature = "text_layout", feature = "widgets"))]
+pub mod transient_overlay;
+/// The menus of a window with one surface: what is recorded of every menu an app opened, and the
+/// questions the transient manager and the shells ask of it.
+#[cfg(feature = "text_layout")]
+pub mod menu_overlay;
+/// The Dom pass of those menus: the popup that holds the rows of each, at the end of the page.
+#[cfg(all(feature = "text_layout", feature = "widgets"))]
+pub mod menu_overlay_dom;
+/// The app bar of a window pushed over another one (a second window of the app on a phone): the room it takes in the top
+/// inset and the Dom pass that draws it.
+#[cfg(feature = "text_layout")]
+pub mod view_bar;
+/// The pointer captures of an event pass (the node a button was pressed on and the node that holds the pointer get the
+/// release), one body for the shells and the e2e runner.
+#[cfg(feature = "text_layout")]
+pub mod input_capture;
 /// Where a floating surface (tooltip, menu, popover) opens against its anchor and screen.
 pub mod placement;
 /// Render an icon-registry entry to RGBA pixels, for the system tray.

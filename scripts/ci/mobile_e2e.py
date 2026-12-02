@@ -132,12 +132,13 @@ def walk_nodes(obj, out=None):
     return out
 
 
-def layout_overflow(layout_answer, width, scroll_answer=None):
+def layout_overflow(layout_answer, width, scroll_answer=None, height=None):
     """The nodes of `get_all_nodes_layout` whose rect crosses the window's right edge: the page does not fit a phone's width
     (a toolbar that cannot wrap, a card or video of a fixed 480 px). -> (count, [(tag, id, classes, x, y, w, h), ...] the
     widest first, without the nodes inside an offender that starts at the same place). With the answer of `get_scroll_states`:
     not the nodes inside a scroll container that scrolls sideways and fits the window itself (a chips row: its content is
-    reached by scrolling): the nodes that start inside such a container, and the nodes inside those."""
+    reached by scrolling): the nodes that start inside such a container, and the nodes inside those. With `height` (the window's): only a ROW counts as such a container (at most
+    half the window's height, scripts/ci/layout_audit.py SIDEWAYS_ROW_MAX_SHARE): a tall scroller that scrolls sideways is the page, whose overflow is the finding."""
     data = (layout_answer or {}).get("data") or {}
     nodes = ((data.get("value") or {}).get("nodes") if isinstance(data, dict) else None) or []
     by_id = {n.get("node_id"): n for n in nodes}
@@ -145,7 +146,8 @@ def layout_overflow(layout_answer, width, scroll_answer=None):
     sdata = (scroll_answer or {}).get("data") or {}
     for st in ((sdata.get("value") or {}).get("scroll_states") if isinstance(sdata, dict) else None) or []:
         r = (by_id.get(st.get("node_id")) or {}).get("rect")
-        if st.get("max_scroll_x", 0.0) > 1.0 and r and r.get("width", 0) > 0 and r["x"] >= -1.0 and r["x"] + r["width"] <= width + 1.0:
+        if st.get("max_scroll_x", 0.0) > 1.0 and r and r.get("width", 0) > 0 and r["x"] >= -1.0 and r["x"] + r["width"] <= width + 1.0 \
+                and (not height or r.get("height", 0) <= la.SIDEWAYS_ROW_MAX_SHARE * height):
             scrollers.append((r["x"], r["y"], r["x"] + r["width"], r["y"] + r["height"]))
     over, scrolled = [], []
     for n in nodes:
@@ -275,7 +277,7 @@ def e2e_session(args):
                     scrolls = json.loads((run.logs_dir / "scroll-states.json").read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     scrolls = None
-                count, top = layout_overflow(layout, float(width), scrolls)
+                count, top = layout_overflow(layout, float(width), scrolls, float(find_key(state.get("get_state"), "logical_height") or 0) or None)
                 first = ", ".join(f"{t[0]}{'#' + t[1] if t[1] else ''} x {t[3]:.0f}..{t[3] + t[5]:.0f} at y {t[4]:.0f}" for t in top[:4])
                 s.check(f"the page fits the window's width ({float(width):.0f} logical px): no node crosses the right edge", count == 0,
                         f"{count} nodes cross it; widest: {first}", required=False)
@@ -324,7 +326,7 @@ def e2e_session(args):
             s.note(f"scrolling to the top: {str(ex)[:100]}")
         dumps = {}
         for op, name in (("get_state", "get_state"), ("get_all_nodes_layout", "nodes-layout"), ("get_accessibility_tree", "a11y-tree"),
-                         ("get_scroll_states", "scroll-states"), ("get_mode", "mode")):
+                         ("get_scroll_states", "scroll-states"), ("get_mode", "mode"), ("get_html_string", "dom-html")):
             try:
                 dumps[name] = srv.op(op, timeout=90)
                 (run.logs_dir / f"{name}-{orient}.json").write_text(json.dumps(dumps[name]), encoding="utf-8")
@@ -336,7 +338,7 @@ def e2e_session(args):
         engine_frame(s, f"engine-frame-{orient}")
         bars = la.parse_system_bars(window)
         s.note(f"bars the window system names: {[(b['name'], list(b['rect'])) for b in bars['bands']]}; app bounds {bars['app']}; screen {bars['screen']}")
-        result = la.audit(dumps.get("nodes-layout"), dumps.get("a11y-tree"), dumps.get("get_state"), bars, orient, dumps.get("scroll-states"))
+        result = la.audit(dumps.get("nodes-layout"), dumps.get("a11y-tree"), dumps.get("get_state"), bars, orient, dumps.get("scroll-states"), dumps.get("dom-html"))
         (run.logs_dir / f"layout-audit-{orient}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         s.check(f"the layout and accessibility dumps of the {orient} window could be audited", "error" not in result, result.get("error", ""))
         if "error" in result:
@@ -512,7 +514,7 @@ def e2e_session(args):
         run.meta["locale_running"] = f"{w['changed']}/{w['named']} texts changed, same process {dev.pid() == pid0}"
         s.note(f"app locales held: {held}; running switch en -> de: {w['changed']} of {w['named']} named nodes changed ({w['share'] * 100:.0f} %); first: {w['sample'][:3]}")
         s.check("the language switched while the app ran, without a restart", dev.pid() == pid0 and bool(pid0), f"pid {pid0} -> {dev.pid()}")
-        s.check("the words changed with the language (texts of the same nodes differ)", w["changed"] > 0, f"{w['changed']} of {w['named']}; {w['sample'][:2]}", required=False)
+        s.check("the words changed with the language (texts of the same nodes differ)", w["changed"] > 0, f"{w['changed']} of {w['named']}; {w['sample'][:2]}", required=q.text_size_hard())
         s.check("no text is a message id after the switch", not w["raw_keys_b"], f"{w['raw_keys_b'][:4]}", required=False)
         # a cold start in German: the words must be German at the first frame
         dev.sh(f"am force-stop {pkg}")
@@ -528,10 +530,23 @@ def e2e_session(args):
             run.meta["locale_cold"] = f"{c['changed']}/{c['named']} texts changed"
             s.note(f"cold start in German: {c['changed']} of {c['named']} named nodes differ from English; first: {c['sample'][:3]}")
             s.check("the cold start in German shows words, not message ids", not c["raw_keys_b"], f"{c['raw_keys_b'][:4]}", required=False)
+            # WP-A11Y's live language (E11, master 733264a967): the running switch must show the SAME words as the cold start
+            s.check("a running switch to German shows the same words as a cold start in German (locale_running equals locale_cold)", w["changed"] == c["changed"],
+                    f"running {w['changed']} of {w['named']}, cold {c['changed']} of {c['named']} texts changed", required=q.text_size_hard())
         dev.sh(f"cmd locale set-app-locales {pkg} --locales en-US")
-        dev.settle(3.0)
-        # the engine does not read the language again while it runs (the running switch above changed 0 of 52 texts): without a restart the steps after this one ran
-        # in German (the AzMaps pictures of run 46136628553 are German). A cold start back in English, with the server up again, so that they run in English.
+        dev.settle(4.0)
+        try:
+            srv.op("wait_frame", timeout=15)
+        except Exception as ex:  # noqa: BLE001
+            s.note(f"wait_frame: {str(ex)[:100]}")
+        live_back = tree()
+        lb = la.compare_words(base, live_back)
+        s.check("setting English again while the app runs gives the English words again, without a restart", lb["changed"] == 0,
+                f"{lb['changed']} of {lb['named']} named nodes differ from the English ones; first: {lb['sample'][:3]}", required=q.text_size_hard())
+        if lb["changed"] == 0:
+            return
+        # the engine did not follow the language back while it ran: without a restart the steps after this one would run in German (the AzMaps pictures of run 46136628553 were
+        # German). A cold start back in English, with the server up again, so that they run in English.
         dev.sh(f"am force-stop {pkg}")
         dev.home()
         time.sleep(2.0)
