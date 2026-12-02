@@ -1,18 +1,7 @@
-//! macOS system tray  -  `NSStatusItem` in the menu bar.
+//! macOS system tray implementation using `NSStatusItem` (main thread only).
 //!
-//! # The lifetime rule this whole file is built around
-//!
-//! Apple, on `statusItemWithLength:`:
-//!
-//! > "Because the system status bar is shared by all applications, it cannot
-//! > retain references to each application's status item objects. Instead, each
-//! > application is responsible for retaining its own status items... When
-//! > deallocated, the status item removes itself from the status bar."
-//!
-//! So the `Retained<NSStatusItem>` held here IS what keeps the icon on screen,
-//! and dropping it is the removal API. There is no "hide" call to forget.
-//!
-//! Everything here is main-thread only.
+//! Because `NSStatusBar` does not retain status items, keeping `Retained<NSStatusItem>`
+//! keeps the icon visible in the menu bar and dropping it removes it.
 
 use std::collections::HashMap;
 
@@ -43,9 +32,7 @@ pub(super) struct PlatformTray {
     /// Tags this tray owns, so the shared menu-action queue can be drained
     /// without stealing another window's actions.
     owned_tags: HashMap<isize, ()>,
-    /// The status item BUTTON's tag: a click on the icon itself (no menu
-    /// attached) files it into the same queue a menu pick does, and
-    /// [`Self::pump`] turns it into `TrayEventType::Activate`.
+    /// Tag assigned to the status item button so menu-less clicks route through the menu action queue as `TrayEventType::Activate`.
     activate_tag: isize,
 }
 
@@ -57,8 +44,7 @@ impl core::fmt::Debug for PlatformTray {
     }
 }
 
-/// macOS always has a menu bar. Unlike Linux there is no "is a tray running"
-/// question to answer  -  the only failure mode is being off the main thread.
+/// Returns `true` when called on the main thread (macOS always has a system menu bar).
 pub(super) fn is_available() -> bool {
     MainThreadMarker::new().is_some()
 }
@@ -88,13 +74,8 @@ impl PlatformTray {
             activate_tag: alloc_menu_tags(1),
         };
 
-        // A click on the icon itself. With a menu attached AppKit opens the
-        // menu on mouse-down and never sends this action (see `apply`);
-        // without one the button's action is the ONLY thing a click does -
-        // and it had none, so a menu-less tray icon was deaf. The shared menu
-        // target files the tag into the pending-action queue and wakes the
-        // run loop, exactly as for a menu pick; `pump` reports it as
-        // `TrayEventType::Activate`. Set once: the button outlives `apply`.
+        // Route icon clicks through the shared menu target so menu-less trays emit `Activate`
+        // (when a menu is attached, AppKit opens it on mouse-down instead of firing this action).
         if let Some(button) = unsafe { this.item.button(mtm) } {
             let target = AzulMenuTarget::shared_instance(mtm);
             unsafe {
@@ -104,10 +85,7 @@ impl PlatformTray {
             button.setTag(this.activate_tag);
         }
 
-        // `autosaveName` persists the item's POSITION in the menu bar across
-        // launches. Without one the system invents a name, which is why
-        // third-party items lost their order on Big Sur (FB8732253). Keyed on
-        // the caller's stable id, never on a path or pid.
+        // `autosaveName` preserves menu bar placement across launches (keyed by stable `data.id`).
         unsafe {
             this.item
                 .setAutosaveName(Some(&NSString::from_str(data.id.as_str())));
@@ -141,10 +119,7 @@ impl PlatformTray {
     ) -> Result<(), TrayError> {
         use azul_core::tray::TrayStatus;
 
-        // `Passive` means "the host may hide this". macOS has no such state, so
-        // the honest mapping is to actually remove the item — which, per the
-        // module docs, means clearing `isVisible` rather than dropping `item`
-        // (we still need the object to bring it back).
+        // Map `TrayStatus::Passive` to `setVisible(false)` while keeping `item` retained for reactivation.
         unsafe {
             self.item
                 .setVisible(!matches!(data.status, TrayStatus::Passive));
@@ -155,7 +130,7 @@ impl PlatformTray {
             return Err(TrayError::Platform("NSStatusItem has no button".into()));
         };
 
-        // ---- icon ----
+        // Icon
         match rgba_for(data, mtm, provider, font_manager) {
             Some(image) => unsafe {
                 button.setImage(Some(&image));
@@ -164,7 +139,7 @@ impl PlatformTray {
             None => unsafe { button.setImage(None) },
         }
 
-        // ---- tooltip ----
+        // Tooltip
         unsafe {
             match data.tooltip.as_ref() {
                 Some(t) => button.setToolTip(Some(&NSString::from_str(t.as_str()))),
@@ -172,14 +147,7 @@ impl PlatformTray {
             }
         }
 
-        // ---- menu ----
-        //
-        // Assigning a menu means AppKit opens it on mouse-DOWN for BOTH buttons
-        // and the button's action never fires — so `Activate` is not
-        // observable while a menu is attached. That is AppKit's behaviour, not
-        // a limitation we can code around (Qt documents the same consequence),
-        // and it is why `TrayEventType::ContextMenu` is documented as a
-        // request rather than a command.
+        // Menu: when attached, AppKit opens it on mouse-down and does not fire the button action (`Activate`).
         match data.menu.as_ref() {
             Some(menu) => {
                 if self.menu.update_if_changed(menu, mtm) {
@@ -201,21 +169,9 @@ impl PlatformTray {
         Ok(())
     }
 
-    /// Drain menu clicks that belong to THIS tray and turn them into events.
-    ///
-    /// Menu items post their tag to a process-wide queue shared with every
-    /// window's menu bar, so this takes only the tags it owns and leaves the
-    /// rest for whoever does.
+    /// Drains pending menu and button actions owned by this tray and emits `TrayEvent`s / callbacks.
     pub(super) fn pump(&mut self) -> Vec<azul_core::menu::CoreMenuCallback> {
-        // An item carrying a callback is DELIVERED to that callback and is not
-        // also queued as an event; an item without one is queued for polling.
-        // Splitting here keeps a tray menu item behaving exactly like a window
-        // menu item when the caller attached a callback - same RefAny, same
-        // CallbackInfo, same single invocation path - while leaving bare items
-        // observable through `drain_tray_events`.
-        //
-        // Invoking is the caller's job, not ours: a CallbackInfo needs a window
-        // and the tray has none of its own.
+        // Dispatch callback items via `to_invoke` (matching window menu behavior) and queue plain items for polling.
         let mut to_invoke = Vec::new();
         let activate_tag = self.activate_tag;
         for tag in take_pending_menu_actions_matching(|t| {
@@ -236,9 +192,7 @@ impl PlatformTray {
         to_invoke
     }
 
-    /// The callback registered for a menu command, so the integration layer can
-    /// invoke it against a window (a tray click has no window of its own, and a
-    /// `CallbackInfo` needs one).
+    /// Returns the callback registered for `command` so the caller can invoke it with a window `CallbackInfo`.
     pub(super) fn menu_callback(&self, command: u32) -> Option<&azul_core::menu::CoreMenuCallback> {
         self.menu.get_callback_for_tag(command as isize)
     }
@@ -271,21 +225,12 @@ fn rgba_for(
 
     let image = nsimage_from_rgba(&rgba, w, h, ICON_POINTS, mtm)?;
 
-    // A TEMPLATE image is drawn as an alpha mask and tinted by AppKit per
-    // appearance (light/dark menu bar), per highlight state, and per accent
-    // colour. Without this the icon keeps its own colour and is invisible on
-    // one of the two menu-bar appearances. The consequence for the caller is
-    // that colour is DISCARDED — which is correct for a status item, and is
-    // why the renderer is asked for an opaque-black glyph.
+    // Mark as template so AppKit tints the alpha mask for light/dark menu bars (color channels are ignored).
     unsafe { image.setTemplate(true) };
     Some(image)
 }
 
-/// Wrap straight (non-premultiplied) RGBA8 in an `NSImage` of `points` square.
-///
-/// `NSImage.size` is in POINTS and `pixelsWide` in PIXELS; the ratio is the
-/// scale factor, so a 36px buffer at 18pt is a 2x image and AppKit picks the
-/// right one per display.
+/// Wraps straight RGBA8 pixels in an `NSImage` sized to `points` square (giving Retina 2x at `ICON_PIXELS`).
 pub(crate) fn nsimage_from_rgba(
     rgba: &[u8],
     width: u32,
@@ -303,12 +248,7 @@ pub(crate) fn nsimage_from_rgba(
     let rep = unsafe {
         NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
             NSBitmapImageRep::alloc(),
-            // NULL, so the rep allocates and OWNS its buffer.
-            //
-            // This is load-bearing: NSBitmapImageRep does NOT copy a `planes`
-            // buffer you hand it, it aliases the pointer. Passing a Rust
-            // slice's pointer here is a use-after-free the moment the owner
-            // drops. We memcpy into `bitmapData()` below instead.
+            // Pass NULL so AppKit allocates and owns the backing buffer instead of aliasing a Rust slice.
             core::ptr::null_mut(),
             width as isize,
             height as isize,
@@ -316,8 +256,7 @@ pub(crate) fn nsimage_from_rgba(
             4,  // samplesPerPixel: R,G,B,A
             true,  // hasAlpha
             false, // isPlanar (interleaved)
-            // NSDeviceRGB, not NSCalibratedRGB — the latter shifts colours on
-            // modern displays.
+            // Use NSDeviceRGB rather than NSCalibratedRGB to avoid color shifts on modern displays.
             objc2_app_kit::NSDeviceRGBColorSpace,
             // Straight alpha, R first in memory. Setting neither AlphaFirst nor
             // an endian flag means byte-order RGBA, which is what our renderer

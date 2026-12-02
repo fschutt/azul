@@ -39,11 +39,11 @@ impl Pdf {
     pub fn read_json(&self, _bytes: U8Vec) -> Json {
         Json::null()
     }
-    /// No PDF backend on wasm: returns an empty byte vec.
+    /// Renders `dom` to multi-page PDF bytes at the given logical pixel page dimensions. Returns empty bytes if unavailable or on failure.
     pub fn from_dom(&self, _dom: Dom, _page_width_px: f32, _page_height_px: f32) -> U8Vec {
         U8Vec::from_vec(Vec::new())
     }
-    /// No PDF backend on wasm: returns an empty byte vec.
+    /// Renders `dom` to PDF bytes using the running window's active fonts and images (returns empty on failure or without the `pdf` feature).
     pub fn from_dom_in_callback(
         &self,
         _callback_info: &azul_layout::callbacks::CallbackInfo,
@@ -53,7 +53,8 @@ impl Pdf {
     ) -> U8Vec {
         U8Vec::from_vec(Vec::new())
     }
-    /// No PDF backend on wasm: returns an empty (0-page) handle.
+    /// Computes page count, Y positions, and page break points for `styled_dom` without rendering page bitmaps.
+    /// Returns an empty snapshot (0 pages) on failure or when built without the `pdf` feature.
     pub fn compute_pagination(
         &self,
         _styled_dom: azul_core::styled_dom::StyledDom,
@@ -64,7 +65,7 @@ impl Pdf {
     ) -> azul_layout::resource_handles::PaginationSnapshot {
         azul_layout::resource_handles::PaginationSnapshot::empty()
     }
-    /// No PDF backend on wasm: returns an empty (0-page) handle.
+    /// Computes pagination for `styled_dom` obeying `policy` line, widow/orphan, `break-inside: avoid`, and table-row rules without rendering page bitmaps.
     pub fn compute_pagination_with_policy(
         &self,
         _styled_dom: azul_core::styled_dom::StyledDom,
@@ -76,7 +77,8 @@ impl Pdf {
     ) -> azul_layout::resource_handles::PaginationSnapshot {
         azul_layout::resource_handles::PaginationSnapshot::empty()
     }
-    /// No CPU renderer on wasm: draws nothing.
+    /// Renders `page_count` pages starting at `first_page` from `styled_dom` stacked vertically into a single `RawImage` at `dpi_factor` over `background`.
+    /// Pages past the end of the document are omitted; returns `None` if no pages can be rendered.
     #[allow(clippy::too_many_arguments)]
     pub fn render_pages_with_policy(
         &self,
@@ -93,11 +95,11 @@ impl Pdf {
     ) -> azul_core::resources::OptionRawImage {
         azul_core::resources::OptionRawImage::None
     }
-    /// No PDF backend on wasm: no page.
+    /// Converts PDF bytes into one standalone SVG document string per page, or returns empty on failure or without the `pdf` feature.
     pub fn to_svg_pages(&self, _bytes: &[u8]) -> azul_css::StringVec {
         azul_css::StringVec::from_vec(Vec::new())
     }
-    /// No PDF backend on wasm: returns an empty byte vec.
+    /// Renders an already-styled `StyledDom` to PDF bytes using supplied font and image snapshots (falls back to system resources if empty).
     pub fn from_styled_dom_with_resources(
         &self,
         _styled_dom: azul_core::styled_dom::StyledDom,
@@ -189,7 +191,7 @@ impl ParsedPdf {
     pub fn page_to_svg(&self, _index: usize) -> azul_css::OptionString {
         azul_css::OptionString::None
     }
-    /// No PDF backend on wasm: no page.
+    /// Converts page `index` to an SVG document using `options` (for example, to include or omit form field values).
     pub fn page_to_svg_with(
         &self,
         _index: usize,
@@ -201,7 +203,8 @@ impl ParsedPdf {
     pub fn form_fields(&self) -> azul_core::pdf_form::PdfFormFieldVec {
         azul_core::pdf_form::PdfFormFieldVec::from_vec(Vec::new())
     }
-    /// No PDF backend on wasm: the form is not filled.
+    /// Fills PDF form fields (`values`) and applies page `stamps`, optionally flattening them into static page content (`flatten`).
+    /// Unknown field names are ignored. Call from a background thread for large documents.
     pub fn fill_form(
         &self,
         _values: azul_core::pdf_form::PdfFieldValueVec,

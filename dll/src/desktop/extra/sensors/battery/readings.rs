@@ -1,10 +1,7 @@
-//! What each platform answers, turned into a [`BatteryState`]'s fields.
+//! Pure platform-to-[`BatteryState`] mapping and sysfs parsing helpers.
 //!
-//! Compiled on EVERY platform, as the motion sensors' `units` are: the platform files are
-//! `cfg`-gated to their own target, so a test in `windows.rs` never runs on a macOS host; the
-//! mappings that can go wrong (a flag misread, a thermal level one step off, a mouse's battery
-//! counted) live here, where every machine that builds the crate tests them. Linux's sysfs
-//! reading takes its root folder, so a test lays out a `/sys/class/...` tree of its own.
+//! Compiled across all targets so platform-specific status flags, thermal thresholds, and Linux
+//! sysfs power-supply/thermal parsing can be unit-tested on any host.
 
 // Each mapping is used by one platform's file, and every one is tested on every host.
 #![allow(dead_code)]
@@ -170,7 +167,7 @@ pub(crate) fn thermal_of_zones(root: &Path) -> ThermalState {
             continue;
         }
         let zone = entry.path();
-        // Millidegrees Celsius; a sensor that cannot be read says nothing.
+        // Millidegrees Celsius; skip unreadable sensors.
         let Ok(temp) = read_trimmed(&zone.join("temp")).parse::<i64>() else {
             continue;
         };

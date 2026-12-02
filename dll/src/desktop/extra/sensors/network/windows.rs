@@ -1,19 +1,11 @@
-//! Windows: WinRT's `NetworkInformation` (Windows 8 and later), through the `windows` crate the
-//! sensors and the notifications use. A thread of its own reads the internet connection profile
-//! at the start and registers for `NetworkStatusChanged` (raised when a connection comes, goes or
-//! its cost changes), whose handler reads it again on a thread of the pool; a query reads the
-//! last reading:
+//! Windows network monitor via WinRT `NetworkInformation` (Windows 8+).
 //!
-//! - connected: a profile whose connectivity level is `InternetAccess` (a captive portal's
-//!   `ConstrainedInternetAccess` is not);
-//! - metered: its `ConnectionCost`'s `NetworkCostType` is `Fixed` or `Variable` (a connection the
-//!   user or the carrier set to metered);
-//! - constrained: it approaches or is over its data limit, roams, or its background data is
-//!   restricted (Data Saver);
-//! - hotspot: a WLAN profile whose cost is `Variable` or that roams - the cost Windows gives a
-//!   phone's hotspot it recognises ([`super::hotspot_guess`]);
-//! - the kind: a WLAN profile is Wi-Fi, a WWAN one cellular, else the adapter's IANA interface
-//!   type (6 Ethernet, 71 Wi-Fi, 243 / 244 mobile broadband) - anything else is other.
+//! Subscribes to `NetworkStatusChanged` on a background thread and updates cached state:
+//! - `connected`: `InternetAccess` (excludes captive portals).
+//! - `metered`: `NetworkCostType::Fixed` or `Variable`.
+//! - `constrained`: approaching/over data limit, roaming, or Data Saver enabled.
+//! - `hotspot`: WLAN profile that is `Variable` or roaming.
+//! - `kind`: WLAN -> Wi-Fi, WWAN -> Cellular, else adapter `IanaInterfaceType` (6/71/243/244).
 
 use std::sync::OnceLock;
 

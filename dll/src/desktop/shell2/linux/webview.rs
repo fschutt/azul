@@ -1,38 +1,13 @@
-//! `<webview>` on Linux (X11 and Wayland): WPE `WebKit`, composited - every
-//! library loaded with `dlopen` at the first web view (an app without one
-//! loads nothing, a machine without WPE `WebKit` runs the app all the same
-//! and its web views say what to install).
+//! Composited `<webview>` backend on Linux (X11 and Wayland) using WPE `WebKit` via `dlopen`.
 //!
-//! # Why WPE `WebKit`, not `WebKitGTK`
+//! Libraries load lazily on the first web view so apps without web views pay no startup cost and
+//! machines without WPE `WebKit` still run (rendering an install hint). WPE `WebKit` renders
+//! into `WPEBackend-fdo` shared-memory buffers composited as window images, avoiding GTK widget
+//! embedding issues under X11/Wayland.
 //!
-//! An azul window is an X11 window or a Wayland surface of its own, not a
-//! GTK one. `WebKitGTK`'s view is a `GtkWidget`: it needs a GTK window tree
-//! and the GTK main loop around it. Putting one into an azul window means
-//! XEmbed (`GtkPlug`/`GtkSocket` - X11 only, and gone in GTK 4) or a GTK
-//! toplevel kept over the view's rectangle (Wayland lets no client position
-//! a toplevel, and on X11 it fights the window manager and cannot be clipped
-//! by a scroll container or stacked under an azul popup).
-//!
-//! WPE `WebKit` is the same engine without a toolkit: it renders into
-//! buffers handed to the embedder (`WPEBackend-fdo`'s exportable view
-//! backend, shared memory here) and takes input as plain events. The window
-//! draws each frame as an image at the view's content box
-//! (`LayoutWindow::set_webview_frame`), so clipping, scrolling, stacking and
-//! transforms are the engine's own, and X11 and Wayland are one code path;
-//! the window routes the page's pointer and keyboard to it
-//! (`WebViewOp::Input`).
-//!
-//! # How
-//!
-//! [`platform`] makes a Linux window composite its web views. Its backend
-//! ([`WpeWebViews`]) hands the engine's ops to the `azul-webview` thread
-//! (`super::wpe_thread`), which owns every `WebKit` object and runs GLib's
-//! main context, and takes back its reports and frames. The libraries and
-//! their functions are `super::wpe`.
-//!
-//! Not here (yet): the GPU path's EGL export (frames are copied from shared
-//! memory), an input method inside the page (keys go in as keysyms), and a
-//! page's own cursor shape.
+//! `WpeWebViews` forwards ops to the `azul-webview` thread (`super::wpe_thread`), which owns
+//! all `WebKit` objects on GLib's main context. EGL export, page IME, and custom cursors are
+//! not implemented yet.
 
 use azul_core::{
     events::{KeyModifiers, MouseButton},
@@ -95,10 +70,7 @@ pub fn unavailable_reason(error: &DlError) -> String {
     }
 }
 
-/// A shared-memory frame of `width` x `height` pixels, rows `stride` bytes
-/// apart, as tightly packed BGRA (premultiplied, as `WebKit` draws it):
-/// `ARGB8888` is that already, `XRGB8888` gets an opaque alpha. `None` for
-/// another format or a buffer shorter than its rows.
+/// Converts a `wl_shm` frame (`ARGB8888` or `XRGB8888`, forcing opaque alpha for XRGB) into tightly packed premultiplied BGRA bytes; returns `None` on unsupported formats or short buffers.
 #[must_use]
 pub fn bgra_from_shm(
     width: usize,
@@ -180,10 +152,7 @@ pub fn wheel_axes(delta: LogicalPosition, scale: f32) -> (f64, f64) {
     (-f64::from(delta.x * scale), -f64::from(delta.y * scale))
 }
 
-/// Whether a `load-failed` error is a navigation somebody cancelled - the
-/// app (`prevent_default`), a policy answer, a new load over an old one -
-/// rather than a failure: `WEBKIT_NETWORK_ERROR_CANCELLED` and
-/// `WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE`.
+/// Returns `true` for cancelled navigations (`WEBKIT_NETWORK_ERROR_CANCELLED` / `FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE`) rather than real load errors.
 #[must_use]
 pub fn is_quiet_failure(domain: &str, code: i32) -> bool {
     matches!((domain, code), ("WebKitNetworkError", 302) | ("WebKitPolicyError", 102))
@@ -202,8 +171,7 @@ pub struct WpeWebViews {
 }
 
 impl WpeWebViews {
-    /// The backend of a window drawn at `scale` device pixels per logical
-    /// one. Loads nothing: WPE `WebKit` is loaded by the first `create`.
+    /// Creates a webview backend at `scale` without loading WPE `WebKit` until the first view is created.
     #[must_use]
     pub fn new(scale: f32, env: &PlatformEnv) -> Self {
         Self {

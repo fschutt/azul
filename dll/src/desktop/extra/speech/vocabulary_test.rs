@@ -1,5 +1,4 @@
-//! The vocabulary: what is kept of the words an app hands in, which words of an answer count as
-//! favoured, and which entries are identifiers.
+//! Tests for speech vocabulary normalization, biasing, and identifier splitting.
 
 use super::{key, looks_like_identifier, spoken_parts, Vocabulary};
 use super::super::recognizer::Word;
@@ -153,7 +152,7 @@ fn the_spoken_parts_of_an_identifier_are_its_words_in_lower_case() {
         let expected = (parts.split(' ').count() > 1).then(|| parts.to_string());
         assert_eq!(spoken_parts(identifier), expected, "{identifier}");
     }
-    // Nothing to add for a word, an acronym or what is no identifier.
+    // Non-identifiers, plain words, and acronyms have no spoken-part expansion.
     for plain in ["CSS", "API", "enum", "Rust", "Tübingen", "", "_", "  ", "...", "a b c"] {
         assert_eq!(spoken_parts(plain), None, "{plain:?}");
     }

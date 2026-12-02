@@ -30,9 +30,7 @@ pub struct Label {
     /// widget picks, the second means the caller asked for no properties at all
     /// and gets none.
     pub label_style: OptionCssPropertyWithConditionsVec,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme pinned via `with_theme`, or `None` to follow the app theme (`AppConfig::with_theme` / `CallbackInfo::set_theme`, defaulting to `Flat`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 

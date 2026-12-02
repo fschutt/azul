@@ -36,13 +36,8 @@ pub trait DynamicLibrary {
     fn unload(&mut self);
 }
 
-/// Helper to try loading a library with multiple names.
-///
-/// Useful for different library versions across distributions.
-/// Example: ["libX11.so.6", "libX11.so"]
-///
-/// Also built wherever the X11 backend is (`az_x11`: macOS with `x11-macos`),
-/// which loads its XQuartz dylibs through here - see
+/// Tries loading a library across candidate names in order (e.g., `["libX11.so.6", "libX11.so"]`).
+/// Also compiled on `az_x11` hosts (macOS with `x11-macos`) for loading XQuartz dylibs via
 /// `common::x11_host::library_candidates`.
 #[cfg(any(target_os = "linux", target_os = "windows", az_x11))]
 pub fn load_first_available<L: DynamicLibrary>(names: &[&str]) -> Result<L, DlError> {
@@ -55,12 +50,7 @@ pub fn load_first_available<L: DynamicLibrary>(names: &[&str]) -> Result<L, DlEr
         }
     }
 
-    // `errors` holds the real per-candidate dlerror strings ("cannot open
-    // shared object file" vs "wrong ELF class" vs "undefined symbol" need
-    // completely different fixes). They used to be collected and then thrown
-    // away, leaving only the generic install hint — carry them in the
-    // suggestion so every caller that prints the DlError names the actual OS
-    // reason.
+    // Preserve per-candidate `dlerror` diagnostics so callers see the underlying OS failure.
     Err(DlError::LibraryNotFound {
         name: names.first().unwrap_or(&"<unknown>").to_string(),
         tried: names.iter().map(|s| s.to_string()).collect(),

@@ -63,15 +63,12 @@ mod tests {
 
 #[cfg(test)]
 mod autotest_generated {
-    //! Adversarial tests generated for the DB POD surface.
-    //!
-    //! Targets: malformed/ragged grids, i64/f64 extremes (MIN/MAX/NaN/±0/±inf),
-    //! Unicode + huge text, wrong-variant getters, and — the headline case —
-    //! index overflow in `DbRows::get` (`row * cols + col`), which panics under
-    //! the default overflow-checked test profile.
+    //! Adversarial tests for DB POD types: ragged grids, extreme numeric values
+    //! (`MIN`/`MAX`/`NaN`/`-0.0`/infinity), Unicode text, mismatched getters, and
+    //! index overflow in `DbRows::get`.
     use super::*;
 
-    // ---- helpers -----------------------------------------------------------
+    // Helpers
 
     fn cols(names: &[&'static str]) -> StringVec {
         StringVec::from_vec(
@@ -83,7 +80,7 @@ mod autotest_generated {
         )
     }
 
-    /// 2 columns × 2 rows of integers: [[10,11],[20,21]].
+    /// 2x2 grid of integers: `[[10, 11], [20, 21]]`.
     fn grid_2x2() -> DbRows {
         DbRows {
             columns: cols(&["a", "b"]),
@@ -107,7 +104,7 @@ mod autotest_generated {
         ]
     }
 
-    // ---- DbValue::is_null (predicate) --------------------------------------
+    // DbValue::is_null
 
     #[test]
     fn is_null_basic_true_false() {
@@ -136,7 +133,7 @@ mod autotest_generated {
         const _: () = assert!(NULL_IS_NULL && !INT_IS_NULL);
     }
 
-    // ---- DbValue::as_integer (getter) --------------------------------------
+    // DbValue::as_integer
 
     #[test]
     fn as_integer_extremes_round_trip() {
@@ -161,7 +158,7 @@ mod autotest_generated {
         assert_eq!(MIN_INT, Some(i64::MIN));
     }
 
-    // ---- DbValue::as_real (getter) -----------------------------------------
+    // DbValue::as_real
 
     #[test]
     fn as_real_extremes_round_trip_bit_exact() {
@@ -211,7 +208,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- DbValue::as_text (getter) -----------------------------------------
+    // DbValue::as_text
 
     #[test]
     fn as_text_empty_unicode_and_huge() {
@@ -242,7 +239,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- DbRows::num_columns (getter) --------------------------------------
+    // DbRows::num_columns
 
     #[test]
     fn num_columns_empty_and_many() {
@@ -260,7 +257,7 @@ mod autotest_generated {
         assert_eq!(wide.num_columns(), 1000);
     }
 
-    // ---- DbRows::num_rows (getter) -----------------------------------------
+    // DbRows::num_rows
 
     #[test]
     fn num_rows_zero_columns_never_divides_by_zero() {
@@ -305,7 +302,7 @@ mod autotest_generated {
         assert_eq!(single.num_rows(), 3);
     }
 
-    // ---- DbRows::get (numeric / bounds) ------------------------------------
+    // DbRows::get (numeric / bounds)
 
     #[test]
     fn get_zero_and_all_in_range_cells() {
@@ -357,11 +354,8 @@ mod autotest_generated {
 
     #[test]
     fn get_extreme_row_multi_column_never_yields_bogus_cell() {
-        // 2-column grid: `row * cols` = usize::MAX * 2 overflows usize. Under the
-        // default overflow-checked test profile this panics; in a wrapping
-        // (release) build it must still resolve to None, never a real cell.
-        // Guard with catch_unwind so the observation is non-fatal either way.
-        // NOTE: this documents a latent overflow in `DbRows::get` — see report.
+        // 2-column grid: `usize::MAX * 2` overflows `usize` (panics in debug, wraps in release).
+        // Guard with `catch_unwind` to verify `DbRows::get` never returns a cell on overflow.
         let g = grid_2x2();
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             g.get(usize::MAX, 0).cloned()
@@ -377,10 +371,8 @@ mod autotest_generated {
 
     #[test]
     fn get_largest_non_overflowing_row_is_none_not_a_panic() {
-        // With `cols == 2`, the largest row whose flat index cannot overflow is
-        // `usize::MAX / 2`: `row * 2 + 1 == usize::MAX` exactly. One row higher
-        // overflows (covered above); *this* one must resolve cleanly to `None` —
-        // no panic, and no wrap-around into a live cell.
+        // With `cols == 2`, `usize::MAX / 2` is the largest non-overflowing row index;
+        // it must resolve cleanly to `None` without wrapping into an active cell.
         let row = usize::MAX / 2;
         assert_eq!(
             row.checked_mul(2).and_then(|x| x.checked_add(1)),
@@ -392,7 +384,7 @@ mod autotest_generated {
         assert!(g.get(row, 1).is_none());
     }
 
-    // ---- DbValue: cross-variant equality invariants ------------------------
+    // DbValue cross-variant equality invariants
 
     #[test]
     fn eq_nan_never_equals_itself_but_survives_the_clone() {
@@ -436,7 +428,7 @@ mod autotest_generated {
         assert_eq!(DbValue::Integer(i64::MIN), DbValue::Integer(i64::MIN));
     }
 
-    // ---- DbValue::Blob: opaque to every typed getter -----------------------
+    // DbValue::Blob opaqueness to typed getters
 
     #[test]
     fn blob_is_opaque_to_every_getter_and_round_trips_bit_exact() {
@@ -444,8 +436,7 @@ mod autotest_generated {
         let bytes: Vec<u8> = (0..=255u8).cycle().take(70_000).collect();
         let b = DbValue::Blob(U8Vec::from_vec(bytes.clone()));
 
-        // There is no `as_blob`, so every typed getter must decline — and a Blob
-        // is emphatically not NULL.
+        // No `as_blob` exists; every typed getter must return `None` and `is_null` must be false.
         assert!(!b.is_null());
         assert_eq!(b.as_integer(), None);
         assert_eq!(b.as_real(), None);
@@ -464,9 +455,9 @@ mod autotest_generated {
         assert_ne!(empty, DbValue::Null);
     }
 
-    // ---- round-trip: Vec<DbValue> → DbValueVec → Vec<DbValue> --------------
+    // Round-trip: Vec<DbValue> -> DbValueVec -> Vec<DbValue>
 
-    /// Extreme-but-comparable payloads (no NaN — it would break `assert_eq!`).
+    /// Extreme-but-comparable payloads (excluding NaN so `assert_eq!` holds).
     fn extreme_values() -> Vec<DbValue> {
         vec![
             DbValue::Null,
@@ -495,7 +486,7 @@ mod autotest_generated {
             "decode(encode(v)) != v"
         );
 
-        // Element-wise too, so a reordering/aliasing bug names the offending index.
+        // Verify element-wise equality so any reordering or aliasing names the offending index.
         for (i, (got, want)) in encoded.as_slice().iter().zip(original.iter()).enumerate() {
             assert_eq!(got, want, "cell {i} changed across the vec round-trip");
         }
@@ -560,7 +551,7 @@ mod autotest_generated {
         assert_ne!(some_null, OptionDbValue::None);
     }
 
-    // ---- DbRows: clone / equality ------------------------------------------
+    // DbRows clone / equality
 
     #[test]
     fn dbrows_clone_is_deep_and_outlives_the_original() {
@@ -650,7 +641,7 @@ mod autotest_generated {
         );
     }
 
-    // ---- DbRows: shape invariants over every small grid --------------------
+    // DbRows shape invariants over small grids
 
     fn grid(cols_n: usize, len: usize) -> (DbRows, Vec<DbValue>) {
         let names: Vec<AzString> = (0..cols_n).map(|_| AzString::from_const_str("c")).collect();
@@ -738,7 +729,7 @@ mod autotest_generated {
         // No complete row, but the two cells that physically exist still read back.
         assert_eq!(rows.get(0, 0).and_then(DbValue::as_integer), Some(1));
         assert!(matches!(rows.get(0, 1), Some(DbValue::Null)));
-        // ...and nothing past the end is invented.
+        // Out-of-bounds indices return `None`.
         assert!(rows.get(0, 2).is_none());
         assert!(rows.get(1, 0).is_none());
     }

@@ -1,34 +1,22 @@
-//! POD types for the gamepad / game-controller surface
-//! (SUPER_PLAN_2 §1 feature 6 + research/03 §"Feature 6").
+//! POD types for cross-platform gamepad input (`GamepadId`, `GamepadButton`, `GamepadAxis`,
+//! `GamepadState`).
 //!
-//! Cross-platform controller input: `gilrs` on the desktop
-//! (Windows / Linux / macOS), iOS `GCController` + Android `InputDevice`
-//! on mobile (research/03). Defined here in `azul-core` so the manager +
-//! accessors cross the FFI without `azul-layout` as a dependency; the
-//! stateful side lives in `azul_layout::managers::gamepad::GamepadManager`.
-//!
-//! Poll model, like the sensors: the backend keeps a [`GamepadState`]
-//! snapshot per connected pad current, and a callback reads the latest each
-//! frame (`CallbackInfo::get_gamepad_state`) to drive movement / menus.
-//! Button + axis naming follows the SDL / gilrs "standard gamepad" mapping,
-//! so the face buttons are Xbox-style: South = A, East = B, West = X,
-//! North = Y.
+//! Stateful polling lives in `azul_layout::managers::gamepad::GamepadManager`. Face buttons
+//! follow the SDL/gilrs standard layout (South = A, East = B, West = X, North = Y).
 
-/// A connected gamepad's id — stable for the lifetime of the connection,
-/// assigned by the backend on connect. (gilrs `GamepadId` / the platform
-/// device id, normalised to a `u32`.)
+/// Stable identifier assigned by the backend on connect for the lifetime of a gamepad
+/// connection (normalized to `u32`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GamepadId {
+    /// Platform-assigned numeric identifier distinguishing connected gamepads.
     pub id: u32,
 }
 
-/// A standard-layout gamepad button. Face buttons are Xbox-style by
-/// position (South = A / Cross, East = B / Circle, West = X / Square,
-/// North = Y / Triangle), so layouts stay consistent across vendors.
+/// Standard-layout gamepad button using positional Xbox naming for face buttons (`South` =
+/// A/Cross, `East` = B/Circle, `West` = X/Square, `North` = Y/Triangle).
 ///
-/// The discriminant order is also the bit position in
-/// [`GamepadState::buttons`] — don't reorder without bumping the ABI.
+/// Discriminant values double as bit positions in `GamepadState::buttons`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GamepadButton {
@@ -66,10 +54,7 @@ pub enum GamepadButton {
     DPadLeft,
     /// D-pad right.
     DPadRight,
-    // APPENDED at the end for ABI stability — the bitset in
-    // `GamepadState::buttons` is indexed by DISCRIMINANT, so inserting any of
-    // these in the middle would silently renumber every bit above it and turn
-    // a saved keybinding into a different button.
+    // Appended at the end for ABI stability: `GamepadState::buttons` indexes by discriminant.
     /// A miscellaneous button the vendor did not standardise: the Xbox Series
     /// share button, the `DualSense` create button, the Switch capture button.
     Misc1,
@@ -87,39 +72,35 @@ pub enum GamepadButton {
 }
 
 /// A gamepad analog axis. Stick axes are in `[-1, 1]` (right / up positive);
-/// trigger axes ([`GamepadAxis::LeftZ`] / [`GamepadAxis::RightZ`]) in
+/// trigger axes (`GamepadAxis::LeftZ` / `GamepadAxis::RightZ`) in
 /// `[0, 1]`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GamepadAxis {
-    /// Left stick horizontal (left −1 … right +1).
+    /// Left stick horizontal (left -1 ... right +1).
     LeftStickX,
-    /// Left stick vertical (down −1 … up +1).
+    /// Left stick vertical (down -1 ... up +1).
     LeftStickY,
     /// Right stick horizontal.
     RightStickX,
     /// Right stick vertical.
     RightStickY,
-    /// Left trigger pressure (0 … 1).
+    /// Left trigger pressure (0 ... 1).
     LeftZ,
-    /// Right trigger pressure (0 … 1).
+    /// Right trigger pressure (0 ... 1).
     RightZ,
 }
 
-/// Snapshot of one gamepad's state. Buttons are a bitset (bit `n` = the
-/// [`GamepadButton`] with discriminant `n`); axes are explicit fields. All
-/// POD / `Copy`, so it crosses the FFI by value.
+/// Plain-old-data (`Copy`) snapshot of a gamepad's state, with buttons stored as a bitset
+/// (bit `n` corresponds to `GamepadButton` discriminant `n`) and explicit axis fields.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GamepadState {
-    // Field order is by DECREASING ALIGNMENT, not by topic. `#[repr(C)]`
-    // lays these out literally, so an align-1 bool between align-4 floats
-    // costs 3 bytes of padding each time — the FFI checker flags it, and at
-    // one GamepadState per pad per frame it is not free.
+    // Ordered by decreasing alignment to minimize padding in `#[repr(C)]` layout.
     /// Which pad this snapshot is for.
     pub id: GamepadId,
-    /// Pressed-button bitset — bit `n` set ⇔ the `GamepadButton` with
-    /// discriminant `n` is held. Read via [`GamepadState::is_pressed`].
+    /// Pressed-button bitset - bit `n` set the `GamepadButton` with
+    /// discriminant `n` is held. Read via `GamepadState::is_pressed`.
     pub buttons: u32,
     /// Left stick X in `[-1, 1]`.
     pub left_stick_x: f32,
@@ -133,50 +114,35 @@ pub struct GamepadState {
     pub left_z: f32,
     /// Right trigger pressure in `[0, 1]`.
     pub right_z: f32,
-    /// Battery charge in `[0, 1]`, or `-1.0` when the pad does not report it.
-    ///
-    /// A sentinel rather than an `Option` because this struct is `#[repr(C)]`
-    /// and crosses the C ABI, where a niche-optimised Option would not be
-    /// stable. Wired pads report `-1.0`.
+    /// Battery charge level in `[0.0, 1.0]`, or `-1.0` sentinel if unreported (such as on wired
+    /// controllers) for `#[repr(C)]` ABI stability.
     pub battery: f32,
-    /// Where a finger is on the pad's touch surface, if it has one and a
-    /// finger is down (`DualShock` 4, `DualSense`, Steam Deck).
+    /// Normalized `[0.0, 1.0]` contact coordinate on a controller touchpad (`DualShock` 4,
+    /// `DualSense`, Steam Deck) when `touchpad_active` is `true` (`active` is `false` when untouched).
     ///
-    /// `x`/`y` normalized `[0, 1]` across the surface; `active` false when
-    /// nothing is touching. Not a `TouchPoint`: the pad surface is not the
-    /// screen, so its coordinates are not window coordinates and must not be
-    /// mistaken for them.
-    ///
-    /// ORIGIN IS BOTTOM-LEFT: `y` grows upward, like the thumbstick axes
-    /// beside it and unlike a window's y-down coordinates. Stated because the
-    /// underlying hardware disagrees with itself - a `DualShock`'s raw HID
-    /// report counts y downward while the Game Controller framework normalizes
-    /// it upward - so a producer needs to be told which one this field is.
+    /// - Uses touchpad-local coordinates rather than window coordinates (not a `TouchPoint`).
+    /// - Origin is bottom-left with `y` increasing upward (matching thumbstick axes regardless of
+    ///   raw HID orientation).
     pub touchpad_x: f32,
-    /// See [`GamepadState::touchpad_x`].
+    /// See `GamepadState::touchpad_x`.
     pub touchpad_y: f32,
-    /// The SECOND finger on the touch surface (`DualShock` 4 and `DualSense`
-    /// track two), same coordinates as [`GamepadState::touchpad_x`]. Valid
-    /// only while `touchpad2_active`; a pinch on the pad reads both slots.
+    /// Second finger coordinate on two-touchpad controllers (`DualShock` 4, `DualSense`), using
+    /// the same bottom-left `[0.0, 1.0]` coordinate space as `touchpad_x` when `touchpad2_active` is `true`.
     pub touchpad2_x: f32,
-    /// See [`GamepadState::touchpad2_x`].
+    /// See `GamepadState::touchpad2_x`.
     pub touchpad2_y: f32,
-    /// Angular velocity from the pad's own gyroscope, in **rad/s**.
-    ///
-    /// Present on `DualShock` 4, `DualSense`, Switch Pro and Steam Deck. This is
-    /// the CONTROLLER's motion, not the device's — a phone's `SensorKind`
-    /// readings describe the phone, these describe the thing in your hands,
-    /// and a game that aims with gyro needs the latter.
+    /// Angular velocity from the controller's built-in gyroscope in rad/s (`DualShock` 4,
+    /// `DualSense`, Switch Pro, Steam Deck), distinct from host device `SensorKind` readings.
     pub gyro_x: f32,
-    /// See [`GamepadState::gyro_x`].
+    /// See `GamepadState::gyro_x`.
     pub gyro_y: f32,
-    /// See [`GamepadState::gyro_x`].
+    /// See `GamepadState::gyro_x`.
     pub gyro_z: f32,
-    /// Acceleration from the pad's own accelerometer, in **m/s²**.
+    /// Acceleration from the pad's own accelerometer, in **m/s **.
     pub accel_x: f32,
-    /// See [`GamepadState::accel_x`].
+    /// See `GamepadState::accel_x`.
     pub accel_y: f32,
-    /// See [`GamepadState::accel_x`].
+    /// See `GamepadState::accel_x`.
     pub accel_z: f32,
     /// `false` once the pad disconnects (the manager keeps the last slot so
     /// a callback can observe the disconnect).
@@ -228,7 +194,7 @@ impl Default for GamepadState {
 }
 
 impl GamepadState {
-    /// An empty (disconnected) state for `id` — all buttons up, axes zero.
+    /// An empty (disconnected) state for `id` -- all buttons up, axes zero.
     #[must_use]
     pub const fn empty(id: GamepadId) -> Self {
         Self {
@@ -260,12 +226,28 @@ impl GamepadState {
     }
 
     /// Whether `button` is currently held.
+    ///
+    /// # Arguments
+    ///
+    /// * `button` - Button parameter (`GamepadButton`, passed as `GamepadButton`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_pressed(&self, button: GamepadButton) -> bool {
         self.buttons & button.bit() != 0
     }
 
     /// The current value of `axis` (sticks `[-1, 1]`, triggers `[0, 1]`).
+    ///
+    /// # Arguments
+    ///
+    /// * `axis` - Axis parameter (`GamepadAxis`, passed as `GamepadAxis`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     #[must_use]
     pub const fn axis(&self, axis: GamepadAxis) -> f32 {
         match axis {

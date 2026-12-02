@@ -1,11 +1,5 @@
-//! Unit tests for the Phase 3.5 event system
-//!
-//! Tests cover:
-//! - Event type creation
-//! - DOM path traversal
-//! - Event propagation (capture/target/bubble)
-//! - Event filter matching
-//! - Lifecycle event detection
+//! Unit tests for event creation, DOM path traversal, capture/target/bubble propagation,
+//! filter matching, and lifecycle event detection.
 
 use std::collections::BTreeMap;
 
@@ -231,7 +225,7 @@ fn test_propagate_event_empty_callbacks() {
     let callbacks: BTreeMap<NodeId, Vec<EventFilter>> = BTreeMap::new();
     let result = propagate_event(&mut event, &hierarchy, &callbacks);
 
-    // No callbacks, so nothing should be invoked
+    // No callbacks registered, so no handlers should be invoked.
     assert_eq!(result.callbacks_to_invoke.len(), 0);
     assert!(!result.default_prevented);
 }

@@ -1,21 +1,11 @@
 //! Embedded web-e2e executor.
 //!
-//! `AZ_BACKEND=<http(s) url> AZ_E2E=<dir|file.json> ./any-azul-app` turns the
-//! app binary itself into the e2e test executor against that URL: the
-//! brotli-compressed harness bundle (scripts/e2e-web, embedded at build time
-//! by `bundle_e2e_web_runner` in build.rs) is extracted to a content-hashed
-//! temp dir and run under the first available JS runtime (node / bun / deno,
-//! `AZ_E2E_RUNTIME` overrides). Output streams through; the process exits
-//! with the harness's cargo-test-style exit code — the exact semantics of
-//! the desktop `AZ_BACKEND=headless AZ_E2E=…` runner, only targeting a web
-//! server instead of running in-memory.
-//!
-//! Deliberately dependency-free (TLV + fnv, no serde) so the runner can sit
-//! in every build flavor. A future step may replace the JS-runtime spawn
-//! with a built-in CDP client ("injection" mode); the env contract stays.
+//! When `AZ_BACKEND` is an `http(s)://` URL and `AZ_E2E` is set, extracts the build-time
+//! brotli bundle (`scripts/e2e-web`) to a content-hashed temp dir, runs `run.mjs` under
+//! node/bun/deno (`AZ_E2E_RUNTIME` overrides), and exits with its status code.
+//! Dependency-free (TLV + FNV) so it builds into every flavor.
 
-/// FNV-1a 64 over the bundle for the extraction-dir name: same bundle →
-/// same dir → second runs skip extraction; changed bundle → fresh dir.
+/// FNV-1a 64-bit hash of the bundle for the extraction directory name so unchanged bundles reuse cached files.
 fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in bytes {
@@ -101,10 +91,8 @@ fn pick_runtime(
     None
 }
 
-/// If `AZ_E2E` is set and `AZ_BACKEND` is an http(s) URL, run the embedded
-/// harness against that URL and EXIT with its status. Returns (does
-/// nothing) in every other configuration — including the desktop
-/// `AZ_BACKEND=headless` runner, which keeps its existing path.
+/// Runs the embedded web harness and exits with its status when `AZ_E2E` is set and `AZ_BACKEND` is an `http(s)://` URL.
+/// No-op for all other configurations (including `AZ_BACKEND=headless`).
 pub fn maybe_run_and_exit(shell: &crate::desktop::shell_settings::ShellSettings) {
     let Some(e2e) = shell.e2e_script.clone() else {
         return;

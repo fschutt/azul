@@ -68,6 +68,16 @@ pub struct ShortcutRecorderEvent {
 }
 
 /// Callback invoked for a request from the field.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `ShortcutRecorderEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ShortcutRecorderOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, ShortcutRecorderEvent) -> Update;
 impl_widget_callback!(
@@ -105,8 +115,7 @@ pub struct ShortcutRecorder {
     pub on_event: OptionShortcutRecorderOnEvent,
     /// The shortcut (meaningful while `has_hotkey`).
     pub hotkey: GlobalHotkey,
-    /// The widget theme this widget is PINNED to, or `None` to follow the
-    /// app theme.
+    /// Widget theme override, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// Whether there is a shortcut.
     pub has_hotkey: bool,
@@ -116,6 +125,10 @@ pub struct ShortcutRecorder {
 
 impl ShortcutRecorder {
     /// A field with no shortcut, not listening.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ShortcutRecorder` instance ready for configuration or use.
     #[must_use]
     pub fn create() -> Self {
         Self {
@@ -136,7 +149,7 @@ impl ShortcutRecorder {
         self.has_hotkey = true;
     }
 
-    /// [`Self::set_hotkey`] for the builder chain.
+    /// Builder method for `set_hotkey`.
     #[must_use]
     pub const fn with_hotkey(mut self, hotkey: GlobalHotkey) -> Self {
         self.set_hotkey(hotkey);
@@ -153,7 +166,7 @@ impl ShortcutRecorder {
         self.recording = recording;
     }
 
-    /// [`Self::set_recording`] for the builder chain.
+    /// Builder method for `set_recording`.
     #[must_use]
     pub const fn with_recording(mut self, recording: bool) -> Self {
         self.set_recording(recording);
@@ -166,7 +179,7 @@ impl ShortcutRecorder {
         self.prompt = prompt;
     }
 
-    /// [`Self::set_texts`] for the builder chain.
+    /// Builder method for `set_texts`.
     #[must_use]
     pub fn with_texts(mut self, placeholder: AzString, prompt: AzString) -> Self {
         self.set_texts(placeholder, prompt);
@@ -178,7 +191,7 @@ impl ShortcutRecorder {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -186,6 +199,11 @@ impl ShortcutRecorder {
     }
 
     /// The callback that hears every request.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ShortcutRecorderOnEventCallback` invoked by `ShortcutRecorder::set_on_event` (`ShortcutRecorderOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<ShortcutRecorderOnEventCallback>>(
         &mut self,
         data: RefAny,
@@ -198,7 +216,16 @@ impl ShortcutRecorder {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ShortcutRecorderOnEventCallback` invoked by `ShortcutRecorder::with_on_event` (`ShortcutRecorderOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ShortcutRecorder` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<ShortcutRecorderOnEventCallback>>(
         mut self,
@@ -214,7 +241,7 @@ impl ShortcutRecorder {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -262,6 +289,10 @@ impl ShortcutRecorder {
     }
 
     /// The field's DOM.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `ShortcutRecorder::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let look = dialog_kit::look_for(self.theme);

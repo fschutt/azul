@@ -31,21 +31,16 @@
 
 use alloc::string::String;
 
-/// Whether a vertical gesture on a tab panel flips to the previous / next tab
-/// (`TabContent::with_flip`). The pills stay the explicit way to choose a tab, and the one
-/// assistive technology uses: a flip is a shortcut, never the only path.
+/// Controls whether vertical gestures on a tab content panel flip between adjacent tabs (`TabContent::with_flip`); tab pills remain the explicit, assistive-technology control.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum TabFlip {
     /// Never.
     Off,
-    /// A finger that pulls past the end of the content (or swipes on content that does not scroll)
-    /// flips. The wheel and the trackpad never do: a wheel at the end of a long page must not
-    /// move the reader to another tab. The default.
+    /// Flips tabs only on touch swipes past scroll edges or on non-scrolling content (default); mouse wheels and trackpads do not flip tabs.
     #[default]
     AtEdges,
-    /// As `AtEdges`, and a wheel or trackpad that keeps pushing against the end of the content
-    /// flips too, once per push (a panel made to be flipped: a kiosk, a ribbon band).
+    /// Behaves like `AtEdges` while also flipping once per overscroll gesture from a mouse wheel or trackpad (intended for kiosks or ribbon bands).
     Always,
 }
 

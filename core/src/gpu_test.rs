@@ -51,9 +51,7 @@ mod autotest_generated {
         )
     }
 
-    // ---------------------------------------------------------------------
-    // constructors / neutral elements
-    // ---------------------------------------------------------------------
+    // Constructors and neutral elements
 
     #[test]
     fn gpu_value_cache_empty_holds_no_keys_and_no_values() {
@@ -82,9 +80,7 @@ mod autotest_generated {
         assert_eq!(changes.scrollbar_opacity_changes.len(), 0);
     }
 
-    // ---------------------------------------------------------------------
-    // GpuEventChanges::is_empty (predicate)
-    // ---------------------------------------------------------------------
+    // GpuEventChanges::is_empty
 
     #[test]
     fn is_empty_is_false_when_any_single_event_vec_is_populated() {
@@ -115,9 +111,7 @@ mod autotest_generated {
         assert!(!only_scrollbar.is_empty());
     }
 
-    // ---------------------------------------------------------------------
     // GpuEventChanges::merge
-    // ---------------------------------------------------------------------
 
     #[test]
     fn merge_moves_every_event_and_drains_the_source() {
@@ -214,9 +208,7 @@ mod autotest_generated {
         assert_eq!(target.opacity_key_changes.len(), 20_000);
     }
 
-    // ---------------------------------------------------------------------
-    // apply_transform_events (private)
-    // ---------------------------------------------------------------------
+    // apply_transform_events
 
     #[test]
     fn apply_transform_events_on_an_empty_slice_is_a_noop() {
@@ -376,9 +368,7 @@ mod autotest_generated {
         assert_ne!(a, b);
     }
 
-    // ---------------------------------------------------------------------
-    // apply_opacity_events (private)
-    // ---------------------------------------------------------------------
+    // apply_opacity_events
 
     #[test]
     fn apply_opacity_events_add_change_remove_round_trip() {
@@ -405,8 +395,7 @@ mod autotest_generated {
 
     #[test]
     fn apply_opacity_events_stores_out_of_range_values_verbatim() {
-        // The cache does no clamping of its own — pin that, so a future "helpful"
-        // clamp shows up as a test change rather than a silent behaviour change.
+        // Verify the cache stores non-finite opacity values without clamping.
         let cases = [
             f32::NAN,
             f32::INFINITY,
@@ -434,9 +423,7 @@ mod autotest_generated {
         assert_eq!(cache.current_opacity_values[&NodeId::new(5)], 1e30);
     }
 
-    // ---------------------------------------------------------------------
-    // init_simd_features (private)
-    // ---------------------------------------------------------------------
+    // init_simd_features
 
     #[test]
     fn init_simd_features_is_idempotent() {
@@ -457,9 +444,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // synchronize / compute_* (against a real StyledDom)
-    // ---------------------------------------------------------------------
+    // synchronize and compute_* against StyledDom
 
     #[test]
     fn synchronize_on_a_transform_and_opacity_free_dom_emits_nothing() {
@@ -627,11 +612,8 @@ mod autotest_generated {
 
     #[test]
     fn a_cached_transform_is_evicted_when_the_node_loses_its_transform() {
-        // Same scenario as the opacity test above, for transforms: the node is still in
-        // the DOM but no longer carries a `transform` property (e.g. its class was
-        // dropped between frames). The (Some(old), None) arm of compute_transform_events
-        // must fire a Removed — otherwise the TransformKey leaks on the GPU and the
-        // cache keeps serving a stale matrix forever.
+        // Removing `transform` from an existing node must emit `Removed` so its GPU key is
+        // evicted rather than serving a stale matrix.
         let styled = plain_styled_dom();
         let node = NodeId::ZERO;
         let key = TransformKey::unique();
@@ -742,11 +724,8 @@ mod autotest_generated {
     }
 }
 
-/// The one "current animated values by key" source
-/// (`GpuValueCache::for_each_bound_value`) must hand out EVERY bound
-/// channel: WebRender's dynamic properties used to carry the scrollbar
-/// channels only, so an animation tick that skipped the display-list
-/// rebuild moved nothing on the GPU path.
+/// Verifies [`GpuValueCache::for_each_bound_value`] yields all bound transform and opacity
+/// channels (scrollbar, CSS, and animation) for compositor synchronization.
 #[cfg(test)]
 mod bound_values {
     use super::*;
@@ -770,7 +749,7 @@ mod bound_values {
         let anim = TransformKey::unique();
         cache.anim_transform_keys.insert(c, anim);
         cache.anim_current_transform_values.insert(c, translate(3.0));
-        // A key without a value binds nothing.
+        // A key without an entry in the value map is not bound.
         cache.anim_transform_keys.insert(a, TransformKey::unique());
 
         let fade = OpacityKey::unique();
@@ -809,14 +788,13 @@ mod bound_values {
     }
 }
 
-/// Guards of the 2026-11-21 audit, area A3-core (`audit/A3-core.md`).
+/// Regression tests for write-generation tracking across `GpuValueCache` maps.
 #[cfg(test)]
 mod audit_a3_core_tests {
     use super::*;
 
-    /// A3-core-08 (A9's H4, H6, H7): the write generation moves when a
-    /// bound value or a key changes, and stays when an event writes the
-    /// value the cache already holds - however many events there are.
+    /// Verifies `value_generation` advances only when a bound key or value actually changes,
+    /// not on no-op synchronization events.
     #[test]
     fn the_value_generation_moves_with_a_value_and_not_with_an_event() {
         let node = NodeId::new(3);
@@ -863,9 +841,7 @@ mod audit_a3_core_tests {
         cache.apply_opacity_events(&[GpuOpacityKeyEvent::Changed(node, opacity_key, 0.5, 0.25)]);
         assert_ne!(cache.value_generation(), faded, "another opacity");
 
-        // A writer outside this type has nothing to say: the map stamps
-        // itself (A6-22; before, it was `note_value_write()` or a write no
-        // reader of the generation saw).
+        // Direct writes to `StampedMap` fields advance `value_generation` automatically.
         let before = cache.value_generation();
         cache.anim_current_opacity_values.insert(node, 0.75);
         let direct = cache.value_generation();

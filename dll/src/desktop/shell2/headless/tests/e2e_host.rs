@@ -1,11 +1,7 @@
-//! The AZ_E2E / AZ_DEBUG host (HEADLESS6, 2026-10-03): what a script can see
-//! and drive through the headless backend.
+//! E2E / debug-server host behavior tests for the headless backend.
 //!
-//! The /e2e corpus runs two ways: in-process (`azul_layout::e2e::runner`, the
-//! `layout/tests/e2e_json.rs` gate) and against a real app
-//! (`AZ_BACKEND=headless AZ_E2E=<dir> AzPaint`), which goes through THIS
-//! backend. Every op the in-process runner answers must be answerable here
-//! too, or a scenario that is green in CI is red against an app.
+//! Verifies parity with `azul_layout::e2e::runner` so E2E scenarios running against a live
+//! headless app (`AZ_BACKEND=headless AZ_E2E=<dir>`) support the same operations as in-process CI.
 
 use core::sync::atomic::Ordering;
 
@@ -31,13 +27,8 @@ extern "C" fn one_box_layout(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     )
 }
 
-/// `assert_damage_sound { "pixel_identity": true }` compares the frame the
-/// damage-driven path PAINTED against an independent full repaint. The
-/// in-process runner published that frame; this backend did not, so the four
-/// corpus scenarios that ask (bug-slider-thumb-trail, op-resize-grow-
-/// exposed-strip, op-resize-grow-reflow, op-resize-shrink-stays-full) failed
-/// against every app with "this host does not publish the damage-driven
-/// framebuffer".
+/// Headless host publishes the damage-painted framebuffer so `assert_damage_sound` with
+/// `pixel_identity: true` can compare it against a full repaint.
 #[cfg(all(
     feature = "cpurender",
     any(feature = "debug-server", feature = "e2e-scripting")
@@ -113,11 +104,8 @@ extern "C" fn one_picture_layout(_data: RefAny, _info: LayoutCallbackInfo) -> Do
     )
 }
 
-/// E2E-R8: `assert_resource_counts` on `images` / `image_key_map` is not `0 == 0`
-/// against a headless app. This backend registers nothing with a renderer
-/// (`RendererResources` stays empty), so the window a script can drive says so
-/// and the counters are read off the display lists - as in the in-process
-/// runner, where the same scenario is green.
+/// Headless does not populate renderer resource tables (`RendererResources`), so debug-visible
+/// windows report display-list image counts for `assert_resource_counts`.
 #[cfg(any(feature = "debug-server", feature = "e2e-scripting"))]
 #[test]
 fn a_headless_window_a_script_drives_counts_the_pictures_its_lists_draw() {
@@ -137,10 +125,8 @@ fn a_headless_window_a_script_drives_counts_the_pictures_its_lists_draw() {
     assert_eq!(counts["image_key_map"], 1, "{counts:?}");
 }
 
-/// The control of the test above: a window no script can ask about declares
-/// nothing, and its counters are the (empty) tables of its renderer - so the
-/// picture of the test above is counted because the host said it has no
-/// renderer, not because the tables were filled.
+/// Control test: a headless window without a debug server reads its (empty) renderer tables
+/// rather than falling back to display-list counts.
 #[cfg(any(feature = "debug-server", feature = "e2e-scripting"))]
 #[test]
 fn a_headless_window_no_script_drives_reads_the_tables_of_its_renderer() {
@@ -169,10 +155,8 @@ extern "C" fn record_window_id_layout(mut data: RefAny, info: LayoutCallbackInfo
     Dom::create_body()
 }
 
-/// CAL3: AzCalendar could open only ONE event editor, because a layout
-/// callback could not tell which window it was building. A window opened
-/// with an id (`WindowCreateOptions.window_state.window_id`) hands it to
-/// every `layout()` of that window.
+/// `WindowCreateOptions.window_state.window_id` is forwarded into every `layout()` callback so
+/// apps with multiple windows (e.g. separate editors) can distinguish which window they build.
 #[test]
 fn a_layout_callback_is_told_which_window_it_builds() {
     let state = Arc::new(RefCell::new(RefAny::new(SeenWindowId {
@@ -224,7 +208,7 @@ fn texts_of(window: &HeadlessWindow) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// A laid-out window with nothing open.
+/// Laid-out window with no open menus.
 fn settled_window() -> HeadlessWindow {
     let state = Arc::new(RefCell::new(RefAny::new(())));
     let mut window = make_window_with(&state, one_box_layout);
@@ -233,11 +217,8 @@ fn settled_window() -> HeadlessWindow {
     window
 }
 
-/// DRIVE2: `show_menu_from_callback` was a no-op in the headless backend,
-/// so no E2E script could open a context menu or a ribbon drop-down, let
-/// alone click an item. A menu is now what the X11 / Wayland fallback makes
-/// it: a window of its own with the menu DOM, laid out and pumped by this
-/// window's loop - which the debug server reaches by `window_id`.
+/// `show_menu_from_callback` spawns a child menu window pumped by the headless loop and
+/// reachable by `window_id` from the debug server (matching the X11/Wayland fallback).
 #[test]
 fn a_menu_opened_in_a_headless_window_is_a_window_a_script_can_reach() {
     let mut window = settled_window();
@@ -294,13 +275,8 @@ fn layout_passes(window: &HeadlessWindow) -> u32 {
         .layout_passes
 }
 
-/// e2e/dl-text-patch, red against AzPaint and green in-process: a timer or
-/// debug-server edit is laid out by `process_timers_and_threads` BEFORE it
-/// raises the relayout-only request - the contract every desktop frame path
-/// keeps ("the event arm already re-ran layout: skip it, paint"). The
-/// headless frame laid the window out a SECOND time, and the second build -
-/// with nothing left to patch - replaced the patched display list
-/// (`layout_passes: 2`, `last_dl_build_patched: false`).
+/// Timer and debug-server edits laid out by `process_timers_and_threads` skip a second layout
+/// pass on the same frame so patched display lists are preserved (`layout_passes: 1`).
 #[test]
 fn a_relayout_only_frame_paints_the_layout_that_already_ran() {
     let mut window = settled_window();
@@ -348,11 +324,8 @@ fn paints_an_image(window: &HeadlessWindow) -> bool {
         })
 }
 
-/// e2e/op-image-cache-id-repaints, red against AzPaint and green in-process:
-/// registering an image under a css id a mounted node already references
-/// owes a display-list rebuild (`ContentDirtyTier::RebuildDisplayList`; the
-/// change marks the list dirty). The headless frame never consumed the flag:
-/// it re-laid-out the unchanged tree, kept the cached list, painted nothing.
+/// Registering an image under a CSS ID referenced by a mounted node triggers
+/// `ContentDirtyTier::RebuildDisplayList` and repaints the frame.
 #[test]
 fn registering_a_css_id_image_repaints_the_box_that_uses_it() {
     use azul_core::resources::{ImageRef, RawImage, RawImageData, RawImageFormat};
@@ -417,12 +390,8 @@ fn css_driver_armed(window: &HeadlessWindow) -> bool {
     })
 }
 
-/// e2e/css-animation-multi, red against AzPaint and green in-process: under
-/// `AZ_E2E` the wall-clock CSS animation driver stepped the transitions
-/// between two ops, one frame per turn of the loop, on top of the
-/// scenario's own `tick_animations` (197.333 / 117.336 for 200 / 120). A
-/// scripted run owns the animation clock, as the in-process runner's frozen
-/// clock does: the live driver is never armed.
+/// Under `AZ_E2E`, the live wall-clock CSS animation driver stays disarmed so E2E scripts own the
+/// animation clock via `tick_animations`.
 #[test]
 fn a_scripted_run_owns_the_animation_clock() {
     assert!(
@@ -435,13 +404,7 @@ fn a_scripted_run_owns_the_animation_clock() {
     );
 }
 
-// ---- EVENTS7: a headless menu closes the way a desktop menu does -----------
-//
-// HEADLESS6 left it open: a script could close a headless menu only by
-// clicking one of its items (or `close` with its window id). A desktop menu
-// also closes on Escape and on a press outside it - X11 through its pointer
-// grab, macOS and Win32 natively - and a menu CHAIN (a menu and the submenu
-// it opened) goes as one.
+// Headless menus close on Escape or outside clicks, including nested submenus as a chain.
 
 /// `window` with two menus open - a menu and a second one, as its submenu
 /// would be: the chain.
@@ -588,10 +551,7 @@ extern "C" fn answer_delete(
     azul_core::callbacks::Update::RefreshDom
 }
 
-/// `body > p` with the record's name and, while it exists, the delete
-/// question: a `<transient-window open>` covering the viewport with no
-/// light-dismiss - what a `Modal` is - whose only content is the 120x40
-/// Delete button at its top-left.
+/// `body > p` plus an open modal `<transient-window>` (no light-dismiss) containing a 120x40 Delete button.
 extern "C" fn record_page_layout(data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     record_page(data, answer_delete as usize)
 }
@@ -655,18 +615,8 @@ extern "C" fn debug_click_timer(
     azul_core::callbacks::TimerCallbackReturn::terminate_unchanged()
 }
 
-/// R2-APPS, AzERP: a `Modal` is a transient window of its own, and its
-/// content is its OWNER's extracted subtree. A script's click on the delete
-/// question's Delete ran the callback - the record and its file were gone -
-/// but the main window was never rebuilt: the question and the deleted
-/// record stayed on screen until a `redraw` op (the check-out form likewise
-/// saved, and the page never read "Checked out").
-///
-/// The popup's pass DOES ask for every window (a refresh inside a popup is a
-/// refresh of the owner, `ShouldRegenerateDomAllWindows`), but a click a
-/// script sends arrives as the debug server's TIMER change, and the shared
-/// `process_timers_and_threads` only fanned out an `Update` a timer
-/// returned, never the result of the pass its changes ran.
+/// A callback inside a transient modal returning `Update::RefreshDomAllWindows` rebuilds the
+/// owner window even when invoked via the debug server timer (`process_timers_and_threads`).
 #[test]
 fn a_modal_button_that_changes_app_state_rebuilds_its_parent_window() {
     let (state, root) = click_the_questions_delete(record_page_layout);
@@ -746,12 +696,7 @@ extern "C" fn discard_page_layout(data: RefAny, _info: LayoutCallbackInfo) -> Do
     record_page(data, answer_discard as usize)
 }
 
-/// A callback in a modal that closes "the window" closes the window the modal belongs to.
-/// The modal's popup only shows a subtree of its owner's DOM: its callbacks are the owner's,
-/// and so is the window they mean - a refresh they ask for already is the owner's. The
-/// close closed the popup instead: the `CloseGuard`'s "Don't Save" (`close_window` in its
-/// answer) left AzCalendar's editor window open on "This appointment is closed.", and the
-/// next editor, under the same window id, was out of a script's reach (E2E-A, 2026-10-06).
+/// Calling `CallbackInfo::close_window` inside a modal closes the owning parent window (and its popups).
 #[test]
 fn a_close_asked_from_a_modal_closes_the_window_that_owns_it() {
     let (state, root) = click_the_questions_delete(discard_page_layout);
@@ -817,12 +762,8 @@ extern "C" fn thread_page_layout(data: RefAny, _info: LayoutCallbackInfo) -> Dom
     record_page(data, answer_on_a_thread as usize)
 }
 
-/// A thread a modal's callback starts is its OWNER's: the modal's popup only shows the
-/// owner's subtree, its callbacks run on the owner's data, and the popup goes as soon as the
-/// answer closes the modal. The thread was the popup's and went with it - AzPhoto's export
-/// sheet printed "Exporting Sample.png..." and never finished; AzWriter's close guard saved
-/// (Save) but its "close once saved" never came, the window stayed open (E2E sweep,
-/// 2026-10-06).
+/// Threads started by a modal callback are adopted by the owning parent window so they outlive
+/// modal dismissal.
 #[test]
 fn a_thread_a_modals_answer_starts_writes_back_after_the_modal_closed() {
     WRITTEN_BACK.store(false, Ordering::SeqCst);
@@ -895,13 +836,8 @@ extern "C" fn start_work_from_a_menu_item(
     azul_core::callbacks::Update::RefreshDom
 }
 
-/// A thread a menu item's callback starts is the menu's OWNER's, as a modal's is: the item's
-/// callback runs in the menu's own window (headless, and the X11 / Wayland fallback), which
-/// closes as the item is picked, and the window that owns the menu dropped the closed menu
-/// with its threads - their answers never came. AzDrive's Saved searches ran the saved search
-/// from the menu and it never reported (E2E step 23, 2026-10-10): the folder's listing, a
-/// thread of a few milliseconds, answered before the menu was dropped; the search, which waits
-/// for the typing to pause, did not.
+/// Threads started by a window-based menu item callback are transferred to the owning window
+/// when the menu closes.
 #[test]
 fn a_thread_a_menu_items_callback_starts_writes_back_after_the_menu_closed() {
     use azul_core::menu::{Menu, MenuItem, StringMenuItem};
@@ -990,9 +926,7 @@ extern "C" fn saved_search_timer(
     azul_core::callbacks::TimerCallbackReturn::continue_unchanged()
 }
 
-/// A saved search run again from a menu, as AzDrive's Saved searches does: its text into the
-/// window's search box, the window's title, and a timer (AzDrive waits for the typing to pause
-/// before it searches). Everything it does is aimed at "the window": the one the user works in.
+/// Layout callback reproducing a menu action that updates the owner's search input, title, and timer.
 extern "C" fn run_a_saved_search_from_a_menu_item(
     _data: RefAny,
     mut info: azul_layout::callbacks::CallbackInfo,
@@ -1028,12 +962,8 @@ extern "C" fn run_a_saved_search_from_a_menu_item(
     azul_core::callbacks::Update::DoNothing
 }
 
-/// A menu item's callback acts on the window that opened the menu, as a native menu's does
-/// (macOS runs it in the owner's `handle_menu_action`): its text inputs, its title, its timers.
-/// A window-drawn menu (headless, the X11 / Wayland / Win32 fallback) ran it in the MENU's own
-/// window, which closes as the item is picked: the text went nowhere (the menu has no such
-/// field), the title was the menu's, the timer died with it. AzDrive's Saved searches left the
-/// search box as it was and the title unchanged.
+/// Window-based fallback menu callbacks execute against the owning window's state (inputs,
+/// title, timers) rather than the transient menu window.
 #[test]
 fn a_menu_items_callback_acts_on_the_window_that_opened_the_menu() {
     use azul_core::menu::{Menu, MenuItem, StringMenuItem};
@@ -1089,13 +1019,8 @@ fn a_menu_items_callback_acts_on_the_window_that_opened_the_menu() {
     );
 }
 
-/// E2E-C, AzReview: every `<transient-window>` is a `WindowType::Menu` window
-/// (`transient::popup_window_state` - borderless, on top, parent-owned), and
-/// the headless owner took every Menu-type child for a window-based MENU: an
-/// Escape (or a press) that reached the owner closed an open modal as it
-/// closes a menu - silently, with no `Dismissed` for the widget, and with the
-/// key spent. A window-based menu is a Menu window WITHOUT a mailbox (the rule
-/// `process_transient_dismissal` already uses); a modal's Escape is its own.
+/// Escape in the owner window does not silently close `<transient-window>` modals as fallback
+/// menus (which are `WindowType::Menu` windows without a mailbox).
 #[test]
 fn an_escape_in_the_owner_of_an_open_modal_does_not_close_it_as_a_menu() {
     let state = Arc::new(RefCell::new(RefAny::new(RecordPage { deleted: false })));
@@ -1152,13 +1077,8 @@ extern "C" fn about_page_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> 
         )
 }
 
-/// E2E-C, AzReview: a script opens the About box and presses Escape. The key
-/// reaches the app's first window (the debug server's default), which hands
-/// it to the modal - the popup that holds the keyboard - and the modal's own
-/// Escape closes it and tells the app through `on_close`. Headless did
-/// neither: the owner closed the modal as a menu (see above), and a key
-/// forwarded to a popup waited for a pass the headless loop never ran (the
-/// desktop backends run it at once, `deliver_forwarded_keys`).
+/// Keys forwarded from the owner to an open transient popup are replayed immediately in the
+/// headless loop so Escape closes the modal and fires `Dismissed`.
 #[test]
 fn escape_in_the_owner_of_a_modal_dialog_closes_it_and_tells_the_app() {
     let state = Arc::new(RefCell::new(RefAny::new(AboutPage {
@@ -1342,14 +1262,8 @@ extern "C" fn debug_drag_timer(
     azul_core::callbacks::TimerCallbackReturn::terminate_unchanged()
 }
 
-/// E2E-C, AzTasks / AzShow: a script's drag never became a drag. The debug
-/// server's pointer ops arrive as window-state changes (`ModifyWindowState`,
-/// `QueueWindowStateSequence`), which ran the event pass but never fed the
-/// gesture manager - every backend's mouse handler does
-/// (`record_input_sample`) - so no input session existed, `detect_drag`
-/// never saw one, no `DragStart` fired and a held-button move was only a
-/// text-selection drag: AzTasks' planned month and board, and AzShow's slide
-/// sorter, got no drop.
+/// Scripted pointer ops (`ModifyWindowState`, `QueueWindowStateSequence`) record input samples
+/// with the gesture manager (`record_input_sample`) so `detect_drag` fires `DragStart`.
 #[test]
 fn a_scripted_drag_from_a_draggable_node_drops_on_the_target_under_the_release() {
     let state = Arc::new(RefCell::new(RefAny::new(DragAndDrop {
@@ -1519,11 +1433,8 @@ extern "C" fn debug_double_click_timer(
     azul_core::callbacks::TimerCallbackReturn::terminate_unchanged()
 }
 
-/// E2E-C: with the scripted pointer feeding the gesture sessions (see the
-/// drag above), the `double_click` op's two press / release cycles ARE a
-/// double click - exactly one, raised by the release that completes it. The
-/// op also injected a native DoubleClick (its stand-in while scripts fed no
-/// sessions), which would now be a second one.
+/// Scripted `double_click` relies on gesture-session double-click detection without injecting a
+/// duplicate synthetic `DoubleClick`.
 #[test]
 fn two_scripted_press_release_cycles_on_one_spot_are_one_double_click() {
     let state = Arc::new(RefCell::new(RefAny::new(DoubleClicks { count: 0 })));
@@ -1585,10 +1496,8 @@ extern "C" fn open_the_tile(
     azul_core::callbacks::Update::RefreshDom
 }
 
-/// `body` with a focusable 120x40 tile at the top-left that a click SELECTS (the page is
-/// rebuilt, the click stops there) and a double-click OPENS - AzDrive's drive tile. A selected tile's page holds more nodes BEFORE
-/// it (the ribbon's commands for a selection; here two hidden ones), so the tile's node ids
-/// move with the rebuild the first click asked for.
+/// Focusable 120x40 tile selected on click (rebuilding DOM with extra preceding nodes that shift
+/// its node ID) and opened on double-click.
 extern "C" fn selecting_tile_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     use azul_core::{
         callbacks::{CoreCallback, CoreCallbackData},
@@ -1628,11 +1537,8 @@ extern "C" fn selecting_tile_layout(mut data: RefAny, _info: LayoutCallbackInfo)
     body.with_child(pane)
 }
 
-/// E2E sweep, 2026-10-06, AzDrive: a double-click on a drive tile never opened the drive. The
-/// second release raises a Click and the DoubleClick in one pass; the tile's click handler
-/// stops the CLICK's propagation, and the dispatcher, on reaching the pane's click handler,
-/// ended the whole pass - the DoubleClick planned after it never ran. A `stopPropagation`
-/// ends the propagation of its own event only.
+/// Stopping propagation on `Click` stops only `Click` dispatch, allowing `DoubleClick` on the
+/// same second release to run.
 #[test]
 fn a_click_that_stops_its_propagation_leaves_the_double_click_of_the_same_release_alone() {
     let state = Arc::new(RefCell::new(RefAny::new(SelectingTile {
@@ -1712,12 +1618,8 @@ extern "C" fn closing_question_layout(data: RefAny, _info: LayoutCallbackInfo) -
         .with_child(Dom::create_div().with_child(question))
 }
 
-/// E2E-C, AzWriter: "Save changes?" > Save saved the document, and the
-/// write-back's `close_window()` closed - the question's own window. A
-/// Modal's content is its OWNER's subtree (`common::transient`): a callback
-/// there that closes "the window" means the window the user sees it in, the
-/// owner; the popup goes with it. (The CloseGuard's Don't Save calls
-/// `close_window()` from inside its question too.)
+/// Calling `close_window()` inside a save-guard modal closes the owning window rather than only
+/// the modal popup.
 #[test]
 fn close_window_from_inside_a_modal_closes_the_window_that_owns_it() {
     let state = Arc::new(RefCell::new(RefAny::new(())));

@@ -9,24 +9,39 @@ use std::fmt;
 use azul_css::{impl_option, AzString, StringVec};
 
 /// A format argument value that can hold any primitive type or string.
-/// Used in [`FmtArg`] to pass typed values into `strfmt`-based formatting.
+/// Used in `FmtArg` to pass typed values into `strfmt`-based formatting.
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 #[repr(C, u8)]
 pub enum FmtValue {
+    /// Boolean value.
     Bool(bool),
+    /// Unsigned 8-bit integer (`u8`) or byte value.
     Uchar(u8),
+    /// Signed 8-bit integer (`i8`) value.
     Schar(i8),
+    /// Unsigned 16-bit integer (`u16`) value.
     Ushort(u16),
+    /// Signed 16-bit integer (`i16`) value.
     Sshort(i16),
+    /// Unsigned 32-bit integer (`u32`) value.
     Uint(u32),
+    /// Signed 32-bit integer (`i32`) value.
     Sint(i32),
+    /// Unsigned 64-bit integer (`u64`) value.
     Ulong(u64),
+    /// Signed 64-bit integer (`i64`) value.
     Slong(i64),
+    /// Pointer-sized signed integer (`isize`) value.
     Isize(isize),
+    /// Pointer-sized unsigned integer (`usize`) value.
     Usize(usize),
+    /// 32-bit floating-point (`f32`) value.
     Float(f32),
+    /// 64-bit floating-point (`f64`) value.
     Double(f64),
+    /// UTF-8 string (`AzString`) value.
     Str(AzString),
+    /// Vector of UTF-8 strings (`StringVec`).
     StrVec(StringVec),
 }
 
@@ -93,7 +108,9 @@ impl fmt::Display for FmtValue {
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct FmtArg {
+    /// Placeholder argument name referenced in the format string (for example `{count}`).
     pub key: AzString,
+    /// Typed value substituted for `key` when formatting.
     pub value: FmtValue,
 }
 

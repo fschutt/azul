@@ -50,12 +50,11 @@ const STORE_REFUSAL: &str = "this app is installed from a store, and the store d
 
 use azul_css::AzString;
 
-/// What kind of installation the running binary is — decides whether
-/// self-update is even on the table.
+/// Describes how the running binary was installed to determine whether self-update is supported.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub enum InstallKind {
-    /// Owned by a system package manager (dpkg/rpm) or under `/usr` —
+    /// Owned by a system package manager (dpkg/rpm) or under `/usr` -
     /// updates belong to the distro.
     SystemPackageManager,
     /// Snap confinement (`$SNAP` set).
@@ -64,26 +63,27 @@ pub enum InstallKind {
     Flatpak,
     /// Windows Store install (`WindowsApps` in the path).
     WindowsStore,
-    /// A user-writable location (`~/.local`, `AppData`, a dev checkout) —
+    /// A user-writable location (`~/.local`, `AppData`, a dev checkout) -
     /// self-update is mechanically possible.
     UserWritable,
     /// The binary path is not writable by this user and not recognizably
     /// package-managed (system-wide manual install).
     ReadOnly,
-    /// An app store delivers this program's updates: the App Store on iOS, Google Play on
-    /// Android, or any build made with the `store_app` feature (the Mac App Store, the Microsoft
-    /// Store). Always so on iOS and Android, whatever the path of the binary. A store forbids an
-    /// app to download code of its own (App Store Review Guideline 2.5.2, Google Play's Device and
-    /// Network Abuse policy), so such a build has no code that fetches or installs a program: a
-    /// check can say that a newer version exists, and the store brings it.
+    /// Updates are managed by an app store (iOS App Store, Google Play, or builds with the
+    /// `store_app` feature).
+    ///
+    /// Self-update download and installation are disabled to comply with store guidelines; update
+    /// checks can still report available versions.
     AppStore,
 }
 
 impl InstallKind {
-    /// Detects the install kind of the CURRENT executable.
+    /// Detects the install kind of the current executable from the process environment (such as
+    /// `SNAP`); use `InstallKind::detect_in` when app settings are available.
     ///
-    /// A context-free function of the C API: it asks the process environment (`SNAP`) itself.
-    /// Code that has the app's settings asks [`InstallKind::detect_in`].
+    /// # Returns
+    ///
+    /// Resulting `InstallKind` value from `InstallKind::detect`.
     #[must_use]
     pub fn detect() -> Self {
         let exe = std::env::current_exe().unwrap_or_default();
@@ -91,7 +91,15 @@ impl InstallKind {
     }
 
     /// The detection, parameterized for tests; asks the process environment (`SNAP`) itself, as
-    /// the C API has no other way (see [`InstallKind::detect_with`]).
+    /// the C API has no other way (see `InstallKind::detect_with`).
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `InstallKind` value from `InstallKind::detect_for`.
     #[must_use]
     pub fn detect_for(exe: &Path) -> Self {
         Self::detect_with(exe, std::env::var_os("SNAP").is_some())
@@ -252,60 +260,50 @@ pub const fn effective_mode(requested: UpdateMode, install: &InstallKind) -> Upd
     }
 }
 
-/// Options for one check, mirrored into the C API.
+/// Options for an update check (`download_automatically` downloads and stages updates in the background before asking to install).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
 pub struct UpdateOptions {
     /// Stage the artifact in the background so "install now" is instant.
-    /// Staging is NOT installing — consent still gates the swap.
+    /// Staging is not installing - consent still gates the swap.
     pub download_automatically: bool,
 }
 
-/// One release, as the manifest describes it.
+/// One release, as the update manifest describes it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
 pub struct ReleaseInfo {
-    /// Version string, compared with [`compare_versions`].
+    /// Version string, compared with `compare_versions`.
     pub version: AzString,
-    /// Where the artifact for THIS platform lives.
+    /// Download URL of the release artifact for the current platform.
     pub download_url: AzString,
     /// The release's changelog (Markdown), for the `UpdateVersion` dialog.
     pub changelog_md_url: AzString,
-    /// The changelog Markdown ITSELF, when the source carried it inline (a
-    /// GitHub release body does). Preferred over fetching
-    /// `changelog_md_url`, which saves a request and works offline-ish.
+    /// Inline Markdown changelog (such as a GitHub release body), preferred over fetching
+    /// `changelog_md_url` to save a network request.
     pub changelog_md_inline: AzString,
     /// Hex digest of the artifact (verified when non-empty).
     pub digest: AzString,
-    /// Minisign signature of the ARTIFACT by the release-signing key (the
-    /// full `.minisig` text). Required whenever the app pins a
-    /// `root_public_key`; the signing key itself comes ONLY from the
-    /// root-signed statement below - a manifest cannot name its own key.
+    /// Full `.minisig` signature text for the artifact, signed by the delegated release-signing
+    /// key from `signing_key_statement` (required when `root_public_key` is pinned).
     pub signature: AzString,
-    /// The signing-key statement: `azul-signing-key-v1|pubkey=<b64>|`
-    /// `expires=<unix>|generation=<n>`. Delegates from the compiled-in root
-    /// key to the day-to-day signing key so the latter can rotate (bump
-    /// `generation`) or expire without shipping a new binary.
+    /// Delegated signing-key statement
+    /// (`azul-signing-key-v1|pubkey=<b64>|expires=<unix>|generation=<n>`) linking the compiled-in
+    /// root key to a rotatable, expiring signing key.
     pub signing_key_statement: AzString,
-    /// Minisign signature of the STATEMENT string by the ROOT key
-    /// (full `.minisig` text).
+    /// Minisign signature of the delegated signing-key statement by the root key (`.minisig` text).
     pub signing_key_statement_sig: AzString,
-    /// The signed release statement: `azul-release-v1|app=<id>|version=<semver>|`
-    /// `platform=<os-arch>|sha256=<hex>|released=<unix>|min_generation=<n>`. It binds the
-    /// artifact's hash to the app, the version and the platform it is for: the manifest's own
-    /// `version`, `download_url` and rollout are unsigned, and without this a genuine old
-    /// release could be served under a new version label (REVIEW Y3).
+    /// Signed release statement
+    /// (`azul-release-v1|app=<id>|version=<semver>|platform=<os-arch>|sha256=<hex>|released=<unix>|min_generation=<n>`)
+    /// binding the artifact hash to the app, version, and platform.
     pub release_statement: AzString,
-    /// Minisign signature of the release statement by the SIGNING key the root-signed
-    /// statement names (full `.minisig` text).
+    /// Minisign signature of the release statement signed by the named signing key (`.minisig` text).
     pub release_statement_sig: AzString,
-    /// Headers the DOWNLOAD needs, when the artifact is not on open HTTP —
-    /// an OCI registry blob wants the same bearer token the manifest
-    /// request used. Empty for ordinary downloads.
+    /// Extra HTTP headers required when downloading restricted artifacts (empty for public downloads).
     pub download_headers: azul_core::window::StringPairVec,
 }
 
-/// What a check concluded.
+/// What an update check concluded.
 // `Available` carries the whole ReleaseInfo — boxing is not an option in a
 // repr(C,u8) ABI enum whose layout the C bindings will depend on.
 #[allow(variant_size_differences)]
@@ -317,7 +315,7 @@ pub enum UpdateCheckResult {
     UpToDate,
     /// A newer release exists.
     Available(ReleaseInfo),
-    /// The check could not complete (offline, bad manifest, …).
+    /// The check could not complete (offline, bad manifest, ...).
     Error(AzString),
 }
 
@@ -740,11 +738,9 @@ impl RolloutPlan {
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub enum UpdateAudience {
-    /// Self-updating install: eligible once its cohort bucket falls under
-    /// the currently-open percent.
+    /// Self-updating install: eligible once its cohort bucket falls under the currently-open percent.
     AutoUpdate,
-    /// Package-managed / notify-only install: sees the notification only
-    /// after the rollout completes (100%).
+    /// Package-managed / notify-only install: sees the notification only after the rollout completes (100%).
     NotifyOnly,
     /// A tester's install (a beta channel): every release the moment it is
     /// published. The rollout protects the fleet from a bad release; testers
@@ -3218,10 +3214,7 @@ pub fn apply_update(artifact: &VerifiedArtifact, target: &Path) -> Result<(), St
 // machine: the manager draws it once and passes it into every check, so one
 // computer sits in the same cohort for every program it runs.
 
-/// [`check_for_updates_blocking`] for another program: its state is loaded
-/// from and saved to `state_dir`, and `rollout_bucket` (the machine's cohort,
-/// 0-99) replaces whatever cohort that folder held. Blocking: run it on a
-/// `Thread`.
+/// Checks `manifest_url` for updates to an application, persisting rollout state in `state_dir`. Blocking: call from a background thread.
 #[cfg(feature = "http")]
 #[must_use]
 pub fn check_program_for_updates(
@@ -3240,18 +3233,7 @@ pub fn check_program_for_updates(
     result
 }
 
-/// [`download_and_verify`] for another program, as the C API calls it: the root key is TEXT
-/// because that is what crosses the C boundary, and it is parsed HERE - an empty or unreadable
-/// one is an error, never "no check" ([`UpdatePolicy::from_text`]); `allow_unsigned` is the
-/// program's explicit choice of the digest pin alone. `app` is the program's key (`azwriter`):
-/// the release statement has to be for it. The artifact lands in `staging_dir`, the accepted key
-/// generation and the highest verified version in `state_dir`. Returns the proof of what was
-/// staged. Blocking: run it on a `Thread`.
-///
-/// # Errors
-///
-/// Returns a description on a missing or unreadable root key, transport, digest or
-/// signature-chain failure; nothing refused stays staged.
+/// Downloads, signature-verifies, and stages an update for `app` into `staging_dir` while persisting state in `state_dir`. Blocking: call from a background thread.
 #[cfg(feature = "http")]
 #[cfg(not(any(target_os = "ios", target_os = "android", feature = "store_app")))]
 pub fn stage_program_update(
@@ -3266,12 +3248,7 @@ pub fn stage_program_update(
     stage_program_update_with(release, &Expect::here(app), staging_dir, &policy, state_dir)
 }
 
-/// [`stage_program_update`] on a store build: it fetches nothing, the store delivers the updates
-/// (see `STORE_BUILD`).
-///
-/// # Errors
-///
-/// Always: `STORE_REFUSAL`.
+/// Downloads, signature-verifies, and stages an update for `app` into `staging_dir` while persisting state in `state_dir`. Blocking: call from a background thread.
 #[cfg(any(target_os = "ios", target_os = "android", feature = "store_app"))]
 pub fn stage_program_update(
     _release: &ReleaseInfo,
@@ -3329,13 +3306,7 @@ pub fn stage_program_update_with(
     Err(STORE_REFUSAL.to_owned())
 }
 
-/// Checks a staged file once more right before it is installed: what the policy demands (the
-/// signature chain, or the digest pin). A file on disk is not trusted across runs - it may have
-/// changed since it was staged. The root key is TEXT as for [`stage_program_update`].
-///
-/// # Errors
-///
-/// Returns a description of the failing check; the caller must not install the file.
+/// Re-verifies a staged update file against its signature chain or digest pin before installation. Blocking: call from a background thread.
 pub fn verify_staged_program_update(
     path: &Path,
     release: &ReleaseInfo,
@@ -3375,16 +3346,14 @@ pub fn verify_staged_program_update_with(
     })
 }
 
-/// A file that passed its checks, as the C API hands it over: where it is, the hash of the bytes
-/// that passed (64 hex digits) and the version the release said. The caller installs from the
-/// path and compares what it copies with the hash ([`VerifiedArtifact`]'s counterpart across the
-/// C boundary).
+/// Verified update artifact ready for installation across the C API: file path, 64-hex-digit
+/// SHA-256 digest, and version string (the C-ABI counterpart of `VerifiedArtifact`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct StagedUpdate {
     /// The verified file.
     pub path: AzString,
-    /// The SHA-256 of the bytes that passed.
+    /// The SHA-256 of the bytes that passed, 64 lowercase hex digits.
     pub sha256: AzString,
     /// The version the release said.
     pub version: AzString,
@@ -3401,8 +3370,8 @@ impl From<&VerifiedArtifact> for StagedUpdate {
 }
 
 /// What staging or checking a program's update concluded: the C API's
-/// `Result<VerifiedArtifact, String>` for [`stage_program_update`] and
-/// [`verify_staged_program_update`].
+/// `Result<VerifiedArtifact, String>` for `stage_program_update` and
+/// `verify_staged_program_update`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum UpdateStageResult {
@@ -3421,10 +3390,7 @@ impl From<Result<VerifiedArtifact, String>> for UpdateStageResult {
     }
 }
 
-/// Whether unattended update work may run at `now_unix` under the maintenance
-/// window `rule` (the shared config's RRULE subset, in UTC; empty: any time).
-/// A manager staging other programs passes the window its own config names;
-/// [`within_shared_maintenance_window`] reads the running program's.
+/// Returns whether `now_unix` falls inside the UTC maintenance schedule `rule` (empty allows any time).
 #[must_use]
 pub fn within_maintenance_window(rule: &str, now_unix: u64) -> bool {
     if rule.trim().is_empty() {
@@ -3443,12 +3409,10 @@ pub fn within_maintenance_window(rule: &str, now_unix: u64) -> bool {
     }
 }
 
-/// Draws a rollout cohort (0-99) the way [`UpdateState::rollout_bucket`]
-/// does, `AZ_UPDATE_BUCKET` included. The caller keeps it: a cohort is
-/// drawn once per machine and never again.
+/// Draws a rollout cohort bucket (`0..=99`) matching `UpdateState::rollout_bucket`, reading
+/// `AZ_UPDATE_BUCKET` from the process environment.
 ///
-/// A context-free function of the C API: it asks the process environment (`AZ_UPDATE_BUCKET`)
-/// itself.
+/// Callers should persist the returned cohort once per machine.
 #[must_use]
 pub fn draw_rollout_bucket() -> u8 {
     UpdateState {
@@ -3476,33 +3440,44 @@ use crate::thread::{
     WriteBackCallbackType,
 };
 
-/// Everything one completed update check knows, delivered to the app's
-/// [`UpdateCheckCallback`] on the main thread.
+/// Everything one completed update check knows, delivered to the
+/// app's UpdateCheckCallback on the main thread.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct UpdateCheckInfo {
     /// What the check concluded.
     pub result: UpdateCheckResult,
-    /// The requested mode CLAMPED by the detected install kind — when this
-    /// says [`UpdateMode::NotifyOnly`] the app must not offer an "install"
-    /// button, only "a new version is available" (+ the package-manager hint).
+    /// Requested update mode clamped by the detected `InstallKind`; when
+    /// `UpdateMode::NotifyOnly`, UI must show a notice and package-manager hint instead of an
+    /// install button.
     pub effective_mode: UpdateMode,
     /// What kind of installation the running binary is.
     pub install: InstallKind,
     /// Path of the staged artifact when `download_automatically` staged one.
-    /// Staging is NOT installing — hand this to [`apply_update`] only after
+    /// Staging is not installing - hand this to `apply_update` only after
     /// the user consents.
     pub staged_path: azul_css::OptionString,
 }
 
-/// Callback type for [`spawn_update_check`] results: `(data, info, check)`,
-/// invoked on the MAIN thread with full [`CallbackInfo`] access.
+/// Callback type for `spawn_update_check` results: `(data, info, check)`,
+/// invoked on the main thread with full `CallbackInfo` access.
+///
+/// # Arguments
+///
+/// * Caller-owned application state wrapped in a `RefAny` passed to `spawn_update_check`.
+/// * Main-thread window `CallbackInfo` for triggering UI banners or prompts.
+/// * Completed `UpdateCheckInfo` containing version status, download URL, or check error.
+///
+/// # Returns
+///
+/// `Update` signal instructing the runtime whether to refresh the DOM (for example `Update::RefreshDom` to display an update prompt).
 pub type UpdateCheckCallbackType =
     extern "C" fn(RefAny, crate::callbacks::CallbackInfo, UpdateCheckInfo) -> Update;
 
 /// Wrapper carrying the app's check-result callback across the worker thread.
 #[repr(C)]
 pub struct UpdateCheckCallback {
+    /// C function pointer invoked when auto-update checks produce release metadata.
     pub cb: UpdateCheckCallbackType,
     /// For FFI: stores the foreign callable (e.g., `PyFunction`)
     /// Native Rust code sets this to None

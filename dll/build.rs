@@ -41,22 +41,11 @@ fn emit_lift_build_id() {
 fn main() {
     let target = env::var("TARGET").unwrap_or_default();
 
-    // `az_db_engine`: the bundled SQLite engine (`turso`) is compiled in.
-    // It is `feature = "db-sqlite"` MINUS 32-bit Linux: turso pulls
-    // turso_sync_engine 0.7.2, whose sparse_io.rs passes `pos as i64` to
-    // libc::lseek/fallocate — `off_t` is i32 on i686/armv7 glibc, so the crate
-    // itself does not compile there (upstream main still has it, 2026-09-07).
-    // Cargo.toml declares `turso`/`aegis` for the same target set, so on
-    // 32-bit Linux the feature stays ON (the api.json surface is unchanged),
-    // the engine is OFF, and `Db::open` returns an invalid handle exactly as
-    // it does without the feature. Drop the target clause once the fork
-    // (fschutt/turso) ships a sync engine with `pos as libc::off_t`.
-    // `az_gpu_video`: the Vulkan Video decoder (`gpu-video`, which pulls the
-    // C++ `vk-mem`) is compiled in. ONE definition for both halves — the
-    // dependency's target cfg in Cargo.toml and the `mod decode_vulkan` that
-    // uses it — because stating the same condition twice is how they drifted:
-    // narrowing the manifest to glibc left the module compiled on musl, where
-    // `use gpu_video::…` then failed to resolve (CI 2026-09-08).
+    // `az_db_engine`: bundled SQLite (`turso`), enabled for `db-sqlite` except 32-bit Linux
+    // (`turso_sync_engine 0.7.2` passes `pos as i64` to `lseek`/`fallocate` where `off_t` is i32
+    // on i686/armv7 glibc; keep in sync with Cargo.toml until `fschutt/turso` uses `libc::off_t`).
+    // `az_gpu_video`: Vulkan Video decoder (`gpu-video`). Shares one target cfg with Cargo.toml
+    // so `mod decode_vulkan` is never compiled without the dependency.
     println!("cargo:rustc-check-cfg=cfg(az_gpu_video)");
     {
         let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
@@ -72,9 +61,7 @@ fn main() {
         }
     }
 
-    // `az_iroh_engine`: the iroh transport is compiled in. Same target set as the
-    // `[target.'cfg(...)'.dependencies]` entry for `iroh` in Cargo.toml — stating it twice is how
-    // the gpu-video gate drifted, so both halves read from this one condition.
+    // `az_iroh_engine`: iroh transport; matches Cargo.toml's `[target.'cfg(...)'.dependencies]` cfg.
     println!("cargo:rustc-check-cfg=cfg(az_iroh_engine)");
     {
         let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
@@ -86,14 +73,10 @@ fn main() {
         }
     }
 
-    // How an iroh endpoint finds peers on the local network (the engine's local discovery; see
-    // extra/iroh/discovery.rs): `az_iroh_mdns` = swarm-discovery's raw multicast sockets through
-    // `iroh-mdns-address-lookup`, on every engine target except iOS (the same target set as that
-    // crate's `[target.'cfg(...)'.dependencies]` entry in Cargo.toml: iOS lets an app use multicast
-    // only with a restricted entitlement a personal team cannot have, TN3179); `az_iroh_bonjour` =
-    // the system's Bonjour (dns_sd) on iOS, where it is the only way, and on macOS, where it is
-    // compiled so the hand test can check that what the mDNS lookup announces is what the phone's
-    // resolver finds (the engine uses mDNS there).
+    // Local peer discovery for iroh (see extra/iroh/discovery.rs):
+    // - `az_iroh_mdns`: multicast sockets (`iroh-mdns-address-lookup`) on all targets except iOS
+    //   (iOS requires a restricted multicast entitlement unavailable to personal teams, TN3179).
+    // - `az_iroh_bonjour`: system Bonjour (`dns_sd`) on iOS and macOS (compiled on macOS for mDNS tests).
     println!("cargo:rustc-check-cfg=cfg(az_iroh_mdns)");
     println!("cargo:rustc-check-cfg=cfg(az_iroh_bonjour)");
     {
@@ -113,13 +96,8 @@ fn main() {
         }
     }
 
-    // `az_desktop`: the desktop module (the window shells, the GPU renderer, clipboard, dialogs,
-    // devices) is compiled in - an internal build (`cabi_internal`) with the `desktop` feature
-    // (part of `_internal_deps`: build-dll, link-static), off wasm. `az_engine_stubs`: an
-    // internal build off wasm without it - the `engine` profile of servers and command-line
-    // tools - where `crate::unified` gives the C ABI the repr-C-identical stub handles it has on
-    // wasm (`any(target_arch = "wasm32", az_engine_stubs)`), so the whole generated API compiles
-    // without the desktop crates. One definition for every gate.
+    // `az_desktop`: desktop module (shells, GPU renderer, clipboard, dialogs, devices) for `cabi_internal` + `desktop` off wasm.
+    // `az_engine_stubs`: layout-identical `#[repr(C)]` stubs in `crate::unified` for non-wasm internal builds without `desktop`.
     println!("cargo:rustc-check-cfg=cfg(az_desktop)");
     println!("cargo:rustc-check-cfg=cfg(az_engine_stubs)");
     {
@@ -145,16 +123,9 @@ fn main() {
         }
     }
 
-    // `az_x11`: the X11 windowing backend is compiled in - `shell2/linux`
-    // minus Wayland (the X11 backend, the window registry, the shared
-    // resources, the timers), the window loop in `run.rs` that drives it,
-    // and the X11 halves of the eyedropper, the monitor list and the native
-    // screenshot. Always on Linux. On macOS with the `x11-macos` feature (part
-    // of build-dll), which runs that same backend against XQuartz so an X11 bug
-    // reproduces on a Mac (`AZ_BACKEND=x11`). Wayland, the D-Bus desktop
-    // settings and AT-SPI stay `target_os = "linux"`: they are the Linux
-    // DESKTOP, not the X protocol. One definition for every gate, for the
-    // same reason as the two above - a condition stated twice drifts.
+    // `az_x11`: X11 windowing backend (`shell2/linux` minus Wayland, `run.rs` loop, and X11
+    // eyedropper/monitor/screenshot). Enabled on Linux and on macOS with `x11-macos` (`AZ_BACKEND=x11`
+    // against XQuartz). Wayland, D-Bus desktop settings, and AT-SPI stay gated on `target_os = "linux"`.
     println!("cargo:rustc-check-cfg=cfg(az_x11)");
     {
         let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
@@ -164,16 +135,12 @@ fn main() {
         }
     }
 
-    // Embed a build identity for the web lift cache. A CLEAN git checkout keys the
-    // framework lift cache by (ref + fn name) — arch-neutral, so an aarch64-lifted
-    // WASM cache is reused by an x86 server (transpiler_remill::lift_cache_path).
-    // A DIRTY tree gets a `-dirty` marker so dev builds fall back to byte-keying
-    // (which catches every recompile). Re-lifts when the azul source ref changes.
+    // Build ID for the web lift cache (arch-neutral ref+fn key on clean checkouts;
+    // `-dirty` suffix on modified trees to force byte-keying).
     emit_lift_build_id();
 
-    // Fail fast on mutually-exclusive *config* — NOT a platform gate. Platform
-    // features (camera, etc.) dlopen at runtime and must never fail the build so
-    // cross-compilation always works; but two global allocators cannot coexist.
+    // Fail fast on mutually exclusive allocator features (platform features dlopen
+    // at runtime so cross-compilation continues to work).
     if env::var("CARGO_FEATURE_ALLOCATOR_MIMALLOC").is_ok()
         && env::var("CARGO_FEATURE_ALLOCATOR_JEMALLOC").is_ok()
     {
@@ -194,9 +161,7 @@ fn main() {
         // --release -p azul-dll --features build-dll` puts libazul there).
         let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
         let workspace_root = Path::new(&manifest_dir).parent().unwrap().to_path_buf();
-        // `target/azul-lib` is where the README copies a built library for apps to
-        // link; with a shared CARGO_TARGET_DIR (worktrees) that folder lives there,
-        // not under this checkout.
+        // Built libs are copied to `target/azul-lib` (under `CARGO_TARGET_DIR` in shared worktrees).
         let mut candidates = vec![workspace_root.join("target/azul-lib")];
         if let Ok(shared) = env::var("CARGO_TARGET_DIR") {
             candidates.push(workspace_root.join(shared).join("azul-lib"));
@@ -206,21 +171,10 @@ fn main() {
         configure_dynamic_linking(&target, &workspace_root, &candidates);
     }
 
-    // Restrict the cdylib's exported symbols to the azul C API. Without this
-    // the shipped libazul carries ~120 stray turso/SQLite extension exports
-    // (time_*, uuid*, dur_*, *_GenerateSeriesVTabModule — turso's proc-macros
-    // slap #[no_mangle] on every registered SQL function) plus a stray
-    // material-icons `icon_to_char`. Generic names like `time_parse` in the
-    // host's global dynamic namespace are a real symbol-clash risk on Linux's
-    // flat namespace, and bloat the export tables everywhere. Keeps every
-    // Az* (the C API + all host-invoker AzApp_set*Invoker /
-    // *_createFromHostHandle exports), az_* (az_purge_allocator), PyInit_*,
-    // and — on Linux python builds — Py*/_Py* so libpython can still interpose
-    // the weak stubs at import. Audit §2.1. Only affects the cdylib; the
-    // staticlib keeps all symbols for static consumers of db-sqlite.
-    // `dist` is the shipped libazul (build-dll, the python and the PHP extension imply it, but
-    // a `--features dist` build is the one that ships and does not imply any of them): the
-    // restriction is for every cdylib of the azul C API (X-DELTA-AZDRIVE-KEYS-39).
+    // Restrict cdylib exports to the azul C API (`Az*`, `az_*`, `PyInit_*`, and on Linux Python
+    // builds `Py*`/`_Py*`), hiding ~120 stray dependency `#[no_mangle]` symbols (turso/SQLite
+    // extensions, `icon_to_char`) from flat dynamic namespaces. Applies to all shipped cdylibs
+    // (`dist` and its implied features); staticlib keeps all symbols for static `db-sqlite` users.
     if env::var("CARGO_FEATURE_DIST").is_ok()
         || env::var("CARGO_FEATURE_BUILD_DLL").is_ok()
         || env::var("CARGO_FEATURE_PYTHON_EXTENSION").is_ok()
@@ -240,22 +194,14 @@ fn main() {
         println!("cargo:rustc-cdylib-link-arg=dynamic_lookup");
     }
 
-    // rustc's default LC_ID_DYLIB is the ABSOLUTE build path
-    // (…/target/release/deps/libazul.dylib). Every executable that links the
-    // downloaded dylib then records that build-machine path and dies at dyld
-    // load on the user's machine — the documented `-Wl,-rpath,@executable_path`
-    // install steps only work if the id is @rpath-relative. (CI e2e never
-    // catches this because it links and runs on the same machine.)
+    // Use `@rpath/libazul.dylib` for `LC_ID_DYLIB` so downstream executables linked with
+    // `-Wl,-rpath,@executable_path` do not record rustc's absolute build-machine path.
     if target.contains("apple-darwin") {
         println!("cargo:rustc-cdylib-link-arg=-Wl,-install_name,@rpath/libazul.dylib");
     }
 
-    // Python: the pyo3 extension leaves every `Py*` symbol UNDEFINED (the
-    // interpreter resolves them at import — the standard pyo3/manylinux way).
-    // The extension (azul.so) ships SEPARATELY from the python-free C
-    // libazul.so; there are NO baked-in Py* stubs. The old single-.so "bake
-    // Py* stubs into the cdylib" scheme was an LLVM dso_local anti-pattern that
-    // SIGSEGV'd every pyclass teardown — see dll/src/lib.rs.
+    // Python: pyo3 leaves `Py*` undefined for import-time resolution by the interpreter;
+    // `azul.so` ships separately from `libazul.so` with no baked-in `Py*` stubs (see `dll/src/lib.rs`).
 
     if target.contains("ios") {
         configure_ios();
@@ -270,22 +216,15 @@ fn main() {
     }
 }
 
-/// `speech-engine-static`: links the Cactus engine's static library, `libcactus.a` of the vendor's
-/// release (one object, 2 to 3 MB, 13 C functions), and the C++ runtime it was built against.
+/// Links the static Cactus speech engine (`libcactus.a`) and its C++ runtime (`speech-engine-static`).
 ///
-/// * the folder of the archive is `AZUL_CACTUS_LIB_DIR` or `target/speech-engine/static`, where
-///   `scripts/fetch_whistle.sh --static` puts it (pinned by sha256); nothing is fetched here;
-/// * the engine is C++ on libc++ (`std::__1`), not libstdc++: on Apple it is the system's `libc++`,
-///   on Linux `libc++` and `libc++abi` of LLVM 21 or newer (the Linux archive calls
-///   `std::__hash_memory`, which the libc++ 14 and 18 of the distributions' own packages do not have:
-///   `libc++-21-dev` and `libc++abi-21-dev` of apt.llvm.org; `AZUL_CACTUS_CXX_DIR` names their folder,
-///   `/usr/lib/llvm-21/lib`, when it is not on the linker's path, `AZUL_CACTUS_CXX_STATIC=1` links the
-///   archives instead of the libraries), on Android the NDK's `c++_static` (the Android archive carries
-///   its own libc++);
-/// * the release's archives for Windows are built for MinGW (their exceptions are `__gxx_personality_seh0`
-///   on libc++), so only the `windows-gnu` targets can take them, not MSVC; macOS on Intel, musl and
-///   Android on x86_64 have no archive at all: the engine then stays a shared library opened at run
-///   time (the default).
+/// - Resolves `libcactus.a` from `AZUL_CACTUS_LIB_DIR` or `target/speech-engine/static` (populated by
+///   `scripts/fetch_whistle.sh --static`; never fetched at build time).
+/// - Links libc++ (`std::__1`): system `libc++` on Apple, LLVM 21+ `libc++`/`libc++abi` on Linux (for
+///   `std::__hash_memory`; override via `AZUL_CACTUS_CXX_DIR` and `AZUL_CACTUS_CXX_STATIC=1`), and NDK
+///   `c++_static` on Android.
+/// - Windows archives target MinGW (`__gxx_personality_seh0`), so `windows-gnu` is supported while MSVC,
+///   Intel macOS, musl, and Android x86_64 fall back to runtime loading.
 fn link_speech_engine_static(target: &str) {
     println!("cargo:rerun-if-env-changed=AZUL_CACTUS_LIB_DIR");
     println!("cargo:rerun-if-env-changed=AZUL_CACTUS_CXX_DIR");
@@ -331,103 +270,54 @@ fn link_speech_engine_static(target: &str) {
     }
 }
 
-// ── Export restriction: keep only the azul C API in the cdylib ────────
+// Export restriction: keep only the azul C API in the cdylib
 
-/// Emit a linker export list so the cdylib exports only the azul C API
-/// (Az*), az_* helpers, and the python module init. Everything else (turso SQL-function
-/// exports, material-icons `icon_to_char`, wasm-bindgen shims) is localized.
-/// See the call site for the rationale. Windows is intentionally skipped:
-/// DLL symbol resolution is not a flat namespace (no cross-DLL clash), and a
-/// .def would have to enumerate all ~13,900 Az names.
+/// Emit linker export restrictions so the cdylib exports only `Az*`, `az_*`, and `PyInit_*`.
+/// Windows is skipped (DLL resolution is not a flat namespace, avoiding a ~13,900-symbol `.def`).
 fn restrict_cdylib_exports(target: &str) {
     let out = env::var("OUT_DIR").expect("OUT_DIR");
     let is_python = env::var("CARGO_FEATURE_PYTHON_EXTENSION").is_ok()
         || env::var("CARGO_FEATURE_PYO3").is_ok();
 
     if target.contains("apple") || target.contains("darwin") || target.contains("ios") {
-        // Mach-O: -exported_symbols_list KEEPS only matching globs; all other
-        // global symbols become private extern (localized). Mach-O prefixes an
-        // underscore, so C `AzApp_new` is `_AzApp_new`. The objc2 per-class
-        // registration statics (__CLASS_Azul*, __IVAR_OFFSET_Azul*,
-        // __DROP_FLAG_OFFSET_Azul*, __REGISTER_CLASS_Azul*) are kept by the
-        // SPECIFIC globs below — not a broad `*Azul*`, which also exported
-        // azul's own mangled `_ZN..AzulPixmap..` / `..AzulMenuTarget..` methods
-        // and tripped the CI export gate (which allows exactly these statics).
-        // NB (verified on ld-1115 / ld-prime): -exported_symbols_list IS
-        // honoured (an all-miss list errors "symbol(s) not found"), and it
-        // localizes the bulk — the shipped cdylib goes from ~285 k global
-        // symbols to ~14 k, essentially just `Az*`. BUT ld-prime keeps a
-        // dependency's `#[no_mangle]` symbols exported regardless of the
-        // whitelist (rustc force-marks them no-dead-strip), and
-        // -unexported_symbols_list "cannot be used together with
-        // -exported_symbols_list", so ~121 turso/limbo SQLite loadable-
-        // extension entry points (`*VTabModule`, `time_*`, `uuid*`, …) +
-        // material-icons `icon_to_char` still leak on macOS. They are a
-        // non-issue there (Mach-O two-level namespace already scopes lookups)
-        // and are fully hidden on Linux, where the version-script below IS
-        // authoritative over dep `#[no_mangle]`. The CI export gate allows
-        // exactly this family set on macOS and demands zero strays on Linux.
+        // Mach-O: `-exported_symbols_list` keeps only matching globs (`_` prefix on C symbols).
+        // Specific objc2 statics (`*_CLASS_Azul*`, etc.) are listed instead of `*Azul*` so mangled
+        // Rust methods stay hidden. Reduces exports from ~285k to ~14k, though ld-prime still
+        // exports dependency `#[no_mangle]` strays (turso/limbo, `icon_to_char`) because
+        // `-unexported_symbols_list` cannot be combined with `-exported_symbols_list`; these are
+        // scoped by Mach-O two-level namespaces and allowlisted in CI.
         let patterns = "_Az*\n_az_*\n_PyInit_*\n*_CLASS_Azul*\n*_IVAR_OFFSET_Azul*\n*\
                         _DROP_FLAG_OFFSET_Azul*\n*_REGISTER_CLASS_Azul*\n";
         let path = format!("{}/azul_exported_symbols.txt", out);
         fs::write(&path, patterns).expect("write exported symbols list");
         println!("cargo:rustc-cdylib-link-arg=-Wl,-exported_symbols_list,{path}");
     } else if target.contains("linux") || target.contains("android") {
-        // ELF: rely on rustc's OWN cdylib export control (an anonymous
-        // version node that exports the reachable `#[no_mangle]`/`#[export_name]`
-        // symbols and hides mangled Rust symbols). We must NOT add our own
-        // export restriction here:
-        //   * a second `--version-script` fails — GNU ld rejects "anonymous version tag cannot be
-        //     combined with other version tags".
-        //   * `--exclude-libs,ALL` localizes ALL static-archive symbols, which hides azul's C-ABI
-        //     exports that live in the azul-core/azul-layout rlibs — most importantly the
-        //     host-invoker surface (`AzApp_setHostHandleReleaser`, `AzRefAny_newHostHandle`, …)
-        //     that every scripting binding (python/lua/ruby/…) needs. Hiding those breaks the whole
-        //     host-invoker family at runtime with "undefined symbol".
-        // So rustc's default is authoritative: it exports azul's `Az*`/`az_*`/
-        // `PyInit_*` (wherever they are defined) plus a handful of dependency
-        // `#[no_mangle]` strays (turso/limbo SQLite entry points, material-icons
-        // `icon_to_char`, …). Those strays are harmless symbol-table bloat and
-        // are allow-listed by the "Assert cdylib exports" CI gate, same as on
-        // macOS. Mangled Rust symbols are not `#[no_mangle]`, so rustc already
-        // keeps them out of `.dynsym`.
+        // ELF: rely on rustc's default cdylib anonymous version script, which exports reachable
+        // `#[no_mangle]`/`#[export_name]` symbols and hides mangled Rust symbols. Do not add:
+        // - a second `--version-script` (GNU ld rejects combining with rustc's anonymous version tag);
+        // - `--exclude-libs,ALL` (hides C-ABI exports from rlibs like `AzApp_setHostHandleReleaser`).
+        // Dependency `#[no_mangle]` strays (turso/limbo, `icon_to_char`) remain and are allowlisted in CI.
         let _ = is_python;
     }
     // Windows / other: no restriction (see doc comment).
 }
 
-// ── Python: no Py* stubs ──────────────────────────────────────────────
-//
-// The pyo3 extension leaves `Py*` UNDEFINED (interpreter resolves at import).
-// No fallback stubs are baked in — defining CPython-API symbols in the pyo3
-// cdylib self-mis-binds via LLVM dso_local and SIGSEGVs pyclass teardown
-// (removed 2026-07-07; see dll/src/lib.rs). Ship the extension separately from
-// the python-free C libazul.so.
+// Python: pyo3 leaves `Py*` undefined for import-time resolution; baking fallback stubs into the
+// cdylib causes LLVM `dso_local` self-mis-binding and SIGSEGV on pyclass teardown (see `dll/src/lib.rs`).
 
-// ── Android setup ─────────────────────────────────────────────────────
+// Android setup
 
 fn configure_android() {
     // Link the system libraries every Android cdylib needs.
     println!("cargo:rustc-link-lib=android");
     println!("cargo:rustc-link-lib=log");
-    // Camera backend calls NDK media APIs; link their stub libs so a binary that
-    // statically links azul (link-static demos) resolves the symbols instead of
-    // failing with "undefined symbol: ACameraManager_* / AImageReader_*". These
-    // are API 24, so the Android floor is API 24 (Android 7.0). AAudio (API 26)
-    // is NOT linked here — extra::audio::aaudio dlopen's libaaudio.so at runtime,
-    // so the app still loads on API 24/25 (audio just reports unavailable there).
+    // Link NDK camera/media stubs (API 24+) so static-linked builds resolve ACameraManager_*/AImageReader_*.
+    // AAudio (API 26+) is dlopened at runtime by extra::audio::aaudio so apps still load on API 24-25.
     println!("cargo:rustc-link-lib=camera2ndk"); // extra::camera::android (API 24)
     println!("cargo:rustc-link-lib=mediandk"); // AImageReader (API 24)
 
-    // 16 KB PAGES. Android 15 phones may run with 16 KB memory pages, and Google Play requires apps
-    // that target Android 15 (API 35) and higher to support them on 64-bit devices
-    // (https://developer.android.com/guide/practices/page-sizes). An ELF shared object that was
-    // linked with 4 KB alignment cannot be mapped there: NDK r28 and later align to 16 KB by default,
-    // "for r27 and lower" the page-sizes guide says to link with `-Wl,-z,max-page-size=16384
-    // -Wl,-z,common-page-size=16384` ("check the output lines to ensure that the load segments don't
-    // have values less than 2**14"). Every PT_LOAD of the libazul.so this build made had
-    // p_align = 0x1000. The app's own cdylib gets the same flags from the workspace's
-    // .cargo/config.toml (a dependency's build script cannot add link arguments to its dependents).
+    // Align PT_LOAD segments to 16 KB for Android 15+ (API 35) Play Store compliance.
+    // NDK r27 and older default to 4 KB (0x1000); dependents get the same flags via .cargo/config.toml.
     println!("cargo:rustc-cdylib-link-arg=-Wl,-z,max-page-size=16384");
     println!("cargo:rustc-cdylib-link-arg=-Wl,-z,common-page-size=16384");
 
@@ -439,18 +329,16 @@ fn configure_android() {
     }
 }
 
-// ── M8.9 in-process remill + LLVM + LLD ────────────────────────────────
+// In-process remill + LLVM + LLD
 
-/// Compile dll/src/web/cpp/azul_remill.cpp and emit the link line
-/// pulling in remill + LLVM + LLD static libs. Active only with the
-/// `web-transpiler-static` feature — the `cc` crate is gated on it.
+/// Compile `dll/src/web/cpp/azul_remill.cpp` and emit link args for remill + LLVM + LLD
+/// static libs (enabled only under `web-transpiler-static`, which gates the `cc` crate).
 #[cfg(feature = "web-transpiler-static")]
 fn build_in_process_remill(target: &str) {
     let is_apple = target.contains("apple") || target.contains("darwin");
     let is_linux = target.contains("linux") && !target.contains("apple");
     if !is_apple && !is_linux {
-        // Windows is M8.10 work — needs MSVC-built remill + LLVM, no
-        // ready cxx-common bundle.
+        // Windows requires MSVC-built remill + LLVM (no ready cxx-common bundle).
         println!(
             "cargo:warning=web-transpiler-static is macOS + Linux only; skipping for {}",
             target
@@ -563,19 +451,9 @@ fn build_in_process_remill(target: &str) {
         );
     cc_build.compile("azul_remill_wrapper");
 
-    // Force-load the wrapper archive so the C-ABI entry points
-    // (az_remill_lift, az_remill_compile_to_wasm32_obj,
-    // az_remill_wasm_link, az_remill_free, az_remill_free_buf)
-    // survive dead-strip. cc::Build emits
-    // `cargo:rustc-link-lib=static=azul_remill_wrapper` which causes
-    // normal symbol resolution; but until `native_remill.rs`'s
-    // extern decls are CALLED from somewhere reachable, the linker
-    // treats them as unused and strips. force_load pulls every .o
-    // from the archive even without a call site.
-    //
-    // ld64 (macOS) syntax: `-Wl,-force_load,<archive>`.
-    // GNU ld / lld (Linux) syntax: `-Wl,--whole-archive <archive>
-    //   -Wl,--no-whole-archive`.
+    // Force-load the wrapper archive so C-ABI entry points (`az_remill_*`) survive
+    // dead-stripping until `native_remill.rs` extern decls have reachable call sites.
+    // macOS ld64: `-Wl,-force_load,<archive>`; GNU ld/lld: `-Wl,--whole-archive <archive> -Wl,--no-whole-archive`.
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR");
     let wrapper_path = format!("{}/libazul_remill_wrapper.a", out_dir);
     if is_apple {
@@ -586,22 +464,11 @@ fn build_in_process_remill(target: &str) {
         println!("cargo:rustc-link-arg=-Wl,--no-whole-archive");
     }
 
-    // Emit link args for every static lib remill + LLVM + LLD need.
-    // The set is derived from third_party/remill-install/build/remill/
-    // build.ninja's LINK_LIBRARIES for the remill-lift-17 target,
-    // augmented with the LLVM targets LLD's wasm driver expects via
-    // InitializeAllTargets (PowerPC, NVPTX, Sparc, WebAssembly, ARM,
-    // X86, AArch64 — every backend compiled into this vcpkg LLVM
-    // build), plus libLLVMOption + libLLVMLTO + lld static libs.
-    //
-    // Order doesn't strictly matter on macOS ld64 (it does multiple
-    // passes), but we keep groups together for readability.
+    // Emit static libs required by remill + LLVM + LLD (derived from remill-lift-17 LINK_LIBRARIES
+    // plus all compiled LLVM target backends for LLD's InitializeAllTargets, LLVMOption, LLVMLTO, and lld).
     let lib_paths = build_remill_link_libs(&remill_build, &vcpkg_lib);
     for lib in &lib_paths {
-        // -Wl,-force_load isn't needed — the wrapper directly
-        // references the symbols (initialize_llvm_targets +
-        // remill::Arch::Get etc.), pulling the rest in via normal
-        // static-archive resolution.
+        // Force-load is unnecessary because the wrapper directly references these symbols.
         println!("cargo:rustc-link-arg={}", lib.display());
     }
 
@@ -609,10 +476,7 @@ fn build_in_process_remill(target: &str) {
         // macOS deployment target — match the cxx-common build.
         println!("cargo:rustc-link-arg=-mmacosx-version-min=12.0");
     } else {
-        // Linux: need to link libc++ / libstdc++ explicitly because
-        // cc::Build's `.cpp(true)` adds `-lc++` on macOS but Linux
-        // depends on the system C++ runtime. cxx-common's LLVM
-        // build uses libstdc++ on Linux, so link that.
+        // Link libstdc++ explicitly on Linux (cc::Build's `.cpp(true)` only adds `-lc++` on macOS).
         println!("cargo:rustc-link-lib=stdc++");
         println!("cargo:rustc-link-lib=pthread");
         println!("cargo:rustc-link-lib=dl");
@@ -771,23 +635,17 @@ fn build_remill_link_libs(remill_build: &Path, vcpkg_lib: &Path) -> Vec<PathBuf>
     libs
 }
 
-// ── Generated file checks ─────────────────────────────────────────────
+// Generated file checks
 
 fn check_generated_files() {
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
-    // AZ_CODEGEN_DIR: where to find the azul-doc-generated sources. Lets a
-    // consumer who depends on this crate from a read-only checkout (e.g. a
-    // cargo git dependency) point at a directory they ran `azul-doc codegen
-    // all` into, instead of the workspace-relative default.
+    // `AZ_CODEGEN_DIR` overrides the generated sources path for read-only checkouts (e.g. git deps).
     println!("cargo:rerun-if-env-changed=AZ_CODEGEN_DIR");
     let codegen_dir = match env::var("AZ_CODEGEN_DIR") {
         Ok(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => Path::new(&manifest_dir).join("../target/codegen"),
     };
-    // The `include!`s of the generated sources (lib.rs, material_icons.rs, web/classify.rs,
-    // php_extension.rs) read this, so AZ_CODEGEN_DIR reaches them: they used to hard-code
-    // `CARGO_MANIFEST_DIR/../target/codegen`, which a git dependency cannot write into.
-    // Absolute: `include!` resolves a relative path against the including file.
+    // Exposed as an absolute path because `include!` resolves relative paths against the including file.
     let resolved = std::fs::canonicalize(&codegen_dir).unwrap_or_else(|_| codegen_dir.clone());
     println!("cargo:rustc-env=AZ_CODEGEN_DIR_RESOLVED={}", resolved.display());
 
@@ -829,21 +687,18 @@ fn check_generated_files() {
     }
 }
 
-// ── Dynamic linking — shared with the pre-rendered `azul` crate, see the file.
+// Dynamic linking (shared with the pre-rendered `azul` crate; see build_link.rs).
 include!("build_link.rs");
 
-// ── iOS setup ─────────────────────────────────────────────────────────
+// iOS setup
 
 fn configure_ios() {
     if env::var("AZ_IOS_SETUP").unwrap_or_default() == "disable" {
         return;
     }
 
-    // xcode-select provides the iOS SDK linker — needed to LINK/bundle a real
-    // iOS build, but NOT to `cargo check`. Warn instead of panicking (matching
-    // ios-deploy below) so cross-compile type-checks from a non-macOS host
-    // aren't blocked outright; a real iOS link without it still fails later with
-    // a clear linker error.
+    // xcode-select is required to link an iOS binary, not for `cargo check`; warn instead of
+    // panicking so cross-target checks work from non-macOS hosts.
     warn_if_tool_missing("xcode-select", &["-p"], "Run 'xcode-select --install'");
     // ios-deploy is only needed for *device* deploy. Simulator deploy uses
     // `xcrun simctl install/launch` which is part of the Xcode CLT. Warn,
@@ -870,7 +725,7 @@ fn warn_if_tool_missing(name: &str, args: &[&str], install_hint: &str) {
     }
 }
 
-// ── Debugger asset compression ───────────────────────────────────────
+// Debugger asset compression
 
 /// Brotli-compress debugger UI assets (CSS, JS, HTML) at build time.
 /// The compressed files are written to OUT_DIR and included via include_bytes!
@@ -905,12 +760,9 @@ fn compress_debugger_assets() {
     }
 }
 
-/// Bundle the web e2e harness (scripts/e2e-web/*.mjs) into the dll so any
-/// app binary can act as the test executor without the user hunting for
-/// script files: `AZ_BACKEND=<http url> AZ_E2E=<dir|file> ./app` extracts the
-/// bundle to a temp dir and spawns node/bun/deno on it (see
-/// src/e2e_web_runner.rs). Format: brotli over a simple TLV stream of
-/// [u32 path_len][path bytes][u32 content_len][content bytes] entries.
+/// Bundle the web e2e harness (`scripts/e2e-web/*.mjs`) as a brotli-compressed TLV stream
+/// (`[u32 path_len][path][u32 content_len][content]`) for `AZ_BACKEND=<url> AZ_E2E=<dir|file>`
+/// execution (see `src/e2e_web_runner.rs`).
 fn bundle_e2e_web_runner() {
     if env::var("CARGO_FEATURE_WEB_E2E_RUNNER").is_err() {
         return;

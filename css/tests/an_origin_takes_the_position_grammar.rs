@@ -1,10 +1,5 @@
-//! `transform-origin` and `perspective-origin` take a `<position>`: one or two
-//! values, keywords in either order, a missing value is `center` - the same
-//! grammar `background-position` already parses.
-//!
-//! `perspective-origin` took exactly two LENGTHS (`left top` was an error),
-//! and `transform-origin` exactly two values in x-then-y order (`top left`
-//! and a lone `left` were errors).
+//! Tests that `transform-origin` and `perspective-origin` accept the 1- or 2-value `<position>`
+//! grammar (keywords in either order, missing axis defaulting to `center`).
 
 use azul_css::props::{
     basic::pixel::PixelValue,

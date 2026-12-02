@@ -1,7 +1,5 @@
-//! The lifecycle machine of the phones' GPU path, against a fake platform that enforces the rules of the real
-//! ones: Android's window has one producer and its surface must go before the window; iOS ends an app that
-//! issues a GL command in the background; a context is made once, current before a renderer is built on it.
-//! No window, no GL.
+//! State-machine tests for the mobile GPU lifecycle (`GpuLifecycle`) against a mock platform
+//! enforcing Android surface ordering and iOS background GL bans.
 
 use std::collections::HashMap;
 
@@ -270,14 +268,9 @@ const BRING_UP: [&str; 5] = [
     "StartFrames",
 ];
 
-// ---------------------------------------------------------------------------------------------
-// first surface, double init, resize
-// ---------------------------------------------------------------------------------------------
+// First surface, double init, and resize.
 
-/// The first surface brings the context, the surface and the renderer up, in the one order both platforms can
-/// follow, and frames run.
-///
-/// Mutation: any step of the order moved or left out.
+/// First `SurfaceCreated` brings up context, surface, and renderer in order and starts frames.
 #[test]
 fn the_first_surface_brings_everything_up_in_order() {
     let mut platform = Platform::new();
@@ -290,10 +283,7 @@ fn the_first_surface_brings_everything_up_in_order() {
     assert_eq!(platform.presented, 1);
 }
 
-/// A second `SurfaceCreated` of the same size is the same surface: nothing is made twice. Of another size it is
-/// a resize.
-///
-/// Mutation: a second context or surface; a second surface of another size taken for the same one.
+/// Repeated `SurfaceCreated` at the same size is a no-op; a different size resizes.
 #[test]
 fn a_second_init_of_the_same_surface_does_nothing() {
     let mut platform = Platform::ready();
@@ -305,10 +295,7 @@ fn a_second_init_of_the_same_surface_does_nothing() {
     assert_eq!(platform.surface, Some(landscape()));
 }
 
-/// A resize reallocates the drawable once; the same size, a collapse to nothing and a size before any surface
-/// asked for are no resize.
-///
-/// Mutation: a resize at every `layoutSubviews`; a drawable of no area.
+/// `Resized` reallocates only on a size or scale change (ignoring zero-size collapses and pre-surface resizes).
 #[test]
 fn a_resize_reallocates_the_drawable_only_when_it_changed() {
     let mut platform = Platform::ready();
@@ -329,15 +316,13 @@ fn a_resize_reallocates_the_drawable_only_when_it_changed() {
         trace(&platform.feed(Event::Resized(denser))),
         ["MakeCurrent", "ResizeSurface"]
     );
-    // a resize before any surface was asked for creates nothing
+    // Ignore resizes before any surface exists.
     let mut fresh = Platform::new();
     assert!(fresh.feed(Event::Resized(portrait())).is_empty());
     assert_eq!(fresh.machine.phase(), Phase::NoContext);
 }
 
-/// A view that is not laid out yet has no area: nothing is made until it has one.
-///
-/// Mutation: a context made for a surface of 0 x 0.
+/// Delays context creation until the surface has a non-zero area.
 #[test]
 fn a_surface_with_no_area_is_waited_for() {
     let mut platform = Platform::new();
@@ -366,7 +351,7 @@ fn the_surface_is_capped() {
     assert!((made.scale - 1.0).abs() < f32::EPSILON);
 }
 
-/// A frame is asked for while there is nothing to draw on: nothing is done.
+/// Ignores `Frame` events when no surface exists.
 #[test]
 fn a_frame_without_a_surface_is_nothing() {
     let mut platform = Platform::new();
@@ -375,14 +360,9 @@ fn a_frame_without_a_surface_is_nothing() {
     assert!(platform.feed(Event::Frame).is_empty());
 }
 
-// ---------------------------------------------------------------------------------------------
-// the surface goes away under a live context (Android)
-// ---------------------------------------------------------------------------------------------
+// Surface destroyed under a live context (Android).
 
-/// `TerminateWindow`: the surface is destroyed BEFORE the native window is released; the context and the
-/// renderer are kept, and the next window gets a surface without a new context or renderer.
-///
-/// Mutation: a surface left to the window's release; a context made again with the next window.
+/// On `SurfaceDestroyed`, destroys the surface before window release while retaining context and renderer for the next window.
 #[test]
 fn the_surface_goes_before_the_window_and_the_context_stays() {
     let mut platform = Platform::ready();
@@ -422,14 +402,9 @@ fn a_resize_after_the_window_went_makes_no_surface() {
     assert_eq!(platform.surface, None);
 }
 
-// ---------------------------------------------------------------------------------------------
-// the context is lost
-// ---------------------------------------------------------------------------------------------
+// Context loss.
 
-/// A loss with a surface alive rebuilds: the old objects are abandoned (the context is gone, so is every GL
-/// object), a new context, surface and renderer are made under the same window.
-///
-/// Mutation: a rebuild that deinit's the renderer of a lost context; a rebuild without the renderer.
+/// `ContextLost` with an active surface abandons old GL objects and rebuilds context, surface, and renderer.
 #[test]
 fn a_lost_context_is_rebuilt_under_the_same_window() {
     let mut platform = Platform::ready();
@@ -452,10 +427,7 @@ fn a_lost_context_is_rebuilt_under_the_same_window() {
     assert_eq!(platform.machine.losses(), 1);
 }
 
-/// Twice without a frame in between is the CPU renderer's turn: the second loss tears down in the order the
-/// platforms need and falls back, with the cause that says why.
-///
-/// Mutation: a third rebuild; the fall back before the surface is destroyed.
+/// A second `ContextLost` before presenting a frame tears down GL objects in order and falls back to CPU.
 #[test]
 fn a_context_lost_twice_without_a_frame_falls_back() {
     let mut platform = Platform::ready();
@@ -525,8 +497,7 @@ fn a_frame_that_cannot_go_out_is_a_loss() {
     );
 }
 
-/// A loss with no surface alive (Android between two windows) has nothing to rebuild a frame on: the old
-/// objects are abandoned and the next surface brings a new context.
+/// `ContextLost` without an active surface abandons GL objects and waits for the next surface.
 #[test]
 fn a_lost_context_with_no_surface_waits_for_the_next_surface() {
     let mut platform = Platform::ready();
@@ -541,7 +512,7 @@ fn a_lost_context_with_no_surface_waits_for_the_next_surface() {
     );
 }
 
-/// A loss before any context exists is nothing.
+/// Ignores `ContextLost` when no context exists.
 #[test]
 fn a_loss_without_a_context_is_nothing() {
     let mut platform = Platform::new();
@@ -549,14 +520,9 @@ fn a_loss_without_a_context_is_nothing() {
     assert_eq!(platform.machine.losses(), 0);
 }
 
-// ---------------------------------------------------------------------------------------------
-// the app is paused, in the background, back (iOS)
-// ---------------------------------------------------------------------------------------------
+// Pause, background, and resume (iOS).
 
-/// `applicationWillResignActive:`: the frames stop and every command is made to finish, in the state the app
-/// wants to be found in.
-///
-/// Mutation: frames that run on; no `glFinish`.
+/// `Paused` (`applicationWillResignActive:`) stops frames and flushes GL with `Finish`.
 #[test]
 fn pausing_stops_the_frames_and_finishes() {
     let mut platform = Platform::ready();
@@ -574,10 +540,7 @@ fn pausing_stops_the_frames_and_finishes() {
     );
 }
 
-/// `applicationDidEnterBackground:`: the last GL the platform allows, and then the fake platform bites at any
-/// GL command at all: every other event of the background is answered without one.
-///
-/// Mutation: any event that answers with a GL action in the background (the fake panics).
+/// `Backgrounded` (`applicationDidEnterBackground:`) performs the final `Finish`; subsequent background events issue no GL commands.
 #[test]
 fn the_background_is_answered_without_a_gl_command() {
     let mut platform = Platform::ready();
@@ -644,9 +607,7 @@ fn an_inactive_spell_without_the_background_resumes() {
     assert_eq!(trace(&performed), ["MakeCurrent", "StartFrames", "Present"]);
 }
 
-/// A rotation that came while the app was away is applied when it is back, once, before the first frame.
-///
-/// Mutation: the old size drawn; a resize at every event in the background.
+/// Size changes received in the background are deferred until `Resumed` before the first frame.
 #[test]
 fn a_rotation_in_the_background_is_applied_at_the_resume() {
     let mut platform = Platform::ready();
@@ -667,10 +628,7 @@ fn a_rotation_in_the_background_is_applied_at_the_resume() {
     assert_eq!(platform.surface, Some(landscape()));
 }
 
-/// A memory request that came in the background is answered when the app is back (or, if the app went to the
-/// background owing one, as the last GL of the handler).
-///
-/// Mutation: a trim that is dropped; one that touches GL in the background.
+/// Memory warnings received in the background are deferred and flushed on `Resumed`.
 #[test]
 fn a_memory_warning_in_the_background_is_answered_at_the_resume() {
     let mut platform = Platform::ready();
@@ -778,12 +736,9 @@ fn a_surface_that_goes_in_the_background_is_abandoned() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// memory
-// ---------------------------------------------------------------------------------------------
+// Memory pressure.
 
-/// A light trim releases the renderer's caches and keeps everything else; before there is anything to trim it
-/// is nothing.
+/// Light memory trim releases renderer caches while retaining context and surface (no-op before bring-up).
 #[test]
 fn a_light_trim_releases_the_caches_and_keeps_everything() {
     let mut platform = Platform::ready();
@@ -827,14 +782,9 @@ fn a_heavy_trim_without_a_surface_gives_the_context_back() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// the end
-// ---------------------------------------------------------------------------------------------
+// Shutdown.
 
-/// Closing with everything up tears down in the order the platforms need: the surface first, the renderer on a
-/// current context, then the context. Nothing is left, and nothing more is answered.
-///
-/// Mutation: the context destroyed before the renderer; the surface after the window.
+/// `Shutdown` tears down surface, renderer, and context in order and ignores subsequent events.
 #[test]
 fn shutdown_tears_down_in_order() {
     let mut platform = Platform::ready();
@@ -855,8 +805,7 @@ fn shutdown_tears_down_in_order() {
     assert!(platform.feed(Event::SurfaceCreated(portrait())).is_empty());
 }
 
-/// Closing a window that never got a context is nothing, and closing one between two windows (no surface) keeps
-/// the order.
+/// `Shutdown` is a no-op without a context, and destroys only renderer and context when no surface is active.
 #[test]
 fn shutdown_of_a_window_without_a_surface() {
     let mut fresh = Platform::new();
@@ -870,15 +819,9 @@ fn shutdown_of_a_window_without_a_surface() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// a failure at each step falls back
-// ---------------------------------------------------------------------------------------------
+// Bring-up failures fall back to CPU.
 
-/// A failure of each step of the bring-up ends the GPU attempt: what was made comes down in order, the surface
-/// before the CPU path takes the window, and nothing is left. The fallback names the stage that failed.
-///
-/// Mutation: a step whose failure is not reported; a teardown that leaves the context or the surface; the CPU
-/// path before the surface is destroyed.
+/// A failure at any bring-up stage tears down created resources in order (surface before CPU fallback) and reports the failing stage.
 #[test]
 fn a_failure_at_each_step_of_the_bring_up_falls_back() {
     let steps: [(&str, GpuStage, &[&str]); 7] = [
@@ -1067,9 +1010,7 @@ fn a_late_failure_report_after_the_end_is_ignored() {
         .is_empty());
 }
 
-// ---------------------------------------------------------------------------------------------
-// every order of events
-// ---------------------------------------------------------------------------------------------
+// Randomized event ordering.
 
 /// A small deterministic generator (xorshift64*), so that a failing sequence can be replayed.
 struct Rng(u64);
@@ -1087,12 +1028,7 @@ impl Rng {
     }
 }
 
-/// Thousands of events in every order, with failures injected at random: whatever happens, the fake platform's
-/// rules hold (no GL in the background, nothing on a window the CPU holds, a surface before a renderer, no
-/// second context), the machine's belief matches what exists, an ended path stays ended, and the CPU fall back is
-/// always the last thing an answer does.
-///
-/// Mutation: any of the transitions above that breaks a rule of the fake in some order the tests do not name.
+/// Fuzzes randomized event and failure sequences to verify platform GL invariants, state consistency, and terminal CPU fallback.
 #[test]
 fn any_order_of_events_keeps_the_rules_of_the_platforms() {
     for seed in 1..=500u64 {

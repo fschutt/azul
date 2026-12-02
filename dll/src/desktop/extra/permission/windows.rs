@@ -1,29 +1,11 @@
-//! Windows permission backend (MWA-C-permission): CapabilityAccessManager
-//! consent store.
+//! Windows permission backend using the `CapabilityAccessManager` ConsentStore.
 //!
-//! Win32 (unpackaged) apps cannot pop the consent prompt themselves — it
-//! appears on first device use, or the user flips the switch under
-//! `ms-settings:privacy-<cap>`. What Win32 CAN do reliably since 1809 is
-//! READ the per-user consent store the Settings app writes:
+//! Unpackaged Win32 apps cannot trigger consent prompts directly, so this backend reads the
+//! per-user HKCU ConsentStore and machine-wide HKLM Group Policy/MDM mirror via dlopen'd
+//! `advapi32!RegGetValueW` (packaged WinRT `AppCapability` per-app grants are not implemented).
 //!
-//! ```text
-//! HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\
-//!      ConsentStore\{webcam,microphone,location,...}\Value = "Allow"|"Deny"
-//! ```
-//!
-//! plus the machine-wide policy mirror under HKLM (Group Policy / MDM →
-//! `Restricted`). This backend reads those via a dlopen'd
-//! `advapi32!RegGetValueW` (dependency policy D9: dlopen + hand-rolled,
-//! no windows-rs) and parks the result through `push_async_result`, where
-//! the capability pump folds it into the `PermissionManager`.
-//!
-//! The WinRT `AppCapability.CheckAccessAsync` path (needed for PACKAGED
-//! apps whose per-app grants live outside the global store) requires
-//! hand-rolled combase activation + IAsyncOperation completion vtables,
-//! which are not implemented here.
-//!
-//! Mapping: "Allow" → Granted{Full}; "Deny" → Denied; HKLM "Deny" →
-//! Restricted; missing/other → NotDetermined.
+//! Mapping: HKLM `"Deny"` -> `Restricted`; HKCU `"Allow"` -> `Granted(Full)`; HKCU `"Deny"` ->
+//! `Denied`; missing or other values -> `NotDetermined`.
 
 use azul_layout::managers::permission::{
     AsyncPermissionResults, Capability, PermissionDiffEvent, PermissionQuality, PermissionState,
@@ -33,16 +15,13 @@ use azul_layout::managers::permission::{
 pub fn handle_event(event: &PermissionDiffEvent, results: &AsyncPermissionResults) {
     match event {
         PermissionDiffEvent::Subscribe { capability, .. } => {
-            // No prompt surface from Win32 — seed the manager with the
-            // consent store's current answer so get_permission_status is
-            // truthful. A Settings-app flip takes effect on the next
-            // Subscribe.
+            // Win32 has no prompt surface; seed the manager from the consent store.
             let state = probe_status(*capability);
             if state != PermissionState::NotDetermined {
                 results.push((*capability, state));
             }
         }
-        // Grants are user-scoped and persistent; nothing to release.
+        // Grants are user-scoped and persistent; no release action needed.
         PermissionDiffEvent::Release { .. } | PermissionDiffEvent::Reconfigure { .. } => {}
     }
 }
@@ -51,8 +30,7 @@ pub fn probe_status(capability: Capability) -> PermissionState {
     let Some(subkey) = consent_store_subkey(capability) else {
         return PermissionState::NotDetermined;
     };
-    // Machine policy first: an HKLM Deny means Group Policy / MDM blocks
-    // the capability for every user → Restricted (no prompt can help).
+    // Machine policy first: HKLM Deny blocks the capability for all users -> Restricted.
     if let Some(v) = read_consent_value(HKEY_LOCAL_MACHINE, subkey) {
         if v.eq_ignore_ascii_case("Deny") {
             return PermissionState::Restricted;

@@ -1,8 +1,4 @@
-//! GNOME Menu Manager V2 - Uses dlopen DBus implementation
-//!
-//! This is the newer implementation that loads libdbus-1.so dynamically
-//! and uses low-level protocol handlers from protocol_impl.rs.
-//! The older V1 implementation lives in `dbus_connection.rs`.
+//! GNOME menu manager V2 using `dlopen`-loaded `libdbus-1.so` and `protocol_impl.rs`.
 
 use std::{
     cell::Cell,
@@ -16,10 +12,7 @@ use super::{
 };
 use crate::desktop::shell2::linux::dbus::DBusLib;
 
-/// GNOME menu manager V2 with dlopen DBus
-///
-/// This version loads libdbus-1.so at runtime and uses the low-level
-/// protocol implementation for full cross-compilation support.
+/// GNOME menu manager loading `libdbus-1.so` at runtime for cross-compilation support.
 pub struct GnomeMenuManager {
     app_name: String,
     bus_name: String,
@@ -60,17 +53,7 @@ unsafe fn dbus_error_message(error: &crate::desktop::shell2::linux::dbus::DBusEr
 }
 
 impl GnomeMenuManager {
-    /// Create a new GNOME menu manager with dlopen DBus
-    ///
-    /// # Arguments
-    ///
-    /// * `app_name` - Application name (will be sanitized for DBus)
-    /// * `dbus_lib` - Shared DBus library instance (load once, share across windows)
-    /// * `trace` - Whether the integration logs its steps (`LinuxSettings::gnome_menu_debug`)
-    ///
-    /// # Returns
-    ///
-    /// Returns `Err` if DBus connection fails or GNOME menus not available.
+    /// Connects to the session D-Bus and exports the `org.gtk.Menus` / `org.gtk.Actions` interfaces.
     pub fn new(
         app_name: &str,
         dbus_lib: Arc<DBusLib>,
@@ -186,9 +169,7 @@ impl GnomeMenuManager {
 
         trace.log("All DBus interfaces registered successfully");
 
-        // GNOME Shell's Start / Activate calls arrive on this socket: put it
-        // in the run loops' wait set. Without it the exporter was served only
-        // when some window event happened to wake the loop.
+        // Watch the D-Bus socket in the event loop so GNOME Shell's Start / Activate calls wake the loop.
         crate::desktop::loop_waker::watch_dbus_connection(&dbus_lib, connection);
 
         Ok(Self {
@@ -219,19 +200,11 @@ impl GnomeMenuManager {
         format!("{}/menus/MenuBar", self.object_path)
     }
 
-    /// Push an application `Menu` to GNOME Shell.
+    /// Syncs an application `Menu` to GNOME Shell via D-Bus.
     ///
-    /// Converts the Azul menu tree into the flat DBus group/action
-    /// representation ([`MenuConversion::convert_menu`] /
-    /// [`MenuConversion::extract_actions`]) and registers it via
-    /// [`update_menu`](Self::update_menu) / [`register_actions`](Self::register_actions).
-    ///
-    /// A menu that shows the same items as the previously synced one (by
-    /// [`Menu::get_structure_hash`](azul_core::menu::Menu::get_structure_hash))
-    /// keeps its groups and only re-registers its actions: an app builds its
-    /// bar again with fresh callback data in every layout pass, and the old
-    /// actions would run the previous pass's data. So this is cheap to call
-    /// on every relayout.
+    /// When [`Menu::get_structure_hash`](azul_core::menu::Menu::get_structure_hash) is unchanged,
+    /// skips rebuilding groups and only re-registers actions so per-layout menu rebuilds stay
+    /// cheap while keeping callback data current.
     pub fn sync_menu(&self, menu: &azul_core::menu::Menu) -> Result<(), GnomeMenuError> {
         let hash = menu.get_structure_hash();
         let actions = MenuConversion::extract_actions(menu, self.trace)?;
@@ -250,9 +223,7 @@ impl GnomeMenuManager {
         Ok(())
     }
 
-    /// Update menu structure
-    ///
-    /// Stores the menu groups for GNOME Shell to query via Start() method.
+    /// Stores menu groups for GNOME Shell `Start()` queries.
     pub fn update_menu(&self, groups: Vec<DbusMenuGroup>) -> Result<(), GnomeMenuError> {
         let mut menu_groups = self.menu_groups.lock().unwrap();
 
@@ -270,9 +241,7 @@ impl GnomeMenuManager {
         Ok(())
     }
 
-    /// Register actions
-    ///
-    /// Stores actions for GNOME Shell to invoke via Activate() method.
+    /// Stores actions for GNOME Shell `Activate()` invocations.
     pub fn register_actions(&self, actions: Vec<DbusAction>) -> Result<(), GnomeMenuError> {
         let mut action_map = self.actions.lock().unwrap();
 
@@ -289,9 +258,7 @@ impl GnomeMenuManager {
         Ok(())
     }
 
-    /// Set X11 window properties to advertise DBus menu services
-    ///
-    /// This tells GNOME Shell where to find our menu via DBus.
+    /// Sets X11 window properties advertising this menu's D-Bus service to GNOME Shell.
     pub fn set_window_properties(
         &self,
         window_id: u64,
@@ -312,11 +279,7 @@ impl GnomeMenuManager {
         Ok(())
     }
 
-    /// Set Wayland window properties (best-effort)
-    ///
-    /// Unlike X11, Wayland doesn't have window properties. GNOME Shell on Wayland
-    /// uses the app_id from the xdg_toplevel protocol to match windows to DBus services.
-    /// This function exists for API consistency but doesn't set any properties.
+    /// Wayland equivalent of `set_window_properties` (no-op: GNOME Shell matches `xdg_toplevel` `app_id`).
     pub fn set_window_properties_wayland(
         &self,
         _surface_id: u64,
@@ -342,10 +305,7 @@ impl GnomeMenuManager {
         Ok(())
     }
 
-    /// Process pending DBus messages
-    ///
-    /// Should be called regularly (e.g., in event loop) to handle incoming
-    /// method calls from GNOME Shell.
+    /// Drains and dispatches pending incoming D-Bus messages.
     pub fn process_messages(&self) {
         unsafe {
             // Non-blocking: read once, dispatch until the queue is empty

@@ -1,22 +1,9 @@
-//! Shader disk cache for WebRender program binaries.
+//! Disk cache for WebRender compiled shader binaries (`glGetProgramBinary` / `glProgramBinary`).
 //!
-//! After a shader is lazily compiled + linked on first use, we extract the
-//! binary via `glGetProgramBinary()` and store it on disk. On the next app
-//! launch, the binary is loaded from disk and fed to `glProgramBinary()`,
-//! skipping the expensive compile + link step (~10-50ms per shader).
-//!
-//! Cache layout:
-//!   ~/Library/Caches/azul/shaders/<renderer_hash>/    (macOS)
-//!   ~/.cache/azul/shaders/<renderer_hash>/             (Linux)
-//!   %LOCALAPPDATA%\azul\shaders\<renderer_hash>\       (Windows)
-//!
-//! Each shader binary is stored as:
-//!   <digest_hex>.bin   — raw program binary bytes
-//!   <digest_hex>.meta  — 12 bytes: format (u32 LE) + digest (u64 LE)
-//!
-//! The `<renderer_hash>` subdirectory is a hash of the GL renderer string +
-//! GL version, ensuring that cache entries are invalidated when the GPU driver
-//! changes.
+//! Stores `.bin` (raw program binary) and `.meta` (`u32` LE format + `u64` LE digest) under a
+//! `<renderer_hash>` directory hashed from GL renderer and version strings (macOS
+//! `~/Library/Caches/azul/shaders/`, Linux `~/.cache/azul/shaders/`, Windows
+//! `%LOCALAPPDATA%\azul\shaders\`) so driver updates invalidate cached shaders automatically.
 
 use std::{
     collections::hash_map::DefaultHasher,
@@ -27,9 +14,7 @@ use std::{
 
 use webrender::{ProgramBinary, ProgramCache, ProgramCacheObserver, ProgramSourceDigest};
 
-/// The most program binaries one renderer's cache directory keeps. WebRender has a few hundred shader variants and an app
-/// uses a few dozen of them; a directory with more files than this is not ours any more (or a driver that writes a new
-/// binary per run), and it is emptied.
+/// Maximum cached program binaries per renderer directory; directories exceeding this limit are cleared.
 pub const MAX_CACHED_PROGRAMS: usize = 512;
 
 /// The most bytes one renderer's cache directory keeps (program binaries are 20 to 300 KB).
@@ -42,12 +27,11 @@ pub const fn over_cap(files: usize, bytes: u64) -> bool {
     files > MAX_CACHED_PROGRAMS || bytes > MAX_CACHE_BYTES
 }
 
-/// Checks a directory the platform hands the cache (an app's private cache directory): absolute, no `..`, a sane
-/// length. A relative path would put the cache wherever the process happens to run.
+/// Validates a platform-provided cache base directory (must be absolute, contain no `..`, and be <= 1024 bytes).
 ///
 /// # Errors
 ///
-/// What is wrong with it, in a word the diagnostic line shows.
+/// Returns a short diagnostic string describing the invalid path condition.
 pub fn validate_base_dir(dir: &Path) -> Result<(), String> {
     if !dir.is_absolute() {
         return Err(format!("{} is not an absolute path", dir.display()));
@@ -64,9 +48,8 @@ pub fn validate_base_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Where an Android app keeps the compiled programs, best first, from the app's private files directory
-/// (`AndroidApp::internal_data_path`, `/data/user/0/<package>/files`): the app's `cache` directory beside it (the
-/// system empties it when storage runs low, which is what a cache wants), else a directory of its own in `files`.
+/// Candidate shader cache directories for Android derived from `internal_data_path`, preferring
+/// the sibling `cache/azul/shaders` directory (system-evictable) over `internal_data_path/azul-shaders`.
 #[must_use]
 pub fn android_cache_candidates(internal_data_path: &Path) -> Vec<PathBuf> {
     let mut candidates = Vec::with_capacity(2);
@@ -77,9 +60,8 @@ pub fn android_cache_candidates(internal_data_path: &Path) -> Vec<PathBuf> {
     candidates
 }
 
-/// The directory an Android app keeps the compiled programs in: the first of [`android_cache_candidates`] whose app directory
-/// (two levels above the candidate: `cache` for the first, the app's own for the second) `is_dir` says exists, or `None` when none
-/// does. The caller passes the file system's answer; the choice itself is pure.
+/// Selects the first candidate from [`android_cache_candidates`] whose app parent directory exists
+/// according to `is_dir`, or `None` if neither exists.
 #[must_use]
 pub fn choose_android_cache_dir(
     internal_data_path: &Path,
@@ -112,22 +94,18 @@ pub struct ShaderDiskCache {
 }
 
 impl ShaderDiskCache {
-    /// Create a new shader disk cache for the given GL renderer.
-    ///
-    /// The `gl_renderer` and `gl_version` strings are hashed to create a
-    /// subdirectory, ensuring cache invalidation when drivers change.
-    ///
-    /// Returns `None` if the cache directory cannot be determined.
+    /// Creates a shader disk cache under the default platform cache directory for `(gl_renderer, gl_version)`.
+    /// Returns `None` if the cache directory cannot be determined or opened.
     pub fn new(gl_renderer: &str, gl_version: &str) -> Option<Self> {
         Self::open(None, gl_renderer, gl_version).ok()
     }
 
-    /// Like [`Self::new`] under `base_dir` (an app's private cache directory) when one is given, and with the reason
-    /// when there is no cache. A directory over the caps ([`over_cap`]) is emptied.
+    /// Opens a shader disk cache under `base_dir` (or the default platform cache directory if `None`),
+    /// clearing the directory if it exceeds [`over_cap`].
     ///
     /// # Errors
     ///
-    /// The directory is not valid, cannot be made, or the platform has none.
+    /// Returns an error if `base_dir` is invalid, cannot be created, or the platform has no cache path.
     pub fn open(
         base_dir: Option<&Path>,
         gl_renderer: &str,
@@ -292,7 +270,7 @@ impl ProgramCacheObserver for ShaderDiskCache {
     }
 
     fn set_startup_shaders(&self, _entries: Vec<Arc<ProgramBinary>>) {
-        // We don't maintain a separate startup shader list — we load all
+        // We don't maintain a separate startup shader list -- we load all
         // cached binaries on startup. This callback is a no-op.
     }
 
@@ -310,7 +288,7 @@ impl ProgramCacheObserver for ShaderDiskCache {
     }
 
     fn notify_program_binary_failed(&self, program_binary: &Arc<ProgramBinary>) {
-        // A cached binary failed to link — remove it from disk so we don't
+        // A cached binary failed to link -- remove it from disk so we don't
         // keep trying to load a broken binary.
         let digest_hex = format!("{:016x}", program_binary.source_digest.0);
         let bin_path = self.cache_dir.join(format!("{}.bin", digest_hex));

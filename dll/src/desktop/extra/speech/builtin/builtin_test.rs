@@ -97,7 +97,7 @@ impl Microphone for FakeMicrophone {
                 Ok(())
             }
             Some(Take::Break(why)) => Err(why),
-            // After the script nothing comes: a device that is open and silent.
+            // Script exhausted: device stays open and silent.
             None => Ok(()),
         }
     }
@@ -454,7 +454,7 @@ fn registering_files_that_are_not_there_names_what_is_missing_and_where_it_looke
         .expect("no engine");
     assert_eq!(failure.status, BuiltinStatus::EngineMissing);
     assert!(failure.message.contains("/nowhere/libcactus.so"), "{}", failure.message);
-    // Nothing named, nothing next to the program, nothing linked in.
+    // Empty paths with no adjacent or linked engine.
     let dir = std::env::temp_dir().join(format!("azul-speech-builtin-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a scratch folder");
     let failure = Builtin::from_files("", "", Some(&dir), source(), Tuning::default()).err().expect("no files");
@@ -517,8 +517,8 @@ fn a_recognizer_that_looks_for_its_files_says_where_it_looked_and_opens_no_micro
     drop(std::fs::remove_dir_all(&dir));
 }
 
-/// Favouring a word pulls the probability of the RIGHT word down (a correct "enum" came out at
-/// 0.32 with the vocabulary): the word says it was favoured, so nobody reads the number as doubt.
+/// Biased vocabulary lowers the engine's raw probability for matching words; marking them
+/// `biased` prevents misreading that drop as low confidence.
 #[test]
 fn a_word_of_the_vocabulary_is_marked_so_its_probability_is_not_read_as_doubt() {
     let reply = r#"{"text":"Rename the enum, AzReview and the speech session.","language":"en","words":[{"word":"Rename","start":0.0,"end":0.4,"probability":0.99},{"word":"the","start":0.4,"end":0.5,"probability":1.0},{"word":"enum,","start":0.5,"end":0.9,"probability":0.32},{"word":"AzReview","start":0.9,"end":1.5,"probability":0.55},{"word":"and","start":1.5,"end":1.6,"probability":1.0},{"word":"the","start":1.6,"end":1.7,"probability":1.0},{"word":"speech","start":1.7,"end":2.0,"probability":0.9},{"word":"session.","start":2.0,"end":2.4,"probability":0.7}]}"#;
@@ -540,7 +540,7 @@ fn a_word_of_the_vocabulary_is_marked_so_its_probability_is_not_read_as_doubt() 
             ("session.", true)
         ]
     );
-    // Without a vocabulary nothing is marked.
+    // Without a vocabulary, no words are marked.
     let mut plain = rig_with_reply(reply);
     let answer = listen(&mut plain, "en", 10_000);
     assert!(answer.words.iter().all(|w| !w.biased));
@@ -554,7 +554,7 @@ fn rig_with_reply(reply: &str) -> Rig {
 /// (the microphone takes a moment to start), once; and never when no microphone could be opened.
 #[test]
 fn the_flowing_signal_comes_once_with_the_first_sound_and_not_with_the_start_of_the_call() {
-    // The microphone is open but delivers nothing for two reads.
+    // Microphone is open but returns empty buffers for the first two reads.
     let mut script = vec![Take::Sound(Vec::new()), Take::Sound(Vec::new())];
     script.extend(takes(16_000, 500, 1_000, 1_500));
     let mut rig = rig(Ok(GERMAN_REPLY.to_string()), 16_000, script, None);
@@ -576,7 +576,7 @@ fn the_flowing_signal_comes_once_with_the_first_sound_and_not_with_the_start_of_
     assert_eq!(at.len(), 1, "once: {at:?}");
     assert!(at[0] >= 20, "after the two empty reads, not at the start: {at:?}");
 
-    // No microphone: nothing flowed, nothing is signalled.
+    // Without a microphone, `flowing` never fires.
     let mut refused = rig_with_refusal();
     let count = Arc::new(Mutex::new(0u32));
     let counter = {
@@ -777,7 +777,7 @@ fn a_cancelled_call_gives_the_microphone_up_instead_of_keeping_it() {
 
 #[test]
 fn a_microphone_that_is_not_kept_is_closed_before_the_engine_runs() {
-    // The old behaviour with a keeper that keeps nothing: opened for the call, closed at its end.
+    // Unretained keeper behavior: microphone opens for the call and closes when done.
     let mut rig = kept_rig(0);
     rig.room.push_takes(600, 1_200, 1_500);
     drop(kept_listen(&mut rig, 10_000));
@@ -804,7 +804,7 @@ fn an_identifier_goes_to_the_engine_with_its_spoken_parts_and_the_words_of_both_
     assert_eq!(rig.builtin.vocabulary.entries().len(), 200);
 }
 
-// ---- the stream ----
+// Stream tests
 
 use super::super::recognizer::{Answer, EventKind, StreamOptions};
 
@@ -1098,7 +1098,7 @@ fn a_microphone_that_fails_mid_stream_gives_what_was_said_and_then_the_failure()
     assert_eq!(*rig.opened.lock().unwrap(), 1);
 }
 
-// ---- the model the program fetches (the store) ----
+// Model store tests
 
 mod with_a_store {
     use std::sync::{Arc, Mutex};
@@ -1114,8 +1114,7 @@ mod with_a_store {
         Box::new(FakeSource { rate: 16_000, takes: None, refuse: None, opened: Arc::new(Mutex::new(0)) })
     }
 
-    /// A folder with a file where the engine library is looked for (nothing loads it in these tests: the
-    /// places only ask that there is one) and no model.
+    /// Creates a directory containing a dummy engine library file (not loaded) and no model.
     fn folder_with_an_engine(name: &str) -> std::path::PathBuf {
         let dir = scratch(name);
         std::fs::create_dir_all(&dir).expect("a scratch folder");
@@ -1224,8 +1223,7 @@ mod with_a_store {
 
     #[test]
     fn without_an_engine_the_model_is_not_fetched_at_all() {
-        // No library here and none linked: a model would be 17 MB for nothing. (A build with the static
-        // engine has the engine, and then the model is what is missing: Automatic fetches it.)
+        // Without an engine, skip downloading the 17 MB model (static-engine builds still fetch on read_model).
         let dir = scratch("builtin-no-engine");
         std::fs::create_dir_all(&dir).expect("a scratch folder");
         let fake = Fake::new(body());

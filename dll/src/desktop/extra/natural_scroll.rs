@@ -1,20 +1,10 @@
-//! The platform's NATURAL-SCROLLING preference (9b-ii-b-i-a), read once at
-//! startup for `AppConfig::natural_scroll = System`.
+//! Platform natural-scrolling preference read at startup for `AppConfig::natural_scroll = System`.
 //!
-//! Every desktop platform applies the user's preference to the deltas it
-//! hands the app, so this is a READING, never a second flip - see the field's
-//! docs. Blind on Windows and macOS (no session to test on here; the user's
-//! ruling was to implement and cross-compile), `None` where a platform has no
-//! such setting or the read fails.
-//!
-//! * macOS: `NSUserDefaults` `com.apple.swipescrolldirection` - the "Natural scrolling" checkbox;
-//!   the key is absent on a fresh account, and then the system default is ON.
-//! * Windows: the precision touchpad's `ScrollDirection` under
-//!   `HKCU\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad`: `0` = "downwards motion
-//!   scrolls down" (natural), `0x100` = reversed. Absent = the default, natural.
-//! * Wayland: not here - the compositor says so per pointer through
-//!   `wl_pointer.axis_relative_direction`, and the Wayland backend publishes that as it arrives.
-//! * X11, Android, iOS: nothing to read.
+//! Desktop platforms already apply this preference to scroll deltas, so this only queries the OS setting:
+//! - macOS: `NSUserDefaults` `com.apple.swipescrolldirection` (absent key defaults to `true`).
+//! - Windows: `HKCU\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad\ScrollDirection` (`0` = natural, `0x100` = reversed).
+//! - Wayland: reported per pointer via `wl_pointer.axis_relative_direction` in the Wayland backend.
+//! - Other platforms (X11, Android, iOS): returns `None`.
 
 /// The platform's preference: `Some(true)` natural, `Some(false)` classic,
 /// `None` unknown.

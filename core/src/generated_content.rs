@@ -1,36 +1,9 @@
-//! Generated content: the `::before` and `::after` of an element.
+//! CSS generated content (`::before`, `::after`, inline `::marker`, `::footnote-call`, and `::footnote-marker`).
 //!
-//! A rule with a `content` value (`.tag::before { content: "#" attr(data-n) }`)
-//! gives its host a first or a last child. That child is a real node of the
-//! styled DOM, made before the cascade ([`insert_generated_nodes`]), so the
-//! ordinary cascade styles it (the css parser writes the rule as
-//! `.tag > ::before`), it inherits from its host, it takes its host's
-//! interaction states (it is a part of it), and the layout lays it out like any
-//! inline child. It holds one text node.
-//!
-//! An inline list item (`display: inline list-item`) gets its `::marker` the
-//! same way, as its first child: a block list item's marker sits outside its
-//! box and the layout makes it, an inline one's starts its inline content.
-//!
-//! A footnote (`float: footnote`, CSS Generated Content for Paged Media)
-//! gets two: its `::footnote-marker` as its first child, and its
-//! `::footnote-call`, which "is inserted in its place" in the flow the
-//! footnote is taken out of - the one generated node that is not a child of
-//! its host but the SIBLING before it. Its rules are still written `host >
-//! ::footnote-call`; the selector matcher takes a call's host for its
-//! parent (`style::matches_html_element_in`). Both show the `footnote`
-//! counter unless a `content` is declared for them, and `content: none`
-//! turns either off. (`::footnote-marker::after`, the draft's default for
-//! the ". " after the marker's number, does not exist here - a
-//! pseudo-element has no pseudo-elements; the ". " is part of the marker's
-//! default content instead.)
-//!
-//! After every cascade, [`fill_generated_text`] writes that text from the
-//! node's `content` (a marker's from its list item's `list-style-type`):
-//! strings, `attr()`, `counter()` / `counters()` and quotes.
-//! The counters count there, in document order: `counter-reset`,
-//! `counter-increment`, `counter-set` and the `list-item` counter every list
-//! item steps, with HTML's `<ol start reversed>` and `<li value>`.
+//! [`insert_generated_nodes`] materializes generated nodes as real `StyledDom` nodes before the
+//! cascade (as first/last host children, or as the sibling immediately before a `float: footnote` host).
+//! After cascading, [`fill_generated_text`] evaluates `content`, `attr()`, quotes, and document-order
+//! CSS counters (`counter-reset`, `counter-increment`, `counter-set`, `list-item`, `footnote`).
 
 use alloc::{
     collections::BTreeMap,
@@ -135,10 +108,8 @@ fn makes_inline_list_item(declarations: &[CssDeclaration]) -> bool {
     })
 }
 
-/// The host part of a generated-content rule: everything before `end` (its
-/// `> ::before`, or the whole path for a marker), without the host's own
-/// interaction pseudo-classes. The node exists in every state; the cascade
-/// decides when it shows.
+/// Extracts the host selector prefix before `end` without the host's interaction
+/// pseudo-classes (the generated node is created once and shown conditionally by the cascade).
 fn host_path(path: &CssPath, end: usize) -> CssPath {
     let selectors = &path.selectors.as_ref()[..end];
     let compound = selectors
@@ -157,10 +128,8 @@ fn host_path(path: &CssPath, end: usize) -> CssPath {
     CssPath::new(kept)
 }
 
-/// Whether a node can have generated content: an element that lays out
-/// children of its own. Text, replaced elements (images, form fields,
-/// embedded views), metadata and generated content itself have none, as in
-/// browsers; SVG content is excluded by the caller.
+/// Returns whether `node` is an element container eligible for generated content
+/// (excludes text, replaced elements, metadata, and generated nodes; SVG is filtered by callers).
 const fn can_host(node: &NodeData) -> bool {
     !node.is_anonymous()
         && !matches!(
@@ -251,22 +220,9 @@ impl Moved {
     }
 }
 
-/// Inserts the generated nodes `css` asks for into `dom`, and moves the node
-/// indices the stylesheet's scopes name along with their nodes. Returns
-/// `false`, changing nothing, when no rule makes content.
-///
-/// A host gets a `::before` (its first child) or a `::after` (its last) when
-/// any rule with a `content` value can select one for it, in any state and
-/// under any condition: the node set stays as it is until the DOM is
-/// rebuilt. Whether a node shows is the cascade's answer - under
-/// `content: none` it is `display: none`
-/// ([`CssPropertyCache::hide_contentless_generated_nodes`]).
 #[allow(clippy::too_many_lines)] // one pass: decide the hosts, rebuild the arena, move the scopes
-/// The hosts the rules of `css` give generated nodes: `(is ::before, host)`
-/// for every rule with a `content`, and the hosts that get a `::marker`
-/// node - those a rule makes inline list items, and those a `::marker` rule
-/// styles the marker of (a block list item lays that marker out itself and
-/// takes its style from the node).
+/// Collects host selectors for `content` rules (`(is_before, host)`) and inline
+/// list-item / `::marker` rules from `css`.
 fn generating_hosts(css: &Css) -> (Vec<(bool, CssPath)>, Vec<CssPath>) {
     let rules: Vec<(bool, CssPath)> = css
         .rules
@@ -345,10 +301,8 @@ fn inline_list_item_inline(node: &NodeData) -> bool {
     })
 }
 
-/// Whether a rule of `css` can give a node generated content ([`insert_generated_nodes`]: a
-/// `content` rule, a `::marker` rule or an inline list item, a footnote).
-///
-/// A DOM styled under such a sheet can gain nodes when a node of it starts to match the rule.
+/// Returns whether any rule in `css` can generate pseudo-element nodes
+/// (`content`, `::marker`, inline list item, or footnote).
 #[must_use]
 pub fn css_generates_nodes(css: &Css) -> bool {
     let (rules, marker_rules) = generating_hosts(css);
@@ -362,6 +316,11 @@ pub fn node_generates_nodes(node: &NodeData) -> bool {
     inline_list_item_inline(node) || footnote_inline(node)
 }
 
+/// Materializes generated nodes required by `css` into `dom` and remaps stylesheet scope ranges.
+/// Returns `false` without modifying `dom` when no rule generates content.
+///
+/// Conditional or stateful generated nodes are always inserted and hidden via `display: none`
+/// during cascade when `content: none` ([`CssPropertyCache::hide_contentless_generated_nodes`]).
 #[allow(clippy::too_many_lines)] // one pass over the DOM: each step feeds the next and reads its locals
 pub fn insert_generated_nodes(dom: &mut CompactDom, css: &mut Css) -> bool {
     let (rules, marker_rules) = generating_hosts(css);
@@ -377,7 +336,7 @@ pub fn insert_generated_nodes(dom: &mut CompactDom, css: &mut Css) -> bool {
         return false;
     }
 
-    // Which nodes get which generated node, decided on the old arena.
+    // Determine generated nodes per host on the pre-insertion arena.
     let n = dom.node_data.internal.len().min(dom.node_hierarchy.internal.len());
     let mut before = alloc::vec![false; n];
     let mut after = alloc::vec![false; n];
@@ -485,8 +444,7 @@ pub fn insert_generated_nodes(dom: &mut CompactDom, css: &mut Css) -> bool {
         return false;
     }
 
-    // The new arena in document order: every old node, a `::before` right
-    // after its host, a `::after` once the host's subtree has ended.
+    // Build the new arena in document order (`::before` after host, `::after` after host subtree).
     let old_nodes = &dom.node_hierarchy.internal;
     let mut old_end: Vec<usize> = (0..n).collect();
     for i in (0..n).rev() {
@@ -519,10 +477,7 @@ pub fn insert_generated_nodes(dom: &mut CompactDom, css: &mut Css) -> bool {
             .parent
             .filter(|p| p.index() < i)
             .map(|p| old_to_new[p.index()]);
-        // CSS Generated Content for Paged Media, "Creating footnotes": "The
-        // footnote element is removed from the flow, and a ::footnote-call
-        // pseudo-element is inserted in its place": a child of the
-        // footnote's PARENT, right before the footnote.
+        // CSS GCPM: insert `::footnote-call` as a child of the footnote's parent right before the footnote.
         if let (true, Some(parent)) = (footnote[i], new_parent) {
             push_generated(NodeType::FootnoteCall, parent, &mut data, &mut parents);
         }
@@ -600,10 +555,9 @@ pub fn insert_generated_nodes(dom: &mut CompactDom, css: &mut Css) -> bool {
 }
 
 impl CssPropertyCache {
-    /// Makes a generated node `display: none` in every state its `content`
-    /// makes nothing in (`none`, `normal`, or no `content` at all), as a
-    /// browser makes no box for it then. In a state that has content while the
-    /// resting state has none, the node keeps the display it would have had.
+    /// Sets generated nodes to `display: none` in any state whose resolved
+    /// `content` produces no box (`none`, `normal`, or unset). In a state with
+    /// content while the resting state has none, the node keeps the display it would have had.
     ///
     /// Runs inside the cascade on the matched rules (`css_props` still in its
     /// build phase, the last entry of a type winning), before they are sorted.
@@ -752,7 +706,7 @@ impl CssPropertyCache {
 
 /// The text of the `::marker` of an inline list item: its number in its
 /// list style followed by `. `, or its bullet followed by a space (CSS Lists
-/// 3 s3.1, the `::marker` UA content); nothing for `list-style-type: none`.
+/// 3 s3.1, the `::marker` UA content); empty string for `list-style-type: none`.
 fn marker_text(value: i32, style: StyleListStyleType) -> String {
     match style {
         StyleListStyleType::None => String::new(),
@@ -865,12 +819,11 @@ fn list_item_value(node: &NodeData) -> Option<i32> {
         .and_then(|v| v.as_str().trim().parse::<i32>().ok())
 }
 
-/// The value the `list-item` counter of an `<ol reversed>` starts at: its
-/// `start`, else the number its items count down from - their number, or,
-/// when an item sets its own (`<li value>`), that value plus the items before
-/// it, so they count down into it (`a b c=30` numbers 32 31 30) - plus one,
-/// which the first item's step takes away (CSS Lists 3 s4.4.2, as Chrome
-/// numbers). `None` for a list that counts up.
+/// Computes the starting `list-item` counter value for `<ol reversed>` (CSS Lists 3 s4.4.2),
+/// or `None` for non-reversed lists.
+///
+/// Uses explicit `start`, or the item count / `<li value>` plus preceding item count (+1 before
+/// the first item's decrement).
 fn reversed_list_start(
     node_data: &[NodeData],
     hierarchy: &[NodeHierarchyItem],
@@ -920,12 +873,10 @@ fn display_of(
         .and_then(|v| v.get_property().copied())
 }
 
-/// Walks the document in order, counting its counters (CSS Lists 3 s4), and
-/// hands every element to `visit` with the counters in scope once it has
-/// reset, incremented and set its own (`counter-reset`, `counter-increment`
-/// and `counter-set`, each a list): `(index, id, node, parent, counters)`.
-/// An element with `display: none` makes no box, so it and its subtree count
-/// nothing and are not visited.
+/// Walks elements in document order, tracking CSS counters (`counter-reset`, `counter-increment`,
+/// `counter-set` per CSS Lists 3 s4) and invoking `visit(index, id, node, parent, counters)`.
+///
+/// Skips `display: none` elements and their subtrees.
 #[allow(clippy::too_many_lines)] // one walk: scopes, resets, increments, the visit
 fn walk_counters(
     node_data: &[NodeData],
@@ -991,11 +942,8 @@ fn walk_counters(
         } else {
             None
         };
-        // The `footnote` counter is PREDEFINED (CSS Generated Content for
-        // Paged Media, "The Footnote Counter"): it is there for the whole
-        // document, as if the root element reset it. Made by the first
-        // footnote instead, it would be that footnote's parent's, and the
-        // notes of every paragraph would start at 1.
+        // Predefined document-wide `footnote` counter (CSS GCPM): initialize at root so
+        // footnotes across different subtrees share one sequence.
         if parent.is_none() && reset.is_none_or(|r| !r.names("footnote")) {
             counters.reset("footnote", 0, i, parent);
         }
@@ -1033,13 +981,8 @@ fn walk_counters(
             let step = if counters.counts_down("list-item") { -1 } else { 1 };
             counters.increment("list-item", step, i, parent);
         }
-        // CSS Generated Content for Paged Media, "The Footnote Counter":
-        // "The footnote counter is a predefined counter associated with
-        // the footnote element. [...] It should be incremented for each
-        // footnote." Unless the element's own `counter-increment` names
-        // it, as for a list item's counter.
-        // (The compact cache answers for the resting state without a
-        // cascade lookup, like every compact fast path.)
+        // Implicitly increment the `footnote` counter on `float: footnote` elements
+        // unless `counter-increment` already names it.
         let float = match cache.compact_cache.as_ref() {
             Some(cc) if state.is_normal() => Some(cc.get_float(i)),
             _ => cache
@@ -1051,10 +994,7 @@ fn walk_counters(
         if is_footnote && increment.is_none_or(|c| !c.names("footnote")) {
             counters.increment("footnote", 1, i, parent);
         }
-        // `counter-set` comes last (CSS Lists 3 s4.3). HTML's `<li value>`
-        // sets the item's number first, so an author's `counter-set` of
-        // `list-item` still has the last word, as a declaration beats the
-        // attribute's hint.
+        // Apply HTML `<li value>` before CSS `counter-set` so author `counter-set` overrides (CSS Lists 3 s4.3).
         if let Some(value) = list_item_value(node) {
             counters.set("list-item", value, i, parent);
         }
@@ -1083,15 +1023,11 @@ fn generated_texts(
 ) -> Vec<(usize, String)> {
     let mut quote_depth = 0_usize;
     let mut out = Vec::new();
-    // A `::footnote-call` stands before its footnote in the document, but
-    // shows the counter as its footnote left it ("the same counter value
-    // must be used for both", GCPM "Resetting the footnote counter"): its
-    // text waits for the footnote, `(footnote, text node, call)`.
+    // `::footnote-call` precedes its footnote in DOM order but uses the post-incremented
+    // footnote counter value; defer its text via `(footnote, text_node, call)`.
     let mut waiting_call: Option<(usize, usize, usize)> = None;
-    // The `content` of a footnote's call or marker: the declared one, else
-    // the draft's default, the footnote counter - with ". " after it in the
-    // marker (the draft's `::footnote-marker::after { content: '. ' }`,
-    // which this engine has no pseudo-element of a pseudo-element for).
+    // Evaluate declared `content` or fall back to the `footnote` counter (with ". " suffix
+    // for `::footnote-marker`).
     let mark_content = |index: usize, node: &NodeData| -> String {
         cache
             .get_content(
@@ -1132,8 +1068,8 @@ fn generated_texts(
                 if let (Some(text_node), Some(footnote)) =
                     (hierarchy[i].first_child_id(id), hierarchy[i].next_sibling_id())
                 {
-                    // Until its footnote is counted: nothing (a footnote
-                    // that is `display: none` is never counted).
+                    // Empty until its footnote is counted (skipped if the
+                    // footnote is `display: none`).
                     out.push((text_node.index(), String::new()));
                     waiting_call = Some((footnote.index(), text_node.index(), i));
                 }
@@ -1197,7 +1133,7 @@ fn generated_texts(
 /// Its `list-item` counter (CSS Lists 3 s4.6: `counter-reset`, `<ol start /
 /// reversed>`, `<li value>` and `counter-increment` taken into account), for
 /// block list items, whose marker the layout makes, and inline ones alike.
-/// One walk of the document; an element with `display: none` counts nothing.
+/// One walk of the document; an element with `display: none` is skipped.
 #[must_use]
 pub fn list_item_numbers(styled_dom: &StyledDom) -> BTreeMap<NodeId, i32> {
     let states: Vec<StyledNodeState> = styled_dom
@@ -1220,15 +1156,10 @@ pub fn list_item_numbers(styled_dom: &StyledDom) -> BTreeMap<NodeId, i32> {
     numbers
 }
 
-/// Writes the text of every generated node from its `content`, counting the
-/// document's counters on the way (CSS Lists 3 s4). `states` are the nodes'
-/// interaction states (empty: none raised).
+/// Evaluates `content` and CSS counters in document order to populate generated text nodes.
 ///
-/// Runs after a cascade and reads what it resolved; walks the DOM once in
-/// document order, the order counters count in. A DOM without generated
-/// nodes returns after one scan. A text that did not change is left as it
-/// is; the layout finds a changed one by its content, and a state change that
-/// moves it also changes its generated node's `content`, which relays it out.
+/// Runs post-cascade using `states` (empty slice means resting state) and leaves unchanged
+/// generated text untouched so layout diffs remain incremental.
 pub fn fill_generated_text(
     node_data: &mut [NodeData],
     hierarchy: &[NodeHierarchyItem],
@@ -1256,11 +1187,10 @@ pub fn fill_generated_text(
 }
 
 impl StyledDom {
-    /// Gives `node` - a node without children at the end of the arena, as a
-    /// node a callback inserts at runtime is - the `::marker`, `::before` and
-    /// `::after` the retained author style sheet makes for it, as the
-    /// creation of the styled DOM does for every node. Returns whether it
-    /// made any; their style and text come with the next restyle.
+    /// Appends `::marker`, `::before`, and `::after` pseudo-element nodes for a childless
+    /// runtime-inserted `node` at the end of the arena from `retained_author_css`.
+    ///
+    /// Returns whether any generated nodes were added (style and text resolve on next restyle).
     pub fn append_generated_nodes_of(&mut self, node: NodeId) -> bool {
         let len = self.node_data.len();
         if node.index() + 1 != len
@@ -1431,12 +1361,8 @@ fn language_quotes(lang: &str) -> &'static [(&'static str, &'static str)] {
     }
 }
 
-/// The text `content` makes for a generated node: its strings, the
-/// attributes of `host`, its counters and its quotes (`quotes`: one mark
-/// pair per nesting level, the last standing for deeper levels), in order.
-/// `none` and `normal` make nothing; images (`url()`) are not text, and what
-/// follows a `/` (the alternative text, for assistive technology) is not
-/// shown.
+/// Evaluates a CSS `content` value into plain text (strings, `attr()`, counters, and `quotes`),
+/// returning an empty string for `none`/`normal` and omitting `url()` / `/` alt text.
 fn content_text(
     value: &str,
     host: Option<&NodeData>,
@@ -1484,7 +1410,7 @@ fn content_text(
                 }
                 *quote_depth += 1;
             }
-            // A close-quote with no quotation open writes nothing (CSS 2.2
+            // A close-quote with no quotation open is a no-op (CSS 2.2
             // s12.3.2).
             "close-quote" if *quote_depth > 0 => {
                 *quote_depth -= 1;
@@ -1545,12 +1471,8 @@ fn function_text(
     }
 }
 
-/// Says, once per process, that `function(counter_name)` reads a page counter
-/// the document does not have: `counter(page)` and `counter(pages)` are the
-/// page counters of paged media, which are not counters of the document, so
-/// they render 0 (on every page: a generated text is one string, not one per
-/// page). A counter the document made itself under such a name is its own, and
-/// nothing is missing.
+/// Emits a once-per-process diagnostic when `function(counter_name)` references an
+/// undefined `page` or `pages` counter (paged-media page counters render as `0`).
 fn warn_if_a_page_counter(function: &str, counter_name: &str, counters: &Counters) {
     if !matches!(counter_name, "page" | "pages") || counters.innermost(counter_name).is_some() {
         return;

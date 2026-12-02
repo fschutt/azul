@@ -1,7 +1,4 @@
-//! `<webview>` on Windows: Microsoft Edge `WebView2`, a controller per view
-//! on a clip child window of the azul window. These are the backend's own
-//! conversions and what a window says when `WebView2` is missing: the
-//! window side is the engine's (`layout/tests/a_webview*`).
+//! Unit tests for Windows `WebView2` placement conversions and unavailable-runtime diagnostics.
 
 use azul_core::{
     geom::{LogicalPosition, LogicalRect, LogicalSize},

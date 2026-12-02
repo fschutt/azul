@@ -1,8 +1,4 @@
-//! A scripted recognizer: the unit tests and a headless or E2E run drive the same chain code
-//! ([`super::chain::Chain`]) with it that a real run drives with the system's recognizer and the
-//! built-in model. A script is a list of steps, one per listen call: words said after a delay (with
-//! their times and probabilities), nothing said, a refusal, a failure part-way. Time is a
-//! [`Clock`]: a [`ManualClock`] makes a delay of ten seconds cost nothing. std only.
+//! Scripted [`Recognizer`] implementation (`MockSpeech`) and [`ManualClock`] for deterministic tests and headless/E2E runs.
 
 use std::{
     collections::VecDeque,
@@ -73,7 +69,7 @@ pub enum Step {
         words: Vec<Word>,
         language: String,
     },
-    /// Nothing is said for the whole time of the call.
+    /// Simulates a silent call (`NothingHeard`).
     Silence,
     /// The recognizer refuses at once: `Denied` or `Unavailable`, with the message.
     Refuse { outcome: Outcome, message: String },
@@ -88,7 +84,7 @@ pub enum Step {
 /// What a script does when its steps are used up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Then {
-    /// Nothing is heard any more.
+    /// Emits silence once all scripted steps are consumed.
     Silence,
     /// The last step again, as often as asked.
     RepeatLast,

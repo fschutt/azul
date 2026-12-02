@@ -96,7 +96,7 @@ pub const fn gallery_columns(count: usize) -> usize {
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct CallShell {
-    /// The header (the call clock, REC, the signal), or nothing.
+    /// Optional header DOM (such as call timer, recording indicator, and signal quality), or `None` when omitted.
     pub header: OptionDom,
     /// The tiles (the camera, the remote videos, a shared screen).
     pub tiles: DomVec,
@@ -106,15 +106,11 @@ pub struct CallShell {
     pub devices: OptionDom,
     /// The controls bar.
     pub controls: Dom,
-    /// The stage (a shared screen, the active speaker), or nothing. With a
-    /// stage the main pane shows it large over a filmstrip of the tiles
-    /// (the speaker / presentation layout); without one the tiles are an
-    /// even gallery.
+    /// Optional primary stage DOM (shared screen or active speaker); when `Some`, shows the stage above a participant filmstrip, and when `None`, renders participants as an even gallery.
     pub stage: OptionDom,
     /// The tiles' share of the width beside the side column (default 0.75).
     pub tiles_ratio: f32,
-    /// The widget theme this shell is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme override (`with_theme`), or `None` to follow the application theme.
     pub theme: OptionUiTheme,
 }
 
@@ -139,7 +135,7 @@ impl CallShell {
         self.stage = OptionDom::Some(stage);
     }
 
-    /// [`Self::set_stage`] for the builder chain.
+    /// Builder method for `set_stage`.
     #[must_use]
     pub fn with_stage(mut self, stage: Dom) -> Self {
         self.set_stage(stage);
@@ -151,7 +147,7 @@ impl CallShell {
         self.header = OptionDom::Some(header);
     }
 
-    /// [`Self::set_header`] for the builder chain.
+    /// Builder method for `set_header`.
     #[must_use]
     pub fn with_header(mut self, header: Dom) -> Self {
         self.set_header(header);
@@ -165,7 +161,7 @@ impl CallShell {
         self.tiles = DomVec::from_vec(v);
     }
 
-    /// [`Self::add_tile`] for the builder chain.
+    /// Builder method for `add_tile`.
     #[must_use]
     pub fn with_tile(mut self, tile: Dom) -> Self {
         self.add_tile(tile);
@@ -177,7 +173,7 @@ impl CallShell {
         self.side_panel = OptionDom::Some(side_panel);
     }
 
-    /// [`Self::set_side_panel`] for the builder chain.
+    /// Builder method for `set_side_panel`.
     #[must_use]
     pub fn with_side_panel(mut self, side_panel: Dom) -> Self {
         self.set_side_panel(side_panel);
@@ -189,7 +185,7 @@ impl CallShell {
         self.devices = OptionDom::Some(devices);
     }
 
-    /// [`Self::set_devices`] for the builder chain.
+    /// Builder method for `set_devices`.
     #[must_use]
     pub fn with_devices(mut self, devices: Dom) -> Self {
         self.set_devices(devices);
@@ -201,7 +197,7 @@ impl CallShell {
         self.tiles_ratio = ratio;
     }
 
-    /// [`Self::set_tiles_ratio`] for the builder chain.
+    /// Builder method for `set_tiles_ratio`.
     #[must_use]
     pub const fn with_tiles_ratio(mut self, ratio: f32) -> Self {
         self.set_tiles_ratio(ratio);
@@ -213,7 +209,7 @@ impl CallShell {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -228,7 +224,7 @@ impl CallShell {
         s
     }
 
-    /// The [`OfficeShell`] this shell is, its own parts (the tiles, the
+    /// The `OfficeShell` this shell is, its own parts (the tiles, the
     /// controls row, the devices) built in the shell's theme. The chrome
     /// the presets share (the F6 / splitter hooks) is set on it.
     #[must_use]

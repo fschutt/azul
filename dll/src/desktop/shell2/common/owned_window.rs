@@ -1,16 +1,13 @@
-//! A top-level window the app opens as OWNED by the window whose callback opened it:
-//! an Options window, an event editor, a presenter's console.
+//! Owned top-level window support (`WindowCreateOptions::owned`).
 //!
-//! An owned window stays above its owner, minimises and comes back with it, and closes
-//! when the owner closes (through its own close guard, so a window with unsaved work
-//! can still ask). The app sets `WindowCreateOptions::owned`; the shell fills in the
-//! owner, the window that created it, because an app has no platform id to name.
+//! Owned windows (e.g., Options or editor dialogs) stay above their owner window, minimize and
+//! restore with it, and close when the owner closes. The shell populates the creator's platform
+//! window ID as the parent when the app sets `owned` without an explicit `parent_window_id`.
 
 use azul_layout::window_state::WindowCreateOptions;
 
-/// The options a window created by the window `creator` (its platform id, the
-/// registry key) is opened with: an owned window whose options name no parent takes
-/// `creator` as its owner. Anything else is opened as it was asked for.
+/// Returns `options` with `parent_window_id` set to `creator` when `owned` is true and no parent
+/// is specified.
 #[must_use]
 pub fn with_owner(options: &WindowCreateOptions, creator: u64) -> WindowCreateOptions {
     let mut options = options.clone();

@@ -1,13 +1,8 @@
-//! Linux: sysfs, read on the monitor thread (a handful of small files, no daemon asked):
+//! Linux battery/thermal backend reading sysfs directly on the monitor thread (no daemon IPC).
 //!
-//! - the system batteries in `/sys/class/power_supply` (`capacity`, `status`; a mouse's or a
-//!   headset's battery, `scope` `Device`, does not count) - [`readings::of_power_supplies`];
-//! - Low Power Mode: `/sys/firmware/acpi/platform_profile` is `low-power`, the profile
-//!   power-profiles-daemon's power saver sets (GNOME's and KDE's power mode switch) -
-//!   [`readings::low_power_of_platform_profile`]; a machine without the ACPI platform profile
-//!   says no;
-//! - the thermal state: each zone of `/sys/class/thermal` against its own trip points, the
-//!   hottest zone deciding - [`readings::thermal_of_zones`].
+//! - **Batteries**: `/sys/class/power_supply` (`capacity`, `status`; `scope = Device` peripherals excluded).
+//! - **Low Power Mode**: `/sys/firmware/acpi/platform_profile == "low-power"` (`false` if ACPI profile is absent).
+//! - **Thermal**: hottest trip-point comparison across `/sys/class/thermal`.
 
 use std::path::Path;
 

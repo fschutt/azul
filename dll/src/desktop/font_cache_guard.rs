@@ -1,36 +1,14 @@
-//! The font manifest, checked before it is believed.
+//! Validation guard for `rust_fontconfig::registry::FcFontRegistry`'s cached `manifest.bin`.
 //!
-//! The registry of system fonts (`rust_fontconfig::registry::FcFontRegistry`) keeps what its scan found in one file,
-//! the MANIFEST (`.../rfc/fonts/manifest.bin` in the platform's cache directory, the app's own cache directory on
-//! Android), so that a second start loads a few hundred faces in 5 ms instead of parsing every font file of the
-//! machine again (about 200 ms on macOS). rust-fontconfig 5.2.0 reads that file back on faith: it checks the
-//! format number and inserts every entry. It never looks at the font files again, so
+//! `rust-fontconfig` loads `manifest.bin` without checking whether system fonts or the
+//! environment changed. This module stores a sibling `manifest.key` recording:
+//! - azul version and manifest format version
+//! - OS build (`kern.osversion` on macOS/iOS, `/etc/os-release` on Linux)
+//! - hash of scanned directories, plus manifest byte length and checksum
+//! - `(size, mtime)` of each listed font file (checked across up to 4 threads)
 //!
-//! - after an OS update that replaced a system font the OLD names, weights and coverage stay in the registry,
-//! - a font that was removed stays, and every layout that picks it fails to load it,
-//! - the file is rewritten on EVERY start, even when nothing changed,
-//! - a file written by another build of the app, or cut by a crash, is trusted as far as its bytes happen to parse.
-//!
-//! This module is the check. Next to the manifest lives a KEY FILE (`manifest.key`, text) written by the same code
-//! that writes the manifest, naming what the manifest was made under and what it describes:
-//!
-//! - the build of azul and the format of the manifest (a library that parses differently makes other entries),
-//! - the OS build (macOS and iOS `kern.osversion`, Linux `/etc/os-release`; Windows and Android rely on the next
-//!   item: an OS update replaces the files),
-//! - a hash of the directories the registry scans (an app that scans more makes a manifest of its own),
-//! - the length and a hash of the manifest itself (a manifest that is not the one this key file belongs to is a
-//!   manifest nobody vouches for: a cut file, a damaged file, the file of another process),
-//! - the size and the modification time of EVERY font file the manifest lists.
-//!
-//! [`check`] compares all of it with the machine: one read of each file of the pair, one `open` + `fstat` of each font
-//! (on up to four threads: about a millisecond for 800 fonts). Anything that differs is no cache: the verdict says why
-//! ([`Reason`]) and the caller scans as if there were none, then writes both files again ([`write_key_file`] after
-//! the registry saved the manifest). Both writes are atomic (a temporary file of its own, then a rename), so a reader sees
-//! the old file or the new one; two processes writing together leave a pair that does not match, which the next start
-//! sees as [`Reason::ManifestChanged`] and replaces, never as a hit.
-//!
-//! A new font file needs no check: the scan of the directories finds it and parses it, as it does after a hit today.
-//! Nothing here deletes a file of the user: a rejected cache is replaced by a rename.
+//! [`check`] validates the manifest against `manifest.key` and the live font files (~1 ms for 800
+//! fonts). On mismatch, the caller rescans and updates both files atomically via rename.
 
 use std::{
     fs::{File, OpenOptions},
@@ -41,9 +19,7 @@ use std::{
 
 use super::font_instance_store::checksum;
 
-/// The format of the key file: bumped when its lines change (an older file is [`Reason::KeyFileDamaged`]), and WITH THE
-/// rust-fontconfig PIN: a library that computes other values from the same font files (coverage, names, weights)
-/// reads a manifest of the old one without error, and only another number here makes the cache rebuild.
+/// Key file format version; bump on key-line format changes or `rust-fontconfig` upgrades that alter manifest contents.
 pub const KEY_FILE_VERSION: u32 = 1;
 
 /// The first word of a key file.
@@ -132,9 +108,7 @@ pub struct KeyFile {
 }
 
 impl KeyFile {
-    /// The text of the key file: a line each for the format, the build, the manifest format, the OS build, the scanned
-    /// directories, the manifest, the number of fonts, then `size mtime path` for each font, then `end` (a file that was
-    /// cut before it is damaged).
+    /// Serializes the key file as line-oriented text ending with `end` (truncated files fail parsing).
     #[must_use]
     pub fn to_text(&self) -> String {
         let mut text = String::with_capacity(160 + self.fonts.len() * 96);
@@ -154,12 +128,7 @@ impl KeyFile {
         text
     }
 
-    /// Reads a key file back. Any line that is not where it should be, a number that is not one, a count that is not the
-    /// number of fonts, or a missing `end` is an error that says which.
-    ///
-    /// # Errors
-    ///
-    /// The text is not a key file of this version.
+    /// Parses a key file from text, returning an error if any line is missing, out of order, or malformed.
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut lines = text.lines();
         let mut next = |what: &str| lines.next().ok_or_else(|| format!("the file ends before the {what} line"));
@@ -208,7 +177,7 @@ impl KeyFile {
     }
 }
 
-/// The text of `line` after the word `name` and a space (`os` with nothing after it is the empty text).
+/// Returns the value after `name ` on `line`, or `""` when `line == name`.
 fn field<'a>(line: &'a str, name: &str) -> Result<&'a str, String> {
     let rest = line
         .strip_prefix(name)
@@ -294,12 +263,11 @@ impl std::fmt::Display for Reason {
 /// What [`check`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// The manifest is the one its key file describes, under this key, and every font is as it was: load it, scan
-    /// nothing again, write nothing (unless the scan finds a new font).
+    /// Manifest matches the key file and all listed fonts match on disk; load directly without rescanning or rewriting.
     Hit,
-    /// There is no manifest: the first start, or a cache directory that was emptied.
+    /// No manifest exists (initial launch or cleared cache directory).
     Miss,
-    /// The platform has no cache directory for this process: nothing is read and nothing is kept.
+    /// No platform cache directory is available; skip reading and persistence.
     NoDirectory,
     /// There is a manifest that must not be used: scan, then replace it.
     Rebuilt(Reason),
@@ -393,9 +361,7 @@ struct FontsFound {
     first: Option<String>,
 }
 
-/// Size and modification time (whole seconds since the epoch) of the file at `path`, read the way the manifest
-/// wrote them: the file is OPENED and the open file asked, so a font the sandbox lets the app read by its path
-/// (iOS) is not "gone" for want of a `stat` by name.
+/// Returns `(size, mtime_secs)` for `path` via `File::open` + `metadata()`, matching sandbox access on iOS where path-based `stat` can fail.
 #[must_use]
 pub fn stat_of(path: &str) -> Option<(u64, u64)> {
     let meta = File::open(path).and_then(|file| file.metadata()).ok()?;
@@ -472,12 +438,11 @@ pub fn stats_of(paths: impl IntoIterator<Item = String>) -> Vec<FontStat> {
     fonts
 }
 
-/// Writes the key file of `manifest` (after the manifest was written): the manifest as it is on disk NOW is what the
-/// file describes, `fonts` is what the registry loaded them from.
+/// Writes `manifest`'s sibling key file from the manifest bytes on disk and `fonts`.
 ///
 /// # Errors
 ///
-/// The manifest cannot be read, or the key file cannot be written.
+/// Returns an error if `manifest` cannot be read or the key file cannot be written.
 pub fn write_key_file(manifest: &Path, key: &Key, fonts: Vec<FontStat>) -> std::io::Result<()> {
     let bytes = std::fs::read(manifest)?;
     let file = KeyFile {
@@ -492,21 +457,17 @@ pub fn write_key_file(manifest: &Path, key: &Key, fonts: Vec<FontStat>) -> std::
 /// What the end of a scan did to the files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Persisted {
-    /// The start was a hit and the scan found nothing new: the manifest and the key file are exactly as they were (not
-    /// rewritten, not touched).
+    /// Cache hit and rescan found the same face count; neither file was rewritten.
     Unchanged,
-    /// The scan found no font at all: an empty manifest would be a hit that knows none, so nothing is kept.
+    /// Scan found zero fonts; skip persisting an empty manifest.
     NothingFound,
     /// The manifest and its key file were written.
     Written,
-    /// A write failed: the next start scans again (the files are the old pair or none, never half of one).
+    /// Write or rename failed; the previous pair (or neither file) remains intact.
     Failed,
 }
 
-/// The end of a scan: writes the manifest (`save_manifest`, the registry's own atomic save) and then the key file that
-/// vouches for it (`font_paths`: every font file the registry loads from) - unless the start was a hit
-/// (`loaded_faces` is what it loaded) and the scan ended with as many faces: then NOTHING is written, so a start
-/// that finds the machine as it was leaves the cache alone (no rewrite, no new modification time, no disk traffic).
+/// Persists `manifest` and its key file after a scan, skipping disk writes when a cache hit loaded the same `faces_now` count.
 pub fn persist(
     manifest: &Path,
     key: &Key,
@@ -530,12 +491,11 @@ pub fn persist(
     }
 }
 
-/// Writes `bytes` to `path` so that a reader sees the old file or the new one: a temporary file of this call's own
-/// name next to it (created exclusively, so no two writers share one), synced, then renamed over `path`.
+/// Atomically writes `bytes` to `path` via an exclusively created temporary file, `sync_all`, and rename.
 ///
 /// # Errors
 ///
-/// The directory cannot be made, or the file cannot be written or renamed (the temporary file is removed then).
+/// Returns an error if directory creation, write, sync, or rename fails (cleaning up the temporary file).
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;

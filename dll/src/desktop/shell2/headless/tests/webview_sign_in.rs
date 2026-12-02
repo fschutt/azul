@@ -1,13 +1,6 @@
-//! A `<webview>` on the headless backend (WEBVIEW17): the shell's web view
-//! pump (`common::webview`) creates and places the view through the
-//! backend, dispatches what the backend (and a test's simulation) reports
-//! to the view's callbacks, and answers the backend's navigation request
-//! with what they decided.
-//!
-//! The flow is a cloud drive's sign-in: the app shows the provider's
-//! authorize page and catches the redirect to its loopback redirect URI in
-//! its `WebViewNavigationRequested` callback - reading the `code`, cancelling
-//! the navigation - so the view never loads a page nobody serves.
+//! Headless `<webview>` OAuth sign-in flow test: verifies `common::webview` creates/positions the
+//! view, dispatches `WebViewNavigationRequested`, and cancels loopback redirect navigations after
+//! extracting the auth `code`.
 
 use azul_core::{
     events::{ComponentEventFilter, EventFilter},

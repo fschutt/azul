@@ -1,18 +1,5 @@
-//! X11 tooltip: an override-redirect window showing text drawn by azul's CPU
-//! text path.
-//!
-//! The core X text path (`XDrawString`) draws Latin-1 bytes in a server font that
-//! cannot be measured without its `XFontStruct` and cannot wrap. So the text is
-//! shaped, wrapped and rasterized by the same CPU path the Wayland tooltip uses
-//! (`render_wrapped_text_to_pixmap`) and put into the window with `XPutImage`.
-//! The window is exactly the measured text's size and is placed by the rule every
-//! floating surface follows (`azul_layout::placement`): below its anchor, above it
-//! where there is no room, inside the work area of the monitor (XRandR) the anchor
-//! is on - placed in the parent's logical px and put on the root in physical ones.
-//!
-//! Architecture:
-//! - TooltipWindow: Wrapper around X11 Window with override-redirect
-//! - Lifecycle: Create once, show/hide as needed
+//! X11 override-redirect tooltip window rendered via CPU text shaping (`render_wrapped_text_to_pixmap`)
+//! and uploaded with `XPutImage`, positioned using `azul_layout::placement` on the anchor's XRandR monitor.
 
 use std::{
     ffi::{c_char, c_uint, c_void},
@@ -34,14 +21,14 @@ use super::{defines::*, dlopen::Xlib};
 const TOOLTIP_FONT_SIZE_PX: f32 = 12.0;
 /// Padding around the tooltip's text in logical pixels.
 const TOOLTIP_PADDING_PX: f32 = 4.0;
-/// Tooltip background colour (light yellow).
+/// Tooltip background color (light yellow).
 const TOOLTIP_BG_COLOR: ColorU = ColorU {
     r: 0xFF,
     g: 0xFF,
     b: 0xF0,
     a: 0xFF,
 };
-/// Tooltip text colour (black).
+/// Tooltip text color (black).
 const TOOLTIP_TEXT_COLOR: ColorU = ColorU {
     r: 0x00,
     g: 0x00,
@@ -74,10 +61,7 @@ pub struct TooltipWindow {
 }
 
 impl TooltipWindow {
-    /// Create a new tooltip window
-    ///
-    /// Creates an X11 window with override-redirect for tooltip display.
-    /// The window is initially unmapped and can be shown with `show()`.
+    /// Creates an unmapped override-redirect X11 tooltip window.
     pub fn new(
         xlib: Rc<Xlib>,
         display: *mut super::dlopen::Display,
@@ -199,10 +183,8 @@ impl TooltipWindow {
                 shown_height,
             );
 
-            // Map BEFORE drawing: X11 discards output drawn to an unviewable
-            // window, and this window selects no ExposureMask (nobody would
-            // repaint it). XSync so the map has been processed by the server
-            // before the image is put.
+            // Map and `XSync` before drawing; X11 discards output to unmapped windows and this
+            // window selects no `ExposureMask`.
             if !self.is_visible {
                 (self.xlib.XMapWindow)(self.display, self.window);
                 (self.xlib.XSync)(self.display, 0);
@@ -248,10 +230,7 @@ impl TooltipWindow {
         Ok(())
     }
 
-    /// Hide the tooltip
-    ///
-    /// Unmaps the tooltip window without destroying it.
-    /// Can be shown again with `show()`.
+    /// Unmaps the tooltip window without destroying it so it can be shown again.
     pub fn hide(&mut self) -> Result<(), String> {
         if !self.is_visible {
             return Ok(());

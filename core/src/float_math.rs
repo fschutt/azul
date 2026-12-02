@@ -1,10 +1,7 @@
-//! The float functions std puts on `f32` and `f64` (`sqrt`, `sin`,
-//! `mul_add`, ...), for builds without std, where core has none of them.
+//! `libm`-backed float math trait for `no_std` builds.
 //!
-//! A file that calls them imports [`FloatMath`] only in those builds
-//! (`#[cfg(not(feature = "std"))] use crate::float_math::FloatMath as _;`).
-//! With std the inherent methods are found first, so std builds compute
-//! exactly what they always did; without std the same calls reach libm.
+//! Files import [`FloatMath`] under `#[cfg(not(feature = "std"))]`; `std` builds resolve the
+//! inherent `f32`/`f64` methods directly.
 
 pub(crate) trait FloatMath: Sized {
     fn round(self) -> Self;

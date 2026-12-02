@@ -1,11 +1,9 @@
-//! The codes of the Java biometric helper and what they mean to the engine. No device.
+//! Unit tests mapping `AzulBiometric` helper status and sensor codes to engine types.
 
 use super::*;
 
-/// One cause per code (the contract of `AzulBiometric.mapError`): the user closing the sheet is Cancelled, never a fall back
-/// to the passcode; too many tries are LockedOut; nothing enrolled is NotEnrolled; a code nobody sends is an Error.
-///
-/// Mutation: 6 and 7 mapped to `Error` (the state before the model: a lockout and an empty enrolment were both "Error").
+/// Maps each `AzulBiometric.mapError` code to one `BiometricResult` (`6` -> `LockedOut`,
+/// `7` -> `NotEnrolled`, user cancel stays `Cancelled`, unknown codes -> `Error`).
 #[test]
 fn every_code_of_the_java_helper_names_one_result() {
     assert_eq!(map_result(0), BiometricResult::Authenticated);

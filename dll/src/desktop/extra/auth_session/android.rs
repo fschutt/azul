@@ -1,22 +1,10 @@
-//! Android: the sign-in page in a Custom Tab, the redirect back through the app's own scheme
-//! (`com.azul.auth.AzulAuthSession`, scripts/android).
+//! Android OAuth sign-in via Chrome Custom Tabs (`com.azul.auth.AzulAuthSession`).
 //!
-//! 1. [`start`] parks the session (id -> its answer's slot) in [`PENDING`] and calls
-//!    `AzulAuthSession.start(activity, id, url, scheme, ephemeral)`: an `ACTION_VIEW` intent
-//!    with the Custom Tabs session extra, so Chrome (and every Custom Tabs browser) shows the
-//!    page as a tab over the app; a browser without Custom Tabs opens it as a page.
-//! 2. The provider redirects to `<scheme>:...`. The manifest's `AzulAuthSession$RedirectActivity`
-//!    (its intent filter names the scheme: `AZ_ANDROID_AUTH_SCHEME` in build-android.sh) hands
-//!    the URL to `AzulActivity` with `CLEAR_TOP | SINGLE_TOP` - the tab closes, the running
-//!    instance gets it in `onNewIntent` -, which passes it to `AzulAuthSession.onIntent`, which
-//!    calls [`Java_com_azul_auth_AzulAuthSession_nativeOnRedirect`] with the URL.
-//! 3. The app comes back WITHOUT the redirect (the user closed the tab): `AzulActivity.onResume`
-//!    after the pause the tab caused reports a cancel the same way.
-//!
-//! The answer goes through `auth_session::finish` like every platform's; a session whose time
-//! is up is dropped on both sides (`AzulAuthSession.cancel`), so a late redirect is ignored. A
-//! sign-in the system ended by killing the process while the tab showed is lost: the new
-//! process has no session waiting.
+//! - [`start`] stores the session in [`PENDING`] and launches an `ACTION_VIEW` Custom Tab intent.
+//! - Redirects to `<scheme>:...` route via `AzulAuthSession$RedirectActivity` (`AZ_ANDROID_AUTH_SCHEME`)
+//!   to `AzulActivity` (`CLEAR_TOP | SINGLE_TOP`), which invokes [`Java_com_azul_auth_AzulAuthSession_nativeOnRedirect`].
+//! - Returning without a redirect triggers cancellation in `AzulActivity.onResume`; timeouts drop the
+//!   session on both sides via `AzulAuthSession.cancel`. Process death during sign-in drops pending state.
 
 #![allow(non_snake_case)]
 
@@ -140,7 +128,7 @@ unsafe fn string_of(env: &mut jni::JNIEnv<'_>, raw: jni::sys::jstring) -> Option
     owned
 }
 
-// ───────── JNI inbound: Java → Rust ─────────────────────────────────
+// JNI inbound: Java -> Rust
 
 /// `AzulAuthSession.nativeOnRedirect(id, urlOrNull, reasonOrNull)`: the redirect of session
 /// `id` arrived (`url`), or the app came back without it (`reason`).

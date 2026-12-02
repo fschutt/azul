@@ -1,7 +1,4 @@
-//! Azul-specific CSS properties for advanced layout features
-//!
-//! Defines `StyleExclusionMargin` (spacing between text and shape exclusions)
-//! and `StyleHyphenationLanguage` (BCP 47 language code for automatic hyphenation).
+//! Azul-specific `StyleExclusionMargin` and `StyleHyphenationLanguage` CSS properties.
 
 use alloc::string::String;
 use core::num::ParseFloatError;
@@ -18,20 +15,11 @@ use crate::{
     },
 };
 
-/// `-azul-exclusion-margin` property: defines margin around shape exclusions
-///
-/// This property controls the spacing between text and shapes that text flows around.
-/// It's similar to `shape-margin` but specifically for exclusions (text wrapping).
-///
-/// # Example
-/// ```css
-/// .element {
-///     -azul-exclusion-margin: 10.5;
-/// }
-/// ```
+/// `-azul-exclusion-margin` CSS property controlling spacing between text and shape exclusions.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleExclusionMargin {
+    /// Wrapped inner value for `StyleExclusionMargin`.
     pub inner: FloatValue,
 }
 
@@ -89,10 +77,12 @@ impl_display! { StyleExclusionMarginParseError, {
 #[cfg(feature = "parser")]
 impl_from!(ParseFloatError, StyleExclusionMarginParseError::FloatValue);
 
+/// Owned parse error returned when parsing a CSS `style exclusion margin` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleExclusionMarginParseErrorOwned {
+    /// Parse error `float value` while parsing `style exclusion margin`.
     FloatValue(AzString),
 }
 
@@ -134,20 +124,11 @@ pub fn parse_style_exclusion_margin(
         .map_err(StyleExclusionMarginParseError::FloatValue)
 }
 
-/// `-azul-hyphenation-language` property: specifies language for hyphenation
-///
-/// This property defines the language code (BCP 47 format) used for automatic
-/// hyphenation. Examples: "en-US", "de-DE", "fr-FR"
-///
-/// # Example
-/// ```css
-/// .element {
-///     -azul-hyphenation-language: "en-US";
-/// }
-/// ```
+/// `-azul-hyphenation-language` CSS property specifying the BCP 47 language tag (such as `"en-US"`) for automatic hyphenation.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleHyphenationLanguage {
+    /// Wrapped inner value for `StyleHyphenationLanguage`.
     pub inner: AzString,
 }
 
@@ -202,10 +183,12 @@ impl_display! { StyleHyphenationLanguageParseError, {
     InvalidString(e) => format!("Invalid -azul-hyphenation-language value: {}", e),
 }}
 
+/// Owned parse error returned when parsing a CSS `style hyphenation language` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleHyphenationLanguageParseErrorOwned {
+    /// Parse error `invalid string` while parsing `style hyphenation language`.
     InvalidString(AzString),
 }
 
@@ -348,10 +331,7 @@ mod tests {
 
 #[cfg(test)]
 mod autotest_generated {
-    //! Adversarial tests: malformed / huge / unicode parser input, numeric
-    //! saturation (`FloatValue` encodes `f32 * 1000.0` into an `isize`, so every
-    //! non-finite input must land on a *finite* encoded value), encode/decode
-    //! round-trips and predicate invariants.
+    //! Tests for malformed/unicode parser inputs, `FloatValue` saturation, round-trips, and predicates.
     #![allow(clippy::float_cmp)]
 
     use super::*;
@@ -365,9 +345,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // StyleExclusionMargin::is_initial (predicate)
-    // ---------------------------------------------------------------------
+    // StyleExclusionMargin::is_initial
 
     #[test]
     fn exclusion_margin_is_initial_true_and_false() {
@@ -414,9 +392,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // StyleHyphenationLanguage::is_initial (predicate)
-    // ---------------------------------------------------------------------
+    // StyleHyphenationLanguage::is_initial
 
     #[test]
     fn hyphenation_is_initial_true_and_false() {
@@ -462,9 +438,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // Formatting / round-trip of the value types
-    // ---------------------------------------------------------------------
+    // Formatting and round-trip tests
 
     #[cfg(feature = "codegen")]
     #[test]
@@ -531,9 +505,7 @@ mod autotest_generated {
         assert_eq!(hash(&a), hash(&d));
     }
 
-    // ---------------------------------------------------------------------
-    // parse_style_exclusion_margin (parser)
-    // ---------------------------------------------------------------------
+    // parse_style_exclusion_margin
 
     #[cfg(feature = "parser")]
     #[test]
@@ -785,9 +757,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // StyleExclusionMarginParseError::to_contained / ...Owned::to_shared
-    // ---------------------------------------------------------------------
+    // StyleExclusionMarginParseError conversions
 
     #[cfg(feature = "parser")]
     #[test]
@@ -805,10 +775,7 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn exclusion_margin_error_to_shared_is_lossy_but_total() {
-        // to_shared() cannot rebuild a ParseFloatError from its message, so it
-        // always yields the empty-string error. Pin that: it is the one shape a
-        // caller can rely on, and it must never panic - not even for a message
-        // that no ParseFloatError would ever produce.
+        // `to_shared()` yields the empty-string `ParseFloatError` without panicking.
         let empty_err_msg: AzString = format!("{}", "".parse::<f32>().unwrap_err()).into();
 
         for msg in [
@@ -837,9 +804,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
-    // parse_style_hyphenation_language (parser)
-    // ---------------------------------------------------------------------
+    // parse_style_hyphenation_language
 
     #[cfg(feature = "parser")]
     #[test]
@@ -955,9 +920,7 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn parse_hyphenation_language_accepts_any_ascii_alphanumeric_tag() {
-        // The validation is "ASCII alphanumeric + interior hyphens", so purely
-        // numeric and nonsense-but-ASCII tags are accepted today. Characterises
-        // the current (lax) behaviour so a future tightening is a visible change.
+        // Lax ASCII-alphanumeric check accepts numeric and arbitrary ASCII tags (current behavior).
         for input in [
             "0",
             "123",
@@ -1052,9 +1015,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // StyleHyphenationLanguageParseError::to_contained / ...Owned::to_shared
-    // ---------------------------------------------------------------------
+    // StyleHyphenationLanguageParseError conversions
 
     #[cfg(feature = "parser")]
     #[test]
@@ -1102,18 +1063,7 @@ mod autotest_generated {
         assert!(err.to_contained().to_shared() == err);
     }
 
-    // ---------------------------------------------------------------------
-    // Regression: a lone quote must fail validation, not panic.
-    // ---------------------------------------------------------------------
-
-    /// A lone quote character must return `Err`, not panic.
-    ///
-    /// `parse_style_hyphenation_language("\"")` used to see a string that both
-    /// starts and ends with `"`, slice `&trimmed[1..trimmed.len() - 1]` ==
-    /// `&s[1..0]`, and panic with "slice index starts at 1 but ends at 0". Any
-    /// CSS input of `-azul-hyphenation-language: ";` reached it. The `len() >= 2`
-    /// guard now keeps a single-quote input intact so it fails BCP-47
-    /// validation cleanly.
+    /// Ensures a lone quote returns `Err` rather than panicking on out-of-bounds slicing.
     #[cfg(feature = "parser")]
     #[test]
     fn parse_hyphenation_language_lone_quote_must_not_panic() {

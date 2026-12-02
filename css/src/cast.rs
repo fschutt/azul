@@ -1,13 +1,10 @@
 //! Internal numeric-cast helpers.
 //!
-//! Each function isolates one `as` conversion that clippy flags
-//! (`cast_precision_loss` / `cast_possible_truncation` / `cast_sign_loss` /
-//! `cast_possible_wrap`) behind a single documented `#[allow]`, so call sites
-//! stay lint-clean without scattering raw casts or per-file helpers. Every one is
-//! a behaviour-preserving wrapper around `as` (float→int saturates, int→int wraps
-//! per Rust semantics); they exist to *name the intent*, not to change behaviour.
+//! Isolates `as` conversions (`cast_precision_loss` / `cast_possible_truncation` /
+//! `cast_sign_loss` / `cast_possible_wrap`) behind documented `#[allow]` wrappers.
+//! Preserves standard Rust `as` semantics (float-to-int saturates, int-to-int wraps).
 
-/// `isize` → `f32`. Loses precision only for magnitudes above 2^24; layout
+/// `isize` -> `f32`. Loses precision only for magnitudes above 2^24; layout
 /// coordinates and CSS dimensions stay far within that range.
 #[inline]
 #[must_use]
@@ -16,7 +13,7 @@ pub(crate) const fn isize_to_f32(v: isize) -> f32 {
     v as f32
 }
 
-/// `usize` → `f32`. Loses precision only above 2^24 (counts/lengths stay small).
+/// `usize` -> `f32`. Loses precision only above 2^24 (counts/lengths stay small).
 #[inline]
 #[must_use]
 #[allow(clippy::cast_precision_loss)]
@@ -24,7 +21,7 @@ pub(crate) const fn usize_to_f32(v: usize) -> f32 {
     v as f32
 }
 
-/// `i32` → `f32`. Loses precision only for magnitudes above 2^24.
+/// `i32` -> `f32`. Loses precision only for magnitudes above 2^24.
 #[inline]
 #[must_use]
 #[allow(clippy::cast_precision_loss)]
@@ -32,8 +29,8 @@ pub(crate) const fn i32_to_f32(v: i32) -> f32 {
     v as f32
 }
 
-/// `f32` → `isize` (truncating). `as` saturates NaN→0 and out-of-range to the
-/// `isize` bounds; callers that want rounding `.round()`/`.floor()` first.
+/// `f32` -> `isize` (truncating). `as` saturates NaN -> 0 and out-of-range to the
+/// `isize` bounds; callers that want rounding `.round()` / `.floor()` first.
 #[inline]
 #[must_use]
 #[allow(clippy::cast_possible_truncation)]
@@ -41,7 +38,7 @@ pub(crate) const fn f32_to_isize(v: f32) -> isize {
     v as isize
 }
 
-/// `f32` → `i32` (truncating). `as` saturates NaN→0 and out-of-range to `i32`
+/// `f32` -> `i32` (truncating). `as` saturates NaN -> 0 and out-of-range to `i32`
 /// bounds; callers that want rounding `.round()` first.
 #[inline]
 #[must_use]
@@ -50,8 +47,8 @@ pub(crate) const fn f32_to_i32(v: f32) -> i32 {
     v as i32
 }
 
-/// `f32` → `u32` (truncating, sign-dropping). `as` saturates NaN→0, negatives→0,
-/// out-of-range→`u32::MAX`; callers validate non-negative / `.round()` first.
+/// `f32` -> `u32` (truncating, sign-dropping). `as` saturates NaN -> 0, negatives -> 0,
+/// out-of-range -> `u32::MAX`; callers validate non-negative / `.round()` first.
 #[inline]
 #[must_use]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -75,8 +72,7 @@ mod autotest_generated {
 
     #[test]
     fn zero_maps_to_positive_zero_in_both_directions() {
-        // Not just `== 0.0` (which is true for -0.0 as well): check the bits, so
-        // a sign-flipping bug can't hide behind float equality.
+        // Check bit pattern since `-0.0 == 0.0`.
         assert_eq!(isize_to_f32(0).to_bits(), 0_u32);
         assert_eq!(usize_to_f32(0).to_bits(), 0_u32);
         assert_eq!(i32_to_f32(0).to_bits(), 0_u32);
@@ -206,7 +202,7 @@ mod autotest_generated {
         assert_eq!(usize_to_f32(TWO_POW_24 as usize + 1), 16_777_216.0);
         assert_eq!(isize_to_f32(TWO_POW_24 as isize + 1), 16_777_216.0);
 
-        // Which means the round-trip is lossy exactly here — documented, not a bug.
+        // Round-trip is lossy at 2^24 + 1 due to IEEE 754 round-to-even.
         assert_eq!(f32_to_i32(i32_to_f32(TWO_POW_24 + 1)), TWO_POW_24);
     }
 

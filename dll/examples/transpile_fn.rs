@@ -1,27 +1,21 @@
-//! GUI-free demonstration of the `Transpiler` trait.
+//! GUI-free demonstration of the `Transpiler` trait, decoupled from window and event-loop types.
 //!
-//! Run with the stub (default web backend, no remill toolchain):
+//! Run with the stub web backend (no remill toolchain):
 //!     cargo run --release -p azul-dll --no-default-features \
 //!         --features "web link-static" --example transpile_fn
 //!
-//! Run with the remill-backed transpiler (requires the
-//! `third_party/remill-rs` submodule and LLVM toolchain):
+//! Run with the remill-backed transpiler (requires `third_party/remill-rs` and LLVM):
 //!     cargo run --release -p azul-dll --no-default-features \
 //!         --features "web-transpiler link-static" --example transpile_fn
-//!
-//! The example deliberately avoids any window / event-loop types so the
-//! transpile step can be lifted out of the web.md flow at whatever phase
-//! (build-time, first-request, lazy-per-callback) the caller chooses.
 
 use azul::web::{
     lift_settings::WebLiftSettings,
     transpiler::{default_transpiler, Transpiler},
 };
 
-/// Trivial leaf function — the minimum-viable lift target.
+/// Trivial leaf function used as a minimal lift target.
 ///
-/// Marked `#[inline(never)]` so the symbol is preserved in the running
-/// binary (a real lift uses `dladdr` to resolve `fn_addr` to this symbol).
+/// Marked `#[inline(never)]` so the symbol stays in the binary for `dladdr` resolution.
 #[inline(never)]
 #[no_mangle]
 pub extern "C" fn azul_demo_add(a: i32, b: i32) -> i32 {
@@ -29,7 +23,7 @@ pub extern "C" fn azul_demo_add(a: i32, b: i32) -> i32 {
 }
 
 fn main() {
-    // The environment of the lift (tool paths, caches, tracers), read ONCE here and handed down.
+    // Lift environment (tool paths, caches, tracers), read once here and handed down.
     let settings = WebLiftSettings::from_process();
     let t = default_transpiler(&settings);
     println!("Using transpiler: {}", t.name());

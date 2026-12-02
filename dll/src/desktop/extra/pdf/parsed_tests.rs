@@ -1,7 +1,5 @@
-//! `ParsedPdf`: PDF bytes -> page count, page sizes, page N as SVG text, the
-//! text of a page and the outline (PDF9). The documents are built with
-//! printpdf's own op API, so the sizes and the text are known exactly and no
-//! system font or layout is involved.
+//! Tests for `ParsedPdf` (page counts, page sizes, SVG rendering, text extraction, and outlines)
+//! using synthetic `printpdf` documents (no system fonts or layout required).
 
 use printpdf::{
     BuiltinFont, Mm, Op, PdfDocument, PdfFontHandle, PdfPage, PdfSaveOptions, Point, Pt, TextItem,
@@ -230,8 +228,7 @@ fn the_legacy_all_pages_call_and_the_handle_render_the_same_svg() {
     }
 }
 
-/// A page whose text is in an EMBEDDED font - azul-mock-prop, whose `M` is
-/// 900 units wide and `i` 200 - "Mi" at 100 pt, 20 mm from the left.
+/// Page using the embedded `azul-mock-prop` font ("Mi" at 100 pt, 20 mm from the left).
 fn embedded_font_pdf() -> Vec<u8> {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../layout/tests/fonts/azul-mock-prop.ttf");
     let bytes = std::fs::read(path).expect("the test font");
@@ -257,11 +254,7 @@ fn embedded_font_pdf() -> Vec<u8> {
     save(&doc)
 }
 
-/// THE page pipeline of a PDF viewer on azul: page -> SVG
-/// (`ParsedPdf::page_to_svg`) -> XML -> a DOM subtree
-/// (`dom_fragment_from_parsed_xml`), laid out like any other. Its text is
-/// real text - the characters in the DOM, selectable - drawn in the page's
-/// own font, the one the SVG embeds; no picture of the page.
+/// Verifies the PDF -> SVG -> XML -> DOM pipeline preserves selectable text rendered in the PDF's embedded font.
 #[test]
 fn a_page_is_a_dom_whose_text_is_text_in_the_pages_own_font() {
     use azul_core::{

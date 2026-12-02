@@ -100,8 +100,7 @@ mod code_view_tests;
 
 // ---- the types the app sees ----
 
-/// A place in the text: a line and a BYTE offset into its UTF-8 text (the
-/// line break not counted). Ordered by line, then column.
+/// Line index and UTF-8 byte offset within that line (excluding the line break), ordered by line then column.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct CodeViewPosition {
@@ -113,6 +112,15 @@ pub struct CodeViewPosition {
 
 impl CodeViewPosition {
     /// Byte `column` of line `line`.
+    ///
+    /// # Arguments
+    ///
+    /// * `line` - Line value as `u32` (for example `0` or `1`).
+    /// * `column` - Column value as `u32` (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `CodeViewPosition` instance ready for configuration or use.
     #[must_use]
     pub const fn create(line: u32, column: u32) -> Self {
         Self { line, column }
@@ -128,8 +136,7 @@ impl_option!(
 /// No goal column: Up / Down take the caret's own visual column.
 pub const CODE_VIEW_NO_GOAL: u32 = u32::MAX;
 
-/// One cursor: the caret (`head`) and where its selection started
-/// (`anchor`; the same place when nothing is selected).
+/// Text cursor defined by its caret (`head`) and selection origin (`anchor`, equal to `head` when empty).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CodeViewCursor {
@@ -138,12 +145,20 @@ pub struct CodeViewCursor {
     /// The caret.
     pub head: CodeViewPosition,
     /// The visual column Up / Down keep through shorter lines
-    /// ([`CODE_VIEW_NO_GOAL`]: none yet).
+    /// (`CODE_VIEW_NO_GOAL`: none yet).
     pub goal: u32,
 }
 
 impl CodeViewCursor {
-    /// A caret at `at`, nothing selected.
+    /// Creates a collapsed cursor at `at` with an empty selection.
+    ///
+    /// # Arguments
+    ///
+    /// * `at` - At parameter (`CodeViewPosition`, passed as `CodeViewPosition`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `CodeViewCursor` instance ready for configuration or use.
     #[must_use]
     pub const fn create(at: CodeViewPosition) -> Self {
         Self {
@@ -154,6 +169,15 @@ impl CodeViewCursor {
     }
 
     /// The text from `anchor` to `head` selected, the caret at `head`.
+    ///
+    /// # Arguments
+    ///
+    /// * `anchor` - Anchor parameter (`CodeViewPosition`, passed as `CodeViewPosition`).
+    /// * `head` - Head parameter (`CodeViewPosition`, passed as `CodeViewPosition`).
+    ///
+    /// # Returns
+    ///
+    /// A new `CodeViewCursor` instance initialized via `create_selection` (for example `CodeViewCursor::create_selection(...)`).
     #[must_use]
     pub const fn create_selection(anchor: CodeViewPosition, head: CodeViewPosition) -> Self {
         Self {
@@ -163,7 +187,7 @@ impl CodeViewCursor {
         }
     }
 
-    /// Nothing is selected.
+    /// Returns `true` when the selection is empty (`head == anchor`).
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.anchor == self.head
@@ -214,9 +238,7 @@ impl_vec_debug!(CodeViewCursor, CodeViewCursorVec);
 impl_vec_mut!(CodeViewCursor, CodeViewCursorVec);
 impl_vec_partialeq!(CodeViewCursor, CodeViewCursorVec);
 
-/// What a run of a line is, for its colour. The themes colour every kind in
-/// both modes; a highlighter maps its own categories (`TextMate` scopes,
-/// tree-sitter captures) onto these.
+/// Semantic syntax token category colored by both light and dark themes (highlighters map `TextMate` scopes or tree-sitter captures onto these variants).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum CodeTokenKind {
@@ -322,6 +344,16 @@ pub struct CodeViewSpan {
 
 impl CodeViewSpan {
     /// Bytes `start..end` are `kind`.
+    ///
+    /// # Arguments
+    ///
+    /// * `start` - Start value as `u32` (for example `0` or `1`).
+    /// * `end` - End value as `u32` (for example `0` or `1`).
+    /// * `kind` - Kind parameter (`CodeTokenKind`, passed as `CodeTokenKind`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `CodeViewSpan` instance ready for configuration or use.
     #[must_use]
     pub const fn create(start: u32, end: u32, kind: CodeTokenKind) -> Self {
         Self { start, end, kind }
@@ -346,9 +378,7 @@ impl_vec_debug!(CodeViewSpan, CodeViewSpanVec);
 impl_vec_mut!(CodeViewSpan, CodeViewSpanVec);
 impl_vec_partialeq!(CodeViewSpan, CodeViewSpanVec);
 
-/// One line - what the DATA callback answers: its text (without the line
-/// break) and its coloured runs (sorted, not overlapping; bytes no span
-/// covers are [`CodeTokenKind::Plain`]).
+/// Single line returned by `CodeViewDataSource`: text without line break plus sorted, non-overlapping token `spans` (uncovered bytes default to `CodeTokenKind::Plain`).
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct CodeViewLine {
@@ -359,13 +389,30 @@ pub struct CodeViewLine {
 }
 
 impl CodeViewLine {
-    /// A line of `text` with the colours `spans`.
+    /// A line of `text` with the colors `spans`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    /// * `spans` - Spans parameter (`CodeViewSpanVec`, passed as `CodeViewSpanVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `CodeViewLine` instance ready for configuration or use.
     #[must_use]
     pub const fn create(text: AzString, spans: CodeViewSpanVec) -> Self {
         Self { text, spans }
     }
 
-    /// A plain line of `text` (no colours).
+    /// A plain line of `text` (no colors).
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `CodeViewLine` instance initialized via `create_plain` (for example `CodeViewLine::create_plain(...)`).
     #[must_use]
     pub const fn create_plain(text: AzString) -> Self {
         Self {
@@ -375,6 +422,10 @@ impl CodeViewLine {
     }
 
     /// An empty line.
+    ///
+    /// # Returns
+    ///
+    /// A new `CodeViewLine` instance initialized via `empty` (for example `CodeViewLine::empty(...)`).
     #[must_use]
     pub const fn empty() -> Self {
         Self::create_plain(AzString::from_const_str(""))
@@ -411,7 +462,7 @@ pub enum CodeViewDragKind {
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct CodeViewView {
-    /// The cursors, in the order they were made; never empty, the LAST is
+    /// The cursors, in the order they were made; never empty, the last is
     /// the primary one (the one the view keeps in sight).
     pub cursors: CodeViewCursorVec,
     /// The px a visual column is wide (measured once by the view; 0 = not
@@ -442,6 +493,10 @@ impl Default for CodeViewView {
 
 impl CodeViewView {
     /// One caret at the start of the text, scrolled to the top.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `CodeViewView` instance ready for configuration or use.
     #[must_use]
     pub fn create() -> Self {
         Self {
@@ -469,12 +524,12 @@ impl CodeViewView {
         self.cursors.len()
     }
 
-    /// One caret at `at`, nothing selected (the other cursors dropped).
+    /// Replaces all cursors with a single empty-selection caret at `at`.
     pub fn set_cursor(&mut self, at: CodeViewPosition) {
         self.cursors = CodeViewCursorVec::from_vec(alloc::vec![CodeViewCursor::create(at)]);
     }
 
-    /// [`Self::set_cursor`] for the builder chain.
+    /// Builder method for `set_cursor`.
     #[must_use]
     pub fn with_cursor(mut self, at: CodeViewPosition) -> Self {
         self.set_cursor(at);
@@ -534,7 +589,7 @@ impl CodeViewView {
 pub(crate) const DEFAULT_FIT_LINES: u32 = 30;
 
 /// One edit: replace the text from `start` to `end` (positions in the text
-/// BEFORE the event's edits) with `text` (`\n` between lines).
+/// before the event's edits) with `text` (`\n` between lines).
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeViewEdit {
@@ -548,6 +603,16 @@ pub struct CodeViewEdit {
 
 impl CodeViewEdit {
     /// Replace `start..end` with `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `start` - Start parameter (`CodeViewPosition`, passed as `CodeViewPosition`).
+    /// * `end` - End parameter (`CodeViewPosition`, passed as `CodeViewPosition`).
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `CodeViewEdit` instance ready for configuration or use.
     #[must_use]
     pub const fn create(start: CodeViewPosition, end: CodeViewPosition, text: AzString) -> Self {
         Self { text, start, end }
@@ -608,7 +673,16 @@ pub struct CodeViewEvent {
 }
 
 impl CodeViewEvent {
-    /// A `kind` event leaving `view`, nothing else set.
+    /// Creates a `CodeViewEvent` of `kind` with `view` and empty `edits` and `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - Kind parameter (`CodeViewEventKind`, passed as `CodeViewEventKind`).
+    /// * `view` - View parameter (`CodeViewView`, passed as `CodeViewView`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `CodeViewEvent` instance ready for configuration or use.
     #[must_use]
     pub const fn create(kind: CodeViewEventKind, view: CodeViewView) -> Self {
         Self {
@@ -623,6 +697,16 @@ impl CodeViewEvent {
 // ---- callbacks ----
 
 /// Callback invoked for an action in the view.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `CodeViewEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type CodeViewOnEventCallbackType = extern "C" fn(RefAny, CallbackInfo, CodeViewEvent) -> Update;
 impl_widget_callback!(
     CodeViewOnEvent,
@@ -645,7 +729,16 @@ azul_core::impl_managed_callback! {
     extra_args:     [ event: CodeViewEvent ],
 }
 
-/// The DATA callback: line `line` (0-based) of the app's text.
+/// The data callback: line `line` (0-based) of the app's text.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Zero-based line number (`u32`, for example `0` for the first line).
+///
+/// # Returns
+///
+/// `CodeViewLine` containing the line text, gutter annotation, and syntax-highlight spans for `line`.
 pub type CodeViewDataSourceCallbackType = extern "C" fn(RefAny, u32) -> CodeViewLine;
 impl_widget_callback!(
     CodeViewDataSource,
@@ -696,10 +789,7 @@ pub struct CodeView {
     pub data_source: OptionCodeViewDataSource,
     /// Hears every action.
     pub on_event: OptionCodeViewOnEvent,
-    /// The px the view fills (gutter and scroll bar included), a hint for
-    /// the handlers until the view is laid out: its lines are built for the
-    /// box it really has (its `VirtualView`'s), and it measures that box at
-    /// every action for paging and for keeping the caret in sight.
+    /// Initial viewport width hint in pixels (including gutter and scrollbar) used before layout; once laid out, paging and caret-reveal read the actual `VirtualView` box size.
     pub viewport_width: f32,
     /// See `viewport_width`.
     pub viewport_height: f32,
@@ -711,8 +801,7 @@ pub struct CodeView {
     pub line_count: u32,
     /// The columns between two tab stops (default 4).
     pub tab_width: u32,
-    /// The widget theme this view is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the app theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
     /// Show the line-number gutter (default on).
     pub show_line_numbers: bool,
@@ -731,7 +820,15 @@ impl Default for CodeView {
 
 impl CodeView {
     /// A view over `line_count` lines: 13 px text on 19 px lines, a gutter,
-    /// no data until [`Self::with_data_source`].
+    /// no data until `with_data_source`.
+    ///
+    /// # Arguments
+    ///
+    /// * `line_count` - Line count value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `CodeView` instance ready for configuration or use.
     #[must_use]
     pub fn create(line_count: u32) -> Self {
         Self {
@@ -758,7 +855,7 @@ impl CodeView {
         self.view = view;
     }
 
-    /// [`Self::set_view`] for the builder chain.
+    /// Builder method for `set_view`.
     #[must_use]
     pub fn with_view(mut self, view: CodeViewView) -> Self {
         self.set_view(view);
@@ -770,7 +867,7 @@ impl CodeView {
         self.id = id;
     }
 
-    /// [`Self::set_id`] for the builder chain.
+    /// Builder method for `set_id`.
     #[must_use]
     pub fn with_id(mut self, id: AzString) -> Self {
         self.set_id(id);
@@ -782,7 +879,7 @@ impl CodeView {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -794,7 +891,7 @@ impl CodeView {
         self.line_count = line_count.max(1);
     }
 
-    /// [`Self::set_line_count`] for the builder chain.
+    /// Builder method for `set_line_count`.
     #[must_use]
     pub fn with_line_count(mut self, line_count: u32) -> Self {
         self.set_line_count(line_count);
@@ -803,6 +900,11 @@ impl CodeView {
 
     /// Where the lines come from: `callback(data, line)` for every line in
     /// view, and for the lines a key or a copy needs.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `CodeViewDataSourceCallback` invoked by `CodeView::set_data_source` (`CodeViewDataSourceCallback` callback wrapper).
     pub fn set_data_source<C: Into<CodeViewDataSourceCallback>>(&mut self, data: RefAny, callback: C) {
         self.data_source = Some(CodeViewDataSource {
             refany: data,
@@ -811,7 +913,16 @@ impl CodeView {
         .into();
     }
 
-    /// [`Self::set_data_source`] for the builder chain.
+    /// Builder method for `set_data_source`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `CodeViewDataSourceCallback` invoked by `CodeView::with_data_source` (`CodeViewDataSourceCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `CodeView` with `data source` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_data_source<C: Into<CodeViewDataSourceCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_data_source(data, callback);
@@ -819,6 +930,11 @@ impl CodeView {
     }
 
     /// The callback that hears every action.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `CodeViewOnEventCallback` invoked by `CodeView::set_on_event` (`CodeViewOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<CodeViewOnEventCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_event = Some(CodeViewOnEvent {
             refany: data,
@@ -827,7 +943,16 @@ impl CodeView {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `CodeViewOnEventCallback` invoked by `CodeView::with_on_event` (`CodeViewOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `CodeView` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<CodeViewOnEventCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_event(data, callback);
@@ -840,7 +965,7 @@ impl CodeView {
         self.viewport_height = height;
     }
 
-    /// [`Self::set_viewport`] for the builder chain.
+    /// Builder method for `set_viewport`.
     #[must_use]
     pub const fn with_viewport(mut self, width: f32, height: f32) -> Self {
         self.set_viewport(width, height);
@@ -852,7 +977,7 @@ impl CodeView {
         self.line_height = px;
     }
 
-    /// [`Self::set_line_height`] for the builder chain.
+    /// Builder method for `set_line_height`.
     #[must_use]
     pub const fn with_line_height(mut self, px: f32) -> Self {
         self.set_line_height(px);
@@ -864,7 +989,7 @@ impl CodeView {
         self.font_size = px;
     }
 
-    /// [`Self::set_font_size`] for the builder chain.
+    /// Builder method for `set_font_size`.
     #[must_use]
     pub const fn with_font_size(mut self, px: f32) -> Self {
         self.set_font_size(px);
@@ -876,7 +1001,7 @@ impl CodeView {
         self.tab_width = columns.max(1);
     }
 
-    /// [`Self::set_tab_width`] for the builder chain.
+    /// Builder method for `set_tab_width`.
     #[must_use]
     pub fn with_tab_width(mut self, columns: u32) -> Self {
         self.set_tab_width(columns);
@@ -888,7 +1013,7 @@ impl CodeView {
         self.show_line_numbers = show;
     }
 
-    /// [`Self::set_show_line_numbers`] for the builder chain.
+    /// Builder method for `set_show_line_numbers`.
     #[must_use]
     pub const fn with_show_line_numbers(mut self, show: bool) -> Self {
         self.set_show_line_numbers(show);
@@ -900,7 +1025,7 @@ impl CodeView {
         self.read_only = read_only;
     }
 
-    /// [`Self::set_read_only`] for the builder chain.
+    /// Builder method for `set_read_only`.
     #[must_use]
     pub const fn with_read_only(mut self, read_only: bool) -> Self {
         self.set_read_only(read_only);
@@ -912,7 +1037,7 @@ impl CodeView {
         self.highlight_current_line = highlight;
     }
 
-    /// [`Self::set_highlight_current_line`] for the builder chain.
+    /// Builder method for `set_highlight_current_line`.
     #[must_use]
     pub const fn with_highlight_current_line(mut self, highlight: bool) -> Self {
         self.set_highlight_current_line(highlight);
@@ -924,7 +1049,7 @@ impl CodeView {
         self.theme = Some(theme).into();
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -2570,10 +2695,11 @@ pub(crate) fn resolve(cv: CodeView) -> CodeViewResolved {
 }
 
 impl CodeView {
-    /// The view's DOM. The data callback is asked ONCE for the lines in
-    /// view; the look comes from the theme module
-    /// (`themes::flat::code_view` / `themes::flora::code_view`), `None`
-    /// carrying both looks.
+    /// Builds the virtualized code view DOM, querying line callbacks once per visible line.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `CodeView::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

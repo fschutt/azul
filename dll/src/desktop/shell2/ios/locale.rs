@@ -1,11 +1,5 @@
-//! The phone's language, read from iOS.
-//!
-//! `NSLocale.preferredLanguages` is the person's list of languages in their order of preference, as
-//! BCP 47 tags (`de-DE`, `zh-Hans-CN`, `en-US`). The style the app is made with says `en-US` for every
-//! phone, so a German phone showed English: the window reads the list before it takes its style
-//! ([`language_of_phone`]) and again when the app becomes active ([`adopt_language`]; iOS usually ends
-//! and starts an app again when the language is changed in Settings, and the Simulator and a change
-//! under a running app do not).
+//! Reads iOS `NSLocale.preferredLanguages` (BCP 47 tags) on window creation and app activation
+//! so the window adopts the device language when supported by the app.
 
 use std::sync::Arc;
 
@@ -43,19 +37,14 @@ fn preferred_languages() -> Vec<String> {
     out
 }
 
-/// The language of the phone: the first entry of the person's list that names a language
-/// ([`SystemLanguage::from_platform_tag`]), with the right-to-left-ness of the app's `known`
-/// languages; `None` when the list is empty or names none, and the style keeps the language it has.
+/// Returns the first preferred device language matching `known`, or `None` if none match.
 pub(super) fn language_of_phone(known: &[SystemLanguage]) -> Option<SystemLanguage> {
     preferred_languages()
         .iter()
         .find_map(|tag| SystemLanguage::from_platform_tag(tag, known))
 }
 
-/// The phone's language, when it is not the one the window's style carries: the style is replaced and
-/// the engine does the rest (`PlatformWindow::adopt_system_style` translates the laid-out text again
-/// in place, or builds `layout()` again when it read the locale). The caller asks for the regeneration
-/// and the frame.
+/// Updates the window's `system_style` language to match the device locale if different; caller handles regeneration/redraw.
 pub(super) fn adopt_language(window: &mut IOSWindow) {
     let known: Vec<SystemLanguage> = window
         .common

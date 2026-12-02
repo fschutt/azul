@@ -1,12 +1,6 @@
-//! An app's text change re-lays out that text, not the window from scratch.
-//!
-//! `CallbackInfo::change_node_text` is how a clock, a counter or a video's
-//! time label moves - four times a second while a video plays. The desktop
-//! shell answered each one by dropping the solver's whole warm layout and
-//! rebuilding the display list: a cold layout of every node of the window for
-//! one label. The layout's reconcile already finds the text whose content
-//! changed and re-shapes exactly its paragraph, which the E2E runner has
-//! relied on since text changes are patched per paragraph.
+//! Verifies that `CallbackInfo::change_node_text` re-shapes only the changed
+//! paragraph via layout reconciliation while keeping the window's warm layout
+//! cache intact instead of rebuilding the full display list from scratch.
 
 use std::{cell::RefCell, sync::Arc};
 

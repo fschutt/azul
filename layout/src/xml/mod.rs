@@ -87,9 +87,15 @@ pub(crate) const FONT_SOURCE: Option<element::FontSourceFn> = Some(crate::font_f
 #[cfg(not(feature = "text_layout"))]
 pub(crate) const FONT_SOURCE: Option<element::FontSourceFn> = None;
 
-/// Creates a `Dom` from an already-parsed `Xml` structure, for use in layout
-/// callbacks. CSS from `<style>` tags is attached to `Dom.css` and applied
-/// during the cascade pass.
+/// Creates a `Dom` from a parsed `Xml` document, attaching `<style>` stylesheets to `Dom::css`.
+///
+/// # Arguments
+///
+/// * `xml` - Xml parameter (`Xml`, passed as `Xml`).
+///
+/// # Returns
+///
+/// A new `Dom` instance initialized via `create_from_parsed_xml` (for example `Dom::create_from_parsed_xml(...)`).
 // FFI-exported (api.json fn_body azul_layout::xml::dom_from_parsed_xml(xml)): owned Xml by value.
 #[allow(clippy::needless_pass_by_value)]
 #[must_use]
@@ -103,13 +109,15 @@ pub fn dom_from_parsed_xml(xml: Xml) -> Dom {
     }
 }
 
-/// The CONTENT of an already-parsed document as a `Dom`: what its `<body>`
-/// holds, without the `<html>` / `<body>` [`dom_from_parsed_xml`] puts around
-/// it - its one element, or all of its content in a `<div>`. For markup that
-/// is a PART of another DOM: the SVG of a PDF page in a document view is an
-/// `<svg>` among the view's nodes, not a second document. The document's
-/// `<head>` stylesheets come along on the returned node; an `<svg>` carries
-/// its own.
+/// Creates a `Dom` from the `<body>` contents of a parsed `Xml` document without wrapping it in `<html>` or `<body>`.
+///
+/// # Arguments
+///
+/// * `xml` - Xml parameter (`Xml`, passed as `Xml`).
+///
+/// # Returns
+///
+/// A new `Dom` instance initialized via `create_from_parsed_xml_fragment` (for example `Dom::create_from_parsed_xml_fragment(...)`).
 // FFI-exported (api.json fn_body azul_layout::xml::dom_fragment_from_parsed_xml(xml)): owned Xml.
 #[allow(clippy::needless_pass_by_value)]
 #[must_use]
@@ -857,9 +865,15 @@ pub fn parse_xml_string(xml: &str) -> Result<Vec<XmlNodeChild>, XmlError> {
 }
 
 #[cfg(feature = "xml")]
-/// # Errors
+/// Parses an XML document with one or more root nodes
 ///
-/// Returns an `XmlError` if the XML cannot be parsed.
+/// # Arguments
+///
+/// * `xml_string` - Xml string string (for example `"Hello"`).
+///
+/// # Returns
+///
+/// `ResultXmlXmlError::Ok(...)` on success, or `Err(...)` describing what failed.
 pub fn parse_xml(s: &str) -> Result<Xml, XmlError> {
     Ok(Xml {
         root: parse_xml_string(s)?.into(),
