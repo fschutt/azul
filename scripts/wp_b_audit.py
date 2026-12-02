@@ -42,7 +42,8 @@ DESKTOP = ("desktop", 1280, 800, "off")
 PIXEL8 = ("phone", 411, 914, "pixel8")
 PIXEL8_LANDSCAPE = ("phone-landscape", 914, 411, "pixel8")
 IPHONE = ("iphone", 402, 874, "iphone_island")
-SMALL = ("small", 360, 640, "off")
+# a small PHONE is a simulated phone too (the preset makes the engine build the phone's forms below 600 dp; "off" is a narrow desktop window)
+SMALL = ("small", 360, 640, "pixel8")
 TABLET = ("tablet", 834, 1112, "off")
 
 
@@ -144,6 +145,15 @@ def text_scale_steps(w, app, form, what):
 
 # ---- the walks ----------------------------------------------------------------------------------------------------------------
 
+def phone_rail(app):
+    """A phone starts with the drawer shut; a desktop window that only SIMULATES a phone (the preset) starts with the sidebar as a desktop leaves it: shut it
+    through its toggle, as a finger would, so the picture is the phone's first look."""
+    if "__azul-native-sidebar-expanded" in app.classes():
+        app.click(selector=".__azul-native-sidebar-toggle")
+        app.frame(3)
+        app.must("wait_settled")
+
+
 def notes_ready(app):
     app.until("AzNotes' window", lambda: app.printed("AZNOTES_LOADED", r".*"))
     # the first note opens by itself once the library is read
@@ -178,6 +188,8 @@ def notes_walk(w, app, label):
     for form in (PIXEL8, IPHONE, SMALL, PIXEL8_LANDSCAPE, TABLET):
         w.window(form)
         mode(app, "light")
+        if label == "after" and form in (PIXEL8, IPHONE, SMALL):
+            w.step("%s drawer shut" % form[0], lambda: phone_rail(app))
         w.step("%s first look" % form[0], lambda f=form: w.shot(f, "first-look", audit=True))
         if form is PIXEL8:
             w.step("phone dark", lambda f=form: (mode(app, "dark"), w.shot(f, "dark", audit=True), mode(app, "light")))
