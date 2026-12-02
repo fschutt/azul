@@ -12,7 +12,9 @@ The inputs are the dumps of ONE moment of ONE orientation (mobile_e2e.py writes 
 
 What it lists, per orientation (every list names the node: tag#id.class, the role and the text the accessibility tree gives it, the box in dp):
     edge          boxes that cross the window's right or left edge (the page does not fit the width); what lies inside a sideways scroller that fits the window is not counted (it is listed as a scroller)
-    bars          boxes of tappable or text nodes that lie under a system bar (a button no finger can reach, a text nobody can read)
+    bars          boxes of tappable or text nodes whose VISIBLE part lies under a system bar (a button no finger can reach, a text nobody can read). Visible = the box clipped by every ancestor that
+                  clips its children or scrolls and by the root group (the window's content area, which the bars inset by default): a node below the fold of a scroll container is scroll content,
+                  not under the bar (2 Dec 2026: the radio rows 'Option A / B' of the AzWidgets page, 22 and 5 dp 'under' the navigation bar, were a false positive of this check)
     small         tappable nodes smaller than 48 dp in either direction (Android's touch target guideline), without those inside a
                   large enough tappable parent (the finger lands on the parent anyway)
     cut text      text-bearing boxes that cross the window's edge or the edge of an ancestor that clips its children
@@ -258,6 +260,31 @@ def audit(layout_answer, a11y_answer, state_answer, bars, orientation, scroll_an
         if box and b:
             return _with_grown_axes(box, tuple(v / scale for v in b))
         return box
+
+    # -- the VISIBLE part of a box: clipped by every ancestor that clips its children or scrolls (any axis), and by the root group (the window's content area)
+    all_scrollers = {st.get("node_id") for st in scroll_states(scroll_answer) if st.get("node_id") is not None}
+
+    def is_root_group(n):
+        up = by_id.get(n.get("parent"))
+        return up is None or up.get("role") == "Window"
+
+    def is_clipper(n):
+        return bool(n.get("clips_children")) or n.get("node_id") in all_scrollers or is_root_group(n)
+
+    def visible_box(a, full):
+        """`full` clipped by the boxes of the ancestors that clip; None when nothing of it is visible"""
+        l, t, r, b = full
+        parent, hops = by_id.get(a.get("parent")), 0
+        while parent is not None and hops < 128:
+            if parent.get("role") != "Window" and is_clipper(parent):
+                pb = box_of(parent)
+                if pb and pb[2] > pb[0] and pb[3] > pb[1]:
+                    l, t, r, b = max(l, pb[0]), max(t, pb[1]), min(r, pb[2]), min(b, pb[3])
+                    if r - l <= 0 or b - t <= 0:
+                        return None
+            parent, hops = by_id.get(parent.get("parent")), hops + 1
+        return (l, t, r, b)
+
     # -- the scroll containers whose content is wider than they are and that fit the window themselves (a chips row, a strip of tabs): what lies inside one and passes
     # its edge is scrolled content, reached by scrolling, not a box that does not fit the window. (The first AzMaps audit counted the chips row's children as crossing.)
     scroller_ids = set()
@@ -306,17 +333,34 @@ def audit(layout_answer, a11y_answer, state_answer, bars, orientation, scroll_an
     bands = (bars or {}).get("bands") or []
     origin_x, origin_y = window_origin(bars, width_dp * scale, height_dp * scale)
     under = {"tappable": [], "text": [], "boxes": 0}
+    clipped_away = {"tappable": 0, "text": 0}       # in a bar's band by their laid-out box, but clipped away by a scroll container / the content area: below the fold, not under the bar
+
+    def band_rect(band):
+        return tuple((v - o) / scale for v, o in zip(band["rect"], (origin_x, origin_y, origin_x, origin_y)))    # the bars are in screen pixels, the boxes in the window's dp
+
     for a in a11y:
         if a.get("hidden") or a.get("dom_id") not in (0, None):
             continue
-        box = box_of(a)
-        if not box or box[2] - box[0] <= 0 or box[3] - box[1] <= 0:
+        full = box_of(a)
+        if not full or full[2] - full[0] <= 0 or full[3] - full[1] <= 0:
             continue
         role = a.get("role")
         tappable = bool(a.get("clickable")) or role in INTERACTIVE_ROLES
         texty = bool(a.get("name")) and role in TEXT_ROLES
+        box = visible_box(a, full)
+        if box is None:
+            # nothing of it is visible: say so when its laid-out box would have counted as under a bar
+            for band in bands:
+                bl, bt, br, bb = band_rect(band)
+                if min(full[2], br) - max(full[0], bl) >= MIN_UNDER_BAR_DP and min(full[3], bb) - max(full[1], bt) >= MIN_UNDER_BAR_DP:
+                    if tappable:
+                        clipped_away["tappable"] += 1
+                    elif texty:
+                        clipped_away["text"] += 1
+                    break
+            continue
         for band in bands:
-            bl, bt, br, bb = ((v - o) / scale for v, o in zip(band["rect"], (origin_x, origin_y, origin_x, origin_y)))   # the bars are in screen pixels, the boxes in the window's dp
+            bl, bt, br, bb = band_rect(band)
             dx = min(box[2], br) - max(box[0], bl)
             dy = min(box[3], bb) - max(box[1], bt)
             if dx >= MIN_UNDER_BAR_DP and dy >= MIN_UNDER_BAR_DP:
@@ -332,7 +376,7 @@ def audit(layout_answer, a11y_answer, state_answer, bars, orientation, scroll_an
     result["under_bars"] = {"bands_px": [{"name": b["name"], "rect": list(b["rect"])} for b in bands], "window_origin_px": [origin_x, origin_y],
                             "tappable": {"count": len(under["tappable"]), "top": under["tappable"]},
                             "text": {"count": len(under["text"]), "top": under["text"]},
-                            "other_boxes": under["boxes"]}
+                            "other_boxes": under["boxes"], "clipped_away": clipped_away}
 
     # -- touch targets
     small, tappable_count, covered, unknown = [], 0, 0, 0
@@ -479,6 +523,10 @@ def report_markdown(audits, label=""):
                      if any(origin) else "")
         out += [f"### Under a system bar (bands in screen px: {bands})", "",
                 f"tappable: {u['tappable']['count']}, text: {u['text']['count']}, other boxes: {u['other_boxes']}.{letterbox}", ""]
+        ca = u.get("clipped_away") or {}
+        if ca.get("tappable") or ca.get("text"):
+            out += [f"Not counted: {ca.get('tappable', 0)} tappable and {ca.get('text', 0)} text nodes lie in a bar's band by their laid-out box but are clipped away by a scroll container "
+                    "(below its fold): scroll content, not under the bar.", ""]
         out += _table(u["tappable"]["top"] + u["text"]["top"], ["node", "role", "text", "x", "y", "w", "h", "why"])
         s = a["small_targets"]
         out += [f"### Tappable nodes smaller than {MIN_TARGET_DP:.0f} dp: {s['small']} of {s['tappable']} "
