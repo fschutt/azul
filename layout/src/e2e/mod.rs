@@ -109,6 +109,11 @@ mod pointer_capture_ops_tests;
 #[cfg(test)]
 mod bottom_sheet_ops_tests;
 
+// The sidebar family under a pointer and a finger: the press in the rail's hit slop, the swipe inward that opens the drawer, the tap
+// on what is left of a pushed view, the Preview's border and grip dragged by the mouse and by a finger, through the real dispatcher.
+#[cfg(test)]
+mod sidebar_family_ops_tests;
+
 // The size of a flex item with a `flex-basis` beside its width and height: the basis is the main size, in a row the width and in a
 // column the height; the width of an item of a column stays.
 #[cfg(test)]
