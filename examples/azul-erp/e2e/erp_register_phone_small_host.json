@@ -10,7 +10,7 @@
     "steps": [
       {
         "op": "set_display_preset",
-        "preset": "off"
+        "preset": "iphone_home_button"
       },
       {
         "op": "resize",

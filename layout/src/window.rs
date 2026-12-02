@@ -27508,7 +27508,13 @@ impl LayoutWindow {
     /// What a DOM hosted at `host` - the content of the `VirtualView` at that
     /// node of `styled_dom` - inherits from it
     /// (`CssPropertyCache::inherited_values_for_hosted_dom`): the host's
-    /// resting values, its font size computed the way the layout computes it.
+    /// resting values, its font size computed the way the layout computes it
+    /// - zoom applied (the hosted DOM has no ancestors to zoom it) - and WITHOUT
+    /// the user's text scale: the hosted DOM is laid out under the same window
+    /// preference and multiplies every size it resolves by it, once. A size
+    /// that already carried the scale was scaled a second time (a table at a
+    /// text scale of 2 drew 52 px text in rows made for 26 px), and so was
+    /// every line height computed from it.
     #[must_use]
     pub fn inherited_values_of_host(
         styled_dom: &StyledDom,
@@ -27519,7 +27525,9 @@ impl LayoutWindow {
             return Vec::new();
         };
         let resting = azul_core::styled_dom::StyledNodeState::default();
-        let font_size_px = solver3::getters::get_element_font_size(styled_dom, host, &resting);
+        let scale = solver3::getters::get_node_text_scale(styled_dom, host);
+        let font_size_px = solver3::getters::get_element_font_size(styled_dom, host, &resting)
+            / if scale > 0.0 { scale } else { 1.0 };
         styled_dom
             .get_css_property_cache()
             .inherited_values_for_hosted_dom(node_data, &host, font_size_px)

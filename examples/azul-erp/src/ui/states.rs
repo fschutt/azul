@@ -134,11 +134,17 @@ pub(crate) fn empty_list(s: &Erp, app: &RefAny, title: &str, actions: &[ActionSp
             "display: flex; flex-direction: column; flex-grow: 1; align-items: center; justify-content: center; \
              min-height: 0px; padding: 16px;",
         )
+        // the state is as high as its words: it does not take the room the buttons stand in, so the
+        // words and the buttons are one group in the middle of the page
         .with_child(
-            ShellEmptyState::create(t_args("azerp-none-yet", &[("title", Arg::from(title))]))
-                .with_icon("inventory_2")
-                .with_detail(detail)
-                .dom(),
+            Dom::create_div()
+                .with_css("display: flex; flex-direction: column; align-items: center; flex-shrink: 0px;")
+                .with_child(
+                    ShellEmptyState::create(t_args("azerp-none-yet", &[("title", Arg::from(title))]))
+                        .with_icon("inventory_2")
+                        .with_detail(detail)
+                        .dom(),
+                ),
         )
         .with_child(buttons)
 }

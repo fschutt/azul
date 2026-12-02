@@ -92,6 +92,8 @@ pub struct TableSpec<'a> {
     pub columns: &'a [ColumnSpec],
     /// The state the app keeps for it (sort, filters, scroll, selection).
     pub view: DataTableView,
+    /// Whether the table has a filter row (a phone's never has one).
+    pub filter: bool,
     pub phone: bool,
     /// The system's text scale (`metrics::text_scale_of`): the table makes its rows, its header and
     /// its columns as large as the text needs.
@@ -117,7 +119,10 @@ pub fn grid_table(
         .with_on_event(app.clone(), on_event);
     if made.phone {
         // rows a finger hits (the table makes a row taller where its text needs it)
-        table = table.with_show_filter_row(false).with_row_height(PHONE_ROW_PX);
+        table = table.with_row_height(PHONE_ROW_PX);
+    }
+    if made.phone || !made.filter {
+        table = table.with_show_filter_row(false);
     }
     table.dom()
 }
@@ -185,6 +190,7 @@ pub fn page(s: &mut Erp, app: &RefAny, view: &View, phone: bool) -> Dom {
             name: &title,
             columns: &columns,
             view: s.table.clone(),
+            filter: true,
             phone,
             scale: s.text_scale,
         },

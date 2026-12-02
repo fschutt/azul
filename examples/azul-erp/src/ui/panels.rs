@@ -223,6 +223,7 @@ pub fn schedule(s: &Erp, app: &RefAny, asset: &Asset, phone: bool) -> Dom {
             name: &t("azerp-schedule"),
             columns: &columns,
             view: s.inner_table.clone(),
+            filter: false,
             phone,
             scale: s.text_scale,
         },

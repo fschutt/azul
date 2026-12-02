@@ -129,6 +129,7 @@ fn embedded(s: &Erp, app: &RefAny, view_id: &str, params: &Params, phone: bool) 
             name: &view.id,
             columns: &columns,
             view: s.inner_table.clone(),
+            filter: false,
             phone,
             scale: s.text_scale,
         },

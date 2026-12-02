@@ -146,7 +146,7 @@ add("erp_rail_desktop", "azerp_the_sidebar_collapses_to_the_18_px_rail_with_the_
     "slot (the sync pie, the overdue badge) and the toggle. Pictures: 1 expanded, 2 the rail.",
     start(*d[1:]) + first_start() + sample()
     + [op("assert_exists", selector=EXPANDED), op("assert_not_exists", selector=RAIL)] + has_text("Categories") + shot()
-    + click(TOGGLE)
+    + click(TOGGLE) + settle()
     + [op("assert_exists", selector=RAIL), op("assert_not_exists", selector=EXPANDED),
        op("assert_layout", selector=RAIL, property="width", expected=18, tolerance=0.6),
        op("assert_node_count", selector=QUICK, expected=3), op("assert_exists", selector=".__azul-native-sidebar-status")]
@@ -240,7 +240,7 @@ add("erp_text_sizes_desktop", "azerp_the_window_follows_the_system_text_size_des
 
 PIXEL8 = ("pixel8", 411, 914, "pixel8")
 IPHONE = ("iphone", 402, 874, "iphone_island")
-SMALL = ("small", 360, 640, "off")
+SMALL = ("small", 360, 640, "iphone_home_button")
 LANDSCAPE = ("landscape", 914, 411, "pixel8")
 TABLET = ("tablet", 834, 1112, "off")
 

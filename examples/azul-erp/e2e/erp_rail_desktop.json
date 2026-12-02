@@ -150,6 +150,15 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
         "op": "assert_exists",
         "selector": ".__azul-native-sidebar-rail"
       },

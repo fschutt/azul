@@ -78,7 +78,7 @@ def delete_asks_first(app, data_dir, key, out):
     app.frame(2)
     if len(app.printed("AZERP_REMOVED")) != removed or not os.path.exists(asset_file):
         raise Failure("Cancel removed files: %s" % app.printed("AZERP_REMOVED")[removed:])
-    if not app.shows("Drill press"):
+    if not app.shows("Drill press", every_dom=True):
         raise Failure("the asset's page is gone after Cancel")
     app.after("the delete question again", "AZERP_ASK_DELETE", r"\S+",
               lambda: app.click(text="Delete"))
@@ -89,7 +89,7 @@ def delete_asks_first(app, data_dir, key, out):
     app.frame(2)
     if os.path.exists(asset_file):
         raise Failure("%s is still on disk after Delete" % key)
-    if app.has_id("__azerp_confirm-delete") or app.shows("Drill press"):
+    if app.has_id("__azerp_confirm-delete") or app.shows("Drill press", every_dom=True):
         raise Failure("the deleted asset is still shown")
     app.screenshot(os.path.join(out, "4b-deleted.png"))
     app.log("Cancel kept %s, Delete removed it: %s" % (key, app.printed("AZERP_REMOVED")[removed:]))
@@ -114,7 +114,7 @@ def body(args, logs, out):
         if not app.has_id("__azerp_table"):
             raise Failure("the register table (#__azerp_table) is not in the tree")
         for text in ("A-0001", "ThinkPad X1 Carbon", "Checked out"):
-            if not app.shows(text):
+            if not app.shows(text, every_dom=True):
                 raise Failure("the register does not show %r" % text)
         app.screenshot(os.path.join(out, "1-register.png"))
 
@@ -138,13 +138,13 @@ def body(args, logs, out):
         page = app.last("AZERP_SAVED_FORM")
         app.log("saved %s, opened %s" % (key, page))
         app.frame(3)
-        if not app.shows("Drill press"):
+        if not app.shows("Drill press", every_dom=True):
             raise Failure("the new asset's page does not show its name")
         app.click_within(TABS, "Depreciation schedule")
         app.frame(2)
         if not app.has_id("__azerp_schedule-table"):
             raise Failure("the schedule tab shows no table")
-        if not app.shows("75.00"):
+        if not app.shows("75.00", every_dom=True):
             raise Failure("the first year (October to December of 2,400.00 over 8 years) is not 75.00")
         app.screenshot(os.path.join(out, "2-new-asset-schedule.png"))
 
@@ -158,14 +158,14 @@ def body(args, logs, out):
         form.click(selector="#__azerp_form-save")
         app.until("the check-out's files", lambda: saved(app) >= before + 2)
         app.frame(2)
-        if not app.shows("Checked out") or not app.shows("Katherine Johnson"):
+        if not app.shows("Checked out", every_dom=True) or not app.shows("Katherine Johnson", every_dom=True):
             raise Failure("the asset does not read checked out to Katherine Johnson")
         app.screenshot(os.path.join(out, "3-checked-out.png"))
         before = saved(app)
         app.click(text="Check in")
         app.until("the check-in's files", lambda: saved(app) >= before + 2)
         app.frame(2)
-        if not app.shows("In use"):
+        if not app.shows("In use", every_dom=True):
             raise Failure("the asset does not read in use after Check in")
 
         # ---- 4. maintenance ----
@@ -179,7 +179,7 @@ def body(args, logs, out):
             raise Failure("the entry wrote %r" % app.last("AZERP_SAVED"))
         app.click_within(TABS, "Maintenance")
         app.frame(2)
-        if not app.shows("First service"):
+        if not app.shows("First service", every_dom=True):
             raise Failure("the Maintenance tab does not list the entry")
         app.screenshot(os.path.join(out, "4-maintenance.png"))
 
@@ -213,7 +213,7 @@ def body(args, logs, out):
             raise Failure("the export's header reads %r" % header)
         app.click(text="Reports")
         app.frame(2)
-        if not app.has_id("__azerp_report-totals") or not app.shows("Book value"):
+        if not app.has_id("__azerp_report-totals") or not app.shows("Book value", every_dom=True):
             raise Failure("the reports show no figures")
         app.screenshot(os.path.join(out, "6-reports.png"))
         app.click(text="Register")
@@ -257,7 +257,7 @@ def body(args, logs, out):
         if ready != SAMPLE_ASSETS:
             raise Failure("%d assets read back, not %d" % (ready, SAMPLE_ASSETS))
         again.frame(3)
-        if not again.has_id("__azerp_import-summary") or not again.shows("1 new"):
+        if not again.has_id("__azerp_import-summary") or not again.shows("1 new", every_dom=True):
             raise Failure("the import preview does not name 1 new asset")
         again.screenshot(os.path.join(out, "9-import-preview.png"))
         again.after("the import", "AZERP_IMPORTED", r"\d+", lambda: again.click(selector="#__azerp_import-commit"))

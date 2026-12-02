@@ -722,7 +722,8 @@ fn a_big_table_sorts_off_the_ui_thread_and_says_so_meanwhile() {
     let mut seen = Vec::new();
     texts(&rows_of(sorting.clone()), &mut seen);
     assert!(seen.iter().any(|t| t == "Sorting 100,000 rows..."), "{seen:?}");
-    let info = sorting.dom().root.get_accessibility_info().expect("a role");
+    let node = sorting.dom();
+    let info = node.root.get_accessibility_info().expect("a role");
     assert!(info.states.as_ref().contains(&AccessibilityState::Busy));
 }
 
