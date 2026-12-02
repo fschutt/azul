@@ -559,7 +559,7 @@ impl ToDoBar {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flora) => crate::widgets::themes::flora::todo_bar(self),
             Some(UiTheme::Flat) => crate::widgets::themes::flat::todo_bar(self),
             None => crate::widgets::themes::theme_blocks::follow_app_theme(
@@ -567,7 +567,7 @@ impl ToDoBar {
                 crate::widgets::themes::flat::todo_bar,
                 crate::widgets::themes::flora::todo_bar,
             ),
-        }
+        })
     }
 }
 

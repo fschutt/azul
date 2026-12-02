@@ -5830,11 +5830,14 @@ impl azul_core::events::EventProvider for ScrollManager {
     /// Yield `ScrollStart` / `ScrollEnd` for each phase transition observed
     /// since the last drain.
     ///
-    /// Window-level (target = root): a gesture belongs to the window, not to
-    /// whichever node happened to be under the cursor when it started — the
-    /// pointer can leave that node mid-flick. Planning names the Hover, Focus
-    /// and Window variants for both types, so a node-level listener still
-    /// receives them by propagation.
+    /// Window-level (aimed at the window itself, which is no node): a gesture
+    /// belongs to the window, not to whichever node happened to be under the
+    /// cursor when it started — the pointer can leave that node mid-flick.
+    /// Who hears one: a `Window` listener anywhere in the page, a `Focus`
+    /// listener on the focused node, and a `Hover` listener on the node under
+    /// the pointer or on any ancestor of it (`LayoutWindow::event_pointer_target`
+    /// names that node). Nothing propagates from the window down to a node, so
+    /// a `Hover` listener on a box the pointer has left hears nothing.
     fn get_pending_events(&self, timestamp: Instant) -> Vec<SyntheticEvent> {
         self.pending_scroll_phase
             .iter()

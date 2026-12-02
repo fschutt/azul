@@ -233,6 +233,10 @@ mod wait_settled_tests;
 // pill and its row growing with their text.
 #[cfg(test)]
 mod text_scale_chrome_tests;
+// The hint chip of a flipping tab panel through the real dispatcher: a finger that pulls shows it as one row (the arrow, then
+// the name) at the edge the pull comes from.
+#[cfg(test)]
+mod tab_flip_chip_tests;
 
 // A mounted virtual view: the rows it materializes follow the scroll offset, the document stays
 // whole for the scroll bar, and a view that cannot land is refused at the `mount` (E2E-M1).

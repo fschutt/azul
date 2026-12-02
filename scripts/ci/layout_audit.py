@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """layout_audit.py: what the debug server's layout and accessibility dumps say about how an app fits a phone (standard library only).
 
-    layout_audit.py DIR [--orientation portrait|landscape ...]     re-reads the dumps mobile_e2e.py kept in DIR/logs and prints the report
+    layout_audit.py DIR [portrait|landscape|landscape-unfolded ...]     re-reads the dumps mobile_e2e.py kept in DIR/logs and prints the report
 
 The inputs are the dumps of ONE moment of ONE orientation (mobile_e2e.py writes them as logs/<name>-<orientation>.*):
     nodes-layout-<o>.json     `get_all_nodes_layout`: every DOM node's box in logical pixels (dp on Android)
@@ -151,6 +151,30 @@ def html_clips(html_answer):
     return out
 
 
+def html_parents(html_answer):
+    """{node id: parent node id (None for the root)} from the engine's pretty-printed DOM (`get_html_string`: one tag per line, indented by its depth,
+    `data-az-node-id` on the tag): which node lies inside which, for the dumps that carry no parent (`get_all_nodes_layout`). A tag line starts the node,
+    a closing tag or a line of text is skipped; the indentation alone decides the nesting."""
+    value = (((html_answer or {}).get("data") or {}).get("value") or {}) if isinstance(html_answer, dict) else {}
+    text = value.get("html") or ""
+    pat = re.compile(r'<[A-Za-z][\w-]*\s+data-az-node-id="(\d+)"')
+    parents, stack = {}, []
+    for line in text.split("\n"):
+        stripped = line.lstrip()
+        if not stripped.startswith("<") or stripped.startswith("</"):
+            continue
+        m = pat.match(stripped)
+        if not m:
+            continue
+        depth = len(line) - len(stripped)
+        while stack and stack[-1][0] >= depth:
+            stack.pop()
+        node = int(m.group(1))
+        parents[node] = stack[-1][1] if stack else None
+        stack.append((depth, node))
+    return parents
+
+
 def window_state(answer):
     return (answer or {}).get("window_state") or {}
 
@@ -174,6 +198,23 @@ def _rect_dp(r):
 
 def _inside(inner, outer, slack=SLACK_DP):
     return (inner[0] >= outer[0] - slack and inner[1] >= outer[1] - slack and inner[2] <= outer[2] + slack and inner[3] <= outer[3] + slack)
+
+
+# past this much (dp) the accessibility box is LONGER than the border box on an axis: layout rounding is below it
+GROWN_BY_DP = 0.05
+
+
+def _with_grown_axes(border, content):
+    """`border` with each axis on which the accessibility box passes beyond it taken from the accessibility box: the engine's touch hit-slop
+    publishes an interactive node smaller than the platform's floor at the floor's size round its centre (`layout::hit_slop`), and a finger
+    is heard from that far. The content box of an ordinary node lies inside the border box on both axes: nothing changes."""
+    l, t, r, b = border
+    cl, ct, cr, cb = content
+    if cl < l - GROWN_BY_DP or cr > r + GROWN_BY_DP:
+        l, r = min(l, cl), max(r, cr)
+    if ct < t - GROWN_BY_DP or cb > b + GROWN_BY_DP:
+        t, b = min(t, ct), max(b, cb)
+    return (l, t, r, b)
 
 
 def _entry(layout, a11y, rect, why, section=""):
@@ -253,6 +294,16 @@ def audit(layout_answer, a11y_answer, state_answer, bars, orientation, scroll_an
             if content is None or _inside(content, border, slack=2.0):
                 return border
         return content
+
+    def target_of(a):
+        """The box a finger is heard from: `box_of`, grown on the axes where the engine's touch hit-slop published a longer accessibility box
+        (a key 47.2 dp tall is 48 dp tall to a finger). Only the touch-target judgement uses it: the bars and the edges are about where a node is
+        DRAWN."""
+        box = box_of(a)
+        b = a.get("bounds")
+        if box and b:
+            return _with_grown_axes(box, tuple(v / scale for v in b))
+        return box
 
     # -- the VISIBLE part of a box: clipped by every ancestor that clips its children or scrolls (any axis), and by the root group (the window's content area)
     all_scrollers = {st.get("node_id") for st in scroll_states(scroll_answer) if st.get("node_id") is not None}
@@ -441,7 +492,7 @@ def audit(layout_answer, a11y_answer, state_answer, bars, orientation, scroll_an
             continue
         if not (a.get("clickable") or role in INTERACTIVE_ROLES):
             continue
-        box = box_of(a)
+        box = target_of(a)
         if not box:
             unknown += 1
             continue
@@ -452,7 +503,7 @@ def audit(layout_answer, a11y_answer, state_answer, bars, orientation, scroll_an
         # a larger tappable ancestor takes the finger anyway
         parent, big_parent = by_id.get(a.get("parent")), False
         while parent is not None:
-            pbox = box_of(parent)
+            pbox = target_of(parent)
             if pbox and (parent.get("clickable") or parent.get("role") in INTERACTIVE_ROLES):
                 if min(pbox[2] - pbox[0], pbox[3] - pbox[1]) >= MIN_TARGET_DP:
                     big_parent = True
@@ -668,7 +719,7 @@ def main(argv):
         return 2
     logs = Path(argv[0])
     logs = logs / "logs" if (logs / "logs").is_dir() else logs
-    orients = [a for a in argv[1:] if a in ("portrait", "landscape")] or ["portrait", "landscape"]
+    orients = [a for a in argv[1:] if a in ("portrait", "landscape", "landscape-unfolded")] or ["portrait", "landscape", "landscape-unfolded"]     # the last one only when the run unfolded the tab content
     audits = [x for x in (load_dir(logs, o) for o in orients) if x]
     if not audits:
         print(f"no nodes-layout-<orientation>.json in {logs}")
