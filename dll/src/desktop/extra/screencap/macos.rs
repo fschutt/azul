@@ -1,26 +1,13 @@
-//! macOS screen-capture backend via **ScreenCaptureKit** (macOS 12.3+).
+//! macOS screen-capture backend using ScreenCaptureKit (macOS 12.3+), loaded at runtime via
+//! `dlopen` and `AnyClass::get` so the binary still loads on older macOS (returning `0` on `open()`).
 //!
-//! Everything is resolved AT RUNTIME — the framework is `dlopen`ed and every
-//! class is looked up with `AnyClass::get` — so the dylib links and loads on
-//! older macOS versions (same rule as the Linux PipeWire backend / libv4l2:
-//! no build-time framework link). On macOS < 12.3 the framework is absent,
-//! `open()` returns `0`, and the widget keeps its test pattern.
-//!
-//! Flow (the same push → pull seam as `camera/avfoundation.rs`):
-//!   1. `CGPreflightScreenCaptureAccess` / `CGRequestScreenCaptureAccess` (dlsym'd from
-//!      CoreGraphics, 10.15+) trigger the Screen-Recording TCC prompt. For a terminal-launched
-//!      binary the grant is attributed to the *responsible process* (Terminal); detached launches
-//!      are denied.
-//!   2. `SCShareableContent` enumerates displays (completion-handler block).
-//!   3. `SCContentFilter` (whole display) + `SCStreamConfiguration` (the widget's format - NV12
-//!      '420v', what the H.264 encoder takes, or BGRA - at the size the consumers need, 15 fps
-//!      unless asked otherwise: screen text wants resolution more than frames) + `SCStream` + an
-//!      `SCStreamOutput` delegate registered via `define_class!` (protocol added dynamically — it
-//!      only exists once the framework is loaded).
-//!   4. The delegate parks each COMPLETE frame (the frame-status attachment: idle / blank /
-//!      suspended frames are skipped) in a shared slot as it came, no conversion; `read` takes it.
-//!      Screens only produce frames ON CHANGE, so an unchanged desktop is `Idle` and costs
-//!      nothing.
+//! Pipeline (matching `camera/avfoundation.rs`):
+//! 1. Checks/requests Screen Recording TCC access via CoreGraphics (`10.15+`).
+//! 2. Enumerates displays via `SCShareableContent`.
+//! 3. Configures `SCContentFilter` + `SCStreamConfiguration` (NV12 `'420v'` or BGRA, defaulting to
+//!    15 fps) and attaches a dynamic `SCStreamOutput` delegate.
+//! 4. Parks complete frames in a shared slot without conversion for `read`; idle screens emit no
+//!    new frames (`CaptureRead::Idle`).
 
 use std::{
     ffi::c_void,
@@ -84,10 +71,8 @@ fn frame_status_key() -> Option<*mut AnyObject> {
     (key != 0).then_some(key as *mut AnyObject)
 }
 
-/// Whether a sample buffer is a new frame: its `SCStreamFrameInfoStatus` is
-/// complete (or started). Idle / blank / suspended / stopped status buffers
-/// are skipped before any pixel is touched. `true` when the status cannot be
-/// read.
+/// Returns `true` if `sample_buffer`'s `SCStreamFrameInfoStatus` is complete or started (or
+/// unreadable), skipping idle/blank/suspended/stopped buffers.
 ///
 /// # Safety
 /// `sample_buffer` must be a live sample buffer.
@@ -127,9 +112,7 @@ use azul_layout::widgets::capture_common::{CaptureRead, CaptureRequest};
 
 use crate::desktop::extra::capture_slot::CaptureSlot;
 
-// ---------------------------------------------------------------------------
 // Runtime framework loading
-// ---------------------------------------------------------------------------
 
 /// Keeps ScreenCaptureKit resident once loaded (classes stay registered).
 static SCK_LIB: OnceLock<Option<libloading::Library>> = OnceLock::new();
@@ -161,12 +144,7 @@ fn sck_class(name: &str) -> Option<&'static AnyClass> {
     AnyClass::get(&cname)
 }
 
-/// Park the screen-capture permission outcome in the App's permission queue.
-///
-/// `open` is a function pointer in the capture widget's backend table and is called with the
-/// request alone, so there is no context to carry the queue: it is read from `process_app`, where
-/// `App::run` put the App's services (a platform callback with no context is what that slot is
-/// for).
+/// Queues the screen-capture permission outcome into `process_app` services (needed because `open` is a context-free function pointer).
 fn report_screen_permission(state: azul_layout::managers::permission::PermissionState) {
     if let Some(services) = crate::desktop::process_app::services() {
         services.permission.push((
@@ -176,9 +154,7 @@ fn report_screen_permission(state: azul_layout::managers::permission::Permission
     }
 }
 
-/// Screen-Recording TCC preflight/request via CoreGraphics (10.15+). Returns
-/// whether capture access is (now) granted; `true` when the symbols are
-/// missing (pre-10.15 — no TCC gate existed) so we never block older systems.
+/// Preflights/requests Screen Recording TCC access via CoreGraphics (10.15+); returns `true` when symbols are absent on older macOS.
 fn ensure_screen_access() -> bool {
     unsafe {
         let cg = match libloading::Library::new(
@@ -193,9 +169,7 @@ fn ensure_screen_access() -> bool {
                 Err(_) => return true,
             };
         if preflight() {
-            // MWA-C-permission: inform the PermissionManager (this backend
-            // used to bypass it entirely — ScreenCapture state stayed
-            // NotDetermined forever).
+            // Report grant to PermissionManager so ScreenCapture does not stay NotDetermined.
             report_screen_permission(azul_layout::managers::permission::PermissionState::Granted(
                 azul_layout::managers::permission::PermissionQuality::Full,
             ));
@@ -217,10 +191,7 @@ fn ensure_screen_access() -> bool {
                     "not yet granted"
                 }
             );
-            // MWA-C-permission: park the outcome for the manager. "Not yet
-            // granted" after a request = the user must act in System
-            // Settings → report Denied (could_re_prompt stays false, which
-            // matches macOS: re-prompting is impossible until reset).
+            // Report Denied when still ungranted after requesting; macOS prevents re-prompting until reset.
             report_screen_permission(if granted {
                 azul_layout::managers::permission::PermissionState::Granted(
                     azul_layout::managers::permission::PermissionQuality::Full,
@@ -234,13 +205,11 @@ fn ensure_screen_access() -> bool {
     }
 }
 
-// ---------------------------------------------------------------------------
 // SCStreamOutput delegate
-// ---------------------------------------------------------------------------
 
 struct OutputIvars {
     slot: Arc<CaptureSlot>,
-    /// The widget asked for RGBA8 (the old contract): BGRA is swizzled.
+    /// Swizzle BGRA to RGBA8 for callers expecting RGBA8.
     want_rgba: bool,
 }
 
@@ -268,8 +237,7 @@ define_class!(
             }
             unsafe {
                 let sample_buffer = &*sample_buffer;
-                // Idle / blank / suspended frames: nothing new to show or
-                // send, and nothing to copy.
+                // Skip idle, blank, and suspended status buffers.
                 if !is_complete_frame(sample_buffer) {
                     return;
                 }
@@ -279,12 +247,9 @@ define_class!(
                     None => return,
                 };
                 let pb = &*image;
-                // kCVPixelBufferLock_ReadOnly (1): the planes are only read. A
-                // read-write lock tells CoreVideo the CPU may have changed the
-                // buffer, which invalidates its GPU / IOSurface caches for nothing.
+                // Lock read-only so CoreVideo does not invalidate GPU/IOSurface caches.
                 CVPixelBufferLockBaseAddress(pb, CVPixelBufferLockFlags(1));
-                // Copy the planes (or rows) into the slot's REUSED buffer as
-                // they are and wake the reader; the slot validates them.
+                // Copy planes into the slot's reused buffer and wake the reader.
                 let ivars = self.ivars();
                 if publish_pixel_buffer(&ivars.slot, pb, ivars.want_rgba) {
                     crate::plog_info!(
@@ -333,14 +298,11 @@ unsafe fn error_desc(err: *mut AnyObject) -> String {
     }
 }
 
-/// Raw ObjC pointer made `Send` for the completion-handler → open() channel
-/// hop (the pointee is retained before sending; released by the receiver).
+/// `Send` wrapper for an ObjC pointer retained across the completion-handler -> `open()` channel.
 struct SendPtr(*mut AnyObject);
 unsafe impl Send for SendPtr {}
 
-// ---------------------------------------------------------------------------
 // Live capture handle
-// ---------------------------------------------------------------------------
 
 /// Live capture state behind the seam's `u64` handle (worker-thread-local).
 struct SckScreen {
@@ -350,8 +312,7 @@ struct SckScreen {
     _queue: dispatch2::DispatchRetained<dispatch2::DispatchQueue>,
     slot: Arc<CaptureSlot>,
     last_seq: u64,
-    /// The captured source's size in points — the output size for a zero
-    /// request (`reconfigure` needs it too).
+    /// Captured source dimensions in points (fallback output size for zero-sized requests and `reconfigure`).
     source_size: (usize, usize),
 }
 
@@ -384,11 +345,7 @@ unsafe fn make_config(
     Some(config)
 }
 
-/// Open the source named by the request — display `index` (clamped) or the
-/// window `request.window` — and start an SCStream at the requested size and
-/// fps, BGRA, with this process's own windows left out when
-/// `exclude_self`. Returns a boxed handle, or `0` on failure (test-pattern
-/// fallback).
+/// Opens display `index` (clamped) or `request.window` and starts an `SCStream`, returning a boxed handle or `0` on failure.
 pub(super) fn open(request: &CaptureRequest) -> u64 {
     let (index, width, height) = (request.index, request.width, request.height);
     if !ensure_sck_loaded() {
@@ -411,7 +368,7 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
     };
 
     unsafe {
-        // -- 1. Shareable content (async → block → channel) ------------------
+        // 1. Shareable content (async completion handler -> channel)
         let (tx, rx) = mpsc::channel::<Result<SendPtr, String>>();
         let tx2 = tx.clone();
         let block = RcBlock::new(move |content: *mut AnyObject, error: *mut AnyObject| {
@@ -447,7 +404,7 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
             }
         };
 
-        // -- 2. Pick the display --------------------------------------------
+        // 2. Pick display
         let displays: *mut AnyObject = msg_send![&*content, displays];
         if displays.is_null() {
             return 0;
@@ -491,14 +448,8 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
             disp_h.max(1) as usize
         };
 
-        // -- 3. Filter + configuration ---------------------------------------
-        //
-        // A specific WINDOW (`config.source = Window(id)`) is captured on its
-        // own; a display is captured with THIS PROCESS'S OWN WINDOWS EXCLUDED
-        // (`exclude_self`): a shared desktop that shows the sharing app used
-        // to loop — every tile repaint was a screen change, which emitted a
-        // frame, which repainted the tile — at a steady 30 fps on an idle
-        // desktop.
+        // 3. Filter + configuration
+        // Exclude this process's windows on display capture (`exclude_self`) to avoid repaint feedback loops.
         let empty: Retained<NSArray<AnyObject>> = NSArray::new();
         let mut filter: *mut AnyObject = core::ptr::null_mut();
         let (mut out_w, mut out_h) = (out_w, out_h);
@@ -576,7 +527,7 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
             None => return 0,
         };
 
-        // -- 4. Stream + output delegate -------------------------------------
+        // 4. Stream + output delegate
         let stream: *mut AnyObject = msg_send![sc_stream, alloc];
         let nil_delegate: *mut AnyObject = core::ptr::null_mut();
         let stream: *mut AnyObject = msg_send![
@@ -623,7 +574,7 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
             return 0;
         }
 
-        // -- 5. Start (async → block → channel) -------------------------------
+        // 5. Start stream (async completion handler -> channel)
         let (stx, srx) = mpsc::channel::<String>();
         let sblock = RcBlock::new(move |error: *mut AnyObject| {
             let _ = stx.send(if error.is_null() {
@@ -671,11 +622,7 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
     }
 }
 
-/// Take the newest frame into `out` (swapping buffers with the slot, no copy)
-/// in the format it was published in. Screens only emit on CHANGE,
-/// so after the bounded wait an idle desktop is `Idle` — NOT end-of-stream,
-/// and NOT the previous frame re-served as a new buffer (that made an
-/// unchanged picture repaint the tile once a second).
+/// Swaps the newest frame into `out` without copying; returns `CaptureRead::Idle` after timeout when the screen has not changed.
 pub(super) fn read(handle: u64, out: &mut Vec<u8>) -> CaptureRead {
     let scr = match unsafe { (handle as *mut SckScreen).as_mut() } {
         Some(s) => s,
@@ -694,10 +641,7 @@ pub(super) fn read(handle: u64, out: &mut Vec<u8>) -> CaptureRead {
     }
 }
 
-/// Change the output size / fps of the RUNNING stream
-/// (`updateConfiguration:completionHandler:`), so a resized tile or a new
-/// consumer does not restart the capture. `false` on failure (the worker
-/// reopens).
+/// Updates the output size and fps of the active stream via `updateConfiguration:completionHandler:`, returning `false` on failure.
 pub(super) fn reconfigure(handle: u64, request: &CaptureRequest) -> bool {
     let scr = match unsafe { (handle as *mut SckScreen).as_mut() } {
         Some(s) => s,

@@ -1,20 +1,10 @@
-//! The JNI entry points of the Android shell run on the Java UI thread and never see the `AndroidWindow`.
+//! Source-level thread-safety invariant tests for Android JNI entry points.
 //!
-//! NativeActivity runs `android_main` on a thread of its own; every callback of the Java glue (the
-//! `InputConnection`, the insets listener, the gesture detectors, the selection toolbar, TalkBack's
-//! provider) arrives on the UI thread. The shell handed those callbacks the address of the window on
-//! `android_main`'s stack and they formed `&mut AndroidWindow` from it while the loop thread held its own:
-//! two live `&mut` to one window (undefined behaviour), the IME replacing the preedit `String` while the
-//! layout read it, `getTextBeforeCursor` walking a layout window a regeneration was freeing, and an address
-//! that dangled the moment `android_main` returned (the process then died in
-//! `nativeOnUiModeChanged` on the first configuration change: QA run 45771255766).
+//! `android_main` runs on its own thread while Java callbacks run on the UI thread. JNI entry points
+//! in `android/bridge.rs` and `android/accessibility.rs` must only touch the leaked `UiBridge`
+//! (`Arc::into_raw`), never `&mut AndroidWindow`.
 //!
-//! The rule that replaces it is a TYPE rule (`android_core::ui_bridge`): the entry points live in
-//! `android/bridge.rs` (and the accessibility and web view bridges), the Java side holds the address of a
-//! leaked `UiBridge` made of locks and atomics, and the loop applies what was queued. This test keeps the
-//! window out of those files by reading them:
-//!
-//!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_ui_thread_entry_points_never_touch_the_window.rs -o /tmp/t && /tmp/t
+//! `CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_ui_thread_entry_points_never_touch_the_window.rs -o /tmp/t && /tmp/t`
 
 use std::{fs, path::Path};
 
@@ -66,14 +56,8 @@ fn the_window_module_has_no_jni_entry_point_and_no_window_address_is_published()
     }
 }
 
-/// The IME asks which kind of field has the focus (`onCreateInputConnection` -> `nativeGetInputHints`) within
-/// milliseconds of `showSoftInput`, and the answer comes from the mirror the loop publishes at the end of its
-/// iteration. A keyboard raised from inside the event handling (where the focus changed) reached the UI thread
-/// before that mirror existed: the IME read the PREVIOUS field's kind (a plain keyboard for an e-mail field, no
-/// phone pad). The engine's request is therefore only recorded, and the loop raises the keyboard after the
-/// publication.
-///
-/// Mutation: `set_soft_keyboard_visible` calling the JNI helper itself (the state of 0f3e1eb093).
+/// Verifies that `set_soft_keyboard_visible` only queues the keyboard request and that the loop
+/// raises the keyboard after publishing the updated input-hint mirror.
 #[test]
 fn the_soft_keyboard_is_raised_after_the_mirror_it_reads_is_published() {
     let code = code_of("dll/src/desktop/shell2/android/mod.rs");

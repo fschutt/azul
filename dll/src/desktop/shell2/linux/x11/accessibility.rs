@@ -1,8 +1,5 @@
-//! Linux accessibility integration using accesskit
-//!
-//! This module provides the bridge between Azul's accessibility tree
-//! and Linux AT-SPI (Assistive Technology Service Provider Interface)
-//! via the accesskit_unix library.
+//! Linux accessibility integration bridging Azul's accessibility tree to AT-SPI
+//! via `accesskit_unix`.
 
 use std::sync::{Arc, Mutex};
 
@@ -39,10 +36,7 @@ impl LinuxAccessibilityAdapter {
         }
     }
 
-    /// Initialize the adapter
-    ///
-    /// This must be called after the window is created to start
-    /// the AT-SPI connection.
+    /// Initializes the `accesskit_unix` adapter and AT-SPI connection after window creation.
     pub fn initialize(&mut self, _window_name: &str) -> Result<(), String> {
         let pending_actions = Arc::clone(&self.pending_actions);
 
@@ -77,13 +71,8 @@ impl LinuxAccessibilityAdapter {
         }
     }
 
-    /// Update the accessibility tree
-    ///
-    /// This should be called after layout when the accessibility tree changes.
-    ///
-    /// # Note
-    /// This function is designed to be non-blocking. If the a11y lock cannot
-    /// be acquired immediately, the update is skipped to prevent UI hangs.
+    /// Updates the accessibility tree after layout; uses `try_lock` and skips if
+    /// contended to avoid blocking the UI thread.
     pub fn update_tree(&self, tree_update: TreeUpdate) {
         let Some(tree_update) = self.feed.next_update(tree_update) else {
             return;
@@ -99,10 +88,7 @@ impl LinuxAccessibilityAdapter {
         };
 
         if let Some(adapter) = guard.as_mut() {
-            // Wrap in catch_unwind to prevent panics from crashing the app.
-            // accesskit's unix adapter raises AT-SPI events internally and
-            // returns `()` (unlike the macOS adapter which hands back a
-            // `QueuedEvents`), so there's nothing to dispatch on our side.
+            // Catch panics; `accesskit_unix` emits AT-SPI events internally and returns `()`.
             let applied = crate::desktop::recoverable_panic::catch(|| {
                 adapter.update_if_active(|| tree_update);
             });
@@ -114,15 +100,8 @@ impl LinuxAccessibilityAdapter {
         }
     }
 
-    /// Notify that window focus changed.
-    ///
-    /// MWA-A3b: the previous "automatically managed" comment was WRONG —
-    /// accesskit_unix does NOT observe window focus itself. Its adapter
-    /// starts with `is_window_focused: false` forever unless told, which
-    /// suppressed AT-SPI focus events entirely: Orca never announced focus
-    /// moves inside azul windows. The platform shells call this from X11
-    /// FocusIn/FocusOut and wl_keyboard enter/leave (this adapter is shared
-    /// by both Linux backends).
+    /// Notifies `accesskit_unix` of window focus changes (`FocusIn`/`FocusOut` on X11,
+    /// `wl_keyboard` enter/leave on Wayland), as the adapter does not observe focus itself.
     pub fn set_focus(&self, has_focus: bool) {
         let Ok(mut guard) = self.adapter.try_lock() else {
             return;
@@ -134,14 +113,9 @@ impl LinuxAccessibilityAdapter {
         }
     }
 
-    /// MWA-C-a11y: tell AT-SPI where the window sits on screen (physical
-    /// pixels, root coordinates). accesskit_unix composes node bounds with
-    /// these root bounds for screen-coordinate queries (magnifier tracking,
-    /// "where am I") — with no caller everything reported origin (0,0).
-    /// Called from X11 ConfigureNotify; Wayland has no global window
-    /// position by design, so this stays X11-only. Outer/inner are the same
-    /// rect (azul draws CSD inside the client area; there is no OS frame we
-    /// could measure portably).
+    /// Sets the root window bounds in physical root coordinates for AT-SPI
+    /// screen-coordinate queries (X11 `ConfigureNotify` only; Wayland omits global
+    /// coordinates, and outer/inner bounds coincide due to client-side decorations).
     pub fn set_root_window_bounds(&self, x: f64, y: f64, width: f64, height: f64) {
         let rect = accesskit::Rect {
             x0: x,
@@ -159,10 +133,7 @@ impl LinuxAccessibilityAdapter {
         }
     }
 
-    /// Get pending actions from assistive technology
-    ///
-    /// Returns actions that screen readers or other AT requested,
-    /// which should be processed by the application.
+    /// Drains pending assistive-technology action requests without blocking.
     pub fn take_pending_actions(&self) -> Vec<ActionRequest> {
         // Use try_lock to avoid blocking
         if let Ok(mut pending) = self.pending_actions.try_lock() {

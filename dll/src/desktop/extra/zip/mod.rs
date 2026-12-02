@@ -1,27 +1,17 @@
-//! ZIP archives over the C ABI.
+//! C ABI handle wrapper (`Zip`) around `azul_layout::zip::ZipFile`.
 //!
-//! `azul_layout::zip` already implements the format; nothing here re-does it.
-//! What was missing is a handle every binding can reach - the Rust functions
-//! take `Vec<ZipFileEntry>`, which is not something C, Python or Lua can
-//! build. So this is a stateful handle (`Db`'s shape: opaque pointer +
-//! `run_destructor`) whose whole surface is primitives: a string and a byte
-//! vector at a time.
-//!
-//! The API is always present; the engine sits behind the `zip` feature, so it
-//! flows through normal api.json codegen with no feature-gating at the ABI
-//! boundary. Without the feature, entries still accumulate and can be read
-//! back - only `to_bytes` / `to_file` / parsing degrade to empty.
+//! Exposes primitive operations (paths and byte buffers) so C, Python, and Lua bindings can build
+//! and inspect archives without constructing `Vec<ZipFileEntry>`. The ABI surface is always
+//! compiled; without the `zip` feature, entries still accumulate in memory while compression,
+//! serialization, and parsing degrade to empty results.
 
 use core::ffi::c_void;
 
 use azul_css::{AzString, U8Vec};
 use azul_layout::zip::ZipFile;
 
-/// Say once per process that the `zip` feature is compiled out.
-///
-/// Without this the degradation is silent: `to_bytes` hands back an empty
-/// buffer, which is byte-for-byte what "the archive had nothing in it" looks
-/// like - the same trap the PDF and video stubs warn about.
+/// Logs a one-time warning when compression or parsing is invoked without the `zip` feature,
+/// since returning an empty buffer otherwise looks identical to an empty archive.
 #[cfg(not(feature = "zip"))]
 fn announce_zip_stub(what: &str) {
     static ANNOUNCE: std::sync::Once = std::sync::Once::new();

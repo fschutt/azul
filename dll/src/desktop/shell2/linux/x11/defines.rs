@@ -42,7 +42,7 @@ pub union XEvent {
     pad: [c_long; 24],
 }
 
-/// `PropertyNotify` — how a client learns the WM changed `_NET_WM_STATE`.
+/// `PropertyNotify` -- notifies clients when the WM updates `_NET_WM_STATE`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct XPropertyEvent {
@@ -155,10 +155,8 @@ pub struct XFocusChangeEvent {
     pub mode: c_int,
     pub detail: c_int,
 }
-/// `KeymapNotify`: the server reports the FULL keyboard state right after every
-/// `FocusIn` (when `KeymapStateMask` is selected). `key_vector` is a bit vector
-/// indexed by keycode (`key_vector[kc >> 3] & (1 << (kc & 7))`), which is the
-/// X11-designed remedy for keys released while another window held focus.
+/// `KeymapNotify`: server keyboard state bit vector delivered after `FocusIn` (`KeymapStateMask`)
+/// to catch keys released while unfocused.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct XKeymapEvent {
@@ -169,10 +167,8 @@ pub struct XKeymapEvent {
     pub window: Window,
     pub key_vector: [c_char; 32],
 }
-/// `MappingNotify`: the keycode → keysym table or the modifier mapping changed
-/// (keyboard layout switch, `xmodmap`). Delivered to every client regardless of
-/// the selected event mask; the client-side table is only refreshed by passing
-/// this event to `XRefreshKeyboardMapping`.
+/// `MappingNotify`: notifies clients that the keycode-to-keysym or modifier mapping changed
+/// (must be passed to `XRefreshKeyboardMapping`).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct XMappingEvent {
@@ -299,8 +295,7 @@ pub const ButtonReleaseMask: c_long = 1 << 3;
 pub const EnterWindowMask: c_long = 1 << 4;
 pub const LeaveWindowMask: c_long = 1 << 5;
 pub const PointerMotionMask: c_long = 1 << 6;
-/// Ask for `KeymapNotify` after every `FocusIn` — without it the client has no
-/// way to learn which keys were released while another window had focus.
+/// Requests `KeymapNotify` after `FocusIn` to detect keys released while unfocused.
 pub const KeymapStateMask: c_long = 1 << 14;
 /// Needed to receive `PropertyNotify`, which is the ONLY way a client learns
 /// that the window manager changed `_NET_WM_STATE` (maximize, fullscreen,
@@ -348,7 +343,7 @@ pub const NotifyNormal: c_int = 0;
 pub const NotifyGrab: c_int = 1;
 pub const NotifyUngrab: c_int = 2;
 pub const NotifyWhileGrabbed: c_int = 3;
-/// Focus `detail`: the focus followed the POINTER, not the window.
+/// Focus `detail`: focus followed the pointer rather than the window.
 pub const NotifyPointer: c_int = 5;
 
 // `XMappingEvent.request` values (X.h).
@@ -517,10 +512,7 @@ pub const XK_bar: u32 = 0x007C;
 pub const XK_slash: u32 = 0x002F;
 pub const XK_question: u32 = 0x003F;
 
-// Shifted forms of the digit row (US layout). The digit keys were the one group
-// whose shifted keysym had no entry, so `1` pressed, Shift pressed, `1`
-// released reported XK_exclam on the release and the key never left
-// `pressed_virtual_keycodes`.
+// Shifted US-layout digit keysyms so releases while Shift is held still clear `pressed_virtual_keycodes`.
 pub const XK_exclam: u32 = 0x0021;
 pub const XK_at: u32 = 0x0040;
 pub const XK_numbersign: u32 = 0x0023;
@@ -532,8 +524,7 @@ pub const XK_asterisk: u32 = 0x002A;
 pub const XK_parenleft: u32 = 0x0028;
 pub const XK_parenright: u32 = 0x0029;
 
-/// "This keycode produces no symbol" — `XkbKeycodeToKeysym` returns it for an
-/// unbound keycode/group/level.
+/// Unbound keycode/group/level sentinel returned by `XkbKeycodeToKeysym`.
 pub const NoSymbol: KeySym = 0;
 
 // Keypad.
@@ -559,16 +550,7 @@ pub const XK_KP_Subtract: u32 = 0xFFAD;
 pub const XK_KP_Decimal: u32 = 0xFFAE;
 pub const XK_KP_Divide: u32 = 0xFFAF;
 
-// Multimedia keys (XF86keysym.h). Values verified against
-// /opt/homebrew/include/X11/XF86keysym.h rather than recalled: a wrong
-// constant here maps a REAL key to the wrong action, silently, which is
-// worse than not mapping it at all.
-//
-// These are ordinary keysyms - a media key is not a special event stream on
-// X11 or Wayland - so they only need to appear in the translation table.
-// They arrive only if the desktop environment has not grabbed them first;
-// where it has, the keys drive MPRIS over D-Bus instead and never reach the
-// application. That is a separate transport, logged as 9h-i-a.
+// Multimedia keysyms (verified against X11/XF86keysym.h); only delivered when not intercepted by the DE for MPRIS.
 pub const XF86XK_AudioLowerVolume: u32 = 0x1008FF11;
 pub const XF86XK_AudioMute: u32 = 0x1008FF12;
 pub const XF86XK_AudioRaiseVolume: u32 = 0x1008FF13;
@@ -602,9 +584,8 @@ pub const XK_KP_7: u32 = 0xFFB7;
 pub const XK_KP_8: u32 = 0xFFB8;
 pub const XK_KP_9: u32 = 0xFFB9;
 
-// `Status` values returned through the last out-param of the
-// Xmb/Xutf8/XwcLookupString family (Xlib.h). `XBufferOverflow` means NOTHING
-// was written and the return value is the required buffer size in bytes.
+// Lookup status values from Xmb/Xutf8/XwcLookupString (`XBufferOverflow` means no bytes were written
+// and the return value is the needed byte count).
 pub const XBufferOverflow: c_int = -1;
 pub const XLookupNone: c_int = 1;
 pub const XLookupChars: c_int = 2;
@@ -638,8 +619,7 @@ pub const EGL_CONTEXT_OPENGL_PROFILE_MASK: u32 = 0x30FD;
 pub const EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT: u32 = 0x00000001;
 /// eglQueryString name: display extension list (space-separated).
 pub const EGL_EXTENSIONS: u32 = 0x3055;
-/// EGL_EXT_buffer_age: eglQuerySurface attribute — age of the back buffer in
-/// frames (1 = same buffer as last frame, 0 = undefined/new content).
+/// `EGL_EXT_buffer_age` query attribute: back-buffer age in frames (`1` = last frame, `0` = undefined).
 pub const EGL_BUFFER_AGE_EXT: u32 = 0x313D;
 
 // EGL function pointer types
@@ -657,9 +637,8 @@ pub type eglMakeCurrent =
 pub type eglSwapBuffers = unsafe extern "C" fn(EGLDisplay, EGLSurface) -> u32;
 pub type eglQuerySurface = unsafe extern "C" fn(EGLDisplay, EGLSurface, i32, *mut i32) -> u32;
 pub type eglQueryString = unsafe extern "C" fn(EGLDisplay, i32) -> *const c_char;
-/// eglSwapBuffersWithDamageKHR / eglSwapBuffersWithDamageEXT (identical
-/// signatures): rects are (x, y, w, h) EGLint quadruples in buffer
-/// coordinates with a BOTTOM-LEFT origin, n_rects = number of quadruples.
+/// `eglSwapBuffersWithDamageKHR`/`EXT`: `rects` holds `n_rects` `(x, y, w, h)` quadruples
+/// in bottom-left buffer coordinates.
 pub type eglSwapBuffersWithDamage =
     unsafe extern "C" fn(EGLDisplay, EGLSurface, *const i32, i32) -> u32;
 pub type eglSwapInterval = unsafe extern "C" fn(EGLDisplay, i32) -> u32;
@@ -739,26 +718,19 @@ pub type XInternAtom = unsafe extern "C" fn(*mut Display, *const c_char, c_int) 
 pub type XSetWMProtocols = unsafe extern "C" fn(*mut Display, Window, *mut Atom, c_int) -> c_int;
 pub type XSelectInput = unsafe extern "C" fn(*mut Display, Window, c_long) -> c_int;
 pub type XPending = unsafe extern "C" fn(*mut Display) -> c_int;
-/// `XEventsQueued(display, mode)` — how many events are in the CLIENT queue.
-///
-/// With [`QueuedAlready`] it never touches the socket and never round-trips,
-/// which is what makes it usable in the resize hot path.
+/// `XEventsQueued(display, mode)`: returns queued event count; with [`QueuedAlready`]
+/// it reads only the client queue without socket I/O.
 pub type XEventsQueued = unsafe extern "C" fn(*mut Display, c_int) -> c_int;
 /// `XEventsQueued` mode: answer from the client queue only.
 pub const QueuedAlready: c_int = 0;
 pub type XNextEvent = unsafe extern "C" fn(*mut Display, *mut XEvent) -> c_int;
 
-// ===== XInput2 (XI2) — touch + pen/tablet =====
+// XInput2 (XI2): touch and pen/tablet
 pub const GenericEvent: c_int = 35;
-/// `XI_HierarchyChanged` — a device was added, removed, enabled, disabled,
-/// attached or detached. XI2's own hotplug notification, selected on
-/// `XIAllDevices` (a hierarchy change is not the property of any one device,
-/// so selecting it on `XIAllMasterDevices` would miss slave hotplug entirely).
+/// `XI_HierarchyChanged`: device hotplug notification selected on `XIAllDevices`
+/// (selecting on `XIAllMasterDevices` misses slave hotplugs).
 pub const XI_HierarchyChanged: c_int = 11;
-/// XInput 2.4 touchpad gesture events. The in-process detector recognises
-/// pinch and rotate from TOUCH POINTS, which an X11 touchpad never delivers —
-/// the driver synthesizes a pointer and keeps the finger geometry — so these
-/// are the only way an X11 client sees a touchpad gesture at all.
+/// XInput 2.4 touchpad gesture events (X11 touchpads synthesize pointer motion without raw finger contacts).
 pub const XI_GesturePinchBegin: c_int = 27;
 pub const XI_GesturePinchUpdate: c_int = 28;
 pub const XI_GesturePinchEnd: c_int = 29;
@@ -766,15 +738,12 @@ pub const XI_GestureSwipeBegin: c_int = 30;
 pub const XI_GestureSwipeUpdate: c_int = 31;
 pub const XI_GestureSwipeEnd: c_int = 32;
 
-/// `XIGesturePinchEvent.flags` — the gesture was cancelled rather than
-/// completed (the compositor or driver took it over).
+/// `XIGesturePinchEvent.flags`: gesture was cancelled by the compositor or driver.
 pub const XIGesturePinchEventCancelled: c_int = 1 << 0;
-/// `XIGestureSwipeEvent.flags` — as above, for swipe.
+/// `XIGestureSwipeEvent.flags`: gesture was cancelled by the compositor or driver.
 pub const XIGestureSwipeEventCancelled: c_int = 1 << 0;
 
-/// `XI_RawMotion` — pointer motion BEFORE the pointer-acceleration curve and
-/// before clamping to the screen. Delivered against `XIAllMasterDevices` but
-/// carrying the slave's `sourceid`.
+/// `XI_RawMotion`: unaccelerated, unclamped pointer motion delivered on `XIAllMasterDevices` with the slave `sourceid`.
 pub const XI_RawMotion: c_int = 17;
 
 pub const XI_ButtonPress: c_int = 4;
@@ -785,13 +754,10 @@ pub const XI_TouchUpdate: c_int = 19;
 pub const XI_TouchEnd: c_int = 20;
 pub const XIAllDevices: c_int = 0;
 pub const XIAllMasterDevices: c_int = 1;
-/// The master pointer every X server has: the "Virtual core pointer". XI2
-/// reserves device id 2 for it (and 3 for the virtual core keyboard); every
-/// other master pointer - an MPX second cursor - gets an id past those. It is
-/// the PRIMARY pointer seat; any other master is a seat of its own (9b-ii).
+/// Virtual core pointer (master device ID 2; virtual core keyboard is ID 3).
+/// Serves as the primary pointer seat; additional MPX masters use higher IDs.
 pub const XI_VIRTUAL_CORE_POINTER: c_int = 2;
-/// The primary seat's master KEYBOARD (9b-ii-a-i-a); paired with the
-/// virtual core pointer. Its keys arrive through the core `KeyPress` path.
+/// Virtual core keyboard (primary seat master keyboard paired with the virtual core pointer; delivers core `KeyPress` events).
 pub const XI_VIRTUAL_CORE_KEYBOARD: c_int = 3;
 /// `XI_KeyPress` / `XI_KeyRelease`: XI2 key events, which - unlike core
 /// `KeyPress` - carry the master keyboard that produced them.
@@ -805,8 +771,7 @@ pub const XIValuatorClass: c_int = 2;
 pub const XIScrollClass: c_int = 3;
 pub const XITouchClass: c_int = 8;
 
-/// `XIButtonClassInfo` — how many buttons a device has (and their labels).
-/// (Its `state` reuses the `XIButtonState` defined below.)
+/// `XIButtonClassInfo`: device button count, labels, and state (`XIButtonState`).
 #[repr(C)]
 pub struct XIButtonClassInfo {
     pub type_: c_int,
@@ -821,8 +786,7 @@ pub const XIScrollTypeHorizontal: c_int = 2;
 /// `XIScrollClassInfo.flags`: the driver does NOT emit emulated button 4-7
 /// presses for this axis, so the valuator is the only scroll delivery.
 pub const XIScrollFlagNoEmulation: c_int = 1;
-/// `XIDeviceEvent.flags`: this button event is the legacy wheel emulation of a
-/// smooth-scroll valuator. Handling both is what double-scrolls a touchpad.
+/// `XIDeviceEvent.flags`: button event is legacy wheel emulation for a smooth-scroll valuator (ignore to avoid double-scrolling).
 pub const XIPointerEmulated: c_int = 1 << 16;
 
 #[repr(C)]
@@ -873,10 +837,7 @@ pub struct XIValuatorClassInfo {
     pub resolution: c_int,
     pub mode: c_int,
 }
-/// Smooth-scroll axis of a device (XI2.1). `increment` is the valuator delta
-/// that equals one legacy wheel detent; the valuator itself carries an
-/// ACCUMULATING absolute value, so a scroll delta is
-/// `(new - last) / increment` — fractional for touchpads.
+/// XI2.1 smooth-scroll axis: delta is `(new - last) / increment` from the accumulating valuator.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct XIScrollClassInfo {
@@ -942,8 +903,7 @@ pub type XISelectEvents =
     unsafe extern "C" fn(*mut Display, Window, *mut XIEventMask, c_int) -> c_int;
 pub type XIQueryDevice = unsafe extern "C" fn(*mut Display, c_int, *mut c_int) -> *mut XIDeviceInfo;
 pub type XIFreeDeviceInfo = unsafe extern "C" fn(*mut XIDeviceInfo);
-/// `XIGetProperty` — reads a device property (`Device Product ID`,
-/// `Device Node`, ...). The returned `data` is freed with `XFree`.
+/// `XIGetProperty`: reads a device property; callers must free `data` with `XFree`.
 pub type XIGetProperty = unsafe extern "C" fn(
     *mut Display,
     c_int,                      // deviceid
@@ -1015,8 +975,7 @@ pub type XDestroyIC = unsafe extern "C" fn(XIC);
 pub type XSetICValues = unsafe extern "C" fn(XIC, ...) -> *mut c_char;
 pub type XmbLookupString =
     unsafe extern "C" fn(XIC, *mut XKeyEvent, *mut c_char, c_int, *mut KeySym, *mut c_int) -> c_int;
-// Like XmbLookupString but the committed bytes are ALWAYS UTF-8 (XmbLookupString
-// returns text in the locale codeset, which is only UTF-8 in a UTF-8 locale).
+// Like XmbLookupString, but always returns UTF-8 regardless of the process locale codeset.
 pub type Xutf8LookupString =
     unsafe extern "C" fn(XIC, *mut XKeyEvent, *mut c_char, c_int, *mut KeySym, *mut c_int) -> c_int;
 pub type XSetICFocus = unsafe extern "C" fn(XIC);
@@ -1042,8 +1001,7 @@ pub type XChangeWindowAttributes =
     unsafe extern "C" fn(*mut Display, Window, c_ulong, *mut XSetWindowAttributes) -> c_int;
 pub type XMoveWindow = unsafe extern "C" fn(*mut Display, Window, c_int, c_int) -> c_int;
 pub type XResizeWindow = unsafe extern "C" fn(*mut Display, Window, c_uint, c_uint) -> c_int;
-/// Returns the RESOURCE_MANAGER property of screen 0 (the `xrdb` database,
-/// where `Xft.dpi` lives). The returned string is owned by Xlib — do NOT free it.
+/// Returns screen 0's `RESOURCE_MANAGER` (`xrdb`) string (owned by Xlib; do not free).
 pub type XResourceManagerString = unsafe extern "C" fn(*mut Display) -> *mut c_char;
 pub type XGetWindowProperty = unsafe extern "C" fn(
     *mut Display,
@@ -1106,8 +1064,7 @@ pub struct XkbAnyEvent {
 }
 /// X11 keycode. 8 bits on Linux (`NeedWidePrototypes == 0`).
 pub type KeyCode = c_uchar;
-/// The 8 × `max_keypermod` table returned by `XGetModifierMapping`: row `i`
-/// (Shift, Lock, Control, Mod1..Mod5) lists the keycodes bound to that modifier.
+/// `8 x max_keypermod` modifier-to-keycode table returned by `XGetModifierMapping` (`Shift`, `Lock`, `Control`, `Mod1`..`Mod5`).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct XModifierKeymap {
@@ -1116,13 +1073,11 @@ pub struct XModifierKeymap {
 }
 pub type XGetModifierMapping = unsafe extern "C" fn(*mut Display) -> *mut XModifierKeymap;
 pub type XFreeModifiermap = unsafe extern "C" fn(*mut XModifierKeymap) -> c_int;
-/// Refresh the CLIENT-side keycode → keysym table after a `MappingNotify`.
-/// Without it every translation stays on the layout that was active at connect.
+/// Refreshes the client-side keycode-to-keysym table after a `MappingNotify` event.
 pub type XRefreshKeyboardMapping = unsafe extern "C" fn(*mut XMappingEvent) -> c_int;
 /// Full keyboard state as a 32-byte keycode bit vector (`keys_return`).
 pub type XQueryKeymap = unsafe extern "C" fn(*mut Display, *mut c_char) -> c_int;
-/// XKB keycode → keysym for a given group/level. Used to identify which
-/// `ModN` bit actually carries Alt / Super / AltGr on THIS keyboard.
+/// Queries XKB keysym for `(keycode, group, level)` to resolve `ModN` mappings for Alt/Super/AltGr.
 pub type XkbKeycodeToKeysym = unsafe extern "C" fn(*mut Display, KeyCode, c_int, c_int) -> KeySym;
 /// XTranslateCoordinates(display, src_w, dest_w, src_x, src_y,
 ///   dest_x_return, dest_y_return, child_return) -> Bool (0 = different screens).
@@ -1213,10 +1168,7 @@ pub struct XIMStyles {
 /// Per-character feedback flags (highlight, underline, etc.).
 pub type XIMFeedback = c_ulong;
 
-/// Pre-edit string passed to the draw callback. Modern IMs fill the
-/// `multi_byte` side of the original union; we model the field as a single
-/// `*mut c_char` and ignore the `wide_char` branch (we never see it because
-/// our locale is UTF-8 and `encoding_is_wchar == False`).
+/// XIM pre-edit text passed to the draw callback (uses `multi_byte` `*mut c_char` under UTF-8 locale with `encoding_is_wchar == False`).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct XIMText {
@@ -1484,15 +1436,13 @@ pub const AllocNone: c_int = 0;
 // Visual class for XMatchVisualInfo
 pub const TrueColor: c_int = 4;
 
-/// `XIHierarchyEvent.info[].flags` — a slave or master device was added.
+/// `XIHierarchyEvent.info[].flags`: a slave or master device was added.
 pub const XISlaveAdded: c_int = 1 << 2;
-/// `XIHierarchyEvent.info[].flags` — a slave or master device was removed.
+/// `XIHierarchyEvent.info[].flags`: a slave or master device was removed.
 pub const XISlaveRemoved: c_int = 1 << 3;
-/// `XIHierarchyEvent.info[].flags` — a device was enabled (plugged in and
-/// usable). Paired with `XIDeviceDisabled`; these are the transitions a user
-/// actually causes, whereas Added/Removed also fire for X server bookkeeping.
+/// `XIHierarchyEvent.info[].flags`: a device was enabled (plugged in and usable).
 pub const XIDeviceEnabled: c_int = 1 << 6;
-/// `XIHierarchyEvent.info[].flags` — a device was disabled (unplugged).
+/// `XIHierarchyEvent.info[].flags`: a device was disabled (unplugged).
 pub const XIDeviceDisabled: c_int = 1 << 7;
 
 /// One device's entry in an `XIHierarchyEvent`.
@@ -1523,8 +1473,7 @@ pub struct XIHierarchyEvent {
     pub info: *mut XIHierarchyInfo,
 }
 
-/// XI 2.4 pinch gesture event. `scale` is absolute (1.0 at begin), `delta_angle`
-/// is a per-update delta in DEGREES — the same shape Wayland's pinch uses.
+/// XI 2.4 pinch gesture event (`scale` starts at `1.0`; `delta_angle` is per-update degrees, matching Wayland).
 // No Debug: it embeds XIModifierState, which is a raw C struct without one.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1589,9 +1538,7 @@ pub struct XIGestureSwipeEvent {
     pub group: XIGroupState,
 }
 
-/// XI2 raw event. `valuators` is a sparse axis set exactly like a normal
-/// device event's, and `raw_values` carries the UNACCELERATED figures — which
-/// is the entire reason to use this event rather than differencing positions.
+/// XI2 raw motion event carrying unaccelerated axis deltas in `raw_values`.
 // No Debug: it embeds XIValuatorState, a raw C struct without one.
 #[repr(C)]
 #[derive(Clone, Copy)]

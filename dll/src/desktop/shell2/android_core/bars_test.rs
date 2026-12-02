@@ -1,8 +1,8 @@
-//! The icon colour of the system bars from what is rendered behind them. No device.
+//! System bar icon color derived from rendered background rows (host unit tests).
 
 use super::*;
 
-/// An RGBA frame of one colour, `width` x `height`.
+/// Solid-color RGBA frame (`width` x `height`).
 fn frame(width: usize, height: usize, rgb: (u8, u8, u8)) -> Vec<u8> {
     let mut px = Vec::with_capacity(width * height * 4);
     for _ in 0..width * height {
@@ -19,10 +19,7 @@ fn luma_runs_from_black_to_white() {
     assert!((100..140).contains(&luma(236, 236, 236)) == false, "#ECECEC is light");
 }
 
-/// A white page behind the status bar: the clock and the battery need DARK icons (the bar is "light").
-/// The shell never said, so they were white on white.
-///
-/// Mutation: a bar that is never told; a dark page read as light.
+/// Verifies light backgrounds request dark icons and dark backgrounds request light icons.
 #[test]
 fn a_white_page_behind_a_bar_asks_for_dark_icons_and_a_black_one_for_light() {
     let white = frame(64, 40, (255, 255, 255));

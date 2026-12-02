@@ -1,16 +1,8 @@
-//! File -> frames pipeline: demux an MP4 and feed it through a [`VideoDecoder`].
+//! Batch MP4-to-frames pipeline: demuxes H.264 Annex-B units and feeds [`VideoDecoder`].
 //!
-//! Ties the two halves of the decode path together so an app or the video widget
-//! can just say "decode this file": [`demux`](super::demux) extracts the H.264
-//! Annex-B access units, and each is handed to the platform [`VideoDecoder`]
-//! (gpu-video / VideoToolbox / MediaCodec). The decode step is the only part
-//! gated on hardware — on a box with no Vulkan Video decode the demux + feed
-//! still run and report the stream geometry, which is what's verifiable here;
-//! the same call yields real frames on a capable GPU.
-//!
-//! Behind `video-native` (needs the demuxer). The widget worker
-//! (`azul_layout::widgets::video`) is the streaming counterpart; this is the
-//! batch/eager form used for tests and simple "load a clip" cases.
+//! Hardware decode is gated on platform decoder support (Vulkan Video / VideoToolbox /
+//! MediaCodec); without hardware decode, demux and feed still run and report stream geometry.
+//! Enabled behind `video-native`; `azul_layout::widgets::video` is the streaming counterpart.
 
 use azul_core::video::{OptionVideoFrame, VideoFrameVec};
 use azul_css::{impl_option, U8Vec};
@@ -117,8 +109,7 @@ pub fn decode_mp4_h264_file(path: &str) -> Result<DecodedVideo, String> {
 /// Demux + decode an in-memory MP4.
 pub fn decode_mp4_h264_bytes(mp4: &[u8]) -> Result<DecodedVideo, String> {
     let demuxed = demux_mp4_h264(mp4)?;
-    // The whole clip is decoded before this returns: on this thread, as it
-    // always was, not on a codec thread of its own.
+    // Decode synchronously on the calling thread rather than spawning a codec thread.
     let decoder = VideoDecoder::open_on_this_thread(false /* h264 */);
 
     let mut frames = Vec::new();
@@ -153,14 +144,10 @@ pub fn decode_mp4_h264_bytes(mp4: &[u8]) -> Result<DecodedVideo, String> {
 mod pipeline_tests {
     use super::*;
 
-    /// End-to-end demux + decode on the real big-buck-bunny sample (360p H.264,
-    /// fetched by the harness to `/tmp/video-media-samples`). Asserts the stream
-    /// geometry and — when frames are produced — that each is a tightly-packed
-    /// RGBA8 frame at the coded size. Frame *production* is hardware-gated (Vulkan
-    /// Video decode), so on a box without it `frames` is empty (demux + feed still
-    /// ran). Set `AZ_REQUIRE_HW_DECODE=1` on a decode-capable runner to make the
-    /// test fail loudly if decode stops producing frames. Soft-skips without the
-    /// asset.
+    /// End-to-end demux and decode test on `/tmp/video-media-samples/big-buck-bunny-360p.mp4`.
+    ///
+    /// Verifies stream geometry and tightly packed RGBA8 frames when hardware decode is active
+    /// (set `AZ_REQUIRE_HW_DECODE=1` to fail if no frames are produced; skips if sample missing).
     #[test]
     fn pipeline_demuxes_and_decodes_the_whole_stream() {
         let path = "/tmp/video-media-samples/big-buck-bunny-360p.mp4";

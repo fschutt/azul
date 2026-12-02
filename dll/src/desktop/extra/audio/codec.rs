@@ -1,19 +1,10 @@
-//! Opus voice coding - the `AudioEncoder` / `AudioDecoder` handles.
+//! Opus voice encoding and decoding via [`AudioEncoder`] and [`AudioDecoder`].
 //!
-//! A call sends its microphone as 20 ms packets. As 16-bit PCM that is 768 kbit/s for one mono
-//! 48 kHz voice (AzMeet sends every packet three times on the latest-wins frame path); as Opus it
-//! is about 32 kbit/s, with the codec's own loss concealment behind it. These handles turn
-//! [`AudioFrame`]s into Opus packets and back.
+//! Encodes [`AudioFrame`] input into raw RFC 6716 Opus packets (~32 kbit/s at 20 ms / 48 kHz)
+//! and decodes them back, resampling to/from each handle's configured sample rate.
 //!
-//! **Native per platform**, like `VideoEncoder` (`video_codec/mod.rs`): the codec is whatever the
-//! platform ships - Apple: **AudioToolbox**'s Opus `AudioConverter` (dlopen'd, no build-time
-//! link; see `opus_apple.rs`); elsewhere none yet. The handles are honest: `create` hands out a
-//! CLOSED handle (`is_open()` false) wherever no engine opens, says why on stderr once, and a
-//! closed handle takes nothing and gives nothing back - so an app keeps its PCM path there.
-//!
-//! Packets are raw Opus packets (RFC 6716), one per [`OPUS_FRAME_MS`] of audio, at 48 kHz (Opus's
-//! own rate). An encoder takes frames at its config's rate and converts (AudioConverter
-//! resamples); a decoder hands frames out at its config's rate.
+//! Uses Apple's AudioToolbox `AudioConverter` (loaded via `dlopen`); unsupported platforms return
+//! closed handles (`is_open() == false`) so callers keep their PCM fallback path.
 
 use core::ffi::c_void;
 use std::collections::VecDeque;
@@ -448,9 +439,7 @@ mod opus_tests {
         at_hz / (n / 2.0 * energy)
     }
 
-    /// One second of a voice-like tone goes through Opus and back: every 20 ms is one small
-    /// packet (a few dozen bytes, not the 1920 of 16-bit PCM), and what the decoder gives back is
-    /// that tone at that loudness. Where this build has no Opus engine the handles are closed.
+    /// Verifies 1 s of 440 Hz tone round-trips through Opus in 20 ms packets (or closed handles off Apple).
     #[test]
     fn a_tone_goes_through_opus_in_small_packets_and_comes_back_the_same_tone() {
         let config = AudioConfig::new(RATE, 1);
@@ -539,7 +528,7 @@ mod opus_tests {
         );
     }
 
-    /// A closed handle (a default one, or one off Apple) takes nothing and gives nothing.
+    /// Verifies closed handles reject input and produce no output.
     #[test]
     fn a_closed_codec_handle_takes_nothing_and_gives_nothing() {
         let mut encoder = AudioEncoder::default();

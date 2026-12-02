@@ -1,24 +1,13 @@
 //! Android biometric backend (JNI).
 //!
-//! `request` calls a Java helper `com.azul.biometric.AzulBiometric`
-//! (same Rust/Java split as `AzulGeolocation` / `AzulFilePicker`):
-//! `authenticate(Activity, long handle, String reason, String cancelLabel,
-//! boolean allowDeviceCredential)`. The Java side drives AndroidX
-//! `BiometricPrompt.authenticate(promptInfo)` and, from its
-//! `AuthenticationCallback`, calls back into the `nativeOnBiometricResult`
-//! symbol below with a result code — which parks a `BiometricResult` in
-//! the app's `BiometricChannels::results` queue (reached through
-//! `process_app`: a JNI entry point carries no context), where the
-//! layout pass folds it into the `BiometricManager`.
+//! - `request` invokes `com.azul.biometric.AzulBiometric.authenticate(Activity, long, String,
+//!   String, boolean)`, which delegates to AndroidX `BiometricPrompt` and reports back via
+//!   `nativeOnBiometricResult` into `BiometricChannels::results` (accessed via `process_app`).
+//! - `probe_availability` calls `canAuthenticate(Activity) -> int`, combining
+//!   `BiometricManager.canAuthenticate(BIOMETRIC_STRONG)` with `PackageManager` sensor features.
 //!
-//! `probe_availability` calls `canAuthenticate(Activity) -> int`, where the
-//! Java side combines `BiometricManager.canAuthenticate(BIOMETRIC_STRONG)`
-//! with `PackageManager` `FEATURE_FINGERPRINT/FACE/IRIS` to report which
-//! sensor (Android's `BiometricManager` reports usability, not the kind).
-//!
-//! Pending (non-Rust): the `AzulBiometric.java` helper itself plus the
-//! manifest `USE_BIOMETRIC` permission. Until it ships, `find_class` fails
-//! and `request` resolves to `Unavailable` / `probe` to `NotAvailable`.
+//! Requires `AzulBiometric.java` and `USE_BIOMETRIC` in the manifest; until present,
+//! `find_class` fails so `request` yields `Unavailable` and `probe` yields `NotAvailable`.
 
 #[cfg(target_os = "android")]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -63,7 +52,7 @@ pub fn request(prompt: &BiometricPrompt, results: &SharedQueue<BiometricResult>)
         Some(())
     });
     if ok.is_none() {
-        // No JNI / Java helper — resolve the round-trip rather than hang.
+        // No JNI / Java helper -- resolve the round-trip rather than hang.
         REQUEST_HANDLE.store(0, Ordering::Relaxed);
         results.push(BiometricResult::Unavailable);
     }
@@ -101,9 +90,7 @@ pub fn probe_availability() -> BiometricKind {
     BiometricKind::NotAvailable
 }
 
-// Kind contract with the Java side: 0=NotAvailable, 1=Fingerprint,
-// 2=Face, 3=Iris (the Java side derives the sensor from PackageManager
-// features when canAuthenticate reports SUCCESS).
+// Java kind codes when `canAuthenticate` succeeds: 0=NotAvailable, 1=Fingerprint, 2=Face, 3=Iris.
 #[cfg(any(target_os = "android", test))]
 fn map_kind(code: i32) -> BiometricKind {
     match code {
@@ -114,11 +101,9 @@ fn map_kind(code: i32) -> BiometricKind {
     }
 }
 
-// Result contract with the Java `AuthenticationCallback` (one cause per code, `AzulBiometric.mapError`):
-// 0=Authenticated, 1=Failed, 2=Cancelled, 3=FellBackToPasscode, 4=Unavailable, 5=Error, 6=LockedOut,
-// 7=NotEnrolled. (Java maps onAuthenticationSucceeded with AUTHENTICATION_RESULT_TYPE_DEVICE_CREDENTIAL -> 3,
-// BIOMETRIC -> 0; onAuthenticationError: USER_CANCELED / NEGATIVE_BUTTON / CANCELED / TIMEOUT -> 2, LOCKOUT /
-// LOCKOUT_PERMANENT -> 6, NO_BIOMETRICS / NO_DEVICE_CREDENTIAL -> 7, HW_NOT_PRESENT / HW_UNAVAILABLE -> 4, else -> 5.)
+// Java `AzulBiometric.mapError` result codes: 0=Authenticated (biometric), 1=Failed,
+// 2=Cancelled (user cancel / timeout), 3=FellBackToPasscode (device credential),
+// 4=Unavailable, 5=Error, 6=LockedOut, 7=NotEnrolled.
 #[cfg(any(target_os = "android", test))]
 fn map_result(code: i32) -> BiometricResult {
     match code {
@@ -133,10 +118,8 @@ fn map_result(code: i32) -> BiometricResult {
     }
 }
 
-/// Attach the current thread to the published JavaVM and run `f` with the
-/// `JNIEnv` + the activity `JObject`. `None` if the VM/activity aren't
-/// published or `f` short-circuits. Mirrors the geolocation / file-picker
-/// backend attach sequence.
+/// Attaches the current thread to the published `JavaVM` and runs `f` with `(JNIEnv, activity)`.
+/// Returns `None` if either is unavailable or `f` returns `None`.
 #[cfg(target_os = "android")]
 fn attach<R>(f: impl FnOnce(&mut jni::JNIEnv, jni::objects::JObject) -> Option<R>) -> Option<R> {
     use jni::{objects::JObject, JavaVM};
@@ -154,12 +137,10 @@ fn attach<R>(f: impl FnOnce(&mut jni::JNIEnv, jni::objects::JObject) -> Option<R
     f(&mut env, activity)
 }
 
-// ───────── JNI inbound: Java → Rust ─────────────────────────────────
+// JNI inbound: Java -> Rust
 
-/// Receives the result from `AzulBiometric`'s `AuthenticationCallback`.
-/// Drops results whose `handle` doesn't match the live request (a late
-/// delivery from one already superseded), otherwise parks a
-/// `BiometricResult` in the async channel for the next layout pass.
+/// Receives results from `AzulBiometric`'s `AuthenticationCallback` and queues them for layout.
+/// Drops stale deliveries whose `handle` no longer matches the active request.
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_biometric_AzulBiometric_nativeOnBiometricResult(

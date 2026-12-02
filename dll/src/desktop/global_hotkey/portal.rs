@@ -1,41 +1,12 @@
-//! Wayland global hotkeys: the xdg-desktop-portal `GlobalShortcuts`
-//! interface (`org.freedesktop.portal.GlobalShortcuts`, portal 1.17+).
+//! Wayland global hotkeys via `org.freedesktop.portal.GlobalShortcuts` (portal 1.17+).
 //!
-//! # Why not a key grab
+//! Wayland clients cannot grab global keys directly, so shortcuts are registered through
+//! the desktop portal (KDE Plasma 5.27+, GNOME 48+, Hyprland) using `zbus` (blocking)
+//! so `Response` and `Activated` D-Bus signals can be received.
 //!
-//! A Wayland client cannot see a key pressed while another client has the
-//! keyboard focus - by design, and there is no protocol to ask. The portal
-//! is the sanctioned route: the app asks the DESKTOP to bind shortcuts, the
-//! desktop may show the user a dialog (and may let them pick a different
-//! trigger), and it reports each activation as a D-Bus signal. Implemented by
-//! KDE Plasma (5.27+), GNOME (48+) and Hyprland's portal; where no backend
-//! implements the interface the probe says so and every grab answers
-//! `Unavailable`.
-//!
-//! # Shape: one session per BATCH, under stable ids
-//!
-//! The interface is bind-once per session and may ask the user per bind, so
-//! a grab is only QUEUED by `register`; `commit` - the end of the manager's
-//! reconcile batch - binds everything queued in ONE new session (one dialog
-//! for N hotkeys), with the canonical accelerator as each shortcut's id so
-//! the desktop recognises on the next launch what it approved on this one.
-//! A release tombstones its shortcut (its activations are dropped); a
-//! session with nothing left is closed, a partly released one is folded into
-//! the next batch's session. The planning is the pure `portal_plan`
-//! module, tested on every host.
-//!
-//! The handshake waits on the user, so it runs on a thread of its own; the
-//! grabs of the batch are `Pending` until it answers through the backend's
-//! [`HotkeySink`]. One long-lived listener thread per backend receives every
-//! `Activated` signal and parks a press for the live shortcut it names.
-//!
-//! # D-Bus
-//!
-//! Through `zbus` (blocking), the client the repo's other portal users
-//! already share (`eyedropper/wayland.rs`, `extra/permission/linux.rs`,
-//! `extra/screencap/linux.rs`): the tray's dlopen'd libdbus table has no way
-//! to RECEIVE a signal (no match rules, no filter - its own docs say so), and
-//! both the `Response` of every portal request and `Activated` are signals.
+//! `register` queues binds until `commit`, which opens one session per batch under stable
+//! canonical accelerator IDs so the desktop remembers prior approval. Releases tombstone
+//! shortcuts (`portal_plan`), closing empty sessions or folding survivors into the next batch.
 
 use std::{
     collections::HashMap,
@@ -105,8 +76,7 @@ fn sender_token(conn: &zbus::blocking::Connection) -> Option<String> {
         .map(|name| name.to_string().trim_start_matches(':').replace('.', "_"))
 }
 
-/// Wait for the `Response` of one portal request. `subscribe` is called
-/// BEFORE `call`, because the answer can come back immediately.
+/// Waits for a portal request `Response` signal (must be subscribed before calling).
 fn await_response(
     responses: &mut zbus::blocking::proxy::SignalIterator<'_>,
     what: &str,
@@ -264,8 +234,7 @@ fn lock(state: &SharedState) -> std::sync::MutexGuard<'_, PortalState> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Start this backend's `Activated` listener. It must be subscribed BEFORE
-/// the first bind, so no activation is missed.
+/// Starts the `Activated` D-Bus signal listener (must subscribe before the first bind).
 fn start_listener(state: SharedState, sink: HotkeySink) {
     let spawned = std::thread::Builder::new()
         .name(String::from("azul-hotkey-portal"))
@@ -341,11 +310,8 @@ impl PortalBackend {
     }
 }
 
-/// Bind `shortcuts` in session `key` on a thread of its own, then report:
-/// every shortcut of the batch that is still wanted settles `Active` (or the
-/// refusal, for the ones the batch was FOR - survivors folded in from an
-/// older session keep working there), and the older sessions the batch
-/// replaces are closed once it bound.
+/// Binds `shortcuts` in session `key` on a worker thread, settles active/refused grants
+/// for the new batch, and closes superseded sessions once bound.
 fn spawn_bind(
     state: SharedState,
     sink: HotkeySink,
@@ -488,8 +454,7 @@ impl GlobalHotkeyBackend for PortalBackend {
                 })
                 .collect();
             let plan = plan_commit(&views, &queued);
-            // Sessions with nothing left: out of the table now (a handshake
-            // still running for one finds it gone and closes what it bound).
+            // Drop empty sessions immediately; any in-flight handshake closes on completion.
             let mut close_now: Vec<String> = Vec::new();
             portal.sessions.retain(|s| {
                 if plan.close_now.contains(&s.key) {

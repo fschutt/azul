@@ -1,17 +1,9 @@
-//! The Android shell hands the phone's language to the engine, at the start and when it changes.
+//! Source-level contract verifying Android forwards system locale changes to the engine.
 //!
-//! The style `App::create` makes of the platform defaults says `en-US` for every phone, and nothing read the
-//! device's language: a German phone showed English (the 2026-11-26 emulator pictures, apps that register
-//! bundles for `en` and `de`). The shell reads the activity's configuration (the NDK's language and country),
-//! makes the BCP 47 tag of it with the engine's `SystemLanguage::from_platform_tag` (host-tested in
-//! `css/src/system_language_test.rs`: the tag matrix of en-US, en_US, de-DE, pt-BR, an empty tag, `und`, the
-//! old Java codes) and puts it into the style the window is made with, and into the style it adopts when the
-//! configuration changes (the manifest lists `locale`: the activity is not recreated, the engine translates
-//! the laid-out text again in place or builds `layout()` again when it read the locale).
+//! Reads `AConfiguration` language/country, maps it via `SystemLanguage::from_platform_tag`,
+//! and injects it at window creation and on `ConfigChanged` (with manifest `locale` handling).
 //!
-//! What only the device can run is pinned by reading the source, like the other android_*.rs files:
-//!
-//!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_language_contract.rs -o /tmp/t && /tmp/t
+//! Run: `CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_language_contract.rs -o /tmp/t && /tmp/t`
 
 use std::{fs, path::Path};
 

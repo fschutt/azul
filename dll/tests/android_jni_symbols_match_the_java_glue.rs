@@ -1,19 +1,8 @@
-//! Every `native` method of the Java glue has the Rust symbol the JNI looks it up by, and every Rust
-//! `Java_*` entry point is exported.
+//! Verifies every Java `native` method in `scripts/android/*.java` has a matching `#[no_mangle]`
+//! `extern "system"` `Java_<pkg>_<Class>_<method>` symbol in `dll/src` with matching parameter count
+//! and JNI types (preventing runtime `UnsatisfiedLinkError` on first call).
 //!
-//! JNI binds a Java `native` method to the C symbol `Java_<package>_<Class>_<method>` THE FIRST TIME the
-//! method is called, and throws `UnsatisfiedLinkError` (uncaught, on the UI thread: the app dies) when
-//! the symbol is not exported. A Rust function is exported only with `#[no_mangle]`; without it the
-//! name is mangled and nothing says so until a phone calls the method. The shell had exactly that:
-//! `nativeGetTextBeforeCursor` carried a doc comment and `#[no_mangle]` on the function before it (the
-//! attribute twice on `nativeGetInputHints`), so the first soft keyboard that asked for the text before
-//! the caret (every IME does, when a field takes the focus) killed the app. Nobody had run a soft
-//! keyboard on a device.
-//!
-//! This test reads `scripts/android/*.java` and every `.rs` file of `dll/src` and checks, for each native
-//! method: a `#[no_mangle]` `extern "system"` function of the JNI name exists, and takes the two JNI
-//! arguments (environment, class) plus the Java ones. It needs nothing built:
-//!
+//! Standalone check (requires no Android toolchain):
 //!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_jni_symbols_match_the_java_glue.rs -o /tmp/t && /tmp/t
 
 use std::{
@@ -405,9 +394,7 @@ fn every_native_method_of_the_java_glue_has_an_exported_rust_symbol_with_the_rig
     assert!(problems.is_empty(), "\n{}\n", problems.join("\n"));
 }
 
-/// A Rust `Java_*` function that is not `#[no_mangle]` is dead whatever Java declares: it is exported by
-/// nothing. (A function for a Java class an app's APK may not ship is fine; one that cannot be found is
-/// not.)
+/// Ensures every Rust `Java_*` entry point carries `#[no_mangle]` and `extern "system"`.
 #[test]
 fn every_rust_jni_entry_point_is_exported() {
     let mut problems = Vec::new();

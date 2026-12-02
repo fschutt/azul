@@ -1,19 +1,8 @@
-//! `scripts/build-android.sh` names the linker of the NDK it was pointed at, on whatever machine it runs.
+//! Verifies that `scripts/build-android.sh` sets `CARGO_TARGET_*_LINKER` and `*_AR` from the
+//! active Android NDK rather than relying on `.cargo/config.toml` host paths.
 //!
-//! The workspace's `.cargo/config.toml` names the Android linkers once, for the Homebrew layout of a Mac
-//! (`/opt/homebrew/share/android-commandlinetools/ndk/.../darwin-x86_64/bin/<triple>24-clang`). On any other
-//! machine cargo then says `error: linker ... not found` the moment it links the app's `cdylib`
-//! (or `azul-dll` itself, which is a `cdylib` too). That is exactly what the first x86_64 emulator
-//! run of 2026-11-26 died of (run 45764213148, `could not compile azul-dll (lib)`): the library step
-//! (scripts/demo_lib.sh) exported the linker, the app step (this script) did not, so the library built and
-//! the app could not link on a Linux runner. The arm64 build "worked" only on the one Mac that has the
-//! Homebrew path. The environment wins over `config.toml`, so the script names the linker of ITS NDK.
-//!
-//! The tests run the real script against a fake SDK and a fake `cargo` that writes down the
-//! `CARGO_TARGET_*` variables it was started with, then fails (the script stops there). They need
-//! nothing built:
-//!
-//!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_build_script_names_its_linker.rs -o /tmp/t && /tmp/t
+//! Uses a temporary fake SDK and `cargo` shim that logs `CARGO_TARGET_*` variables and exits:
+//! `CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_build_script_names_its_linker.rs -o /tmp/t && /tmp/t`
 
 use std::{
     fs,

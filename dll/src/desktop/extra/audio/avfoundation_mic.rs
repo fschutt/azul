@@ -1,21 +1,10 @@
-//! Apple (iOS + macOS) microphone capture via objc2 / AVFoundation. cpal can't
-//! cross-compile to iOS (its `coreaudio-sys` bindgen build fails), so the mic
-//! mirrors the camera's `AVCaptureSession` + `define_class!` sample-buffer
-//! delegate (the push API): the delegate copies each audio `CMSampleBuffer`'s
-//! PCM out of its `CMBlockBuffer` into a shared slot, and `mic_read` drains it
-//! (push -> pull).
+//! Apple (iOS + macOS) microphone capture via objc2 / AVFoundation.
 //!
-//! Format: the delegate does NOT assume Float32 — it reads the actual
-//! `AudioStreamBasicDescription` from the sample buffer's format description
-//! (`CMAudioFormatDescriptionGetStreamBasicDescription`) and converts:
-//! Float32 pass-through, SInt16/SInt32 → f32. Non-interleaved buffers
-//! concatenate their channel planes in the block buffer, so only the first
-//! plane is taken; interleaved multi-channel is downmixed to mono (average)
-//! when the widget opened with `channels == 1`. The getter is feature-gated
-//! out of objc2-core-media (no `objc2-core-audio-types`), so on macOS it's
-//! dlsym'd from CoreMedia at runtime via `libloading` (same pattern as
-//! `camera/v4l2.rs` — no link-time dep); iOS has no `libloading`, so it keeps
-//! the historical Float32-interleaved assumption (what the iOS HAL delivers).
+//! Uses `AVCaptureSession` with a sample-buffer delegate pushing PCM frames into a shared slot
+//! drained by `mic_read` (because `cpal`'s `coreaudio-sys` bindgen does not cross-compile to iOS).
+//! Reads the buffer's `AudioStreamBasicDescription` to convert `Float32`/`SInt16`/`SInt32` to `f32`
+//! (taking channel 0 for non-interleaved buffers, or averaging channels when `channels == 1`);
+//! resolved via `libloading` on macOS and linked CoreMedia on iOS.
 
 use std::{
     os::raw::c_char,
@@ -60,7 +49,7 @@ struct Asbd {
 }
 
 /// Runtime-resolved `CMAudioFormatDescriptionGetStreamBasicDescription`
-/// (macOS only — dlsym from CoreMedia.framework, no link-time dep).
+/// (macOS only -- dlsym from CoreMedia.framework, no link-time dep).
 #[cfg(target_os = "macos")]
 fn cm_get_asbd() -> Option<unsafe extern "C" fn(*const core::ffi::c_void) -> *const Asbd> {
     use std::sync::OnceLock;
@@ -94,10 +83,8 @@ unsafe fn read_asbd(sample_buffer: &CMSampleBuffer) -> Option<Asbd> {
     }
 }
 
-/// iOS: CoreMedia is LINKED (the app's link list has it: the capture classes live in the same frameworks), so the
-/// getter is called directly. It used to answer `None` here and the converter assumed Float32 interleaved, which is
-/// what the macOS HAL delivers; an iPhone's `AVCaptureAudioDataOutput` delivers 16-bit signed integer PCM unless a
-/// format is asked for, so every sample was read as the wrong type: noise.
+/// Reads the PCM format via linked CoreMedia on iOS (required because iOS
+/// `AVCaptureAudioDataOutput` defaults to 16-bit signed integer PCM rather than `Float32`).
 #[cfg(not(target_os = "macos"))]
 unsafe fn read_asbd(sample_buffer: &CMSampleBuffer) -> Option<Asbd> {
     #[link(name = "CoreMedia", kind = "framework")]
@@ -117,10 +104,9 @@ unsafe fn read_asbd(sample_buffer: &CMSampleBuffer) -> Option<Asbd> {
     }
 }
 
-/// Convert the block-buffer `bytes` (format per `asbd`, or Float32 interleaved
-/// when `None`) to mono-mixable f32 appended to `out`. Non-interleaved input
-/// takes the first channel plane only; interleaved multi-channel is averaged
-/// down to mono when the widget asked for `want_channels == 1`.
+/// Converts block-buffer `bytes` (`asbd`, defaulting to interleaved `Float32`) to `f32` samples
+/// appended to `out`, taking channel 0 for non-interleaved buffers and averaging channels to mono
+/// when `want_channels == 1`.
 fn convert_samples(bytes: &[u8], asbd: Option<&Asbd>, want_channels: u16, out: &mut Vec<f32>) {
     let (is_float, bits, channels, non_interleaved) = match asbd {
         Some(a) => (
@@ -266,10 +252,8 @@ struct AvfMic {
     slot: Arc<Mutex<Vec<f32>>>,
 }
 
-/// Open the default audio input + start an AVCaptureSession feeding the delegate.
-/// `rate`/`channels` are advisory (the HAL chooses the delivery format; they're
-/// stored so the delegate can downmix to mono when `channels == 1`). `0` on
-/// failure (test tone).
+/// Opens the default audio input and starts an `AVCaptureSession` feeding the sample delegate
+/// (`rate`/`channels` are advisory for mono downmix); returns `0` on failure.
 pub(super) fn mic_open(rate: u32, channels: u16) -> u64 {
     // TCC gate first: without authorization the session runs but vends only
     // silence. Blocking (≤60 s prompt wait) is fine on this worker thread.

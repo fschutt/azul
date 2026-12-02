@@ -1,23 +1,14 @@
-//! A PDF parsed once and read many times (PDF9): page count, page sizes,
-//! page N as SVG text, the text of a page, the title and the outline.
+//! Parsed PDF handle (`ParsedPdf`) for on-demand page queries and per-page SVG rendering.
 //!
-//! printpdf parses the bytes into its op model (`PdfDocument::parse`) and
-//! renders ONE page of that model to a standalone SVG (`page_to_svg`). This
-//! handle keeps the parse, so a viewer renders only the pages it shows - the
-//! older `Pdf::to_svg_pages` renders every page in one call and is now built
-//! on this handle (one render path).
+//! Parses PDF bytes once via `PdfDocument::parse` and renders individual pages on demand
+//! (`page_to_svg`, shared with `Pdf::to_svg_pages`). The handle is reference-counted,
+//! immutable, and `Send + Sync` for background parsing and rendering. Without the `pdf`
+//! feature, handles remain available as invalid placeholders reporting the reason via
+//! `get_error`.
 //!
-//! The handle is reference counted and immutable: clones share the parse,
-//! and it is `Send + Sync`, so an app parses on a `Thread` and hands the
-//! handle back to the UI thread, and page renders can run on threads too.
-//!
-//! The API is always present; without the `pdf` feature every handle is
-//! invalid and says so in `get_error`.
-//!
-//! What the SVG carries (printpdf's renderer, `render.rs`): paths for
-//! fills / strokes, `<text>` with the fonts as `@font-face` data URLs, and
-//! `<image>` with data URLs. Colour spaces, inline images and shadings are
-//! not rendered by printpdf yet.
+//! SVG output includes fill/stroke paths, `<text>` with `@font-face` data URLs, and
+//! `<image>` data URLs; custom color spaces, inline images, and shadings are not yet
+//! rendered by `printpdf`.
 
 use alloc::sync::Arc;
 use core::ffi::c_void;
@@ -605,9 +596,8 @@ mod engine {
         printpdf::forms::fill_form(&inner.bytes, &values, &stamps, flatten)
     }
 
-    /// The bookmarks in document order. printpdf keys them `bookmark_<n>` in
-    /// a `BTreeMap`, whose STRING order puts `bookmark_10` before
-    /// `bookmark_2`: sort by `<n>`. Their pages are 1-based.
+    /// Bookmarks in document order with 1-based page numbers, sorted numerically by
+    /// `bookmark_<n>` suffix rather than lexicographically.
     fn outline(doc: &PdfDocument) -> Vec<(String, usize)> {
         let mut entries: Vec<(usize, String, usize)> = doc
             .bookmarks
@@ -696,7 +686,7 @@ mod page_to_svg_tests {
             .expect("the SVG draws")
     }
 
-    /// The colour at (`x`, `y`) of a page picture, top-left origin.
+    /// Color at (`x`, `y`) in top-left image coordinates.
     fn at(image: &azul_core::resources::RawImage, x: usize, y: usize) -> (u8, u8, u8) {
         let azul_core::resources::RawImageData::U8(bytes) = &image.pixels else {
             panic!("an 8-bit picture");
@@ -712,10 +702,8 @@ mod page_to_svg_tests {
 
     #[test]
     fn a_shape_drawn_under_a_scaling_cm_is_where_the_pdf_puts_it() {
-        // A 100 x 100 pt red square at (100, 100) in a half-scale user space:
-        // on the page it covers x 50..100, y (from the top) 692..742. The SVG
-        // export flipped the points AND the translation, so it sat d * H = 396
-        // pt too low - below the page.
+        // 100 x 100 pt red square at (100, 100) under half-scale CTM: covers x 50..100
+        // and top-down y 692..742, catching combined Y-flip and translation bugs.
         let pdf = ParsedPdf::create_from_bytes(&tiny_pdf(
             "q 0.5 0 0 0.5 0 0 cm 1 0 0 rg 100 100 100 100 re f Q",
         ));
@@ -727,9 +715,7 @@ mod page_to_svg_tests {
 
     #[test]
     fn a_clip_rectangle_is_not_painted_and_a_rectangle_after_it_is() {
-        // `re W n` sets a clip and paints nothing; it came out as a rectangle
-        // filled in the current colour (black: a page-sized black box over
-        // most real PDFs, which clip their content area first).
+        // `re W n` sets a clip path without painting; must not render a filled box.
         let pdf = ParsedPdf::create_from_bytes(&tiny_pdf(
             "q 0 0 400 400 re W n 0 0.5 0 rg 10 10 50 50 re f Q",
         ));
@@ -741,10 +727,8 @@ mod page_to_svg_tests {
 
     #[test]
     fn a_cubic_curve_is_drawn_as_one() {
-        // A filled shape whose top edge is a cubic bulging up to y 700 pt
-        // (a control polygon at 760): (100, 600) -> curve -> (300, 600) ->
-        // down to 500 and back. Read as a quadratic through the second handle
-        // the curve ended at that handle and the shape lost its right half.
+        // Cubic curve between (100, 600) and (300, 600) with control points at y=760
+        // (apex at y=700 pt) must preserve both handles rather than collapsing to quadratic.
         let pdf = ParsedPdf::create_from_bytes(&tiny_pdf(
             "0 0 1 rg 100 600 m 150 760 250 760 300 600 c 300 500 l 100 500 l h f",
         ));

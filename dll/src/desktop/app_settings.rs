@@ -1,28 +1,11 @@
-//! ONE value that holds everything the environment asks of an app, built once at the start.
+//! Process-wide environment configuration read once at startup into [`AppSettings`].
 //!
-//! The environment is read in one place ([`crate::env::ProcessEnv`]); every setting is a typed
-//! value built by a pure `from_lookup(&dyn EnvSource)` in the crate that owns it. [`AppSettings`]
-//! gathers the settings of the dll's own layers ([`ShellSettings`] for the app start and the
-//! shells, [`WebRenderSettings`] for the WebRender path) and is the one carrier: `App::create` builds
-//! it from the process once, the app's [`AppShared`](super::shell2::common::app_shared::AppShared)
-//! owns it, and every window reads it through that
-//! (`window.common.app.settings().shell.hit_debug`). Nothing downstream asks the environment
-//! again, and a change of the environment after the start is not seen.
-//!
-//! [`AppSettings::default`] is the behaviour of an EMPTY environment (`from_lookup(&NoEnv)`): what
-//! a test, a tool or a host that builds an app without reading the process gets
-//! (`AppShared::new`).
-//!
-//! The settings of the other layers hang on this struct as a field each, with one line in
-//! [`AppSettings::from_lookup`]: the platform lookups, the Linux shell's and the extras' switches
-//! (the platform layer's group D3 and D5), and the css and core settings.
-//!
-//! The settings of azul-layout ([`LayoutSettings`]: the solver, the text, and the groups of the
-//! window, the render path, the services and the E2E engine) reach every window through
-//! [`AppShared::seed_window`](super::shell2::common::app_shared::AppShared::seed_window) (it
-//! calls `LayoutWindow::set_settings` for each window before its first pass), and the app's font
-//! manager is made with the text group (`FontManager::with_settings`). A window that is not
-//! seeded runs on the defaults, which is the behaviour of an empty environment.
+//! `App::create` builds [`AppSettings`] from [`crate::env::ProcessEnv`] and stores it on
+//! [`AppShared`](super::shell2::common::app_shared::AppShared); runtime env changes are ignored.
+//! [`AppSettings::default`] uses [`NoEnv`] for tests and hosts without process env access.
+//! [`AppShared::seed_window`](super::shell2::common::app_shared::AppShared::seed_window) applies
+//! [`LayoutSettings`] to each window before its first pass, and `FontManager::with_settings`
+//! receives the text group.
 
 use azul_core::settings::CoreSettings;
 use azul_css::{
@@ -61,7 +44,7 @@ pub struct AppSettings {
 }
 
 impl AppSettings {
-    /// What the environment `env` asks for; an empty one asks for nothing.
+    /// Parses settings from `env`; an empty source yields defaults.
     #[must_use]
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
         Self {
@@ -76,12 +59,9 @@ impl AppSettings {
         }
     }
 
-    /// Puts what azul-css and azul-core ask of the environment where their context-free code
-    /// finds it: the theme and mode pins, the log filter, the profiling gate, the diagnostic
-    /// dials, the test hooks. The first install of a process wins.
+    /// Installs `azul-css` and `azul-core` environment settings globally (first install wins).
     ///
-    /// `App::create` does it before the first log record; a test that re-runs its binary under
-    /// an environment of its own does it first thing in the child, as `App::create` would.
+    /// Called by `App::create` before the first log record, or first thing in child test processes.
     pub fn install_libraries(&self) {
         self.css.install();
         self.core.install();

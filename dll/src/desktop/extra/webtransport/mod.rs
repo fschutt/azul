@@ -1,18 +1,9 @@
-//! WebTransport room-transport handle — `WebTransport` (replaces the old `Udp`).
+//! WebTransport room-transport handle (`WebTransport`) for `azul-meet`.
 //!
-//! The real-time "chat room" primitive for azul-meet: send camera/screen video,
-//! microphone audio, chat and system messages to a coordination server that fans
-//! them out to other participants, and receive the same back tagged by sender.
-//!
-//! C-ABI handle convention (`ptr` + `run_destructor`, custom Clone/Default/Drop)
-//! like `Udp` / `AudioSink`. Delivery is **poll-based** (`recv()` like `Udp`): a
-//! background engine thread owns the connection and pushes [`WtEvent`]s into a
-//! queue the app drains from a timer.
-//!
-//! v1 ships a **stub/loopback engine** (echoes the caller's own sends back as a
-//! synthetic peer, id 999) so the azul-meet UI can be built and tested with no
-//! server. The real WebTransport (HTTP/3 / QUIC via `web-transport-quinn`) engine
-//! lands behind a `webtransport-native` feature — see `doc/webtransport-plan.md`.
+//! Follows the C-ABI handle convention (`ptr` + `run_destructor`) with poll-based event
+//! delivery (`recv()`), drained from a timer while a background thread owns the connection.
+//! v1 ships a loopback stub (echoing sends from synthetic peer ID 999); native HTTP/3 / QUIC
+//! transport (`web-transport-quinn`) lives behind the `webtransport-native` feature.
 
 use core::{
     ffi::c_void,
@@ -26,9 +17,7 @@ use std::{
 use azul_core::audio::AudioFrame;
 use azul_css::{AzString, F32Vec, U8Vec};
 
-// ---------------------------------------------------------------------------
-// POD types (the wire-facing API surface)
-// ---------------------------------------------------------------------------
+// POD types (wire-facing API surface)
 
 /// Per-send reliability / quality knob for `WebTransport` sends.
 #[repr(C)]
@@ -193,9 +182,7 @@ impl Default for OptionWtEvent {
     }
 }
 
-// ---------------------------------------------------------------------------
-// engine command + boxed state
-// ---------------------------------------------------------------------------
+// Engine commands and boxed state
 
 enum WtCmd {
     Video {
@@ -228,9 +215,7 @@ struct WtInner {
     join: Option<JoinHandle<()>>,
 }
 
-// ---------------------------------------------------------------------------
-// the handle
-// ---------------------------------------------------------------------------
+// Public handle
 
 /// A room-transport connection. Open with `connect`, poll
 /// `recv` from a timer, and `send_*` your media/chat/control.
@@ -405,13 +390,8 @@ impl WebTransport {
     }
 }
 
-// ---------------------------------------------------------------------------
-// v1 stub / loopback engine
-//
-// Echoes the caller's own sends back as if from a synthetic peer (id 999), so
-// the azul-meet UI is fully testable with no server. The real engine
-// (web-transport-quinn) replaces this behind the `webtransport-native` feature.
-// ---------------------------------------------------------------------------
+// v1 loopback stub: echoes sends as synthetic peer ID 999 (replaced by web-transport-quinn
+// under the `webtransport-native` feature).
 
 fn spawn_engine(
     _url: String,

@@ -1,34 +1,9 @@
-//! Hardware video-decode capability probe + driver-provisioning planner.
+//! Hardware video-decode probe ([`probe_hw_decode`]) and driver-provisioning planner ([`ProvisionPlan`]).
 //!
-//! Two jobs, so a downstream app can do the "you don't have hardware codecs,
-//! but drivers are available — install them?" flow without hand-rolling any of
-//! the platform plumbing:
-//!
-//! 1. **Probe** ([`probe_hw_decode`]): can this machine hardware-decode H.264 *right now*? On
-//!    Apple the platform codec (VideoToolbox) is present when the runtime-loaded backend
-//!    resolved; on Android the answer is the build's own MediaCodec engine (a codec really
-//!    created, never the OS alone); on Linux/Windows we dlopen the Vulkan loader and look for
-//!    `VK_KHR_video_decode_h264` on any physical device (gpu-video, our decode backend there,
-//!    needs Vulkan Video). Drives `capability::video_codec()`.
-//!
-//! 2. **Plan + run** ([`ProvisionPlan`]): if decode is *not* available but the drivers that would
-//!    enable it can be installed, build the exact command list — kept as `program` + `args` + an
-//!    `elevated` flag — so the app can show the user precisely what will run *before* anything
-//!    executes, then [`ProvisionPlan::run`] it (elevation via `pkexec`, i.e. a graphical password
-//!    prompt — we never touch the password ourselves).
-//!
-//! Driver facts (researched 2026-06): Vulkan Video decode ships in the NVIDIA
-//! proprietary driver (all supported GPUs) and in recent Mesa for AMD (RADV) and
-//! Intel (ANV). Mesa's open NVIDIA driver **NVK** only began exposing video
-//! decode at the end of 2024, is still gated behind
-//! `NVK_I_WANT_A_BROKEN_VULKAN_DRIVER=true`, and targets recent (RTX-era) GPUs —
-//! so on this box (Maxwell GTX 960 on NVK) the practical remediation is the
-//! proprietary NVIDIA driver. The module never panics: every probe failure maps
-//! to "unknown / not available", never a crash.
-//!
-//! NOTE: the `ProvisionPlan` install API is not yet wrapped into `api.json`
-//! (codegen) — that's a follow-up; the probe is already reachable via the
-//! existing `AzCapability_video_codec()`.
+//! Probes H.264 hardware decode availability (VideoToolbox on Apple, MediaCodec engine check on
+//! Android, `VK_KHR_video_decode_h264` via runtime-loaded Vulkan on Linux/Windows) and builds
+//! explicit command lists executed via `pkexec`/`sudo` after user review. Never panics on missing
+//! libraries or drivers.
 
 use std::process::Command;
 
@@ -40,9 +15,7 @@ use crate::desktop::platform_settings::PlatformEnv;
 /// requires on a physical device.
 const VK_EXT_VIDEO_DECODE_H264: &[u8] = b"VK_KHR_video_decode_h264";
 
-/// The extension a Vulkan Video **encoder** requires — absent on decode-only GPUs
-/// (e.g. NVIDIA Maxwell / GTX 9xx), which is exactly what [`VideoEncodeCheck`]
-/// warns about.
+/// Vulkan Video encode extension (absent on decode-only GPUs such as NVIDIA Maxwell / GTX 9xx).
 const VK_EXT_VIDEO_ENCODE_H264: &[u8] = b"VK_KHR_video_encode_h264";
 
 /// Outcome of a hardware-decode probe.
@@ -60,11 +33,7 @@ pub struct HwDecodeProbe {
     pub can_remediate: bool,
 }
 
-/// The probe of a codec the OS ships as a service (MediaCodec) and the build reaches through its
-/// own engine: `engine` is the engine's answer, its name when a codec was really created and why
-/// not otherwise. The OS having the service is not the answer: Android used to report
-/// "available" for it while the build had no engine, so `VideoStartupCheck::hw_decode_ready` was
-/// true and `VideoDecoder::open` handed out an invalid handle.
+/// Builds an `HwDecodeProbe` from a build-level codec engine check rather than OS service presence alone.
 #[cfg(any(target_os = "android", test))]
 fn probe_of_engine(backend: &'static str, engine: Result<String, String>) -> HwDecodeProbe {
     match engine {
@@ -176,7 +145,7 @@ pub fn probe_hw_decode() -> HwDecodeProbe {
     }
 }
 
-// ───────────────────────── Vulkan extension probe ─────────────────────────
+// Vulkan extension probe
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod vk {
@@ -185,8 +154,7 @@ mod vk {
     pub const VK_STRUCTURE_TYPE_APPLICATION_INFO: u32 = 0;
     pub const VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO: u32 = 1;
     pub const VK_SUCCESS: i32 = 0;
-    /// VK_API_VERSION_1_0 — instance creation against 1.0 is universally
-    /// accepted; device-extension enumeration is independent of it.
+    /// `VK_API_VERSION_1_0` for `vkCreateInstance`; device extension queries do not depend on API version.
     pub const VK_API_VERSION_1_0: u32 = 1 << 22;
 
     pub type VkInstance = *mut c_void;
@@ -234,10 +202,8 @@ mod vk {
     pub type PfnDestroyInstance = extern "system" fn(VkInstance, *const c_void);
 }
 
-/// Returns `Some(true)` if any physical device advertises the extension `want`
-/// (e.g. `VK_KHR_video_decode_h264` / `VK_KHR_video_encode_h264`), `Some(false)`
-/// if Vulkan works but none do, and `None` if Vulkan couldn't be
-/// loaded/initialised at all. Never panics.
+/// Returns `Some(true)` if any physical device exposes `want`, `Some(false)` if Vulkan initializes
+/// without it, or `None` if the Vulkan loader or instance creation fails. Never panics.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 fn vulkan_has_ext(want: &[u8]) -> Option<bool> {
     use core::ptr;
@@ -335,10 +301,7 @@ fn vulkan_has_ext(want: &[u8]) -> Option<bool> {
     }
 }
 
-/// Whether the Vulkan driver exposes H.264 ENCODE (`VK_KHR_video_encode_h264`):
-/// `None` without a Vulkan loader or a usable GPU. What `encode_engine` asks
-/// before a `VideoEncoder` opens on Vulkan Video (a build without
-/// `az_gpu_video` never asks).
+/// Checks whether the Vulkan driver exposes H.264 encode (`VK_KHR_video_encode_h264`) for `encode_engine`.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 #[cfg_attr(not(az_gpu_video), allow(dead_code))]
 pub(crate) fn vulkan_encode_h264() -> Option<bool> {
@@ -357,7 +320,7 @@ fn ext_name_matches(name: &[core::ffi::c_char; 256], want: &[u8]) -> bool {
     name.get(want.len()).map(|&c| c as u8 == 0).unwrap_or(false)
 }
 
-// ───────────────────────── Provisioning plan ─────────────────────────
+// Provisioning plan
 
 /// One shell command in a remediation plan, kept as `program` + `args` (not a
 /// joined string) so the runner can exec it without a shell and the UI can still
@@ -397,15 +360,10 @@ pub struct ProvisionPlan {
     pub summary: String,
     /// Running it needs elevation.
     pub needs_elevation: bool,
-    /// How elevation is obtained, so the app can message correctly and decide
-    /// whether to offer an in-app "Install" button:
-    /// - `"pkexec"` — the **secure path**: polkit shows the OS's own trusted password/biometric
-    ///   dialog; our process never sees the secret. (Polkit itself can use a fingerprint via
-    ///   `pam_fprintd` — the same backend azul-vault uses — if the admin configured it.) Safe to
-    ///   run from a GUI.
-    /// - `"sudo"` — only works from a real terminal (sudo prompts on the tty). A GUI should show
-    ///   the commands and ask the user to run them, NOT collect the password itself.
-    /// - `"none"` — no elevation needed, or no escalator available.
+    /// Elevation mechanism reported to the UI:
+    /// - `"pkexec"`: graphical polkit authentication prompt (safe for GUI flows).
+    /// - `"sudo"`: requires an interactive terminal tty; GUI should display commands rather than run them.
+    /// - `"none"`: no elevation needed or no escalator available.
     pub elevation: String,
     /// A reboot is needed afterwards (driver swap).
     pub needs_reboot: bool,
@@ -444,8 +402,7 @@ impl ProvisionPlan {
         }
     }
 
-    /// Build the remediation plan for the current machine. Pure inspection — runs
-    /// nothing.
+    /// Builds the driver-remediation plan for this host without side effects.
     pub fn detect() -> ProvisionPlan {
         #[cfg(target_os = "linux")]
         {
@@ -487,19 +444,14 @@ impl ProvisionPlan {
         }
     }
 
-    /// Execute the plan. Elevated commands run through `pkexec` (graphical
-    /// password prompt) or `sudo`; we never handle the password. Stops at the
-    /// first failure. **Side-effecting** — call only after the user has reviewed
-    /// `commands` and consented.
+    /// Executes the plan sequentially via `pkexec` or `sudo`, stopping at the first failure.
+    /// Call only after user review and consent.
     pub fn run(&self) -> ProvisionRunResult {
         self.run_with_progress(0, self.commands.len(), &mut |_, _, _| {})
     }
 
-    /// [`run`](Self::run), reporting progress BEFORE each command:
-    /// `on_step(commands_finished_so_far, total, next_command_display)`.
-    /// `offset`/`total` let a caller that chains several plans (kernel
-    /// repair, then driver install) report one continuous count instead of
-    /// two bars that each restart at zero.
+    /// Runs the plan like [`run`](Self::run), invoking `on_step(completed, total, cmd_display)`
+    /// before each command (`offset`/`total` allow continuous progress across chained plans).
     pub fn run_with_progress(
         &self,
         offset: usize,
@@ -574,15 +526,9 @@ impl ProvisionPlan {
     }
 }
 
-/// Reboot the machine — the action an app fires when the user confirms the
-/// "driver installed — reboot now?" prompt after a `reboot_required` install.
-///
-/// On Linux this goes through `systemctl reboot`, which logind normally lets an
-/// **active local session** do *without* a password (no elevation needed — a
-/// nicer flow than re-prompting); if polkit refuses, it retries via `pkexec`.
-/// **Reboots immediately** — call only on explicit user confirmation. Returns
-/// only if the reboot was *not* initiated (on success the process is torn down
-/// with the system).
+/// Initiates an immediate system reboot (`systemctl reboot` or `pkexec systemctl reboot` on Linux,
+/// `shutdown /r /t 0` on Windows). Call only on explicit user confirmation; returns `Err` only if
+/// reboot initiation failed.
 pub fn reboot_now() -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
@@ -642,7 +588,7 @@ fn try_spawn(program: &str, args: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
-// ───────────────── Reboot-safety gate (the incident fix) ─────────────────
+// Reboot-safety gate
 
 /// Whether booting a given kernel can actually reach the current root filesystem.
 #[repr(C)]
@@ -654,21 +600,9 @@ pub struct RebootSafety {
     pub detail: String,
 }
 
-/// Verify a kernel can reach `/` *before* anyone reboots into it.
-///
-/// The failure this prevents: a driver install pulled a brand-new kernel whose
-/// initramfs lacked the boot disk's controller driver (`pata_atiixp`, which
-/// ships in `linux-modules-extra`) -> the disk never appeared -> BusyBox. Every
-/// package was `ii` and the GPU module built, so package-state checks all said
-/// "safe to reboot". This gate asks the real question instead: does
-/// `kernel_version`'s module set contain the driver for the disk that backs `/`,
-/// plus `dm-crypt` when root is encrypted?
-///
-/// Reads only the world-readable `modules.dep`/`modules.builtin` (no root, no
-/// `lsinitramfs`) — which alone would have caught the incident, since the driver
-/// was simply absent from the new kernel's tree. Call before offering
-/// [`reboot_now`] / declaring "safe to reboot". Non-Linux targets return
-/// `safe = true` (no per-kernel initramfs concept).
+/// Verifies before rebooting that `kernel_version` includes the storage controller driver backing `/`
+/// and `dm-crypt` when root is encrypted (checking `modules.dep` / `modules.builtin` unprivileged).
+/// Returns `safe = true` on non-Linux targets.
 pub fn reboot_safety_check(kernel_version: &str) -> RebootSafety {
     #[cfg(not(target_os = "linux"))]
     {
@@ -735,14 +669,8 @@ fn capture(program: &str, args: &[&str]) -> Option<String> {
     }
 }
 
-/// The kernel driver for the **storage controller** the disk backing `/` hangs
-/// off (e.g. `pata_atiixp`, `ahci`, `nvme`, `virtio_pci`) — the at-risk module,
-/// not the generic disk driver (`sd`) which is always present.
-///
-/// `/sys/block/<disk>/device/driver` is the SCSI disk (`sd`); the controller is
-/// further up the device tree. We canonicalise the block device's sysfs path and
-/// return the driver of the deepest PCI function in its ancestry — i.e. the
-/// host controller closest to the disk.
+/// Resolves the host storage controller driver backing `/` (e.g. `pata_atiixp`, `ahci`, `nvme`)
+/// by walking sysfs ancestors of the root disk to its deepest PCI device function.
 #[cfg(target_os = "linux")]
 fn root_disk_driver() -> Option<String> {
     let src = capture("findmnt", &["-no", "SOURCE", "/"])?;
@@ -785,9 +713,8 @@ fn root_is_encrypted() -> bool {
         .unwrap_or(false)
 }
 
-/// Is `module` available to `kernel_version` — as a loadable `.ko` or built-in?
-/// Reads the world-readable `modules.dep`/`modules.builtin`; accepts both `-`
-/// and `_` spellings (dm-crypt vs dm_crypt).
+/// Returns whether `module` is present for `kernel_version` in `modules.dep` or `modules.builtin`
+/// (normalizing `-` and `_`).
 #[cfg(target_os = "linux")]
 fn kernel_has_module(kernel_version: &str, module: &str) -> bool {
     let base = format!("/lib/modules/{kernel_version}");
@@ -804,25 +731,14 @@ fn kernel_has_module(kernel_version: &str, module: &str) -> bool {
     false
 }
 
-/// The newest installed kernel — the one GRUB version-sorts to as default. The
-/// kernel a "safe to reboot?" check should target. (Best-effort approximation;
-/// an explicit `GRUB_DEFAULT` can override the sort order.)
+/// Returns the highest version-sorted kernel directory under `/lib/modules` (default GRUB target).
 #[cfg(target_os = "linux")]
 pub fn newest_installed_kernel() -> Option<String> {
     capture("sh", &["-c", "ls -1 /lib/modules | sort -V | tail -1"])
 }
 
-/// A repair plan for a kernel that [`reboot_safety_check`] flagged as unable to
-/// reach root — the "detect a broken install and offer to fix it" path, for
-/// users who hit the bug before the upstream/our-side fixes landed but still
-/// want hardware video decode.
-///
-/// On Debian/Ubuntu the missing storage/crypt driver lives in
-/// `linux-modules-extra-<kver>`; installing it and rebuilding that kernel's
-/// initramfs is the whole fix (the exact recovery from the field incident). The
-/// returned [`ProvisionPlan`] runs through the same consent + [`ProvisionPlan::run`]
-/// path as everything else (shows the commands first, elevates via pkexec). An
-/// already-bootable kernel yields an empty (`possible == false`) plan.
+/// Builds an elevated apt/initramfs repair plan (`linux-modules-extra-<kver>` + `update-initramfs`)
+/// when [`reboot_safety_check`] reports missing root-boot drivers; returns an empty plan if already safe.
 pub fn repair_kernel_plan(kernel_version: &str) -> ProvisionPlan {
     let safety = reboot_safety_check(kernel_version);
     if safety.safe {
@@ -856,7 +772,7 @@ pub fn repair_kernel_plan(kernel_version: &str) -> ProvisionPlan {
     ))
 }
 
-// ───────────────── One-call startup readiness check (DLL surface) ─────────────────
+// One-call startup readiness check (DLL surface)
 
 /// Outcome of applying a remediation (`VideoStartupCheck::remediate`).
 #[repr(C)]
@@ -934,8 +850,7 @@ fn startup_boot_check() -> (bool, String, bool) {
     (true, String::from("boot-safety check is Linux-only"), false)
 }
 
-/// Cross-platform display-safety bool — Linux folds in the nvidia/UEFI
-/// black-screen check; elsewhere always true.
+/// Cross-platform display-safety check (checks NVIDIA/UEFI fbdev on Linux; `true` elsewhere).
 #[cfg(target_os = "linux")]
 fn display_ok() -> bool {
     display_boot_safe().0
@@ -1020,15 +935,10 @@ impl VideoStartupCheck {
         Self::remediate_with_progress(&mut |_, _, _| {})
     }
 
-    /// [`remediate`](Self::remediate), reporting one continuous progress
-    /// count across BOTH plans it may run (kernel repair, then driver
-    /// install): `on_step(commands_finished, total, running_command)`.
+    /// Runs kernel repair (if needed) and driver installation with continuous progress across both
+    /// plans via `on_step(completed, total, cmd_display)`.
     ///
-    /// `total` is computed before anything runs, from the plans as they look
-    /// at that moment. The post-repair re-probe below can still decide the
-    /// driver plan is no longer needed — the count then simply stops short,
-    /// which is why the CALLER treats "finished" as the completion signal
-    /// rather than the bar reaching the end.
+    /// Re-probes after kernel repair; if driver installation is no longer needed, progress stops early.
     pub fn remediate_with_progress(
         on_step: &mut dyn FnMut(usize, usize, &str),
     ) -> VideoProvisionOutcome {
@@ -1056,9 +966,7 @@ impl VideoStartupCheck {
             }
             done += rp.commands.len();
         }
-        // Run the driver plan only when something needs it: decode missing, or the
-        // display would boot black (the plan fixes both — fbdev driver + X11 net).
-        // Re-probed AFTER the kernel repair, which can change the answer.
+        // Re-probe after kernel repair before deciding whether to run the driver plan.
         let need_driver = !probe_hw_decode().available || !display_ok();
         let dp = ProvisionPlan::detect();
         if need_driver && dp.possible {
@@ -1232,15 +1140,13 @@ pub struct ProvisionRunResult {
     pub ok: bool,
     /// How many commands ran successfully before stopping.
     pub commands_run: usize,
-    /// The install succeeded AND a reboot is required to load the new driver —
-    /// the app's cue to show "driver installed, reboot now". Always false on
-    /// failure. (The pre-install equivalent is `ProvisionPlan::needs_reboot`.)
+    /// True when installation succeeded and a reboot is required to load the driver.
     pub reboot_required: bool,
     /// Human-readable result / error.
     pub message: String,
 }
 
-// ───────────────────────── Linux specifics ─────────────────────────
+// Linux specifics
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(target_os = "linux")]
@@ -1251,8 +1157,7 @@ enum GpuVendor {
     Other,
 }
 
-/// PCI vendor IDs from `/sys/class/drm/card*/device/vendor` — robust and needs
-/// no `lspci` binary.
+/// Reads unique PCI GPU vendors from `/sys/class/drm/card*/device/vendor` without invoking `lspci`.
 #[cfg(target_os = "linux")]
 fn detect_gpu_vendors() -> Vec<GpuVendor> {
     let mut out = Vec::new();
@@ -1285,11 +1190,7 @@ fn detect_gpu_vendors() -> Vec<GpuVendor> {
     out
 }
 
-/// Whether `prog` is on `PATH`.
-///
-/// Provisioning is a public entry (`VideoStartupCheck::run`, `ProvisionPlan::detect`) that a host
-/// calls with no app in reach, so `PATH` is read through the one process reader
-/// (`PlatformEnv::of_process`); [`which_in`] is the decision.
+/// Checks whether `prog` exists on `PATH` (read via `PlatformEnv::of_process`).
 fn which(prog: &str) -> bool {
     which_in(PlatformEnv::of_process().path.as_deref(), prog)
 }
@@ -1312,32 +1213,19 @@ fn elevator() -> Option<&'static str> {
     }
 }
 
-// ───────── NVIDIA driver selection + "never boot black" net (the 3-day saga) ─────────
-//
-// The proprietary NVIDIA driver gives Vulkan Video decode, but on a UEFI machine
-// the kernel first brings up an EFI simple-framebuffer (`simpledrm`). A driver
-// whose `nvidia-drm` lacks `fbdev` console takeover (e.g. the 535 branch) never
-// evicts it, so a Wayland desktop composites but never lights the panel — it
-// "boots black" until a VT switch. The fixes, encoded here:
-//   1. pick a driver branch that HAS fbdev (>= 545) and ships signed modules for the running kernel
-//      (no DKMS, no new kernel pulled), so Wayland boots lit;
-//   2. belt-and-suspenders, stage a reversible X11-session fallback for the display manager so a
-//      fresh boot can NEVER land on black, even if the GPU path misbehaves (the nvidia Xorg driver
-//      lights the panel regardless).
+// NVIDIA driver selection and X11 fallback staging on UEFI systems:
+// Proprietary drivers without `nvidia-drm` `fbdev` console takeover (< 545) fail to evict
+// `simpledrm` under Wayland, causing a black screen until VT switch; prefer >= 545 with prebuilt
+// modules and stage a reversible X11 display-manager fallback when needed.
 
-/// Firmware booted via UEFI — the kernel then sets up an EFI simple-framebuffer
-/// the proprietary NVIDIA driver must take over, or the desktop boots black.
-/// (BIOS/CSM has no such handoff.)
+/// True when booted via UEFI (which sets up `simpledrm` before NVIDIA console takeover).
 #[cfg(target_os = "linux")]
 fn is_uefi() -> bool {
     std::path::Path::new("/sys/firmware/efi").exists()
 }
 
-/// A chosen NVIDIA driver branch: the apt metapackage, its signed precompiled
-/// kernel-module package for the *running* kernel (so no DKMS build and no new
-/// kernel is pulled — which also dodges the modules-extra footgun), and whether
-/// it has `nvidia-drm` `fbdev` console takeover (>= 545), the property that makes
-/// a Wayland desktop boot lit instead of black on UEFI.
+/// Selected NVIDIA driver metapackage, precompiled kernel-module package for the running kernel
+/// (avoiding DKMS / kernel upgrades), and whether it supports `nvidia-drm` `fbdev` (>= 545).
 #[cfg(target_os = "linux")]
 #[derive(Debug, Clone)]
 struct NvidiaDriverChoice {
@@ -1347,12 +1235,8 @@ struct NvidiaDriverChoice {
     has_fbdev: bool,
 }
 
-/// Pick the best NVIDIA driver for this GPU + kernel from `ubuntu-drivers list`
-/// (whose entries are already filtered to branches that support the detected
-/// GPU's PCI id). Among the plain `nvidia-driver-<branch>` metapackages, prefer
-/// one with `fbdev` (>= 545) console takeover, then the highest branch — the
-/// encoded form of the 535 -> 580 reasoning. `None` when `ubuntu-drivers` is
-/// absent or lists nothing usable (caller falls back + still stages the net).
+/// Selects the highest NVIDIA driver branch from `ubuntu-drivers list`, preferring `fbdev`-capable
+/// branches (`>= 545`); returns `None` if unavailable.
 #[cfg(target_os = "linux")]
 fn pick_nvidia_driver() -> Option<NvidiaDriverChoice> {
     let listing = capture("ubuntu-drivers", &["list"])?;
@@ -1426,9 +1310,7 @@ fn detect_display_manager() -> Option<&'static str> {
     }
 }
 
-/// Name of an installed X11 session (e.g. `plasma`, `cinnamon`, `xfce`) to fall
-/// back to, preferring the current desktop. The nvidia Xorg driver lights the
-/// panel for any of them. `None` if no `/usr/share/xsessions` entries exist.
+/// Selects an installed X11 session from `/usr/share/xsessions` preferring the active desktop.
 #[cfg(target_os = "linux")]
 fn x11_fallback_session() -> Option<String> {
     let sessions: Vec<String> = std::fs::read_dir("/usr/share/xsessions")
@@ -1449,9 +1331,8 @@ fn x11_fallback_session() -> Option<String> {
     )
 }
 
-/// The X11 session to fall back to among `sessions` (the `*.desktop` names of
-/// `/usr/share/xsessions`): the one that matches `current_desktop` (`XDG_CURRENT_DESKTOP`), else
-/// the first of a list of known desktops, else the alphabetically first. `None` for no session.
+/// Chooses an X11 fallback session from `sessions`, matching `current_desktop`, known desktops,
+/// or alphabetical order.
 #[cfg(target_os = "linux")]
 fn pick_x11_session(sessions: Vec<String>, current_desktop: Option<&str>) -> Option<String> {
     if sessions.is_empty() {
@@ -1484,11 +1365,8 @@ fn pick_x11_session(sessions: Vec<String>, current_desktop: Option<&str>) -> Opt
     sessions.into_iter().next()
 }
 
-/// Stage a guaranteed-visible X11 login (belt-and-suspenders) so a fresh boot can
-/// never land on a black screen even if the GPU/Wayland path misbehaves. Writes a
-/// reversible drop-in for the detected DM that makes an X11 session the default;
-/// Wayland stays installed and selectable. Empty when not UEFI / no known DM. Used
-/// only on the proprietary NVIDIA path.
+/// Stages a reversible display-manager drop-in selecting an X11 fallback session on UEFI systems
+/// when installing proprietary NVIDIA drivers (keeping Wayland selectable).
 #[cfg(target_os = "linux")]
 fn visible_login_net_commands() -> Vec<ProvisionCommand> {
     if !is_uefi() {
@@ -1567,10 +1445,7 @@ fn x11_net_present() -> bool {
             .unwrap_or(false)
 }
 
-/// Will a fresh boot light the panel, or risk the UEFI nvidia "compositor runs
-/// but the screen is black until a VT switch" state? Safe when not on proprietary
-/// nvidia, or not UEFI, or `nvidia-drm` has fbdev console takeover, or our X11
-/// fallback is staged. The unsafe case is exactly the 3-day-saga configuration.
+/// Checks whether the current UEFI display stack can boot without a `simpledrm` black screen.
 #[cfg(target_os = "linux")]
 fn display_boot_safe() -> (bool, String) {
     if !nvidia_proprietary_active() {
@@ -1603,9 +1478,8 @@ fn display_boot_safe() -> (bool, String) {
     )
 }
 
-/// The NVIDIA provisioning plan: install an fbdev-capable driver (so a Wayland
-/// desktop boots lit) and, belt-and-suspenders, stage a reversible X11-session
-/// fallback so a fresh boot can never land on a black screen.
+/// Builds an elevated NVIDIA driver installation plan, preferring `fbdev` branches and staging
+/// an X11 fallback when on UEFI.
 #[cfg(target_os = "linux")]
 fn nvidia_plan() -> ProvisionPlan {
     let net_note = " A reversible X11-session fallback is also staged as a belt-and-suspenders \
@@ -1773,13 +1647,8 @@ fn linux_plan() -> ProvisionPlan {
     ProvisionPlan::none("no NVIDIA/AMD/Intel GPU detected to provision")
 }
 
-// ───────────────────────── Install progress ─────────────────────────
-//
-// So an app can draw a progress bar over the multi-minute polkit install
-// instead of being blind, the runner streams each command's output and parses
-// apt's machine-readable `APT::Status-Fd` lines into an overall percentage +
-// the human-readable current step. (Threaded pollable handle: next step; this
-// is the parser + percent math it builds on, all unit-testable.)
+// Install progress: streams command output and parses apt `APT::Status-Fd` lines into overall
+// percentage and current step text.
 
 /// State of a (possibly background) provisioning install.
 #[repr(C)]
@@ -1819,12 +1688,8 @@ pub struct AptStatus {
     pub description: String,
 }
 
-/// Parse one line apt writes to the fd named by `-o APT::Status-Fd=N`.
-///
-/// The format is `kind:item:percent:description`, where `description` may itself
-/// contain colons (URLs), so only the first three colons are split on. Returns
-/// `None` for any other line (plain apt chatter), so a caller can feed it every
-/// stdout line indiscriminately.
+/// Parses an apt `-o APT::Status-Fd=N` line (`kind:item:percent:description`), splitting on at most
+/// three colons so URLs in `description` stay intact; returns `None` for non-status lines.
 pub fn parse_apt_status_line(line: &str) -> Option<AptStatus> {
     let mut parts = line.splitn(4, ':');
     let kind = parts.next()?;
@@ -1845,10 +1710,8 @@ pub fn parse_apt_status_line(line: &str) -> Option<AptStatus> {
     })
 }
 
-/// Map one apt status update to an intra-command 0..100 percent: downloads fill
-/// the lower half, unpack/configure the upper half, so a command that downloads
-/// then installs sweeps 0→100 monotonically (an install with nothing to fetch
-/// simply starts at 50).
+/// Maps an apt status update to a 0..100 intra-command percentage (`Download` fills 0..50,
+/// `Install` fills 50..100).
 pub fn command_percent(status: &AptStatus) -> f32 {
     match status.phase {
         AptPhase::Download => status.percent * 0.5,
@@ -1878,9 +1741,7 @@ mod env_tests;
 mod provision_tests {
     use super::*;
 
-    /// The probe must never panic and must classify this box correctly: NVK on
-    /// the GTX 960 exposes no Vulkan Video decode, so decode is unavailable but
-    /// remediable (the NVIDIA driver install plan exists).
+    /// Verifies `probe_hw_decode` never panics and preserves `available => !can_remediate`.
     #[test]
     fn probe_runs_and_is_self_consistent() {
         let p = probe_hw_decode();
@@ -1904,9 +1765,7 @@ mod provision_tests {
         eprintln!("[provision] gpu vendors: {vendors:?}");
     }
 
-    /// On an NVIDIA + apt/ubuntu-drivers box (this one) the plan is a real,
-    /// elevated, reboot-requiring driver install with a non-empty command list,
-    /// and every command renders a display string.
+    /// Verifies `ProvisionPlan::detect` produces consistent commands, summary, and elevation fields.
     #[cfg(target_os = "linux")]
     #[test]
     fn plan_is_well_formed_when_possible() {
@@ -2011,7 +1870,7 @@ mod provision_tests {
     fn overall_percent_combines_steps_and_command() {
         // 2-command plan: command 0 fully done, command 1 at 50% -> (100+50)/2 = 75.
         assert_eq!(overall_percent(1, 2, 50.0), 75);
-        // Nothing done, first command at 0% -> 0.
+        // Zero progress on step 0 -> 0.
         assert_eq!(overall_percent(0, 2, 0.0), 0);
         // Everything done.
         assert_eq!(overall_percent(2, 2, 100.0), 100);
@@ -2020,9 +1879,7 @@ mod provision_tests {
         assert_eq!(overall_percent(5, 2, 999.0), 100);
     }
 
-    /// The running kernel can, by definition, reach root (it did) -> safe; a
-    /// kernel with no module tree at all -> unsafe. This is the check that would
-    /// have stopped the incident: the new kernel lacked the root-disk driver.
+    /// Running kernel reaches root (`safe = true`); a missing module tree fails (`safe = false`).
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "needs a real Linux desktop: inspects /lib/modules + /boot for the running and a \
@@ -2057,14 +1914,13 @@ mod provision_tests {
         );
         assert!(!c.summary.as_str().is_empty());
         assert!(!c.detail.as_str().is_empty());
-        // ready <=> nothing to remediate for decode (driver side).
+        // Ready and boot-safe implies no remediation needed.
         if c.hw_decode_ready && c.boot_safe {
             assert!(!c.can_remediate);
         }
     }
 
-    /// A broken kernel yields a repair plan that installs the matching
-    /// modules-extra and rebuilds the initramfs; a healthy one yields nothing.
+    /// Broken kernels produce an apt/initramfs repair plan; the running kernel needs no repair.
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "needs a real Linux desktop: depends on apt package metadata + kernel module trees \
@@ -2090,10 +1946,8 @@ mod provision_tests {
         }
     }
 
-    /// The NVIDIA picker prefers an fbdev-capable branch (>= 545), then the
-    /// highest branch — the encoded 535 -> 580 reasoning that fixed the black
-    /// screen. Pure parser; needs no `ubuntu-drivers` binary. `-open`/`-server`
-    /// variants are never chosen as the plain desktop branch.
+    /// Verifies `parse_nvidia_listing` prefers `fbdev` branches (`>= 545`), then highest version,
+    /// skipping `-open`/`-server` variants.
     #[cfg(target_os = "linux")]
     #[test]
     fn nvidia_picker_prefers_fbdev_then_highest() {
@@ -2124,7 +1978,7 @@ nvidia-driver-580-open, (kernel modules provided by \
         assert_eq!(c.branch, 535);
         assert!(!c.has_fbdev);
 
-        // No nvidia lines -> nothing chosen.
+        // Non-NVIDIA lines yield None.
         assert!(parse_nvidia_listing("intel-microcode, (x)\n").is_none());
     }
 

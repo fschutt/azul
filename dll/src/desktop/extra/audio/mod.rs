@@ -1,24 +1,12 @@
-//! Audio playback handle (SUPER_PLAN_2 §4 P7) - `AudioSink`.
+//! Audio playback handle (`AudioSink`), matching `MicrophoneWidget` for capture.
 //!
-//! The playback counterpart to `MicrophoneWidget` (capture). Like `Db` / the
-//! `Pdf` handle, `AudioSink` carries an engine resource, so it's a handle
-//! (`ptr` + `run_destructor`, the C-ABI ownership convention) rather than a
-//! widget - the app holds it in its own State (no globals) and calls
-//! `play(frame)` whenever it has audio to play (e.g. an `AudioFrame` just
-//! received over UDP for azul-meet).
+//! `AudioSink` owns a platform output stream behind the C-ABI handle convention
+//! (`ptr` + `run_destructor`): call [`AudioSink::open`], [`AudioSink::play`],
+//! [`AudioSink::is_open`], and [`AudioSink::error_message`].
 //!
-//! `AudioSink::open(config) -> AudioSink`; `sink.play(AudioFrame)`;
-//! `sink.is_open()`; `sink.error_message()`; dropping the handle (or `close`)
-//! stops playback.
-//!
-//! The output is the platform backend behind the `OutputDevice` seam: ALSA
-//! (dlopen'd) on Linux, WASAPI through cpal on Windows, AAudio (dlopen'd) on
-//! Android, AVAudioEngine on macOS / iOS (the `objc2-avf-audio` feature). A
-//! handle is open only if its device opened: no device, no backend in this
-//! build, or a device that refuses the format gives a CLOSED handle whose
-//! `error_message()` says why - never an open-looking one that "plays" into
-//! nothing. A headless run never reaches the platform (see
-//! [`AudioSink::open`]).
+//! Backends use `OutputDevice` (ALSA on Linux, WASAPI/cpal on Windows, AAudio on
+//! Android, AVAudioEngine on Apple). If a device or backend cannot open, the handle
+//! remains closed with a diagnostic `error_message()`; headless runs avoid platform audio.
 
 use core::ffi::c_void;
 
@@ -59,7 +47,7 @@ pub use echo::EchoCanceller;
 // The arithmetic of playing decoded audio (chunks, rates, channels, gain,
 // levels, which track is heard): pure, every target.
 pub(crate) mod playback;
-// Audio FILES decoded (MP3 / AAC / FLAC / ...): the `AudioFileDecoder` handle,
+// Audio files decoded (MP3 / AAC / FLAC / ...): the `AudioFileDecoder` handle,
 // on Symphonia (feature `audio-decode`).
 pub mod decode;
 pub use decode::{AudioFileDecoder, AudioFileInfo, OptionAudioFileInfo};
@@ -70,8 +58,7 @@ pub use player::{AudioPlayer, AudioPlayerState};
 
 /// Internal playback state behind an open `AudioSink` handle.
 struct AudioSinkInner {
-    /// The platform output; `None` for a headless run's synthetic sink, which
-    /// takes every frame and plays nothing.
+    /// Platform output stream, or `None` for a headless synthetic sink that discards audio.
     device: Option<Box<dyn OutputDevice>>,
     /// Frames the output took (see [`AudioSink::frames_played`]).
     frames_played: u64,
@@ -345,8 +332,7 @@ impl AudioSink {
         let frames = (samples.len() / usize::from(inner.config.channels.max(1))) as u64;
         let taken = match &inner.device {
             Some(device) => device.play(samples),
-            // A headless run's synthetic sink: takes every frame and plays
-            // it in real time (nothing is heard).
+            // Headless synthetic sink: accepts every frame in real time without audio output.
             None => {
                 let now = inner.now_s();
                 inner.clock.on_take(inner.samples_taken, now);
@@ -724,15 +710,11 @@ fn pactl_device_names(kind: &str) -> StringVec {
     StringVec::from_vec(names)
 }
 
-/// (Output-names, input-names) from the CoreAudio HAL. CoreAudio.framework is
-/// dlopen'd at runtime via `libloading` (same rule as `camera/v4l2.rs` — NO
-/// link-time dep, so cross-compiles stay clean and a missing framework only
-/// fails gracefully). Flow: kAudioHardwarePropertyDevices on the system object
-/// → AudioObjectID list; per device kAudioDevicePropertyDeviceNameCFString for
-/// the name (CFString via objc2-core-foundation) and
-/// kAudioDevicePropertyStreamConfiguration in the input/output scope — a
-/// non-empty AudioBufferList in a scope means the device plays (or captures)
-/// there. A duplex device lands in both lists (per the `enumerate` doc).
+/// Returns `(output_names, input_names)` from the CoreAudio HAL via runtime `dlopen`.
+///
+/// Loads `CoreAudio.framework` lazily with `libloading` so cross-compiles stay clean,
+/// queries `kAudioHardwarePropertyDevices`, and classifies each device by non-empty
+/// input/output `AudioBufferList` stream configurations (duplex devices appear in both).
 #[cfg(target_os = "macos")]
 fn coreaudio_device_names() -> (StringVec, StringVec) {
     use core::ptr::NonNull;
@@ -941,8 +923,7 @@ mod headless_sink_tests {
         assert_eq!(sink.frames_played(), 0);
     }
 
-    /// A headless run that asked for one gets a sink that counts what it is
-    /// given and plays nothing.
+    /// A synthetic headless sink accepts frames and counts them without audio output.
     #[test]
     fn a_synthetic_audio_sink_counts_the_frames_it_is_given() {
         let mut sink = AudioSink::open_as(CONFIG, MockDevice::Synthetic);
@@ -977,9 +958,8 @@ mod headless_sink_tests {
         }
     }
 
-    /// An output that does not open (no device, no backend in this build, or
-    /// the device refuses the format) gives a CLOSED handle that says why -
-    /// never an open-looking one that plays into nothing.
+    /// An output that fails to open returns a closed handle explaining why
+    /// instead of silently dropping audio.
     #[test]
     fn a_device_that_does_not_open_gives_a_closed_handle_that_says_why() {
         let why = "the output device refused 48000 Hz x 1 f32";
@@ -992,9 +972,7 @@ mod headless_sink_tests {
         assert_eq!(reason(&sink.clone()).as_deref(), Some(why));
     }
 
-    /// `frames_played` counts only the frames a device TOOK: a frame the
-    /// device did not take (its queue full, the write failed) was never
-    /// heard, so it is not counted.
+    /// `frames_played` counts only frames accepted by the device, excluding dropped writes.
     #[test]
     fn frames_played_counts_only_the_frames_the_device_took() {
         let handed = Arc::new(AtomicU32::new(0));
@@ -1141,8 +1119,8 @@ mod headless_sink_tests {
         }
     }
 
-    /// A headless run that opens no audio output says why and how to get the
-    /// synthetic stand-in; the stand-in is open and has nothing to report.
+    /// An unavailable headless sink explains why and how to enable the synthetic stand-in;
+    /// the synthetic sink reports no error.
     #[test]
     fn a_headless_sink_that_opens_nothing_says_why() {
         let sink = AudioSink::open_as(CONFIG, MockDevice::Unavailable);

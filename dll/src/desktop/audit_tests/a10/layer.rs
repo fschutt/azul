@@ -1,18 +1,13 @@
-//! A10-06, the layer-backed present of the macOS CPU view (`AZ_CPU_PRESENT=layer`).
+//! Source-level contract checks for the layer-backed macOS CPU view (`AZ_CPU_PRESENT=layer`).
 //!
-//! What a test on one host can hold of code that needs a window: the shapes in the source.
-//! The arithmetic (where the layers go, what a frame changes) is tested where it lives
-//! (`shell2/macos/layer_present.rs`, on macOS), the renderer's side in `azul-layout`
-//! (`cpurender/present_layer.rs`, `audit_tests/a10/layer.rs`).
+//! Arithmetic and frame updates are tested on macOS in `shell2/macos/layer_present.rs`
+//! and in `azul-layout` (`cpurender/present_layer.rs`, `audit_tests/a10/layer.rs`).
 
 use super::{all, body, near, MACOS_RS};
 
 const LAYER_RS: &str = include_str!("../../shell2/macos/layer_present.rs");
 
-/// The switch. The renderer promotes a frame only when the shell says so, the shell says so
-/// only for the word `layer`, and the default has no such word: with the switch off the
-/// renderer is not asked, no layer is made, and `drawRect:` is the whole present.
-/// Mutation: `layer: true` in the default, or `promote_for_present` set from anything else.
+/// Promotes frames to a layer only when `AZ_CPU_PRESENT=layer` is set; otherwise `drawRect:` handles presentation.
 #[test]
 fn the_layer_present_is_off_unless_its_word_is_given() {
     let default = body(MACOS_RS, "impl Default for CpuPresentOptions");
@@ -36,12 +31,7 @@ fn the_layer_present_is_off_unless_its_word_is_given() {
     }
 }
 
-/// One transaction a frame, with implicit animations off. A layer property set outside one
-/// is animated (a quarter of a second of a map sliding after the pointer), and a move
-/// committed apart from the frame's own redraw tears against it. So every setter is private
-/// to `LayerHost` and reached only through `apply`, which opens the transaction before the
-/// first and commits it after the last.
-/// Mutation: a setter made `pub(crate)` and called from the view; `commit` before the ops.
+/// Keeps all layer property setters private to `LayerHost` and wraps each frame's updates in a single `CATransaction` with implicit animations disabled.
 #[test]
 fn every_layer_change_is_made_in_one_transaction_without_actions() {
     let apply = body(LAYER_RS, "pub(crate) unsafe fn apply");
@@ -60,13 +50,8 @@ fn every_layer_change_is_made_in_one_transaction_without_actions() {
     assert_eq!(all(MACOS_RS, "host.apply(").len(), 1);
 }
 
-/// Who owns the pixels handed to Core Animation: the image's data provider, over a COPY made
-/// while the renderer's surface is borrowed. The renderer repaints and replaces its surface
-/// between frames and Core Animation reads an image when the transaction commits, after the
-/// call has returned: an image over the renderer's memory would be read while (or after) it
-/// changes. The image is tagged sRGB when it is made, as the framebuffer's is.
-/// Mutation: `surface.data().as_ptr()` handed to the provider; a provider without the
-/// release callback (the copy leaks, 46.6 MB a time).
+/// Hands Core Animation an owned sRGB copy of the renderer's surface via a `CGDataProvider`
+/// release callback, since the renderer replaces its surface before the transaction commits.
 #[test]
 fn the_layers_image_owns_a_copy_of_the_surface() {
     let at = MACOS_RS.find("layer_present_failed = !cpu_view.present_layer(").expect("the present");
@@ -85,9 +70,7 @@ fn the_layers_image_owns_a_copy_of_the_surface() {
     assert!(!LAYER_RS.contains("framebuffer.as_ptr()"), "nothing of the view's framebuffer is handed out here");
 }
 
-/// The fallbacks. A view asks for a layer only over a frame of its own size (a resize or a
-/// change of scale in flight is presented through the frame alone), and a window that gives
-/// its regenerable memory back hides the layers, lets go of their pixels and owes a frame.
+/// Falls back to direct frame presentation on size/scale mismatch and hides/releases layers when `release_regenerable_memory` runs.
 #[test]
 fn a_resize_and_a_memory_release_fall_back_to_the_frame_alone() {
     let usable = body(MACOS_RS, "pub(crate) fn layer_present_usable");

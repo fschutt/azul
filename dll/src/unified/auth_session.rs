@@ -1,11 +1,7 @@
-//! Unified `AuthSession` namespace (sign-in sessions, OAuth 2.0 for native apps). See
-//! [`crate::unified`] and `crate::desktop::extra::auth_session` (the platforms).
+//! Unified `AuthSession` namespace for native OAuth 2.0 sign-in flows.
 //!
-//! The request and result types are azul-layout's (`azul_layout::auth_session`: plain
-//! `#[repr(C)]` data, the same on every target); only the namespace that starts a session is
-//! here. On wasm there is no session yet: the stub has the identical `#[repr(C)]` layout and
-//! answers every sign-in `Unsupported` (through the request queue, like every resumable call);
-//! its PKCE pair is empty, so nothing could sign in with it by mistake.
+//! Re-exports `desktop::extra::auth_session` on desktop/mobile; on wasm, provides layout-compatible
+//! `#[repr(C)]` stubs that return `AuthSessionStatus::Unsupported` and empty PKCE values.
 
 #[cfg(az_desktop)]
 pub use crate::desktop::extra::auth_session::{create_pkce, AuthSession};

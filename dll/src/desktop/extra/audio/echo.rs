@@ -1,33 +1,16 @@
-//! Acoustic echo cancellation - the `EchoCanceller` handle.
+//! Acoustic echo cancellation via [`EchoCanceller`].
 //!
-//! In a call without headphones the microphone hears the speaker: every peer hears itself a
-//! moment later. An echo canceller learns the path from what is played (the FAR end) to what
-//! the microphone captures (the NEAR end) and subtracts its estimate of the echo from the
-//! microphone, so only the person in the room is sent.
+//! Pure-Rust partitioned-block frequency-domain adaptive filter (Speex-style MDF overlap-save)
+//! that learns the path from far-end playback to near-end microphone capture and subtracts the
+//! estimated echo.
 //!
-//! Pure Rust, no platform API: one adaptive filter design for every target, tested here on
-//! synthetic rooms.
+//! Uses two filters to handle double-talk: a background filter adapts continuously via
+//! frequency-domain NLMS with round-robin gradient constraint, while the foreground filter
+//! produces output and copies background coefficients only when cancellation improves reliably.
+//! Falls back to passing microphone audio unchanged if the output would exceed input energy.
 //!
-//! # Design
-//!
-//! A partitioned-block frequency-domain adaptive filter (overlap-save, the MDF of Soo & Pang as
-//! Speex uses it): blocks of [`block_len`] samples, an FFT twice that long, as many partitions
-//! as the echo tail needs. The step is normalized per frequency bin by the far end's power over
-//! all partitions (frequency-domain NLMS); one partition per block gets the gradient constraint
-//! (round robin), the rest adapt unconstrained.
-//!
-//! Double talk (the person in the room speaks while the far end plays) is what breaks a single
-//! adaptive filter: it adapts on the near-end voice and smears it. So there are two filters, as
-//! in Speex: a BACKGROUND filter adapts every block; the FOREGROUND filter makes the output and
-//! takes the background's coefficients only when the background cancels significantly better
-//! (the improvement must stand out against how far the two filters' outputs differ - a near-end
-//! voice raises both filters' errors alike); a background that became significantly worse is
-//! reset to the foreground. Should the foreground's output ever be louder than the microphone,
-//! the microphone passes unchanged.
-//!
-//! Limits: a pure tone at the near end while the far end plays can be partly learned (an
-//! adaptive filter notches a steady sinusoid); no residual-echo suppressor or comfort noise yet;
-//! one rate for both ends (no resampler).
+//! Limits: steady near-end pure tones may be partially learned, no residual suppressor or comfort
+//! noise yet, and both streams must share a sample rate.
 
 use core::ffi::c_void;
 
@@ -450,7 +433,7 @@ impl EchoStream {
             if self.near.len() < b {
                 continue;
             }
-            // The far end of this block: what was fed first (silence where nothing was).
+            // Drain the oldest far-end block, padding with silence when empty.
             for f in far.iter_mut() {
                 *f = self.far.pop_front().unwrap_or(0.0);
             }
@@ -789,7 +772,7 @@ mod echo_tests {
         );
     }
 
-    /// Nothing played: the microphone comes back as it was, one block later.
+    /// With no far-end playback, microphone audio passes through unchanged after one block of latency.
     #[test]
     fn without_a_far_end_the_microphone_passes_unchanged() {
         let aec = EchoCanceller::create(RATE, 200);
@@ -807,7 +790,7 @@ mod echo_tests {
         assert_eq!(&out[latency..], &voice[..voice.len() - latency]);
     }
 
-    /// A closed canceller, or a frame in another format, changes nothing.
+    /// A closed canceller or a mismatched-format frame leaves input unmodified.
     #[test]
     fn a_closed_canceller_or_another_format_changes_nothing() {
         let closed = EchoCanceller::default();

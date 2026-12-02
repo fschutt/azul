@@ -1,9 +1,7 @@
-//! Unified `Keyring` namespace (the keyring's blocking calls for worker
-//! threads). See [`crate::unified`].
+//! Unified `Keyring` namespace for blocking worker-thread credential calls (see [`crate::unified`]).
 //!
-//! Off-wasm this is the real one of `desktop::extra::keyring`. On wasm there
-//! is no keyring backend: the stub below has the identical `#[repr(C)]` layout
-//! and answers every call `Unavailable`.
+//! Native targets re-export `desktop::extra::keyring::Keyring`; wasm provides a matching
+//! `#[repr(C)]` stub returning `Unavailable`.
 
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 use azul_core::keyring::{

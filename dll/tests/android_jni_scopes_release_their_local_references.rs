@@ -1,19 +1,11 @@
-//! Every place that attaches a thread to the JVM and then calls Java releases the local references it
-//! made.
+//! Contract test ensuring every `attach_current_thread()` call in `dll/src` pushes a JNI `LocalFrame`.
 //!
-//! A `JObject`, `JString` or `JClass` that a JNI call hands back is a LOCAL reference. It lives until the
-//! thread returns to Java or detaches, and `android_main` (the thread every azul helper calls Java from)
-//! is attached for the whole run and never returns to Java: the JNI tips say "if you attach a native
-//! thread with AttachCurrentThread, the code you are running will never automatically free local
-//! references until the thread detaches". `find_app_class` alone made three per call, a haptic tap five,
-//! a paste seven, none released: on Android 7 the table is capped (512) and the VM aborts the process,
-//! and everywhere the process grows with every tap.
+//! `android_main` stays attached to the JVM for the process lifetime, so local JNI references
+//! (`JObject`, `JString`, `JClass`) are never freed automatically until a `LocalFrame::push` scope
+//! drops; Android 7 caps the local reference table at 512 entries.
 //!
-//! `LocalFrame::push` (dll/src/desktop/extra/mod.rs) pushes a frame and pops it when it drops. This test
-//! reads the source of every `.rs` file of `dll/src` and requires one within a few lines after every
-//! `attach_current_thread()`. It needs nothing built:
-//!
-//!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_jni_scopes_release_their_local_references.rs -o /tmp/t && /tmp/t
+//! Run standalone:
+//! `CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_jni_scopes_release_their_local_references.rs -o /tmp/t && /tmp/t`
 
 use std::{
     fs,

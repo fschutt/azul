@@ -1,8 +1,5 @@
-//! Native screenshot extension trait for CallbackInfo
-//!
-//! This module provides the `NativeScreenshotExt` trait that extends `CallbackInfo`
-//! with native OS-level screenshot capabilities. The implementation uses dlopen
-//! at runtime to avoid static linking to X11 on Linux.
+//! Native screenshot extension trait ([`NativeScreenshotExt`]) for `CallbackInfo`, loading
+//! platform libraries at runtime via `dlopen`.
 
 use azul_css::AzString;
 use azul_layout::callbacks::CallbackInfo;
@@ -24,29 +21,12 @@ pub(crate) fn encode_rgba_png(pixels: Vec<u8>, width: u32, height: u32) -> Resul
     Ok(buf)
 }
 
-/// Extension trait for native screenshot functionality
-///
-/// This trait provides methods to take native OS-level screenshots that include
-/// window decorations (title bar, borders, etc.). The implementation uses
-/// runtime dynamic loading (dlopen) for platform libraries to avoid static
-/// linking dependencies.
+/// Extension trait adding OS-level window screenshot capture (including decorations) via
+/// dynamically loaded platform libraries.
 pub trait NativeScreenshotExt {
-    /// Take a native OS-level screenshot including window decorations
+    /// Captures the window (including title bar and borders) and saves it as a PNG at `path`.
     ///
-    /// This captures the window exactly as it appears on screen, including
-    /// the title bar, window borders, and any OS-provided window decorations.
-    ///
-    /// # Platform Support
-    /// - **macOS**: Uses `CGWindowListCreateImage` (Core Graphics)
-    /// - **Windows**: Uses PrintWindow API (BitBlt from window DC)
-    /// - **Linux**: Uses XGetImage (X11) via dlopen
-    ///
-    /// # Arguments
-    /// * `path` - The file path to save the PNG screenshot to
-    ///
-    /// # Returns
-    /// * `Ok(())` - Screenshot saved successfully
-    /// * `Err(String)` - Error message if screenshot failed
+    /// Uses `CGWindowListCreateImage` (macOS), `PrintWindow` (Windows), or `XGetImage` via `dlopen` (X11).
     fn take_native_screenshot(&self, path: &str) -> Result<(), AzString>;
 
     /// Captures a native OS-level screenshot in memory and returns PNG bytes without writing temporary files, matching `take_native_screenshot`.
@@ -120,22 +100,14 @@ impl NativeScreenshotExt for CallbackInfo {
             RawWindowHandle::Xcb(handle) => {
                 take_native_screenshot_xcb_bytes(handle.connection, handle.window)
             }
-            // A Wayland client cannot read the compositor's output, and with
-            // server-side decorations the titlebar is not in our surface at
-            // all. `ext-image-copy-capture-v1` is the way in; it identifies the
-            // window by the title it is showing, so pass that. On a compositor
-            // without the protocol this returns a descriptive `Err`, which is
-            // what this arm always returned.
+            // Wayland clients cannot read compositor output or server-side titlebars directly;
+            // capture by window title via KWin ScreenShot2 or `ext-image-copy-capture-v1`.
             #[cfg(target_os = "linux")]
             RawWindowHandle::Wayland(_) => {
                 let title = self.get_current_window_state().title.as_str().to_string();
-                // KWin first. KDE declined the ext-foreign-toplevel-list
-                // protocol the portable path needs (bugs.kde.org 483227, NOT A
-                // BUG) and has no ext-image-copy-capture either; its supported
-                // capture is its own ScreenShot2 D-Bus interface, present on
-                // Plasma 5.27 and 6 alike. The ext path stays for wlroots-style
-                // compositors (sway, niri, labwc, ...). Both errors are kept so a
-                // failure says why EACH route was unavailable.
+                // Try KWin ScreenShot2 first (KDE lacks `ext-foreign-toplevel-list` and
+                // `ext-image-copy-capture`), then fall back to wlroots `ext-image-copy-capture`.
+                // Preserve both errors if neither route succeeds.
                 match take_native_screenshot_kwin_bytes(&title) {
                     Ok(png) => Ok(png),
                     Err(kwin) => {
@@ -165,14 +137,9 @@ impl NativeScreenshotExt for CallbackInfo {
     }
 }
 
-// ============================================================================
 // Platform-specific native screenshot implementations
-// ============================================================================
 
-/// Take a native screenshot on macOS using CGWindowListCreateImage.
-///
-/// Captures the target window's contents (including frame) entirely in memory
-/// and encodes the result as PNG without touching the filesystem.
+/// Captures the macOS window (including frame) in memory via `CGWindowListCreateImage` as PNG bytes.
 #[cfg(target_os = "macos")]
 fn take_native_screenshot_macos_bytes(
     ns_window: *mut core::ffi::c_void,
@@ -296,10 +263,7 @@ fn take_native_screenshot_macos_bytes(
             return Err(AzString::from("CGWindowListCreateImage failed"));
         }
 
-        // The capture is in the display's colour space (Display P3 on most
-        // Macs), and PNG readers take bytes as sRGB. Drawing it into an sRGB
-        // bitmap lets CoreGraphics convert the colours, so a screenshot shows
-        // the colours the app asked for, whatever display it was taken on.
+        // Convert from display color space (e.g., Display P3) to sRGB so PNG output matches app colors.
         let result = (|| -> Result<Vec<u8>, AzString> {
             let width = CGImageGetWidth(image);
             let height = CGImageGetHeight(image);
@@ -492,30 +456,13 @@ fn take_native_screenshot_windows_bytes(
     }
 }
 
-/// Capture this window through KWin's `org.kde.KWin.ScreenShot2` D-Bus
-/// interface, decorations included, and return it as PNG bytes.
+/// Captures this window (including server-side decorations) via `org.kde.KWin.ScreenShot2` (Plasma 5.27+/6).
 ///
-/// The route KDE actually supports for a client-initiated window capture. KWin
-/// has no `ext-image-copy-capture-v1`, and it declined the
-/// `ext-foreign-toplevel-list-v1` a portable window capture needs, so on KDE
-/// this is the ONLY way to get a window with its server-side titlebar. The
-/// interface exists on Plasma 5.27 and Plasma 6.
-///
-/// Three things the KWin source (`effects/screenshot/screenshotdbusinterface2`)
-/// decides, and this function follows:
-///
-///  * AUTHORIZATION. KWin resolves the caller's PID to `/proc/<pid>/exe` and looks for an installed
-///    `.desktop` application whose `Exec` is that same file and whose
-///    `X-KDE-DBUS-Restricted-Interfaces` lists `org.kde.KWin.ScreenShot2`. Anything else gets
-///    `org.kde.KWin.ScreenShot2.Error.NoAuthorized` — reported below with the exact executable
-///    path to authorize.
-///  * ORDER. KWin sends the D-Bus reply (the metadata) FIRST and writes the pixels into the pipe
-///    afterwards, from a worker thread. So: take the reply, close our copy of the write end, then
-///    read to EOF. Reading before the reply would deadlock on anything larger than the pipe
-///    buffer.
-///  * WHICH WINDOW. `CaptureActiveWindow` captures whatever is focused. The reply names the window
-///    it captured (`windowId`), and `getWindowInfo` turns that into its caption; if that is not
-///    this window's title, the pixels belong to someone else and are NOT returned.
+/// KWin constraints followed below:
+/// - **Authorization**: KWin checks `/proc/<pid>/exe` against an installed `.desktop` file listing
+///   `org.kde.KWin.ScreenShot2` in `X-KDE-DBUS-Restricted-Interfaces`.
+/// - **Pipe ordering**: Read the D-Bus reply and close our write-end FD before reading pixels to EOF to avoid deadlocks.
+/// - **Window match**: `CaptureActiveWindow` captures the focused window; verify `getWindowInfo` caption matches `title`.
 #[cfg(target_os = "linux")]
 pub(crate) fn take_native_screenshot_kwin_bytes(title: &str) -> Result<Vec<u8>, AzString> {
     use std::{
@@ -539,14 +486,9 @@ pub(crate) fn take_native_screenshot_kwin_bytes(title: &str) -> Result<Vec<u8>, 
     )
     .map_err(|e| AzString::from(format!("no org.kde.KWin.ScreenShot2 ({e})")))?;
 
-    // This function does NOT activate the window, and must not. Activating a
-    // window makes KWin PING it (`sendPing(PingReason::FocusWindow)`), and the
-    // pong can only go out once this thread returns to the event loop — which
-    // it cannot while it is blocked in this capture. KWin then marks the window
-    // unresponsive and appends "(Not Responding)" to its title, and
-    // `CaptureActiveWindow` photographs exactly that. Whoever needs the window
-    // focused (scripts/screenshot_single.sh does it through a KWin script, by
-    // PID, while the app is idle) has to do it BEFORE calling this.
+    // Do not activate the window here: activation triggers a KWin ping that cannot be
+    // answered while blocked on capture, causing "(Not Responding)" in the title.
+    // Callers requiring focus must activate before calling this.
 
     let mut fds = [0 as libc::c_int; 2];
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
@@ -635,9 +577,8 @@ pub(crate) fn take_native_screenshot_kwin_bytes(title: &str) -> Result<Vec<u8>, 
         )));
     }
 
-    // QImage::Format values KWin produces. The 32-bit ARGB family is a native
-    // (little-endian) 0xAARRGGBB, i.e. B,G,R,A in memory; the RGBA8888 family is
-    // R,G,B,A in memory regardless of endianness.
+    // QImage::Format values: 32-bit ARGB is little-endian 0xAARRGGBB (B,G,R,A in memory);
+    // RGBA8888 is R,G,B,A regardless of endianness.
     const FORMAT_RGB32: u32 = 4;
     const FORMAT_ARGB32: u32 = 5;
     const FORMAT_ARGB32_PREMULTIPLIED: u32 = 6;
@@ -680,14 +621,8 @@ pub(crate) fn take_native_screenshot_kwin_bytes(title: &str) -> Result<Vec<u8>, 
         }
     }
 
-    // The compositor's DROP SHADOW, kept or cropped per AZ_SCREENSHOT_SHADOW.
-    // `include-decoration` hands back the window as KWin paints it — shadow
-    // included, on a transparent margin (a 400x328 window came back 530x458) —
-    // and KWin 5.27 has no option to leave it out, so removing it is a crop.
-    // The window is opaque and the shadow is not:
-    // the bounding box of the near-opaque pixels IS the window rectangle. (A
-    // translucent window would defeat that, so if no such box exists the capture
-    // is returned uncropped rather than guessed at.)
+    // Crop KWin's transparent drop-shadow margin (e.g., 400x328 -> 530x458) using the bounding
+    // box of near-opaque pixels when `AZ_SCREENSHOT_SHADOW` is disabled (skipped if none found).
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize);
     for y in 0..h {
         for x in 0..w {
@@ -718,18 +653,11 @@ pub(crate) fn take_native_screenshot_kwin_bytes(title: &str) -> Result<Vec<u8>, 
     encode_rgba_png(pixels, width, height).map_err(AzString::from)
 }
 
-/// Whether a native window screenshot keeps the compositor's DROP SHADOW.
+/// Returns whether native screenshots keep the compositor drop shadow (default `true`).
 ///
-/// `AZ_SCREENSHOT_SHADOW=0` (or `false` / `off` / `no`) strips it; anything else,
-/// including unset, keeps it. On by default because the website screenshots look
-/// better with it (USER RULING 2026-09-14) — the shadow sits on a transparent
-/// margin, so the page shows it over whatever it is placed on.
-///
-/// Honoured where the platform can deliver both: KWin (ScreenShot2 hands back
-/// the shadow and it is cropped off when not wanted) and macOS
-/// (`kCGWindowImageBoundsIgnoreFraming`). The X11 capture reads the composited
-/// ROOT, where a shadow would come with the desktop wallpaper behind it rather
-/// than transparency, so it never includes one.
+/// Disabled when `AZ_SCREENSHOT_SHADOW` is `0`, `false`, `off`, or `no`. Applied on KWin
+/// (crops shadow margin) and macOS (`kCGWindowImageBoundsIgnoreFraming`); X11 root-window
+/// captures never include a transparent shadow.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub(crate) fn screenshot_includes_shadow() -> bool {
     !matches!(
@@ -748,11 +676,8 @@ pub(crate) fn wants_shadow(render_shadow: Option<bool>) -> bool {
     render_shadow.unwrap_or_else(screenshot_includes_shadow)
 }
 
-/// Set by the temporary X error handler installed around the decorated
-/// (root-window) grab, so the caller can fall back to the plain client grab
-/// instead of returning a half-read image. Process-global because Xlib's error
-/// handler is process-global; the window that sets it is the one that just
-/// called `XGetImage`, and captures are not concurrent.
+/// Set by the temporary X11 error handler during root-window grabs so captures fall back to the
+/// client window on `BadMatch`. Process-global to match Xlib's global error handler.
 #[cfg(az_x11)]
 static FRAME_GRAB_FAILED: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
@@ -772,12 +697,8 @@ fn take_native_screenshot_xlib_bytes(
 
     use core::ffi::{c_int, c_long, c_ulong, c_void};
 
-    // X11 types. `Window` and `plane_mask` are C `unsigned long` — 64 bits on
-    // x86_64 but 32 on i686 and armv7. They were spelled `u64`, which was an
-    // ABI mismatch on 32-bit targets all along (Xlib read half of each u64) and
-    // became a compile error there once the frame walk compared a `Window`
-    // against `XWindowAttributes::root` (a real `c_ulong`). X11 resource IDs
-    // are 29-bit, so narrowing the public `u64` handle once, here, loses nothing.
+    // X11 `Window` and `plane_mask` are C `unsigned long` (64-bit on x86_64, 32-bit on i686/armv7).
+    // X11 IDs are 29-bit, so narrowing the `u64` handle once here keeps 32-bit ABI compatibility.
     type Display = c_void;
     type Window = c_ulong;
     type XImage = c_void;
@@ -845,11 +766,8 @@ fn take_native_screenshot_xlib_bytes(
     type XSetErrorHandlerFn = unsafe extern "C" fn(Option<XErrorHandlerFn>) -> Option<XErrorHandlerFn>;
     type XSyncFn = unsafe extern "C" fn(*mut Display, i32) -> i32;
 
-    /// Swallow the X error instead of letting Xlib's default handler call
-    /// `exit()`. Installed only around the frame-window grab below: a window
-    /// that moved partly off-screen between the geometry read and the
-    /// `XGetImage` answers `BadMatch`, and a screenshot is never worth killing
-    /// the application over.
+    /// Swallows X11 `BadMatch` errors during root-window grabs when a window moves off-screen
+    /// mid-capture instead of letting Xlib's default handler exit the process.
     unsafe extern "C" fn swallow_x_error(_: *mut Display, _: *mut c_void) -> i32 {
         FRAME_GRAB_FAILED.store(true, core::sync::atomic::Ordering::SeqCst);
         0
@@ -945,33 +863,10 @@ fn take_native_screenshot_xlib_bytes(
                 return Err(AzString::from("Invalid window dimensions"));
             }
 
-            // ── The window as the USER sees it, decorations included ────────
-            //
-            // macOS (`CGWindowListCreateImage`) and Windows (`PrintWindow` on
-            // the top-level HWND) both capture the window WITH its frame, so
-            // the committed macOS screenshots carry a titlebar and the Linux
-            // ones did not. Matching them on X11 takes two steps, and the
-            // OBVIOUS one is wrong:
-            //
-            //  * WRONG: `XGetImage` on the WM frame window. Under a compositing
-            //    WM (KWin, mutter, picom) the decorations are painted by the
-            //    compositor's own scene and never land in the frame window's X
-            //    drawable, so the titlebar strip comes back as whatever was
-            //    last there — on a 300x253 Breeze frame, 28 px of the desktop
-            //    behind it.
-            //  * RIGHT: grab the ROOT window at the frame's rectangle. That is
-            //    the composited output, which is what the user is looking at.
-            //
-            // The frame is found by walking `XQueryTree` up until the parent IS
-            // the root (KWin nests client -> wrapper -> frame, so it is two
-            // levels, not one). No WM, an override-redirect window, or Xvfb
-            // with no WM at all: the walk stops immediately, frame == client,
-            // and this degrades to exactly the old behaviour.
-            //
-            // The cost of grabbing the root is that it captures whatever is ON
-            // SCREEN in that rectangle — an overlapping window lands in the
-            // shot. That is the right trade for a screenshot of a window the
-            // user can see, and under Xvfb (CI) nothing else is on screen.
+            // Capture window decorations by grabbing the root window at the WM frame's rectangle:
+            // under compositors (KWin, mutter, picom), decorations aren't drawn into the frame's
+            // X drawable. Walk `XQueryTree` up to the root child; falls back to client window if
+            // unparented or off-screen (root grab also captures overlapping windows).
             let mut src_window = window;
             let mut src_x = 0i32;
             let mut src_y = 0i32;
@@ -1009,11 +904,8 @@ fn take_native_screenshot_xlib_bytes(
                         && get_window_attrs(display, root, &mut root_attr) != 0
                         && frame.width > 0
                         && frame.height > 0
-                        // A child of the root has coordinates relative to the
-                        // root, i.e. absolute. Only take the frame when it sits
-                        // FULLY on screen: `XGetImage` past the root's edge is
-                        // a `BadMatch`, and a half-window screenshot is not
-                        // what anybody asked for either.
+                        // Root-child coordinates are absolute; require the frame to sit fully
+                        // within root bounds because `XGetImage` past the edge raises `BadMatch`.
                         && frame.x >= 0
                         && frame.y >= 0
                         && frame.x + frame.width <= root_attr.width
@@ -1051,9 +943,7 @@ fn take_native_screenshot_xlib_bytes(
                 }
             };
 
-            // The decorated grab is best-effort: anything at all going wrong
-            // with it falls back to the undecorated client window, which is
-            // what this function always used to return.
+            // Fall back to the undecorated client window if the root-frame grab fails.
             let (width, height) = if image.is_null() && src_window != window {
                 image = get_image(display, window, 0, 0, width, height, c_ulong::MAX, 2);
                 (width, height)
@@ -1082,14 +972,9 @@ fn take_native_screenshot_xlib_bytes(
                     let b = *pixel_ptr;
                     let g = *pixel_ptr.offset(1);
                     let r = *pixel_ptr.offset(2);
-                    // DEPTH decides whether the fourth byte is alpha, not
-                    // bits_per_pixel. A depth-24 drawable is stored 32 bits
-                    // wide with the top byte as PADDING, and X leaves padding
-                    // undefined — in practice zero. Reading it as alpha turned
-                    // the decorated capture (the ROOT window, depth 24 here)
-                    // into a fully transparent PNG that renders as a blank
-                    // white rectangle, while the client window — a 32-bit ARGB
-                    // visual, where the byte really is alpha — came out fine.
+                    // Depth determines alpha validity, not `bits_per_pixel`: depth-24 root
+                    // drawables store undefined padding (often 0) in byte 4, whereas 32-bit
+                    // ARGB client windows store real alpha.
                     let a = if img.bits_per_pixel == 32 && img.depth == 32 {
                         *pixel_ptr.offset(3)
                     } else {
@@ -1139,7 +1024,7 @@ fn add_synthetic_shadow(rgba: Vec<u8>, w: u32, h: u32) -> (Vec<u8>, u32, u32) {
     const MARGIN: u32 = 40;
     /// Box-blur radius per pass.
     const BLUR_RADIUS: u32 = 9;
-    /// Downward offset — Windows 11 lights windows from above.
+    /// Downward shadow offset (Windows 11 lights windows from above).
     const OFFSET_Y: u32 = 6;
     /// Darkest the shadow ever gets, as an alpha byte.
     const PEAK_ALPHA: f32 = 64.0;
@@ -1154,9 +1039,7 @@ fn add_synthetic_shadow(rgba: Vec<u8>, w: u32, h: u32) -> (Vec<u8>, u32, u32) {
     let oh = h + MARGIN * 2;
     let (ow_us, oh_us) = (ow as usize, oh as usize);
 
-    // ── The silhouette ──────────────────────────────────────────────────
-    // One coverage byte per pixel: the window's rounded rect, already at its
-    // final offset so the blur below carries the offset with it.
+    // Rounded-rect silhouette mask offset for the shadow.
     let mut mask = vec![0u8; ow_us * oh_us];
     let x0 = MARGIN as i32;
     let y0 = (MARGIN + OFFSET_Y) as i32;
@@ -1164,9 +1047,7 @@ fn add_synthetic_shadow(rgba: Vec<u8>, w: u32, h: u32) -> (Vec<u8>, u32, u32) {
     let y1 = y0 + h as i32;
     for y in y0.max(0)..y1.min(oh as i32) {
         for x in x0.max(0)..x1.min(ow as i32) {
-            // Distance into the rect from each edge; a pixel is outside the
-            // rounded corner when it is within CORNER of TWO adjacent edges
-            // and beyond the quarter-circle joining them.
+            // Mask out pixels outside the rounded corners (within `CORNER` of two edges and outside the arc).
             let dx = (x - x0).min(x1 - 1 - x);
             let dy = (y - y0).min(y1 - 1 - y);
             if dx < CORNER && dy < CORNER {
@@ -1180,9 +1061,7 @@ fn add_synthetic_shadow(rgba: Vec<u8>, w: u32, h: u32) -> (Vec<u8>, u32, u32) {
         }
     }
 
-    // ── Blur ────────────────────────────────────────────────────────────
-    // Separable box blur, three passes. Each pass is a sliding window sum, so
-    // the cost does not grow with the radius.
+    // Separable 3-pass box blur using sliding-window sums (O(1) per pixel regardless of radius).
     let r = BLUR_RADIUS as i32;
     let mut scratch = vec![0u8; ow_us * oh_us];
     for _ in 0..3 {
@@ -1217,10 +1096,7 @@ fn add_synthetic_shadow(rgba: Vec<u8>, w: u32, h: u32) -> (Vec<u8>, u32, u32) {
         }
     }
 
-    // ── Compose ─────────────────────────────────────────────────────────
-    // Shadow first (black, alpha from the blurred mask), then the capture on
-    // top at full opacity. Straight (non-premultiplied) RGBA, matching what
-    // `encode_rgba_png` expects.
+    // Composite black shadow alpha underneath the capture in straight (non-premultiplied) RGBA.
     let mut out = vec![0u8; ow_us * oh_us * 4];
     for i in 0..ow_us * oh_us {
         out[i * 4 + 3] = (f32::from(mask[i]) / 255.0 * PEAK_ALPHA) as u8;

@@ -1,9 +1,6 @@
-//! ROUND-3 GOLDEN GATE: a frame presented via the patch BLIT (retained
-//! pixmap shifted by the dominant layout delta, exceptions + strips
-//! repainted) must be PIXEL-IDENTICAL to the same frame fully repainted.
-//! Zero tolerance — the blit is a presentation optimization, never a
-//! rendering change. Runs the same cold+hinted-resize sequence twice:
-//! once with DL patching on (blit path) and once with it off (control).
+//! Pixel-identity gate for display-list patch blitting: shifting a retained pixmap and
+//! repainting dirty strips/exceptions must match a full repaint with zero byte differences.
+//! Runs the same cold + hinted-resize sequence with patching enabled vs. disabled (control).
 
 use azul::desktop::shell2::headless::CpuBackend;
 use azul_core::{

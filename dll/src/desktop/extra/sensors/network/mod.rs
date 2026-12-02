@@ -1,53 +1,21 @@
-//! The computer's NETWORK STATE for background transfers: whether it is online, and whether the
-//! connection costs the user (METERED: a phone's hotspot, a capped mobile plan) or the user asked
-//! to save data (CONSTRAINED: Low Data Mode, Data Saver). An app asks before it moves something
-//! big that can wait (AzDrive's sync holds big files back on such a network).
+//! Cached network connectivity, metered, and data-saver state for background transfers.
 //!
-//! A synchronous READING of a cached value, cheap enough to ask at every poll, from any thread.
-//! A platform monitor keeps it current: the first query starts it (once, for the process's life)
-//! and every query reads what it last saw, so a query never waits for the network stack. Until
-//! the monitor's first reading (a few milliseconds after the first query), and where the
-//! platform does not say, the answer is [`NetworkState::UNKNOWN`]: connected and free - an app
-//! does not stop syncing because a platform cannot say what its connection costs. An app that
-//! decides at its start asks once early, so the monitor has answered by then.
+//! Queries are synchronous and lock-free after the first call starts a background platform
+//! monitor; before the first reading or on unsupported targets, [`NetworkState::UNKNOWN`]
+//! (connected, unmetered) is returned. No SSID, BSSID, carrier, or address is read.
 //!
-//! * macOS, iOS: Network.framework's path monitor (`nw_path_is_expensive` is metered,
-//!   `nw_path_is_constrained` - Low Data Mode - constrained). Hotspot: an expensive Wi-Fi path -
-//!   Apple marks an iPhone's Personal Hotspot (and an Android hotspot that says it is one)
-//!   expensive.
-//! * Windows: WinRT's `NetworkInformation` (the connection profile's cost: Fixed / Variable is
-//!   metered; near or over the data limit, roaming or Data Saver is constrained). Hotspot: a
-//!   WLAN profile whose cost is Variable or roaming - what Windows gives a phone's hotspot it
-//!   recognises (a Windows Mobile Hotspot's or an Android hotspot's cost element).
-//! * Linux: NetworkManager over D-Bus (`Metered` yes / guess-yes); never constrained. Hotspot:
-//!   a Wi-Fi NetworkManager itself guesses metered (guess-yes: Android's DHCP option 43
-//!   `ANDROID_METERED`, an access point's vendor element), never one the user set metered.
-//!   Without NetworkManager: UNKNOWN.
-//! * Android: `ConnectivityManager` through JNI, read every 10 s (`isActiveNetworkMetered`,
-//!   Data Saver's `RESTRICT_BACKGROUND_STATUS_ENABLED` is constrained). Hotspot: a metered
-//!   Wi-Fi (another phone's hotspot); the phone's own mobile data is cellular, and whether the
-//!   phone shares it (tethering) is not asked.
-//! * Other targets: UNKNOWN.
-//!
-//! The hotspot is an ESTIMATE ([`NetworkState::hotspot`]), from the flags above and the kind
-//! only. No network name (SSID), access point (BSSID), carrier, address or any other identifier
-//! is read for it, or for anything else here; nothing of the reading leaves the device (the
-//! privacy section of `crate::desktop::extra::sensors`).
-//! * A headless or E2E TEST run (`AZ_BACKEND=headless`, `AZ_E2E_TEST`; a build with the cargo
-//!   feature `test-hooks` only, a shipped build reads the machine): [`NetworkState::HEADLESS`]
-//!   (wired, connected, free), or what the file named by `AZ_NETWORK_STATE_FILE`
-//!   ([`NETWORK_STATE_FILE_VAR`]) says, read at every query - so a test switches the network
-//!   while the app runs, in words ([`NetworkState::from_words`]: `wifi metered`, `offline`).
-//!   No test depends on the network of the machine it runs on.
+//! - macOS/iOS: `nw_path_monitor` (`is_expensive` -> metered, `is_constrained` -> constrained).
+//! - Windows: WinRT `NetworkInformation` (`Fixed`/`Variable` cost -> metered; limits/roaming/Data Saver -> constrained).
+//! - Linux: NetworkManager D-Bus (`Metered` yes/guess-yes -> metered); otherwise unknown.
+//! - Android: `ConnectivityManager` polled via JNI every 10 s.
+//! - Headless/E2E (`test-hooks`): [`NetworkState::HEADLESS`] or words from [`NETWORK_STATE_FILE_VAR`].
 
 use std::{
     path::Path,
     sync::{Mutex, PoisonError},
 };
 
-/// The variable naming the file whose words a headless / E2E run's network is
-/// ([`NetworkState::from_words`]; ignored by every other run). The installed
-/// `azul_core::run_mode::TestHooks` hold its value; the name is `extra_settings`'.
+/// Env var naming the switch file for headless/E2E network state (`TestHooks`).
 pub use crate::desktop::extra::extra_settings::NETWORK_STATE_FILE_VAR;
 
 /// What carries the connection.
@@ -148,13 +116,12 @@ impl NetworkState {
         self.connected && !self.metered && !self.constrained
     }
 
-    /// A headless run's network in words, any case, separated by spaces, commas or new lines:
-    /// `offline` (or `online`), `metered`, `constrained`, `hotspot`, and its kind - `wired`,
-    /// `wifi`, `cellular`, `other`, `unknown`. What the words leave out is
-    /// [`NetworkState::HEADLESS`]'s (an offline network without a kind is of the unknown kind);
-    /// words it does not know are left out. `hotspot` is a phone's hotspot as the systems see
-    /// one: metered, and a Wi-Fi unless the words name another kind. `cellular metered` is a
-    /// phone's mobile data, `wifi constrained` a Wi-Fi in Low Data Mode.
+    /// Parses whitespace- or comma-separated network tokens for headless runs.
+    ///
+    /// Recognizes `offline`/`online`, `metered`, `constrained`, `hotspot` (implies metered Wi-Fi
+    /// unless another kind is given), and kinds (`wired`, `wifi`, `cellular`, `other`, `unknown`).
+    /// Unrecognized tokens are ignored; unspecified fields default to [`NetworkState::HEADLESS`]
+    /// (with `offline` defaulting kind to `Unknown`).
     #[must_use]
     pub fn from_words(text: &str) -> NetworkState {
         let mut state = NetworkState::HEADLESS;
@@ -206,10 +173,7 @@ impl NetworkState {
     }
 }
 
-/// The hotspot estimate ([`NetworkState::hotspot`]): a Wi-Fi the system itself marks as costly
-/// (`system_says_costly`: Apple's expensive path, Windows' variable or roaming cost,
-/// NetworkManager's own metered guess, Android's metered network). A costly mobile network is
-/// the device's own data plan, not a hotspot; a costly wired one is the user's setting.
+/// Estimates [`NetworkState::hotspot`] as true only for Wi-Fi connections flagged costly by the OS.
 #[cfg_attr(
     not(any(
         target_os = "android",

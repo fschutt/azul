@@ -1,33 +1,15 @@
-//! The `Db` handle: a local-first key/value + index store with working-set
-//! replication (SUPER_PLAN_2 §4 P4.3, remodeled for the single-surface API).
+//! `Db`: local-first key/value and index store with working-set replication (no raw SQL API).
 //!
-//! The surface is identical on every target and raw SQL is not part of it:
-//!
-//! * `Db::open(config, data, on_open)` resumes with a `DbOpenResult`.
-//! * `get` / `iterate` / `query_index` are requests that resume with a `DbValueResult` /
-//!   `DbRowsResult`; `set` / `remove` are fire-and-forget writes that land in the local store
-//!   immediately and mark the row dirty in the oplog.
-//! * `subscribe` delivers a `DbChangeResult` for every change inside a scope, local or pulled;
-//!   `sync_now` pushes the dirty oplog rows to the backup endpoint and pulls the remote changes
-//!   back, resuming with a `DbSyncStatusResult`. Offline is `Queued`, never an error.
-//!
-//! Desktop engine: **turso** (pure-Rust SQLite, no C dependency), hidden
-//! behind the `db-sqlite` feature. Every store is one table
-//! `(k, v, dirty, modified, deleted)`, every declared index a side table
-//! `<store>__idx__<name>(ik, k)`, and the oplog / cursor live in two `__az_*`
-//! tables. turso's futures complete without a reactor, so they are driven
-//! by an in-crate `block_on`. On web the same surface is served by IndexedDB
-//! from the host; no engine is ever shipped to the browser.
-//!
-//! Sync speaks a row-level oplog over HTTPS (JSON, `POST <url>/push`,
-//! `GET <url>/pull?db=..&since=..`), the same protocol the web host uses via
-//! `fetch()`; conflicts are resolved per store (`DbConflictPolicy`).
-//! The engine gate in this file is `cfg(az_db_engine)`, emitted by
-//! dll/build.rs as `feature = "db-sqlite"` AND not 32-bit Linux: turso's
-//! turso_sync_engine 0.7.2 does not compile for i686/armv7 glibc (`pos as
-//! i64` into a 32-bit `off_t`), so those two targets ship with the feature
-//! on and the engine off — `open` fails there, which is the documented
-//! no-engine behaviour, not a crash.
+//! - Request/resume ops (`Db::open`, `get`, `iterate`, `query_index`) and immediate local writes
+//!   (`set`, `remove`) recorded in a dirty oplog; `subscribe` delivers scoped `DbChangeResult`s and
+//!   `sync_now` pushes/pulls over HTTPS (`POST <url>/push`, `GET <url>/pull`) with `DbConflictPolicy`
+//!   (`Queued` when offline).
+//! - Desktop engine: pure-Rust `turso` (`db-sqlite`), storing `(k, v, dirty, modified, deleted)` per
+//!   store, `<store>__idx__<name>(ik, k)` per index, and `__az_*` metadata tables, polled via an
+//!   in-crate `block_on`. Web builds delegate to IndexedDB on the host.
+//! - Engine gate `cfg(az_db_engine)` (`dll/build.rs`): `db-sqlite` excluding 32-bit Linux
+//!   (`i686`/`armv7` glibc), where `turso_sync_engine` 0.7.2 fails to compile (`off_t` width) and
+//!   `open` returns the documented unsupported-engine behavior.
 
 use core::ffi::c_void;
 use std::sync::{Arc, Mutex};
@@ -186,10 +168,8 @@ fn free_bytes_at(path: &str) -> u64 {
     azul_layout::file::disk_space(&dir.to_string_lossy()).map_or(0, |space| space.free)
 }
 
-/// Run the automatic syncs that are due (`DbAutoSync::interval` elapsed, or
-/// `on_idle` with unpushed writes older than `IDLE_SYNC_MS`). Called by the
-/// shells' per-frame pump before completed requests are delivered, so the
-/// sync's status callbacks resume in the same frame.
+/// Runs due automatic syncs (`DbAutoSync::interval` elapsed or stale `on_idle` writes) before
+/// frame results are delivered, so status callbacks resume in the same frame.
 pub fn tick_auto_sync() {
     let now = now_ms();
     let live: Vec<Arc<Inner>> = {
@@ -977,9 +957,7 @@ fn announce_db_stub(what: &str) {
     });
 }
 
-// ============================================================================
 // turso engine
-// ============================================================================
 
 #[cfg(az_db_engine)]
 mod engine {
@@ -1575,9 +1553,7 @@ mod engine {
     }
 }
 
-// ============================================================================
 // Row-level oplog sync over HTTPS
-// ============================================================================
 
 #[cfg(az_db_engine)]
 mod sync {
@@ -2099,9 +2075,8 @@ mod tests {
         assert!(got.error.is_some());
     }
 
-    /// A backup sync (the app's Turso database) trusts what its config pins: a server whose
-    /// certificate comes from another authority is refused in the handshake, before the token
-    /// or a row leaves; its own root pinned, the request goes out.
+    /// Verifies backup sync rejects untrusted server certificates during the TLS handshake and
+    /// succeeds when the configured root certificate is pinned.
     #[cfg(feature = "http")]
     #[test]
     fn a_backup_sync_trusts_only_the_roots_its_config_pins() {

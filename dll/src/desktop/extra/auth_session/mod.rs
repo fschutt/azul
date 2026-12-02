@@ -1,38 +1,14 @@
-//! SIGN-IN SESSIONS: OAuth 2.0 for native apps (RFC 8252), the platform half.
+//! OAuth 2.0 native-app sign-in sessions (RFC 8252).
 //!
-//! A cloud drive's sign-in (Google Drive, Dropbox, OneDrive) runs where the user's browser
-//! runs, never in a web view of the app: Google refuses sign-in inside embedded web views, and
-//! the address bar a user types a password under should be the browser's. [`AuthSession::start`]
-//! opens the provider's authorize page the way the platform wants native apps to, waits for the
-//! provider's redirect and resumes the app's callback with an [`AuthSessionResult`] - the URL
-//! the browser came back to, or why there is none (cancelled, timed out, unsupported, failed).
+//! Opens the provider's authorize page in the platform browser (`ASWebAuthenticationSession`
+//! on Apple custom schemes, Custom Tabs on Android, or the system browser + loopback HTTP
+//! listener on `127.0.0.1`) rather than an embedded webview, and returns the redirect URL
+//! via [`AuthSessionResult`].
 //!
-//! | redirect | macOS | iOS | Windows, Linux | Android |
-//! |---|---|---|---|---|
-//! | custom scheme (`com.example.app:/cb`) | `ASWebAuthenticationSession` | `ASWebAuthenticationSession` | Unsupported | Custom Tab + the app's redirect intent |
-//! | loopback (`http://127.0.0.1/cb`) | system browser + loopback listener | Unsupported | system browser + loopback listener | Unsupported |
-//!
-//! - **Apple** ([`apple`]): `AuthenticationServices.framework` is dlopen'd at the first sign-in
-//!   and its classes looked up at runtime, the way the `<webview>` loads WebKit; the
-//!   presentation anchor is the calling window. A timeout cancels the session.
-//! - **The loopback redirect** (`azul_layout::auth_session::loopback`): a one-shot HTTP listener
-//!   on 127.0.0.1 (a random port unless the redirect names one) on a thread of its own, then the
-//!   system browser through `Url::open`. One request, answered with "You can close this tab".
-//! - **Android** ([`android`]): `com.azul.auth.AzulAuthSession` (scripts/android) opens a
-//!   Custom Tab; the app's redirect intent comes back through `AzulActivity.onNewIntent`, a
-//!   return to the app without it is a cancel. The manifest needs the redirect scheme
-//!   (`AZ_ANDROID_AUTH_SCHEME` in build-android.sh).
-//! - **A headless or E2E TEST run** (`AZ_BACKEND=headless`, `AZ_E2E_TEST`; a build with the cargo
-//!   feature `test-hooks` only, `azul_core::run_mode`) opens nothing: it answers from
-//!   [`FAKE_REDIRECT_VAR`] ([`fake_answer`]). A shipped build has no such hook: whatever its
-//!   environment holds, a sign-in opens the provider's page and no variable answers for the user.
-//!
-//! Every platform hands its URL to `azul_layout::auth_session::finish`: the redirect must be the
-//! request's redirect URI exactly and carry the request's `state`, or the session FAILS rather
-//! than hand the app a code someone else started. The PKCE pair and the state come from
-//! [`create_pkce`] (the OS's random source); reading the code and exchanging it for tokens is the
-//! app's (`AuthPkce::read_redirect`, then its own HTTP client to the provider's token endpoint).
-//! Nothing here sends anything anywhere.
+//! Under `test-hooks` builds (`AZ_BACKEND=headless` / `AZ_E2E_TEST`), [`fake_answer`]
+//! simulates redirects from [`FAKE_REDIRECT_VAR`]; release builds ignore it. All redirects
+//! are validated by `azul_layout::auth_session::finish` (matching URI and `state`).
+//! PKCE generation uses [`create_pkce`]; token exchange stays in the application.
 
 use std::{
     sync::mpsc::{channel, TryRecvError},
@@ -55,12 +31,10 @@ pub mod android;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod apple;
 
-/// The variable a headless or E2E TEST run answers every sign-in from.
+/// Environment variable read in `test-hooks` builds for headless/E2E sign-in responses.
 ///
-/// The URL the "browser" comes back to, with `{redirect_uri}`, `{state}` and `{code_challenge}`
-/// replaced by the request's (`{redirect_uri}?code=e2e-{code_challenge}&state={state}`); `cancel`
-/// or `timeout` for those answers. Unset: the sign-in is Unsupported. Read by
-/// `azul_core::run_mode` in a build with the cargo feature `test-hooks` only.
+/// Supports `cancel`, `timeout`, or a redirect template substituting `{redirect_uri}`,
+/// `{state}`, and `{code_challenge}`; unset yields `Unsupported`.
 pub const FAKE_REDIRECT_VAR: &str = azul_core::run_mode::FAKE_REDIRECT_VAR;
 
 /// What a session answers: now, or through a poll the request pump asks every frame.
@@ -156,10 +130,8 @@ fn fallback_entropy(out: &mut [u8]) {
     }
 }
 
-/// What the stand-in of a test run answers for a sign-in at `authorize_url`: [`fake_answer`] of
-/// the hooks' redirect when they have a fake sign-in (a headless or E2E TEST run; no browser
-/// opens), `None` when they have not - every shipped build, whatever its environment holds - and
-/// the real session starts.
+/// Returns a simulated sign-in response via [`fake_answer`] when `test-hooks` fake sign-in is
+/// enabled, or `None` in normal builds to start a real browser session.
 fn answered_by_hooks(
     hooks: &azul_core::run_mode::TestHooks,
     authorize_url: &str,
@@ -234,11 +206,8 @@ fn host_of(url: &str) -> &str {
     rest.split(['/', '?', '#']).next().unwrap_or_default()
 }
 
-/// What a headless test run answers.
-///
-/// `fake` (the value of [`FAKE_REDIRECT_VAR`]) with the request's redirect URI, state and code
-/// challenge filled in, checked like a real redirect; `cancel` and `timeout` as those; nothing
-/// set: Unsupported.
+/// Computes the simulated [`AuthSessionResult`] for a headless test run from
+/// [`FAKE_REDIRECT_VAR`] (`cancel`, `timeout`, template redirect, or `Unsupported` when unset).
 #[must_use]
 pub fn fake_answer(
     fake: Option<&str>,
@@ -402,10 +371,8 @@ fn start_custom_scheme(
     }
 }
 
-/// A poll that answers what `slot` holds once something wrote it, and `TimedOut` once
-/// `deadline` passed without; `on_end(timed_out)` runs once, when it answers. The shape of the
-/// platform sessions whose answer arrives in a callback (Apple's completion handler, Android's
-/// JNI call).
+/// Polls `slot` until a callback writes an [`AuthSessionResult`] or `deadline` expires,
+/// invoking `on_end(timed_out)` once upon completion.
 #[allow(dead_code)] // not every platform has such a session
 fn poll_slot(
     slot: std::sync::Arc<std::sync::Mutex<Option<AuthSessionResult>>>,
@@ -458,9 +425,7 @@ mod tests {
         }
     }
 
-    /// AZ-CN18: the fake answers ONLY for the hooks of a test run. A redirect variable alone is
-    /// no switch - without `fake_sign_in` (every shipped build) the hooks answer nothing and the
-    /// real session starts; a forged answer needs the test build.
+    /// Ensures [`FAKE_REDIRECT_VAR`] is ignored unless `fake_sign_in` hooks are active.
     #[test]
     fn only_a_test_runs_hooks_answer_a_sign_in() {
         use azul_core::run_mode::TestHooks;
@@ -480,9 +445,7 @@ mod tests {
         );
     }
 
-    /// The entry point under a test run's hooks: a request a real session would accept is
-    /// answered from the redirect (the state and the code challenge are the request's); one it
-    /// would refuse is refused before the fake looks at it.
+    /// Validates the request before applying test-hook simulated redirects.
     #[test]
     fn a_test_runs_sign_in_is_answered_from_the_redirect_after_the_request_is_checked() {
         let hooks = headless_hooks(Some(

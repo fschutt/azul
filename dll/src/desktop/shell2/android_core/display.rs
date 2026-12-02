@@ -1,25 +1,19 @@
-//! What the display of a phone has built in, as the Java side reports it: the cutouts, the rounded corners, the system bars
-//! and the kind of fingerprint sensor, in PHYSICAL px of the window (Android's insets and rects always are).
+//! Parses Android display features (cutouts, rounded corners, system bars, fingerprint sensor)
+//! from the physical-px `int[]` produced by `NativeTextBridge.featuresArray`.
 //!
-//! `NativeTextBridge.featuresArray` flattens `WindowInsets` into ONE `int[]`, and this module reads it back: pure
-//! std, so the contract between the two halves is tested on every host (the Java half is checked by
-//! `dll/tests/android_display_features_contract.rs`). The shell turns the result into the engine's `DisplayFeatures`
-//! (logical px, origin top left) with [`Px::to_logical`].
+//! Pure std so the contract with Java is testable on all hosts (`android_display_features_contract`).
+//! The shell converts values to logical px via [`Px::to_logical`].
 //!
-//! The layout of the array, all values `int`, version 1:
-//!
+//! Layout (version 1):
 //! ```text
-//! [0]            1                       the format version
-//! [1]            n                       the number of cutouts
-//! [2 .. 2+4n]    left, top, right, bottom of each cutout (DisplayCutout.getBoundingRects())
-//! then 4         the rounded corners' radii: top left, top right, bottom right, bottom left (RoundedCorner.getRadius(), API 31; 0 = none)
-//! then 6         the status bar: present (0/1), left, top, right, bottom, visible (0/1)
-//! then 6         the navigation bar: the same
-//! then 1         the fingerprint sensor: -1 none, 0 there is one and the system does not say what kind
+//! [0]            1     format version
+//! [1]            n     cutout count
+//! [2 .. 2+4n]          cutout rects: left, top, right, bottom
+//! +4                   corner radii: top-left, top-right, bottom-right, bottom-left (API 31)
+//! +6                   status bar: present (0/1), left, top, right, bottom, visible (0/1)
+//! +6                   navigation bar: present (0/1), left, top, right, bottom, visible (0/1)
+//! +1                   fingerprint sensor: -1 = none, 0 = present (kind/position hidden in Android API)
 //! ```
-//!
-//! The kind of an under-display sensor and its place are not public API on Android (`FingerprintSensorPropertiesInternal` is
-//! hidden): the array has no field for a place, and the kind is only ever "there is one".
 
 /// A rectangle in physical px, `left < right`, `top < bottom`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,8 +43,8 @@ impl Px {
     }
 }
 
-/// What a cutout looks like, guessed from its rect: a hole about as wide as it is high is a punch hole (a circle), anything else
-/// a rounded rectangle. A notch (open to the edge) is not told apart: the platform gives only the bounding rect (the path is API 31).
+/// Cutout shape heuristic: near-square bounding rects map to `Circle`, others to `RoundedRect`.
+/// (Android only exposes bounding rects below API 31, not cutout paths.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShapeGuess {
     Circle,
@@ -115,12 +109,11 @@ fn bar(flat: &[i32], at: usize) -> Option<Option<Bar>> {
     Some(Some(Bar { rect, visible: b[5] != 0 }))
 }
 
-/// Whether what the app asks of the system bars is still to change the insets the snapshot shows.
+/// Returns whether requested system bar visibility or cutout mode can still change the snapshot's insets.
 ///
-/// The system applies the request in the window's first dispatches: the very first shows the window before it (the status bar still shown), the next,
-/// a few milliseconds later (6 and 9 ms in the lab), the bar hidden. A bar the app asks to hide that the snapshot still shows, or says nothing of, is a
-/// request the snapshot does not show yet; a window that draws into the cutout area has its cutout mode set before its first dispatch, so its features
-/// show the cutout from the start. Without features the request is a reason to wait, as it was before the features were read.
+/// Android applies bar changes across initial dispatches (6-9 ms after window start), so a requested
+/// hidden bar that is still visible (or absent from `shown`) indicates insets are still settling.
+/// When `shown` is `None`, any hidden-bar or cutout request is treated as pending.
 #[must_use]
 pub fn bars_request_moves_insets(shown: Option<&DisplayFeaturesPx>, status_hidden: bool, navigation_hidden: bool, draw_into_cutout: bool) -> bool {
     let still_shown = |hidden_wanted: bool, bar: Option<Bar>| hidden_wanted && bar.is_none_or(|b| b.visible);
@@ -129,20 +122,16 @@ pub fn bars_request_moves_insets(shown: Option<&DisplayFeaturesPx>, status_hidde
     })
 }
 
-/// Split what `NativeTextBridge.insetsSnapshot` hands the engine into the insets and the display features.
-///
-/// The snapshot is asked for when the surface is created, before the first layout: the insets of the window's first dispatch (five ints: top,
-/// bottom, left, right, the keyboard, physical px) followed by its display features (the array [`decode`] reads, absent when the platform refused
-/// them). `None` for an array too short to hold the insets.
+/// Splits `NativeTextBridge.insetsSnapshot` into `[top, bottom, left, right, ime]` physical-px
+/// insets and the trailing display-features array for [`decode`]. Returns `None` if fewer than 5 ints.
 #[must_use]
 pub fn split_snapshot(snapshot: &[i32]) -> Option<([i32; 5], &[i32])> {
     let head = snapshot.get(..5)?;
     Some(([head[0], head[1], head[2], head[3], head[4]], &snapshot[5..]))
 }
 
-/// Read the array of `NativeTextBridge.featuresArray`. `None` for a version this code does not know or an array that is
-/// cut short (a half-written report is no report). A cutout without an area is dropped (the platform reports empty rects for
-/// edges that have none).
+/// Decodes `NativeTextBridge.featuresArray` into [`DisplayFeaturesPx`].
+/// Returns `None` on unknown version or truncated input; empty cutout rects are skipped.
 #[must_use]
 pub fn decode(flat: &[i32]) -> Option<DisplayFeaturesPx> {
     if *flat.first()? != VERSION {

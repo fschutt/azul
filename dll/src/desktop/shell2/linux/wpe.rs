@@ -1,12 +1,8 @@
-//! WPE `WebKit` and what it needs, loaded with `dlopen` - the libraries of
-//! the Linux `<webview>` backend (`super::webview`), every function it calls
-//! resolved here, never linked.
+//! Dynamic loader (`dlopen`) for WPE `WebKit` and its GObject/GLib/Wayland-SHM dependencies
+//! used by the Linux `<webview>` backend (`super::webview`).
 //!
-//! [`wpe`] loads them once per thread at the first call and keeps them for
-//! the life of the process (`WebKit` registers GObject types and starts
-//! threads that outlive any handle; `dlclose` under them crashes at exit).
-//! A function missing from an older `WebKit` is an error naming it, not a
-//! crash later.
+//! [`wpe`] loads the libraries once per thread and leaks them intentionally for the process
+//! lifetime (since `WebKit` registers GObject types and spawns threads that crash on `dlclose`).
 
 use std::{
     cell::OnceCell,

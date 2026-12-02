@@ -1,15 +1,10 @@
-//! Every shell fires `WindowCreateOptions::create_callback` once, when its window exists and before its first layout.
+//! Source-level contract tests ensuring every shell invokes `WindowCreateOptions::create_callback`
+//! once after window creation and before the first layout.
 //!
-//! The desktop shells and headless did; the phone shells never did: `AndroidWindow::new` and `IOSWindow::new` took the
-//! options' window state and colours and DROPPED the callback, so every app that starts a timer or a worker there was
-//! dead on a phone (AzCompanion's 30 Hz timer, AzMaps' typeahead and pins file, AzWriter's pagination timer, AzMeet's
-//! `pump_link` and its keyring request: 'azmeet-loading-key' for ever on the lobby; the Language setting never reached
-//! `CallbackInfo::set_locale`).
+//! Verifies that desktop, headless, Android, and iOS shells reach
+//! `shell2::common::create_callback::invoke_create_callback`.
 //!
-//! The one shared function is `shell2::common::create_callback::invoke_create_callback`. The desktop shells fire it with
-//! their own, older code; this guard reads every shell's source and fails when one does not reach the callback.
-//!
-//!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/shells_reach_the_create_callback.rs -o /tmp/t && /tmp/t
+//! Run: `CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/shells_reach_the_create_callback.rs -o /tmp/t && /tmp/t`
 
 use std::{fs, path::Path};
 
@@ -57,12 +52,8 @@ fn every_desktop_shell_and_headless_fires_the_create_callback() {
     assert!(headless.contains("fn invoke_create_callback") && headless.contains("self.invoke_create_callback()"));
 }
 
-/// The Android window keeps the callback the options carry (it dropped it) and fires it ONCE, at the first `InitWindow`:
-/// the surface exists, the window state has its real size and density, the first layout is queued and has not run. The
-/// regeneration the surface asks for is requested BEFORE the callback (the first layout stays tagged as the first), the
-/// pass that applies what the callback asked comes AFTER it.
-///
-/// Mutation: `AndroidWindow::new` without `options.create_callback` (the state of 0f3e1eb093).
+/// Verifies that `AndroidWindow` preserves `create_callback` and invokes it once on the first
+/// `InitWindow`, after queuing the initial layout regeneration and before `process_window_events(0)`.
 #[test]
 fn the_android_shell_fires_it_once_when_the_surface_exists_and_before_the_first_layout() {
     // without whitespace: rustfmt breaks the calls over lines
@@ -84,12 +75,8 @@ fn the_android_shell_fires_it_once_when_the_surface_exists_and_before_the_first_
     assert!(fire < pass, "the pass that applies the callback's changes comes after it");
 }
 
-/// The iOS window keeps the callback the options carry (it dropped it) and fires it ONCE, from `application:
-/// didFinishLaunching:` as soon as the window is the app's window: its real size and scale are in the window state
-/// (read from the screen in `IOSWindow::new`), the first layout is still owed (it runs from the display link) and has
-/// not run. The pass that applies what the callback asked comes AFTER it.
-///
-/// Mutation: `IOSWindow::new` without `options.create_callback` (the state of 0f3e1eb093).
+/// Verifies that `IOSWindow` preserves `create_callback` and invokes it once during
+/// `didFinishLaunching:` after storing `AZUL_IOS_WINDOW` and before `process_window_events(0)`.
 #[test]
 fn the_ios_shell_fires_it_once_when_the_window_exists_and_before_the_first_layout() {
     // without whitespace: rustfmt breaks the calls over lines
@@ -107,8 +94,7 @@ fn the_ios_shell_fires_it_once_when_the_window_exists_and_before_the_first_layou
     let fire = body.find("invoke_create_callback(").expect("fire_create_callback calls the shared function");
     let pass = body.find("process_window_events(0)").expect("fire_create_callback runs a pass");
     assert!(fire < pass, "the pass that applies the callback's changes comes after it");
-    // the delegate fires it once the window is the app's window (the callbacks of UIKit find it), and the first layout
-    // (display link / displayLayer:) has not run yet because the display link only ticks after didFinishLaunching returns
+    // Fired once the window is registered (for UIKit callbacks) and before the first display-link tick.
     let launching = code.find("fndid_finish_launching(").expect("the launching delegate method");
     let launching_end = code[launching..].find("fnapp_did_become_active(").expect("the next delegate method");
     let launching_body = &code[launching..launching + launching_end];

@@ -1,20 +1,11 @@
-//! Audio FILES decoded - the `AudioFileDecoder` handle.
+//! Audio file decoding via [`AudioFileDecoder`].
 //!
-//! A music player reads MP3, AAC (in MP4 / M4A), ALAC, FLAC, Ogg Vorbis, WAV and AIFF; a video
-//! player reads the AAC track of an MP4. [`AudioFileDecoder`] opens such a file (a path, or its
-//! bytes), says what is in it ([`AudioFileInfo`]: the format, the length, the tags and the cover
-//! art) and hands its audio out as [`AudioFrame`]s - interleaved `f32` at the file's own rate -
-//! with sample-accurate seeking. [`super::player::AudioPlayer`] plays such files through an
-//! `AudioSink`.
+//! Reads MP3, AAC (MP4/M4A), ALAC, FLAC, Ogg Vorbis, WAV, and AIFF with sample-accurate seeking,
+//! outputting interleaved `f32` [`AudioFrame`]s at the source rate for [`super::player::AudioPlayer`].
 //!
-//! **Engine:** Symphonia (pure Rust, MPL-2.0; feature `audio-decode`) demuxes every container
-//! and decodes every codec above. Opus (in Ogg, MKV or MP4) is demuxed by Symphonia and decoded
-//! by azul's own `AudioDecoder` (AudioToolbox on Apple); elsewhere an Opus file says so. Without
-//! the feature the handle is closed and says why - never an open-looking one that decodes
-//! nothing.
-//!
-//! The handle is honest like `AudioSink`: `open` / `create` give a CLOSED handle
-//! (`is_open()` false) when the file does not open, and `error_message()` says why.
+//! Uses Symphonia (`audio-decode` feature) for demuxing and decoding, plus Azul's `AudioDecoder`
+//! (AudioToolbox on Apple) for Opus. Without `audio-decode` or on open failure, returns a closed
+//! handle (`is_open() == false`) with the reason in `error_message()`.
 
 use core::ffi::c_void;
 
@@ -56,9 +47,8 @@ impl FileSource {
         }
     }
 
-    /// Opens the file at an HTTP(S) `url`, read by range requests a window ahead of the decoder
-    /// (`byte_source`; the download is shared with a `<video>` of the same URL), its
-    /// extension a hint for the probe. Waits for the parts the container's header needs.
+    /// Opens an HTTP(S) `url` via range-request prefetching (`byte_source`, shared with `<video>`),
+    /// using the extension as a probe hint and waiting for container headers.
     pub(crate) fn open_url(url: &str) -> Result<FileSource, String> {
         #[cfg(feature = "audio-decode")]
         {
@@ -163,7 +153,7 @@ impl FileSource {
             0.0
         };
         if duration > 0.0 && target >= duration {
-            // At (or past) the end: nothing more to hand out.
+            // At or past EOF: no remaining samples.
             self.ended = true;
             self.position_s = duration;
             return Some(duration);
@@ -194,7 +184,7 @@ fn url_extension(url: &str) -> &str {
     }
 }
 
-/// Why a build without the decoder opens nothing.
+/// Error message when built without the `audio-decode` feature.
 #[cfg(not(feature = "audio-decode"))]
 const NO_ENGINE: &str =
     "this build has no audio decoder (the dll was built without the `audio-decode` feature)";
@@ -1095,7 +1085,7 @@ mod decode_tests {
         assert!(d.seek(0.0));
         let frame = d.next_frame().into_option().expect("audio at the start");
         assert_eq!((frame.samples.as_ref()[0] * 32768.0).round() as i64, 0);
-        // Past the end: clamped, then nothing more.
+        // Past EOF: clamped to duration, no remaining frames.
         assert!(d.seek(99.0));
         let mut rest = 0;
         while let Some(f) = d.next_frame().into_option() {

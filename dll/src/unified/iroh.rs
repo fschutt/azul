@@ -1,7 +1,7 @@
-//! Unified `azul.iroh` handles. See [`crate::unified`].
+//! Unified `azul.iroh` handles (see [`crate::unified`]).
 //!
-//! Native re-exports the real engine. wasm shares the plain data and the loadbalancer source and
-//! stubs the endpoint until iroh runs over WebTransport in the browser.
+//! Native targets re-export the desktop implementation; wasm shares plain data and
+//! loadbalancer types while stubbing [`IrohEndpoint`].
 
 #[cfg(az_desktop)]
 pub use crate::desktop::extra::iroh::*;
@@ -110,19 +110,19 @@ mod wasm_stub {
         pub fn set_allowed_peers(&self, _peers: StringVec) -> bool {
             false
         }
-        /// Nothing is bound on wasm: nothing changes.
+        /// No-op on wasm (endpoints cannot bind).
         pub fn clear_allowed_peers(&self) -> bool {
             false
         }
-        /// Nothing is bound on wasm.
+        /// Returns an empty string on wasm (endpoints cannot bind).
         pub fn local_discovery_status(&self) -> AzString {
             AzString::from_const_str("")
         }
-        /// Nothing is bound on wasm: nothing changes.
+        /// No-op on wasm (endpoints cannot bind).
         pub fn set_advertised(&self, _text: AzString) -> bool {
             false
         }
-        /// Nothing is bound on wasm: no endpoint is nearby.
+        /// Returns an empty list on wasm (endpoints cannot bind).
         pub fn nearby_peers(&self) -> IrohNearbyPeerVec {
             IrohNearbyPeerVec::from_vec(Vec::new())
         }

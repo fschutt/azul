@@ -1,16 +1,8 @@
-//! X11 Event handling - Cross-platform V2 event system with state-diffing
+//! X11 event handling, state-diffing dispatch, XIM input method support, and keysym mapping.
 //!
-//! This module implements the same event processing architecture as Windows and macOS:
-//! 1. Save previous_window_state before modifying current_window_state
-//! 2. Update current_window_state based on X11 events
-//! 3. Use create_events_from_states() to detect changes via state diffing
-//! 4. Use dispatch_events() to determine which callbacks to invoke
-//! 5. Invoke callbacks recursively with depth limit
-//! 6. Process callback results (DOM regeneration, window state changes, etc.)
-//!
-//! Includes full IME (XIM) support for international text input.
-//! Also provides `keysym_to_virtual_keycode()` for X11 keysym → VirtualKeyCode mapping (shared with
-//! Wayland).
+//! Translates X11 events into `WindowState` diffs (matching the cross-platform shell2 pipeline),
+//! supports inline/over-the-spot/rooted XIM preedit, and provides `keysym_to_virtual_keycode()`
+//! (shared with Wayland).
 
 use std::{
     cell::{Cell, RefCell},
@@ -50,16 +42,10 @@ pub(super) const X11_SCROLL_TICK_PIXELS: f32 =
 
 // IME Support (X Input Method)
 
-/// Negotiated XIM input style.
-///
-/// XIM clients must declare *one* preedit + *one* status style at IC creation
-/// time. The choice determines who renders the composition string:
-///
-/// - `Callbacks`: the app renders preedit inline via XIM draw callbacks. This is what we need to
-///   display CJK candidates *inside* the contenteditable.
-/// - `OverTheSpot`: the IM renders preedit in a floating window positioned by `XNSpotLocation`
-///   (updated from `sync_ime_position_to_os`).
-/// - `Rooted`: the IM renders preedit in its own window with no app input.
+/// Negotiated XIM preedit/status input style selected at input-context creation:
+/// - `Callbacks`: inline preedit rendered by the app via XIM draw callbacks.
+/// - `OverTheSpot`: floating IM window positioned via `XNSpotLocation`.
+/// - `Rooted`: IM renders in its own window without app spot positioning.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum ImeStyle {
     Callbacks,
@@ -67,9 +53,8 @@ pub(super) enum ImeStyle {
     Rooted,
 }
 
-/// Shared state populated by the XIM preedit callbacks and drained from the
-/// main event loop. Callbacks fire synchronously inside `XFilterEvent`, on the
-/// same thread; `RefCell`/`Cell` is enough — no cross-thread access.
+/// Preedit state populated synchronously by XIM callbacks during `XFilterEvent` on the main
+/// thread and drained by `ImeManager::drain_preedit`.
 pub(super) struct ImePreeditSink {
     /// Current preedit string. `None` means no active composition.
     pub text: RefCell<Option<String>>,
@@ -94,8 +79,7 @@ pub(super) struct ImeManager {
     xim: XIM,
     xic: XIC,
     pub(super) style: ImeStyle,
-    /// Boxed so its address is stable across `ImeManager` moves — XIM
-    /// callbacks hold a raw pointer to it via `XIMCallback::client_data`.
+    /// Heap-allocated so `XIMCallback::client_data` pointers stay valid across `ImeManager` moves.
     sink: Box<ImePreeditSink>,
 }
 
@@ -120,11 +104,8 @@ impl ImeManager {
                 return None;
             }
 
-            // Negotiate the best input style supported by the IM. We prefer
-            // on-the-spot (`*Callbacks`) — that's what gives us inline preedit
-            // inside the contenteditable — falling through to over-the-spot
-            // (`Position`) and finally rooted (`Nothing`) when the IM doesn't
-            // advertise the richer style.
+            // Prefer inline callbacks for contenteditable preedit, falling back to OverTheSpot
+            // (`Position`) and then Rooted (`Nothing`).
             let mut styles_ptr: *mut XIMStyles = std::ptr::null_mut();
             let _ = (xlib.XGetIMValues)(
                 xim,
@@ -263,11 +244,8 @@ impl ImeManager {
         self.xic
     }
 
-    /// MWA-C-text_input: focus/unfocus the input context depending on
-    /// whether an editable node is active — XSetICFocus previously ran once
-    /// at IC creation and never toggled, so the IM could pop its candidate
-    /// window while nothing editable was focused (Wayland/macOS both gate
-    /// their IME on editable focus).
+    /// Focus or unfocus the X11 input context based on whether an editable node is focused,
+    /// matching Wayland/macOS so IM candidate windows do not open on non-editable elements.
     pub(super) fn set_ic_focused(&self, focused: bool) {
         unsafe {
             if focused {
@@ -305,10 +283,7 @@ impl ImeManager {
 
     /// Translates a key event into a character and a keysym, considering the IME.
     pub(super) fn lookup_string(&self, event: &mut XKeyEvent) -> (Option<String>, Option<KeySym>) {
-        // Xutf8LookupString (not XmbLookupString): the committed bytes are
-        // guaranteed UTF-8 regardless of the locale codeset, so accented and
-        // CJK commit strings decode correctly even under a non-UTF-8 locale.
-        // (X11 API audit, finding 6.)
+        // Use `Xutf8LookupString` so committed bytes are UTF-8 even under non-UTF-8 locales.
         let lookup = self.xlib.Xutf8LookupString;
         let xic = self.xic;
         let event: *mut XKeyEvent = event;
@@ -318,15 +293,8 @@ impl ImeManager {
     }
 }
 
-/// The overflow-retry protocol of the `X*LookupString` family, with the Xlib
-/// call itself injected so it can be exercised without an input method.
-///
-/// `XBufferOverflow` means NOTHING was written and the return value is the
-/// buffer size the commit needs. The fixed 32-byte stack buffer overflows on
-/// any commit past ~11 CJK characters — an ordinary phrase — and leaving the
-/// status untested made the caller see a `count` it could not use, so the whole
-/// composed sentence silently vanished. On overflow the lookup is repeated into
-/// a heap buffer of exactly the requested size.
+/// Calls an `X*LookupString`-compatible closure, retrying with a heap buffer if `XBufferOverflow`
+/// indicates the 32-byte stack buffer was too small (for example, multi-character CJK commits).
 pub(super) fn lookup_string_with<F>(mut lookup: F) -> (Option<String>, Option<KeySym>)
 where
     F: FnMut(*mut c_char, i32, *mut KeySym, *mut i32) -> i32,
@@ -372,15 +340,9 @@ where
     (chars, keysym)
 }
 
-// XIM preedit callbacks — invoked synchronously from `XFilterEvent` on the
-// main thread. They write into the `ImePreeditSink` referenced by
-// `client_data`; the event loop drains the sink right after `XFilterEvent`
-// returns and forwards it to `text_edit_manager`.
-//
-// We model `XIMText.string` as a single `*mut c_char` (multi_byte side of the
-// original union). The locale is forced to UTF-8 by `XSetLocaleModifiers`, so
-// `encoding_is_wchar` is false in practice; if a misbehaving IM sets the wide
-// side we treat the text as empty rather than misparse it.
+// XIM preedit callbacks invoked synchronously during `XFilterEvent` on the main thread.
+// `XIMText.string` uses the multi-byte `*mut c_char` layout (UTF-8 via `XSetLocaleModifiers`);
+// unexpected wide-character texts (`encoding_is_wchar != 0`) are treated as empty.
 
 unsafe extern "C" fn preedit_start_cb(
     _xic: XIC,
@@ -475,15 +437,11 @@ impl X11Window {
     /// Handle mouse button press/release events
     pub fn handle_mouse_button(&mut self, event: &XButtonEvent) -> ProcessEventResult {
         let is_down = event.type_ == ButtonPress;
-        // X11 event coords are PHYSICAL px; everything downstream (hit test,
-        // mouse_state, menu bounds check) is LOGICAL.
+        // X11 event coordinates are physical pixels; downstream state uses logical pixels.
         let position = self.to_logical_pos(event.x as f32, event.y as f32);
 
-        // Menu/popup dismissal: the menu grabbed the pointer (owner_events=False),
-        // so a press whose coords fall OUTSIDE the menu's own bounds is a "click
-        // outside" → dismiss it (the run loop drops it on !is_open; close()
-        // ungrabs). A press inside is an item click → fall through. event.x/y are
-        // relative to the grab (menu) window, so outside = negative or >= size.
+        // Pointer is grabbed (`owner_events=False`) by open menus; presses outside menu bounds
+        // (negative or >= size) dismiss the menu rather than triggering an item.
         if is_down
             && self.common.current_window_state().flags.window_type
                 == azul_core::window::WindowType::Menu
@@ -494,17 +452,9 @@ impl X11Window {
                 || position.x >= size.width
                 || position.y >= size.height
             {
-                // close() ungrabs the pointer (for Menu windows) AND XDestroyWindow's
-                // the popup. Setting is_open=false directly would leave the later
-                // Drop→close() to skip XDestroyWindow (its `if self.is_open` guard is
-                // now false), so the dismissed menu's X window would leak — stay
-                // mapped and keep grabbing — and the menu would never disappear.
-                // A `<transient-window>` popup must go through the engine's
-                // dismissal instead (post `dismissed`, request the close, wake
-                // the parent), so the parent's manager and the widget learn
-                // about it — closing the X window alone left the popup "open"
-                // in the engine, and the next click on the swatch only closed
-                // that ghost. The requested close reaches close() → ungrab.
+                // Transient popups must notify the engine via `post_dismissed` and request a
+                // close (which later calls `close()` -> ungrab + `XDestroyWindow`) so the parent
+                // manager clears popup state instead of leaking a ghost popup.
                 {
                     use crate::desktop::shell2::common::event::PlatformWindow;
                     if crate::desktop::shell2::common::transient::post_dismissed(
@@ -515,14 +465,8 @@ impl X11Window {
                         return ProcessEventResult::DoNothing;
                     }
                 }
-                // The CHAIN, not this one window: the grab belongs to
-                // whichever menu took it last, so the popup that received
-                // this press is not necessarily the one the user wants gone -
-                // and closing it alone left its parent mapped, unfocusable
-                // and un-grabbed, which is how menus piled up on the live
-                // run. `dismiss_menu_chain` closes `self` last and is
-                // idempotent, so a second press (a double click) finds
-                // nothing left to tear down.
+                // Dismiss the entire menu chain (closing `self` last, idempotently) because the
+                // pointer grab belongs to the top-most popup rather than necessarily this window.
                 self.dismiss_menu_chain(self.window as u64);
                 return ProcessEventResult::DoNothing;
             }
@@ -542,43 +486,23 @@ impl X11Window {
                 return self.handle_scroll(0.0, -1.0, position);
             }
             6 if is_down => {
-                // MWA-B1: horizontal wheel LEFT (X11 button 6) — was unmapped,
-                // so tilt-wheel / trackpad horizontal scrolling was completely
-                // dead on X11. Sign follows the vertical convention above
-                // (4 = +1, 5 = −1); direction normalization happens centrally
-                // in ScrollManager. NEEDS-RUNTIME-VERIFY: sign on real hw.
+                // Horizontal wheel left (X11 button 6); sign follows vertical convention (4=+1, 5=-1).
                 return self.handle_scroll(1.0, 0.0, position);
             }
             7 if is_down => {
-                // MWA-B1: horizontal wheel RIGHT (X11 button 7).
+                // Horizontal wheel right (X11 button 7).
                 return self.handle_scroll(-1.0, 0.0, position);
             }
             4..=7 => {
-                // Wheel RELEASE: X11 delivers scroll as press+release PAIRS of
-                // buttons 4–7 (one pair per detent; XI2 emulation does the
-                // same). Only the press carries the scroll; the release must
-                // be swallowed. It used to fall through to Other(4..7) and run
-                // the whole button pipeline — state snapshot, an is_up
-                // input-sample for gesture detection, hit test and a state
-                // diff — once per detent, for an event that means nothing.
+                // Swallow wheel button-release events (X11 sends press+release pairs for buttons 4-7);
+                // only press events carry scroll deltas.
                 return ProcessEventResult::DoNothing;
             }
             _ => MouseButton::Other(event.button as u8),
         };
 
-        // MWA-B11: CSD resize edges — frameless windows previously had NO
-        // way to resize. A left press in the border band hands the resize
-        // to the WM via _NET_WM_MOVERESIZE (root coords come straight from
-        // the button event; the implicit grab must be released first or the
-        // WM cannot take over the pointer).
-        // ...but NOT while maximized or fullscreen. A maximized window has no
-        // resizable edge, so the request is a no-op at the WM - while the
-        // `return` below still swallows the press before it can reach
-        // `record_input_sample`, killing the DragStart AND the DoubleClick
-        // the titlebar needs. Maximized, the band's top 8 px sit at screen
-        // y = 0, which is exactly where a user aims for the titlebar: every
-        // drag and every double-click on AzWriter (it starts maximized and
-        // undecorated) was eaten here.
+        // CSD resize band for frameless non-maximized/non-fullscreen windows via `_NET_WM_MOVERESIZE`
+        // (maximized windows skip this so titlebar drags and double-clicks at y=0 are not swallowed).
         if is_down && button == MouseButton::Left {
             use crate::desktop::shell2::common::event::{
                 csd_resize_edge_for_press, CsdResizeEdge, CSD_RESIZE_BAND_PX,
@@ -586,17 +510,14 @@ impl X11Window {
             let ws = self.common.current_window_state();
             let size = ws.size.dimensions;
             let (decorations, frame) = (ws.flags.decorations, ws.flags.frame);
-            // A window has the WM's own resize handles exactly when we asked
-            // the WM for a frame. Read that from the SAME place the request is
-            // built, so the band can never disagree with what was asked for:
-            // no decoration bits, no server frame, and the band is the only
-            // way left to resize.
+            // Match the decoration check used when configuring WM hints so CSD resize edges
+            // activate only when the window has no server-side frame.
             let frameless = super::motif_decor_bits(decorations) == 0;
             if let Some(edge) =
                 csd_resize_edge_for_press(position, frameless, size, frame, CSD_RESIZE_BAND_PX)
             {
-                // _NET_WM_MOVERESIZE directions: TOPLEFT=0 TOP=1 TOPRIGHT=2
-                // RIGHT=3 BOTTOMRIGHT=4 BOTTOM=5 BOTTOMLEFT=6 LEFT=7.
+                // `_NET_WM_MOVERESIZE` directions: 0=TopLeft, 1=Top, 2=TopRight,
+                // 3=Right, 4=BottomRight, 5=Bottom, 6=BottomLeft, 7=Left.
                 let direction: std::os::raw::c_long = match edge {
                     CsdResizeEdge::TopLeft => 0,
                     CsdResizeEdge::Top => 1,
@@ -616,11 +537,8 @@ impl X11Window {
             }
         }
 
-        // The press router FIRST (before state changes): scrollbar, then
-        // content. The shared helpers record what the scrollbar consumed (the
-        // button stays PHYSICALLY DOWN for the whole thumb drag) and swallow
-        // it. Whether the scrollbar's involvement STOPS the button event here
-        // is one shared rule — `scrollbar_stops_the_button_event`.
+        // Route scrollbar press before state updates; `scrollbar_stops_the_button_event` decides
+        // whether scrollbar interaction suppresses normal button event dispatch.
         let mut ended_scrollbar_drag = false;
         if is_down {
             if let Some(handled) = PlatformWindow::route_pointer_press(
@@ -647,7 +565,7 @@ impl X11Window {
             }
         }
 
-        // Save previous state BEFORE making changes
+        // Save previous state before making changes
         self.snapshot_window_state_baseline("x11.handle_mouse_button");
 
         // Update modifier state from X11 event state field
@@ -689,24 +607,14 @@ impl X11Window {
             },
         );
 
-        // Check for right-click context menu (before event processing).
-        // The pass below runs EITHER WAY: returning early here left
-        // `right_down: true -> false` sitting in the un-consumed delta, so
-        // RightMouseUp / Hover(RightMouseUp) never fired for that click and
-        // the next handler's snapshot destroyed the transition.
+        // Show context menu on right-button release, continuing through event dispatch so
+        // `RightMouseUp` transitions are not lost in the state delta.
         if !is_down && button == MouseButton::Right {
             self.try_show_context_menu(position);
         }
 
-        // X11 middle-click paste: the PRIMARY selection is inserted at the
-        // caret, which the button-2 PRESS already moved to the click point.
-        // Recorded before the pass so the changeset is applied by it, exactly
-        // like typed text. (The other half of the idiom — claiming PRIMARY on
-        // selection — is below.)
-        //
-        // Only asked for when something editable actually has focus: the read
-        // waits on the selection OWNER, so a middle click anywhere else must
-        // not pay for it (and `record_text_input` would drop the text anyway).
+        // X11 middle-click paste: insert `PRIMARY` selection at the caret placed by button-2 press,
+        // only when an editable node is active to avoid blocking on the selection owner unnecessarily.
         if !is_down
             && button == MouseButton::Middle
             && self
@@ -727,25 +635,20 @@ impl X11Window {
         // V2 system will automatically detect MouseDown/MouseUp and dispatch callbacks
         let result = self.process_window_events(0);
 
-        // The release that ends a selection gesture claims PRIMARY (run after
-        // the pass, which is what finalizes the selection).
+        // Claim X11 `PRIMARY` selection after the event pass finalizes text selection.
         if !is_down && button == MouseButton::Left {
             self.publish_primary_selection();
         }
 
         if ended_scrollbar_drag {
-            // What the swallowed early return used to answer.
+            // Propagate re-render requirement after scrollbar drag ends.
             return result.max(ProcessEventResult::ShouldReRenderCurrentWindow);
         }
 
         result
     }
 
-    /// Claim the X11 PRIMARY selection for the current text selection.
-    ///
-    /// On X11, *selecting* text is itself a PRIMARY claim — no copy involved —
-    /// and middle-click pastes it. PRIMARY was only ever written by an explicit
-    /// Ctrl+C, so both halves of the idiom were missing.
+    /// Claim the X11 `PRIMARY` selection with the currently selected text.
     fn publish_primary_selection(&mut self) {
         let text = {
             let Some(lw) = self.common.layout_window.as_ref() else {
@@ -789,7 +692,7 @@ impl X11Window {
             return result;
         }
 
-        // Save previous state BEFORE making changes
+        // Save previous state before making changes
         self.snapshot_window_state_baseline("x11.handle_mouse_move");
 
         // Update modifier state from X11 event state field
@@ -813,8 +716,7 @@ impl X11Window {
         // since a press) follows it.
         let _ = PlatformWindow::route_webview_pointer(self, position, WebViewPointer::Move);
 
-        // Update cursor based on CSS cursor properties
-        // This is done BEFORE callbacks so callbacks can override the cursor
+        // Update cursor from CSS properties before callbacks so callbacks can override it.
         if let Some(layout_window) = self.common.layout_window.as_ref() {
             if let Some(hit_test) = layout_window
                 .hover_manager
@@ -835,11 +737,8 @@ impl X11Window {
 
     /// Handle mouse entering/leaving window
     pub fn handle_mouse_crossing(&mut self, event: &XCrossingEvent) -> ProcessEventResult {
-        // A grab activating or releasing synthesizes a Leave/Enter pair that
-        // does NOT mean the pointer moved — and this app grabs the pointer for
-        // its own menus. Acting on it pushed an EMPTY hit test and
-        // OutOfWindow, so opening a context menu wiped the parent's hover
-        // state (and the matching ungrab crossing re-ran the whole pass).
+        // Ignore grab/ungrab crossing events synthesized when opening/closing menus so pointer
+        // grabs do not clear parent hover state or re-trigger enter passes.
         if event.mode == NotifyGrab || event.mode == NotifyUngrab {
             return ProcessEventResult::DoNothing;
         }
@@ -847,7 +746,7 @@ impl X11Window {
         // Physical (X11 wire) → logical.
         let position = self.to_logical_pos(event.x as f32, event.y as f32);
 
-        // Save previous state BEFORE making changes
+        // Save previous state before making changes
         self.snapshot_window_state_baseline("x11.handle_mouse_crossing");
 
         // Update modifier state from X11 event state field
@@ -859,11 +758,7 @@ impl X11Window {
             self.update_hit_test(position);
         } else if event.type_ == LeaveNotify {
             self.common.mouse_state_mut().cursor_position = CursorPosition::OutOfWindow(position);
-            // Clear hit test since mouse is out — unless a drag is in flight,
-            // in which case the latch keeps the target (see
-            // push_hit_test_latched). A drag past the window edge is an
-            // ordinary NotifyNormal crossing, which the grab-mode filter above
-            // does not and must not catch.
+            // Clear hit test on pointer exit unless a drag is active (latched by `push_hit_test_latched`).
             self.push_hit_test_latched(FullHitTest::empty(None));
         }
 
@@ -871,10 +766,7 @@ impl X11Window {
         self.process_window_events(0)
     }
 
-    /// Handle a discrete wheel detent (core / XI2-emulated buttons 4-7).
-    ///
-    /// `delta_x` / `delta_y` are ratcheting tick counts in the engine's
-    /// canonical X11 sign convention (up = +1, left = +1).
+    /// Handle a discrete wheel detent (buttons 4-7) using X11 sign convention (up = +1, left = +1).
     fn handle_scroll(
         &mut self,
         delta_x: f32,
@@ -889,13 +781,8 @@ impl X11Window {
         )
     }
 
-    /// Shared scroll ingress, in PIXELS, in the canonical X11 sign convention.
-    ///
-    /// `continuous` marks an XI2 smooth-scroll valuator delta (touchpad /
-    /// kinetic trackpoint): those are position deltas, not wheel ticks, and
-    /// feeding them in as `WheelDiscrete` stacks one velocity impulse per
-    /// event — the jerky touchpad scrolling Wayland already fixed via
-    /// `axis_source` classification.
+    /// Handle scroll input in pixels (X11 sign convention). `continuous` distinguishes smooth
+    /// touchpad/trackpoint deltas from discrete wheel ticks so they do not stack velocity impulses.
     pub(super) fn handle_scroll_input(
         &mut self,
         delta_x: f32,
@@ -912,12 +799,8 @@ impl X11Window {
         )
     }
 
-    /// [`Self::handle_scroll_input`] for ANY pointer seat (9b-ii-b): the hit
-    /// test goes into the seat's own hover history and the scroll manager is
-    /// asked about that input point, so a second cursor's wheel scrolls the
-    /// node under the second cursor. The scroll-physics timer and the input
-    /// queue are the window's, shared by every seat, exactly as they are
-    /// shared by a wheel and a trackpad on one seat.
+    /// [`Self::handle_scroll_input`] for a specific pointer seat, updating that seat's hover
+    /// history while sharing the window's scroll-physics timer and input queue.
     pub(super) fn handle_scroll_input_for_seat(
         &mut self,
         seat_id: u64,
@@ -926,14 +809,11 @@ impl X11Window {
         position: LogicalPosition,
         continuous: bool,
     ) -> ProcessEventResult {
-        // Save previous state BEFORE making changes
+        // Save previous state before making changes
         self.snapshot_window_state_baseline("x11.handle_scroll_input");
 
-        // Arm / re-arm the synthetic gesture-end deadline. XI2 has no
-        // gesture-end event, so the fingers coming off the touchpad is only
-        // ever visible as this going quiet — see `trackpad_gesture_ended`.
-        // A wheel is not a gesture and must not arm it: it would fire a
-        // TrackpadEnd 100 ms after every detent.
+        // Track latest continuous scroll timestamp for synthetic `TrackpadEnd` timeout detection
+        // (XI2 emits no gesture-end event; discrete wheels must not arm this).
         if continuous {
             self.last_continuous_scroll = Some(std::time::Instant::now());
         }
@@ -1006,15 +886,8 @@ impl X11Window {
                         now,
                     )
                 {
-                    // GUARD: `start_timer` only means "the input queue was drained
-                    // when this event arrived", which the 16 ms physics tick
-                    // makes true for almost every event of a gesture. Without
-                    // also checking that the timer is not already registered,
-                    // `start_timer` below REPLACED the live `ScrollPhysicsState`
-                    // — throwing away velocity, animate targets and pending
-                    // positions mid-gesture, and resetting the tick phase. The
-                    // shared arming site in `common/event.rs` has always had
-                    // this check.
+                    // Only start the scroll physics timer if it is not already registered;
+                    // overwriting an active timer would reset velocity and tick phase mid-gesture.
                     should_start_timer = start_timer
                         && !layout_window
                             .timers
@@ -1076,17 +949,8 @@ impl X11Window {
             }
         }
 
-        // Use IME for character translation. XmbLookupString can fire the
-        // XIM preedit callbacks (e.g. when the IM updates the composition in
-        // response to this keystroke), so after the lookup we drain any new
-        // preedit state into text_edit_manager.
-        //
-        // KeyPress ONLY: the Xmb/Xwc/Xutf8LookupString family is defined
-        // solely for KeyPress events — "it is essential that the client pass
-        // only KeyPress events…; their behavior when a client passes a
-        // KeyRelease event is undefined" (XmbLookupString(3)). KeyRelease
-        // takes the core-XLookupString branch below, which is defined for
-        // both and recovers the keysym for the pressed-keys bookkeeping.
+        // Translate `KeyPress` via IME (`Xutf8LookupString` is undefined for `KeyRelease`, which
+        // falls back to `XLookupString` below), then drain preedit callbacks into `text_edit_manager`.
         let (char_str, keysym) = if let (true, Some(ime)) = (is_down, self.ime_manager.as_ref()) {
             let result = ime.lookup_string(event);
             if let Some((preedit, caret)) = ime.drain_preedit() {
@@ -1096,41 +960,17 @@ impl X11Window {
                             lw.text_edit_manager.set_preedit(t, caret, caret);
                         }
                         _ => {
-                            // COMMIT vs CANCEL. X11 has no separate commit
-                            // event: `Xutf8LookupString` hands back the
-                            // committed string directly (in `result`) and the
-                            // preedit simply goes empty, so both endings look
-                            // identical here. Every other backend distinguishes
-                            // them — macOS `insertText:`, Wayland
-                            // `commit_string`, Win32 `WM_IME_COMPOSITION` with
-                            // GCS_RESULTSTR, Android and iOS — and X11 was the
-                            // ONLY one that never called `commit_composition`.
-                            //
-                            // The consequence was silent: `clear_preedit`
-                            // reports `CompositionEnd` with an EMPTY string
-                            // (that is what a CANCEL means), so an app watching
-                            // composition saw every X11 commit as a cancel and
-                            // had to recover the text from the ordinary text
-                            // input that followed.
+                            // X11 reports committed IME text directly from `Xutf8LookupString` when
+                            // preedit ends; commit only if preedit was active, otherwise cancel.
                             let committed = result
                                 .0
                                 .as_deref()
                                 .filter(|t| !t.is_empty())
                                 .map(std::string::ToString::to_string);
                             match committed {
-                                // Only a composition that was actually running
-                                // can commit; `commit_composition` sets the End
-                                // phase and the text, and `clear_preedit` then
-                                // leaves that alone (it only fills in an End
-                                // when none was recorded).
-                                // `preedit_text` still holds the PREVIOUS
-                                // preedit here — nothing has cleared it yet —
-                                // so it is exactly "a composition was running".
-                                // The gate matters on X11 specifically:
-                                // `Xutf8LookupString` also returns text for
-                                // ORDINARY keystrokes while an IME is attached,
-                                // so committing unconditionally would report a
-                                // CompositionEnd for every letter typed.
+                                // `Xutf8LookupString` also returns text for ordinary keystrokes while
+                                // an IME is attached; `preedit_text.is_some()` gates `commit_composition`
+                                // to active compositions so ordinary typing does not emit `CompositionEnd`.
                                 Some(text) if lw.text_edit_manager.preedit_text.is_some() => {
                                     // `commit_composition` clears the preedit
                                     // itself, so there is no second call here.
@@ -1140,9 +980,7 @@ impl X11Window {
                             }
                         }
                     }
-                    // MWA-C-text_input: splice/restore the composition glyphs
-                    // in the text cache (macOS-only before) — X11 CJK
-                    // composition showed only an approximate-width underline.
+                    // Splice composition glyphs into the text cache for inline preedit rendering.
                     if let Some((dom_id, node_id)) = lw
                         .text_edit_manager
                         .get_editing_dom_id()
@@ -1166,13 +1004,8 @@ impl X11Window {
                     std::ptr::null_mut(),
                 )
             };
-            // This core lookup answers in the LOCALE's encoding: Latin-1
-            // bytes under a non-UTF-8 locale (U+FFFD once decoded), nothing
-            // at all for a character the locale cannot spell. The keysym names
-            // the character either way, so off Linux (XQuartz on macOS, where
-            // an app is often started without a UTF-8 LANG) or without
-            // libxkbcommon it is asked before the text is given up on. On
-            // Linux, where libxkbcommon is required, nothing changes.
+            // `XLookupString` uses the locale encoding (non-UTF-8 locales can produce invalid UTF-8);
+            // fall back to `keysym_to_text` off-Linux (e.g. XQuartz) or when libxkbcommon is absent.
             let keysym_fallback = cfg!(not(target_os = "linux")) || self.xkb.is_none();
             let chars = if count > 0 {
                 // Use count to slice the buffer rather than CStr::from_ptr, which would
@@ -1192,16 +1025,8 @@ impl X11Window {
             (Some(chars), Some(keysym))
         };
 
-        // Compose sequences (dead keys, the Compose key) — the half the core
-        // lookup has never had. `XLookupString` resolves `dead_acute` to its
-        // own accent character and `e` to `e`; only the compose table turns
-        // the pair into `é`. Applied ONLY on the no-XIM path: with an input
-        // method the `Xutf8LookupString` above already composed, and feeding
-        // the same keysyms in again would compose twice.
-        //
-        // `None` text means the keystroke belongs to the sequence and produces
-        // no text of its own — which is exactly what makes the dead key stop
-        // typing a stray accent.
+        // Apply dead-key/Compose sequences on the no-XIM path (`Xutf8LookupString` already handles
+        // composition when XIM is active). Returning `None` suppresses stray accent characters.
         let char_str = match (is_down, self.compose.as_mut(), keysym) {
             (true, Some(sequencer), Some(sym)) => match sequencer.feed(sym as u32) {
                 ComposeAction::Commit(text) => Some(text),
@@ -1220,27 +1045,25 @@ impl X11Window {
         {
             // close() ungrabs + XDestroyWindow's the popup; setting is_open=false
             // directly would leak the X window (see the click-outside path).
-            // Escape leaves the MENU, so it leaves the whole chain.
+            // Escape dismisses the whole menu chain.
             self.dismiss_menu_chain(self.window as u64);
             return ProcessEventResult::DoNothing;
         }
 
-        // Resolve the VirtualKeyCode from the PHYSICAL key (group 0 / level 0),
-        // NOT from the composed keysym: `1` pressed, Shift pressed, `1`
-        // released reports XK_exclam for the release, and a release that
-        // resolves to a different code — or to none — leaves the key stuck in
-        // `pressed_virtual_keycodes` forever. Falls back to the looked-up
-        // keysym when XKB is unavailable; the table folds the common shifted
-        // forms onto their base key for exactly that case.
+        // Resolve the VirtualKeyCode from the physical key (group 0 / level 0)
+        // rather than the composed keysym: `1` pressed, Shift pressed, `1`
+        // released reports XK_exclam, which would leave the base key stuck in
+        // `pressed_virtual_keycodes`. Falls back to the looked-up keysym when
+        // XKB is unavailable.
         let vk_pressed = self
             .unmodified_keysym(event.keycode)
             .and_then(keysym_to_virtual_keycode)
             .or_else(|| keysym.and_then(keysym_to_virtual_keycode));
 
-        // Save previous state BEFORE making changes.
+        // Save previous state before making changes.
         // Detect key repeat: if the key is already in pressed_virtual_keycodes,
-        // this is a repeat. Clear current_virtual_keycode in the snapshot
-        // so the state-diff system sees None → Some(key).
+        // clear current_virtual_keycode in the snapshot so state diffing sees
+        // None -> Some(key).
         let is_repeat = is_down
             && vk_pressed
                 .map(|vk| {
@@ -1261,22 +1084,12 @@ impl X11Window {
         }
         self.set_previous_window_state(prev_snapshot);
 
-        // Resync the modifier bits the SERVER reports for this event. Key
-        // events never did this — only pointer events did — so a modifier
-        // released while another window held focus stayed latched until the
-        // user happened to move the mouse. Runs BEFORE the keysym bookkeeping
-        // below so that a modifier key's OWN press/release still wins: the
-        // `state` field describes the moment BEFORE this event.
+        // Sync modifier mask from the X11 event `state` before applying this key's own press/release,
+        // since `event.state` reflects modifier state prior to the current key event.
         self.update_modifiers_from_x11_state(event.state);
 
-        // Record text input if we have a character and it's a key press.
-        // Don't feed CONTROL characters into text input. XLookupString returns a
-        // byte for keys like Backspace (0x08), Tab (0x09), Enter (0x0d), Escape
-        // (0x1b) and Delete (0x7f) with count > 0; recording those inserts a
-        // glyphless "tofu" rect. The edit commands themselves (delete a char /
-        // newline / etc.) are driven by the VirtualKeyCode path in
-        // process_window_events below — only PRINTABLE text belongs here.
-        // Mirrors the Wayland fix (40da9e554).
+        // Record printable text input on key press, filtering out ASCII control characters (such as
+        // Backspace/Tab/Enter/Escape/Delete) that `VirtualKeyCode` handles separately.
         if is_down {
             if let Some(ref text) = char_str {
                 let is_control_only = text.chars().all(|c| c.is_control());
@@ -1306,29 +1119,15 @@ impl X11Window {
 
     // Helper Functions for V2 Event System
 
-    /// Update keyboard state based on X11 event state field.
-    ///
-    /// X11 events (XButtonEvent, XMotionEvent, XCrossingEvent, XKeyEvent) contain a `state`
-    /// field that indicates which modifier keys were held when the event occurred.
-    /// This function synchronizes the KeyboardState with that information.
-    ///
-    /// Alt / Super / AltGr are read from `self.modifier_masks` — queried from
-    /// `XGetModifierMapping` and refreshed on `MappingNotify` — instead of the
-    /// hardcoded Mod1/Mod4 defaults, which are wrong on any remapped keyboard
-    /// and never carried AltGr at all.
+    /// Sync modifier flags in `KeyboardState` from an X11 event's `state` bitmask using
+    /// `self.modifier_masks` (queried via `XGetModifierMapping` and refreshed on `MappingNotify`).
     pub(super) fn update_modifiers_from_x11_state(&mut self, state: std::ffi::c_uint) {
         let masks = self.modifier_masks;
         apply_modifier_mask_state(self.common.keyboard_state_mut(), masks, state);
     }
 
-    /// Drop every key the window still believes is held.
-    ///
-    /// Keys released while ANOTHER window had focus are never delivered here,
-    /// so their entries survive a focus round-trip — the classic stuck Alt
-    /// after Alt-Tab. Only pointer events incidentally repaired the modifiers
-    /// (`update_modifiers_from_x11_state`); non-modifier keys never recovered
-    /// at all. Called on focus loss; `resync_keyboard_state_from_vector`
-    /// re-establishes the truth on focus gain.
+    /// Clear all pressed keys and scancodes (called on focus loss so keys released while another
+    /// window held focus do not remain stuck; `resync_keyboard_state_from_vector` restores on focus).
     pub(super) fn clear_keyboard_state(&mut self) {
         use azul_core::window::{OptionVirtualKeyCode, ScanCodeVec, VirtualKeyCodeVec};
 
@@ -1343,19 +1142,8 @@ impl X11Window {
         self.pressed_key_vks.clear();
     }
 
-    /// The group-0 / level-0 keysym of a physical keycode — the key's
-    /// UNMODIFIED symbol.
-    ///
-    /// Pressed-key bookkeeping must be keyed by the PHYSICAL key, never by the
-    /// composed symbol: `XLookupString` reports `XK_exclam` for Shift+`1` but
-    /// `XK_1` for the release once Shift is up (AltGr shifts to a third level,
-    /// a second layout group shifts again), and a press/release pair that
-    /// disagrees leaves the key stuck in `pressed_virtual_keycodes` forever.
-    /// Same translation `resync_keyboard_state_from_vector` uses, for the same
-    /// reason.
-    ///
-    /// `None` when XKB is unavailable or the keycode is unbound, so callers
-    /// fall back to the looked-up keysym.
+    /// Look up the unmodified (group 0, level 0) keysym for `keycode` via XKB, or `None` if XKB
+    /// is unavailable or the keycode is unbound.
     pub(super) fn unmodified_keysym(&self, keycode: u32) -> Option<KeySym> {
         let to_keysym = self.xlib.XkbKeycodeToKeysym?;
         // X11 keycodes are 8-bit; the c_uint field is protocol padding.
@@ -1367,13 +1155,8 @@ impl X11Window {
         }
     }
 
-    /// Rebuild `pressed_virtual_keycodes` / `pressed_scancodes` from a 32-byte
-    /// X11 keycode bit vector (`KeymapNotify.key_vector`, or `XQueryKeymap`).
-    ///
-    /// This is the X11-designed remedy for the stuck-key problem: the server
-    /// reports the FULL keyboard state right after every FocusIn, so the client
-    /// can replace its guess with the truth instead of waiting for a release it
-    /// will never receive.
+    /// Rebuild `pressed_virtual_keycodes` and `pressed_scancodes` from a 32-byte X11 key-state
+    /// bit vector (`KeymapNotify.key_vector` or `XQueryKeymap`) after focus gain.
     pub(super) fn resync_keyboard_state_from_vector(&mut self, key_vector: &[c_char; 32]) {
         let held = self
             .common
@@ -1413,10 +1196,8 @@ impl X11Window {
             }
         }
 
-        // Keep the key that fired the last KeyDown if it is STILL held. Event
-        // determination derives KeyUp from `current_virtual_keycode` dropping
-        // to None, and KeymapNotify also follows every EnterNotify — clearing
-        // it unconditionally would fake a release of a key the user is holding.
+        // Preserve `current_virtual_keycode` if that key remains pressed; `KeymapNotify` also
+        // follows `EnterNotify`, so clearing unconditionally would synthesize a spurious `KeyUp`.
         if let Some(vk) = held {
             if self
                 .common
@@ -1431,35 +1212,16 @@ impl X11Window {
 
     /// Update hit test at given position and store in current_window_state
     fn update_hit_test(&mut self, position: LogicalPosition) {
-        // Delegate to the shared CommonWindowState::perform_hit_test, which uses the
-        // WebRender hit-tester in GPU mode and the cpu_hit_tester in CPU mode (returning
-        // an empty hit-test if neither is ready). The previous inline logic
-        // unconditionally `.unwrap()`'d self.common.hit_tester — which is None in CPU
-        // mode — so the first mouse-crossing event (handle_mouse_crossing) panicked and
-        // aborted the process. (Mirrors the Wayland update_hit_test.)
+        // Uses WebRender hit-testing in GPU mode or `cpu_hit_tester` in CPU mode (empty if neither is ready).
         let hit_test = self.common.perform_hit_test(position);
         self.push_hit_test_latched(hit_test);
     }
 
-    /// Push a hit test into the hover manager THROUGH THE DRAG LATCH.
+    /// Push `hit_test` into the hover manager, latching non-empty drag targets while a button is held.
     ///
-    /// A button press puts the pointer under an X11 implicit passive grab, so
-    /// motion and the release keep arriving after the cursor crosses the
-    /// window edge — but the server ALSO sends a `LeaveNotify`, and hit-testing
-    /// a position outside the window answers with nothing. Either one landing
-    /// in the hover manager retargets every remaining Drag / DragOver /
-    /// DragEnd / Drop of the gesture at the root node and fires `MouseLeave`
-    /// down the whole hovered chain: as far as the app can tell the drag ended,
-    /// while the user is still holding the button. Dragging a selection or a
-    /// node one pixel past the edge — the normal way to drag onto something
-    /// near the border, and the normal way to trigger drag-autoscroll — was
-    /// enough.
-    ///
-    /// The latch is deliberately narrow. It only refuses an EMPTY hit test,
-    /// and only while a button is held: a drag INSIDE the window still
-    /// re-targets on every move (the drop target has to follow the cursor),
-    /// and an ordinary pointer-out with no button held still clears the hover
-    /// chain as before.
+    /// Under X11's implicit passive grab, dragging past the window edge emits `LeaveNotify` and
+    /// out-of-bounds hit tests return empty; keeping the active target preserves `Drag`/`Drop`
+    /// routing while still allowing moves inside the window to re-target and unpressed exits to clear.
     fn push_hit_test_latched(&mut self, hit_test: FullHitTest) {
         let ms = &self.common.current_window_state().mouse_state;
         let any_button_down = ms.left_down || ms.right_down || ms.middle_down;
@@ -1476,11 +1238,8 @@ impl X11Window {
         }
     }
 
-    /// XDND drag entering / moving over the window (emits `EventType::FileHover`).
-    /// `position` is window-local (translated from the XDND root coords); XDND
-    /// does not expose file paths until the drop, so `paths` is a placeholder
-    /// marker so the hover transition fires. Mirrors the macOS
-    /// `handle_file_drag_entered`.
+    /// Handle an XDND drag entering or moving over the window (`EventType::FileHover`), using a
+    /// placeholder path list because XDND withholds paths until drop.
     pub fn handle_file_drag_entered(
         &mut self,
         position: LogicalPosition,
@@ -1490,8 +1249,7 @@ impl X11Window {
         self.common.mouse_state_mut().cursor_position = CursorPosition::InWindow(position);
         if !paths.is_empty() {
             if let Some(layout_window) = self.common.layout_window.as_mut() {
-                // MWA-B7: pass EVERY path — multi-file drops were silently
-                // truncated to the first file at this ingress.
+                // Forward all hovered file paths rather than truncating multi-file drags.
                 layout_window
                     .file_drop_manager
                     .set_hovered_files(paths.iter().map(|p| p.clone().into()).collect());
@@ -1527,8 +1285,7 @@ impl X11Window {
         self.common.mouse_state_mut().cursor_position = CursorPosition::InWindow(position);
         if !paths.is_empty() {
             if let Some(layout_window) = self.common.layout_window.as_mut() {
-                // MWA-B7: pass EVERY path — multi-file drops were silently
-                // truncated to the first file at this ingress.
+                // Forward all dropped file paths rather than truncating multi-file drops.
                 layout_window
                     .file_drop_manager
                     .set_dropped_files(paths.iter().map(|p| p.clone().into()).collect());
@@ -1546,18 +1303,8 @@ impl X11Window {
 
     // Context Menu Support
 
-    /// Try to show the context menu under the pointer at `position`.
-    ///
-    /// WHICH menu is the engine's one answer
-    /// (`LayoutWindow::context_menu_under_pointer`, shared with every other
-    /// shell): the front-most node under the pointer, walking up - out of a
-    /// `VirtualView` page into its host too - to the nearest node carrying a
-    /// menu. This used to start at the highest `NodeId` of the LOWEST dom,
-    /// so a page composited over its host was never asked.
-    ///
-    /// Uses the unified menu system (crate::desktop::menu::show_menu) which is identical
-    /// to how menu bar menus work, but spawns at cursor position instead of below a trigger rect.
-    /// Returns true if a menu was shown
+    /// Show the context menu for the front-most node under `position` (walking up through
+    /// `VirtualView` hosts via `LayoutWindow::context_menu_under_pointer`). Returns `true` if shown.
     fn try_show_context_menu(&mut self, position: LogicalPosition) -> bool {
         let Some((owner, context_menu)) = self
             .common
@@ -1598,11 +1345,10 @@ impl X11Window {
             None,           // No trigger rect for context menus
             Some(position), // Cursor position
             None,                  // No parent menu
-            // The item picked in it runs in THIS window (run.rs, `run_menu_picks`).
+            // Route picked menu items back to this window (`run_menu_picks`).
             self.common.menu_picks.clone(),
         );
-        // Parent the menu to THIS window so it reuses our X display (single
-        // shared event pump) and is positioned relative to us.
+        // Parent menu to this window so it shares our X display connection and relative positioning.
         menu_options.parent_window_id = self.window as u64;
 
         log_debug!(
@@ -1617,31 +1363,11 @@ impl X11Window {
 
 // Pressed-key bookkeeping
 
-/// Apply one KeyPress/KeyRelease to the pressed-key lists, keyed by the
-/// PHYSICAL keycode.
+/// Fold an X11 event's `state` modifier bitmask into `keyboard_state` using `masks` (queried via
+/// `XGetModifierMapping` and refreshed on `MappingNotify`).
 ///
-/// A press records the code it inserted in `pressed_key_vks`; the release
-/// removes THAT code rather than re-translating its own keysym, because the two
-/// halves of one physical key do not have to agree on a keysym (see the field's
-/// doc on `X11Window`). `.or(vk)` covers a key whose press this window never
-/// saw — held across a focus change, or pressed before the map existed.
-///
-/// A keycode that resolves to no `VirtualKeyCode` inserts nothing and therefore
-/// needs nothing removed, which is also why the scancode is tracked inside the
-/// same branch: the release of an unresolvable key must not delete state the
-/// press never wrote.
-/// Fold the `state` bitmask every X event carries into the engine's held-key
-/// list, using the modifier bits THIS keyboard actually maps.
-///
-/// `Mod1 = Alt` / `Mod4 = Super` are only the common case and AltGr had no
-/// default at all, so the masks come from `XGetModifierMapping`
-/// (`query_modifier_masks`) and are refreshed on `MappingNotify`.
-///
-/// The `state` bits say WHETHER a modifier is held, never WHICH side — so the
-/// left key is only synthesized when neither side is already recorded.
-/// Inserting it unconditionally left a phantom `LShift`/`LControl` behind
-/// whenever the user actually held the RIGHT key and released it: the keysym
-/// path removed `RShift`, and this one had just re-added `LShift`.
+/// Only synthesizes the left-side modifier key when neither left nor right is already recorded,
+/// avoiding a phantom left modifier when the user is holding the right-side key.
 pub(super) fn apply_modifier_mask_state(
     keyboard_state: &mut azul_core::window::KeyboardState,
     masks: super::ModifierMasks,
@@ -1683,10 +1409,7 @@ pub(super) fn apply_modifier_mask_state(
         );
     }
 
-    // AltGr (ISO_Level3_Shift) lives on its own modifier bit (usually Mod5) and
-    // was invisible here, so AltGr-composed accelerators saw no modifier at
-    // all. It shares RAlt with plain right-Alt (as everywhere else in the
-    // engine), so only touch it when Alt itself is not the source of that key.
+    // Map AltGr (`ISO_Level3_Shift`, typically `Mod5`) onto `RAlt` without clobbering plain `Alt`.
     if masks.altgr != 0 && (state & masks.altgr) != 0 {
         if !keyboard_state.is_key_down(VirtualKeyCode::RAlt) {
             keyboard_state
@@ -1702,31 +1425,19 @@ pub(super) fn apply_modifier_mask_state(
     // mask, so it is exactly a place `modifiers` must be refreshed.
     keyboard_state.sync_modifiers();
 
-    // Locks are toggles: they stay engaged after the key is released, so no
-    // key event describes them and they cannot be derived from the pressed
-    // set. `state` carries them on every X event. Caps is fixed by the
-    // protocol at `LockMask`; num lock is `Mod2` by near-universal convention.
-    // Scroll lock has NO conventional mask (it lands on Mod3 or Mod5 depending
-    // on the keymap), so it stays false rather than being guessed from a bit
-    // that means something else on the next machine.
+    // Sync lock toggles from X11 `state` (`LockMask` = Caps, `Mod2` = Num); Scroll Lock has no
+    // fixed X11 modifier mask across keymaps, so leave it unset rather than guessing.
     keyboard_state.locks.caps_lock = (state & LOCK_MASK) != 0;
     keyboard_state.locks.num_lock = (state & MOD2_MASK) != 0;
 }
 
-/// Does this hit test name any node at all?
-///
-/// Stricter than [`FullHitTest::is_empty`], which only asks whether the
-/// per-DOM map has entries: a hit test carrying a DOM whose own node maps are
-/// all empty names nothing either, and treating it as a target would latch the
-/// drag onto nothing.
+/// Returns `true` when `hit_test` has no hovered nodes in any DOM (stricter than `FullHitTest::is_empty`).
 fn hit_test_names_nothing(hit_test: &FullHitTest) -> bool {
     hit_test.hovered_nodes.values().all(HitTest::is_empty)
 }
 
-/// THE drag latch: what to push into the hover manager, or `None` to keep the
-/// hit test already standing.
-///
-/// See [`X11Window::push_hit_test_latched`] for why.
+/// Returns `None` to retain `standing` during an active drag when `incoming` is empty; otherwise
+/// returns `Some(incoming)`. See [`X11Window::push_hit_test_latched`].
 pub(super) fn latched_hit_test(
     any_button_down: bool,
     standing: Option<&FullHitTest>,
@@ -1735,9 +1446,7 @@ pub(super) fn latched_hit_test(
     if !any_button_down || !hit_test_names_nothing(&incoming) {
         return Some(incoming);
     }
-    // A drag is in flight and the incoming hit test names nothing. Hold the
-    // standing target — but only if there IS one; latching onto an equally
-    // empty predecessor would just hide the fact that nothing was ever hit.
+    // Hold the standing target only if it actually hit a node; empty predecessors pass through.
     match standing {
         Some(standing) if !hit_test_names_nothing(standing) => None,
         _ => Some(incoming),
@@ -1752,15 +1461,8 @@ pub(super) fn apply_key_state_change(
     is_down: bool,
 ) {
     if is_down {
-        // AUTO-REPEAT. `XkbSetDetectableAutoRepeat` is enabled on the
-        // connection (see X11Window::new), so a held key delivers repeated
-        // KeyPress with NO intervening KeyRelease — which makes "a press for a
-        // keycode already recorded as pressed" exactly the repeat test.
-        //
-        // If the server does not support detectable auto-repeat, repeats
-        // arrive as Release+Press pairs instead; the key is then absent from
-        // the map at the Press and this reports `false`. That degrades to
-        // under-reporting a repeat, never to claiming one that did not happen.
+        // Detect auto-repeat when `XkbSetDetectableAutoRepeat` is active (repeated `KeyPress`
+        // without intervening `KeyRelease`); falls back to `false` on servers without it.
         keyboard_state.is_repeat = pressed_key_vks.contains_key(&keycode);
         if let Some(vk) = vk {
             keyboard_state.pressed_virtual_keycodes.insert_hm_item(vk);
@@ -1779,9 +1481,7 @@ pub(super) fn apply_key_state_change(
         // Remove scancode
         keyboard_state.pressed_scancodes.remove_hm_item(&keycode);
     }
-    // The PHYSICAL position. X11 keycodes are `evdev + 8` by protocol, so this
-    // needs no keymap lookup and is true whatever layout is loaded — which is
-    // the whole point: `vk` above says what the LAYOUT produces.
+    // Physical key position is layout-independent (`evdev + 8` on X11).
     keyboard_state.current_physical_key = if is_down {
         azul_core::window::OptionPhysicalKey::Some(
             azul_core::window::PhysicalKey::from_x11_keycode(keycode),
@@ -1794,16 +1494,8 @@ pub(super) fn apply_key_state_change(
 
 // Keycode Conversion
 
-/// The text a keysym stands for, read from the keysym itself: the fallback
-/// `handle_keyboard` uses when the core `XLookupString` could not spell the
-/// character in the current locale and there is no libxkbcommon to ask.
-///
-/// Covers the ranges whose encoding makes a keysym self-describing (X11
-/// protocol, appendix A): printable ASCII and Latin-1 ARE their code points,
-/// `0x0100_0000 | U` is Unicode `U`, and the keypad's printable keys (Num Lock
-/// on) name their characters. The pre-Unicode legacy blocks (Latin-2,
-/// Cyrillic, Greek, ...) need xkbcommon's tables and answer `None`, as do the
-/// function, modifier and dead keys, which type nothing.
+/// Derive text for self-describing X11 keysyms (ASCII, Latin-1, `0x0100_0000 | U` Unicode, and
+/// keypad printables) when `XLookupString` fails under a non-UTF-8 locale without libxkbcommon.
 pub(super) fn keysym_to_text(keysym: KeySym) -> Option<String> {
     let keysym = u32::try_from(keysym).ok()?;
     let code_point = match keysym {
@@ -1843,10 +1535,7 @@ pub fn keysym_to_virtual_keycode(keysym: KeySym) -> Option<VirtualKeyCode> {
         XK_Insert => Some(VirtualKeyCode::Insert),
         XK_Delete => Some(VirtualKeyCode::Delete),
         XK_space => Some(VirtualKeyCode::Space),
-        // The digit row folds its shifted form onto the same code for the same
-        // press/release-symmetry reason as the punctuation block below: the
-        // release of `1` arrives as XK_exclam once Shift is down, and an
-        // unmapped release leaves Key1 stuck in `pressed_virtual_keycodes`.
+        // Fold shifted digit keysyms onto the base key so press+Shift / release stays symmetric.
         XK_0 | XK_parenright => Some(VirtualKeyCode::Key0),
         XK_1 | XK_exclam => Some(VirtualKeyCode::Key1),
         XK_2 | XK_at => Some(VirtualKeyCode::Key2),
@@ -1912,12 +1601,8 @@ pub fn keysym_to_virtual_keycode(keysym: KeySym) -> Option<VirtualKeyCode> {
         XK_Print => Some(VirtualKeyCode::Snapshot),
         XK_Sys_Req => Some(VirtualKeyCode::Sysrq),
 
-        // Punctuation / OEM keys. Both the plain AND the shifted keysym of one
-        // physical key must map to the SAME code: the press is recorded with
-        // Shift held and the release usually is not, and a mismatch leaves the
-        // key stuck in `pressed_virtual_keycodes` forever. Without these,
-        // VirtualKeyDown never fired for them at all — Ctrl+`-` / Ctrl+`=`
-        // (zoom) were dead on X11 while passing headlessly.
+        // Map both unshifted and shifted punctuation keysyms to the same code so Shift-modified
+        // presses and unshifted releases always match in `pressed_virtual_keycodes`.
         XK_minus | XK_underscore => Some(VirtualKeyCode::Minus),
         XK_equal | XK_plus => Some(VirtualKeyCode::Equals),
         XK_comma | XK_less => Some(VirtualKeyCode::Comma),
@@ -1954,14 +1639,7 @@ pub fn keysym_to_virtual_keycode(keysym: KeySym) -> Option<VirtualKeyCode> {
         XK_KP_Space => Some(VirtualKeyCode::Space),
         XK_KP_Tab => Some(VirtualKeyCode::Tab),
 
-        // Multimedia and browser keys. The engine has modelled these
-        // `VirtualKeyCode`s all along and Win32 already produces them
-        // (`WM_APPCOMMAND`, 9h), but neither Linux backend mapped a single
-        // one: `grep XF86` across the whole x11 directory returned ZERO, so
-        // pressing Play/Pause or Volume Up on Linux produced nothing at all.
-        //
-        // This function is SHARED WITH WAYLAND (see the module header), so
-        // one table fixes both backends.
+        // Multimedia and browser keys (table is shared with Wayland).
         XF86XK_AudioPlay | XF86XK_AudioPause => Some(VirtualKeyCode::PlayPause),
         XF86XK_AudioStop => Some(VirtualKeyCode::MediaStop),
         XF86XK_AudioPrev => Some(VirtualKeyCode::PrevTrack),
@@ -1974,9 +1652,7 @@ pub fn keysym_to_virtual_keycode(keysym: KeySym) -> Option<VirtualKeyCode> {
         XF86XK_Search => Some(VirtualKeyCode::WebSearch),
         XF86XK_Favorites => Some(VirtualKeyCode::WebFavorites),
         XF86XK_Refresh => Some(VirtualKeyCode::WebRefresh),
-        // `XF86XK_Back`/`Forward` are the BROWSER keys, so they map to the
-        // web pair rather than to `NavigateBackward`/`NavigateForward`,
-        // which are the two extra mouse buttons.
+        // Map `XF86XK_Back`/`Forward` to browser navigation rather than extra mouse buttons.
         XF86XK_Back => Some(VirtualKeyCode::WebBack),
         XF86XK_Forward => Some(VirtualKeyCode::WebForward),
         XF86XK_Stop => Some(VirtualKeyCode::WebStop),
@@ -2000,7 +1676,7 @@ mod tests {
 
     // --- drag latch (C2) ---
 
-    /// A hit test naming one node of DOM 0 — a drag target.
+    /// Hit test targeting one node in DOM 0.
     fn hit_on(node: usize) -> FullHitTest {
         use azul_core::hit_test::HitTestItem;
         let mut nodes = azul_core::hit_test::HitTest::empty();
@@ -2019,8 +1695,7 @@ mod tests {
         hit
     }
 
-    /// A hit test that carries a DOM but names no node in it — what an
-    /// out-of-bounds position can answer with.
+    /// Hit test containing an empty DOM entry (as returned for out-of-bounds positions).
     fn hit_on_nothing_but_carrying_a_dom() -> FullHitTest {
         let mut hit = FullHitTest::empty(None);
         hit.hovered_nodes
@@ -2028,14 +1703,7 @@ mod tests {
         hit
     }
 
-    /// THE defect: dragging one pixel past the window edge is a NotifyNormal
-    /// crossing (the grab-mode filter cannot catch it, and must not), and the
-    /// empty hit test it brings used to replace the drag's target — retargeting
-    /// every remaining Drag / DragEnd / Drop at the root node while the user
-    /// was still holding the button.
-    ///
-    /// NEGATIVE CONTROL: the pre-fix behaviour — make `latched_hit_test`
-    /// return `Some(incoming)` unconditionally, so nothing is ever latched.
+    /// Dragging past the window edge retains the standing target instead of resetting on empty out-of-bounds hit tests.
     #[test]
     fn a_drag_leaving_the_window_keeps_its_target() {
         let standing = hit_on(7);
@@ -2051,12 +1719,7 @@ mod tests {
         );
     }
 
-    /// The latch must not freeze the target: a drag INSIDE the window still
-    /// re-targets on every move, or the drop target would never follow the
-    /// cursor and text selection could not extend.
-    ///
-    /// NEGATIVE CONTROL: make `latched_hit_test` return `None` whenever
-    /// `any_button_down` — this reports `None` instead of the new target.
+    /// Moving within the window during a drag still updates the drop target.
     #[test]
     fn a_drag_inside_the_window_still_follows_the_cursor() {
         let standing = hit_on(7);
@@ -2066,8 +1729,7 @@ mod tests {
         );
     }
 
-    /// With no button held, a pointer-out clears the hover chain exactly as
-    /// before — `MouseLeave` and the `:hover` restyle depend on it.
+    /// Releasing/moving outside with no button held clears the hover chain.
     #[test]
     fn a_plain_pointer_out_still_clears_the_hover_chain() {
         let standing = hit_on(7);
@@ -2077,8 +1739,7 @@ mod tests {
         );
     }
 
-    /// Nothing to hold on to: a drag that never had a target must not latch
-    /// onto an equally empty predecessor and hide that fact.
+    /// A drag that started with no target does not latch onto an empty predecessor.
     #[test]
     fn a_drag_with_no_standing_target_does_not_latch() {
         assert_eq!(
@@ -2092,13 +1753,7 @@ mod tests {
         );
     }
 
-    /// Both of the backend's hover-manager writes go through the latch. A
-    /// second, unlatched `push_hit_test` would reopen the defect at whichever
-    /// site it lives on, and the crossing handler is exactly where it used to.
-    ///
-    /// NEGATIVE CONTROL: restore the inline
-    /// `layout_window.hover_manager.push_hit_test(InputPointId::Mouse,
-    /// FullHitTest::empty(None))` in `handle_mouse_crossing`.
+    /// Verifies that all hover-manager writes go through the drag latch.
     #[test]
     fn every_hover_manager_write_in_this_file_goes_through_the_latch() {
         let source = include_str!("events.rs");
@@ -2138,12 +1793,7 @@ mod tests {
         );
     }
 
-    /// The premise of everything below: one physical key legitimately reports
-    /// two unrelated keysyms, which the table maps to two unrelated codes.
-    /// `XLookupString` returns the EFFECTIVE symbol, so German AltGr+Q is
-    /// `XK_at` while AltGr is down and `XK_q` after it comes up — and the
-    /// folding that rescues Shift+digit (`XK_1`/`XK_exclam` → one code) cannot
-    /// help here, because `XK_at` is already folded onto the digit row.
+    /// Physical keys can emit different keysyms across modifier levels (e.g. `XK_at` vs `XK_q` for AltGr+Q).
     #[test]
     fn one_physical_key_can_report_two_different_codes() {
         assert_eq!(
@@ -2162,13 +1812,7 @@ mod tests {
         );
     }
 
-    /// AltGr+Q pressed, AltGr released first, Q released: the release must undo
-    /// the press even though the two keysyms disagree.
-    ///
-    /// NEGATIVE CONTROL: resolving the release from its own keysym
-    /// (`apply_key_state_change`'s `pressed_key_vks.remove(&keycode).or(vk)`
-    /// reduced to `vk`) removes Q — which was never pressed — and leaves Key2
-    /// latched for the life of the window.
+    /// Releasing a key after its modifier lifts removes the `VirtualKeyCode` inserted on press.
     #[test]
     fn a_level_three_press_and_release_cancel_out() {
         // German keycode 24 = the Q key.
@@ -2190,12 +1834,7 @@ mod tests {
         assert!(map.is_empty(), "the record must not outlive the key");
     }
 
-    /// The harm the asymmetry does: engine modifiers are DERIVED from
-    /// `pressed_virtual_keycodes`, so a modifier that is never removed makes the
-    /// whole app behave as if it were held down forever.
-    ///
-    /// NEGATIVE CONTROL: same reduction as above — the release resolves to no
-    /// code at all, removes nothing, and `ctrl_down()` stays true.
+    /// A release whose keysym maps to `None` still removes the pressed modifier recorded on press.
     #[test]
     fn a_release_that_resolves_to_nothing_still_lifts_the_modifier() {
         const CONTROL_KEYCODE: u32 = 37;
@@ -2215,11 +1854,7 @@ mod tests {
         );
     }
 
-    /// Two physical keys held at once are tracked independently: releasing one
-    /// must not disturb the other, whatever keysym either release carries.
-    ///
-    /// NEGATIVE CONTROL: same reduction as above — the `1` release resolves to
-    /// Key1 and the `q` release to Q, so Key2 survives both.
+    /// Two simultaneously held keys are tracked independently per physical keycode.
     #[test]
     fn two_keys_held_at_once_are_tracked_per_keycode() {
         const Q_KEYCODE: u32 = 24;
@@ -2239,10 +1874,7 @@ mod tests {
         assert!(state.pressed_virtual_keycodes.as_ref().is_empty());
     }
 
-    /// A keysym with no `VirtualKeyCode` (`ö`, a dead key, F13 on a keyboard
-    /// that has one) must not invent state on the press, and must therefore
-    /// find nothing to undo on the release — including the scancode, which the
-    /// press never wrote either.
+    /// Unmapped keysyms insert neither a `VirtualKeyCode` nor a scancode, leaving no stale state on release.
     #[test]
     fn an_unresolvable_key_writes_nothing_and_undoes_nothing() {
         const SPARE_KEYCODE: u32 = 47;
@@ -2260,10 +1892,7 @@ mod tests {
         assert!(state.is_key_down(VirtualKeyCode::Q));
     }
 
-    /// A key whose press this window never saw — held across a focus change, or
-    /// down before `resync_keyboard_state_from_vector` seeded the map — still
-    /// has to be removable, so the release falls back to its own keysym when
-    /// the map has no entry.
+    /// Releases without a recorded press entry fall back to translating their own keysym.
     #[test]
     fn a_release_without_a_recorded_press_falls_back_to_its_keysym() {
         let mut state = KeyboardState::default();
@@ -2280,14 +1909,7 @@ mod tests {
         keysym_to_virtual_keycode(keysym as KeySym)
     }
 
-    /// Punctuation carries the accelerators users actually press: `Ctrl+-` /
-    /// `Ctrl+=` (zoom), `Ctrl+,` (preferences), `Ctrl+/` (comment). With the
-    /// row unmapped, `VirtualKeyDown` never fired for any of them on X11 while
-    /// the same shortcut passed headlessly.
-    ///
-    /// NEGATIVE CONTROL: delete the `XK_minus | XK_underscore =>` arm (or any
-    /// other single arm named here) — that pair resolves to `None` and this
-    /// fails.
+    /// Verifies punctuation keysyms used by common accelerators (`Ctrl+-`, `Ctrl+=`, `Ctrl+,`, `Ctrl+/`).
     #[test]
     fn the_punctuation_row_is_mapped() {
         assert_eq!(vk(XK_minus), Some(VirtualKeyCode::Minus));
@@ -2303,13 +1925,7 @@ mod tests {
         assert_eq!(vk(XK_slash), Some(VirtualKeyCode::Slash));
     }
 
-    /// Media and browser keys produced NOTHING on Linux: the engine has
-    /// modelled these `VirtualKeyCode`s all along and Win32 already emits them,
-    /// but `grep XF86` across the whole x11 directory returned ZERO arms.
-    ///
-    /// The literals are asserted against the values in `XF86keysym.h` rather
-    /// than only against the named constants, because a constant that is
-    /// merely self-consistent maps a real key to the wrong action, silently.
+    /// Verifies `XF86XK_*` constants match `XF86keysym.h` hex literals.
     #[test]
     fn the_multimedia_keysym_constants_match_xf86keysym_h() {
         for (constant, literal, name) in [
@@ -2363,9 +1979,7 @@ mod tests {
         );
     }
 
-    /// `XF86XK_Back`/`Forward` are the BROWSER keys. They must NOT map to
-    /// `NavigateBackward`/`NavigateForward`, which are the two extra MOUSE
-    /// buttons - a distinct input the engine reports separately.
+    /// `XF86XK_Back`/`Forward` map to browser navigation (`WebBack`/`WebForward`), not extra mouse buttons.
     #[test]
     fn the_browser_keys_map_to_the_web_family_not_the_mouse_one() {
         assert_eq!(vk(XF86XK_Back), Some(VirtualKeyCode::WebBack));
@@ -2391,10 +2005,7 @@ mod tests {
         assert_eq!(vk(XF86XK_PowerOff), Some(VirtualKeyCode::Power));
     }
 
-    /// The XF86 block must not swallow neighbouring keysyms it does not
-    /// define. `0x1008ff1a` (Start) and `0x1008ff1d` (Calculator) sit INSIDE
-    /// the mapped range and are deliberately unmapped, so a range-based
-    /// implementation would wrongly claim them.
+    /// Deliberately unmapped keysyms inside the XF86 range (`Start`, `Calculator`, `AudioRecord`) return `None`.
     #[test]
     fn unmapped_xf86_keysyms_still_return_none() {
         assert_eq!(vk(0x1008ff1a), None, "XF86XK_Start is not mapped");
@@ -2402,14 +2013,7 @@ mod tests {
         assert_eq!(vk(0x1008ff1c), None, "XF86XK_AudioRecord is not mapped");
     }
 
-    /// X11 keysyms are shift-DEPENDENT: the press of `-` with Shift held
-    /// arrives as `XK_underscore` and its release as `XK_minus` once Shift is
-    /// up. Mapping the two forms to different codes would insert one and remove
-    /// the other, leaving the key held forever in `pressed_virtual_keycodes` —
-    /// from which the engine derives ctrl/shift/alt.
-    ///
-    /// NEGATIVE CONTROL: split any pair, e.g. `XK_plus => Some(VirtualKeyCode::Plus)`
-    /// as its own arm — the `equal`/`plus` assertion fails.
+    /// Plain and shifted forms of each key must resolve to the same `VirtualKeyCode` for press/release symmetry.
     #[test]
     fn every_shifted_form_folds_onto_its_unshifted_code() {
         for (plain, shifted, name) in [
@@ -2433,12 +2037,7 @@ mod tests {
         }
     }
 
-    /// The keypad has two keysym families — the digit with Num Lock on, the
-    /// navigation function with it off — and the same press/release argument
-    /// applies, so both fold onto one code.
-    ///
-    /// NEGATIVE CONTROL: drop `| XK_KP_End` from the `XK_KP_1` arm — the
-    /// numlock-off form resolves to `None`.
+    /// Keypad digit and navigation keysyms both resolve to the same `VirtualKeyCode`.
     #[test]
     fn the_keypad_is_mapped_at_both_numlock_levels() {
         assert_eq!(vk(XK_KP_0), Some(VirtualKeyCode::Numpad0));
@@ -2458,12 +2057,7 @@ mod tests {
         assert_eq!(vk(XK_KP_Divide), Some(VirtualKeyCode::NumpadDivide));
     }
 
-    /// AltGr is the third-level shift every non-US layout types `@`, `€` and
-    /// `\` with; X11 has no dedicated code for it, so it lands on RAlt like
-    /// everywhere else in the engine. Lock keys and Menu were likewise absent.
-    ///
-    /// NEGATIVE CONTROL: delete the
-    /// `XK_ISO_Level3_Shift | XK_Mode_switch => Some(VirtualKeyCode::RAlt)` arm.
+    /// AltGr (`ISO_Level3_Shift` / `Mode_switch` -> `RAlt`), lock keys, and `Menu` are mapped.
     #[test]
     fn altgr_lock_keys_and_menu_are_mapped() {
         assert_eq!(vk(XK_ISO_Level3_Shift), Some(VirtualKeyCode::RAlt));
@@ -2488,10 +2082,7 @@ mod tests {
         keysym_to_text(keysym as KeySym)
     }
 
-    /// The keysym fallback for typed text without libxkbcommon (XQuartz):
-    /// under a Latin-1 locale `XLookupString` hands back the single byte 0xE4
-    /// for `ä`, which decodes to U+FFFD; the keysym is 0xE4, i.e. U+00E4.
-    /// ASCII and Latin-1 keysyms are their own code points.
+    /// ASCII and Latin-1 keysyms decode directly to their Unicode code points (avoiding locale U+FFFD fallback).
     #[test]
     fn latin1_keysyms_are_their_own_characters() {
         assert_eq!(text(0x61).as_deref(), Some("a")); // XK_a
@@ -2525,11 +2116,7 @@ mod tests {
         assert_eq!(text(0xFFBD).as_deref(), Some("=")); // XK_KP_Equal
     }
 
-    /// Keys that type nothing must not type something in the fallback:
-    /// editing and function keys (their action comes from the
-    /// VirtualKeyCode), modifiers, a dead key (a compose PREFIX, not text), a
-    /// Num-Lock-off keypad key, DEL, and a legacy block this table does not
-    /// carry.
+    /// Control, function, modifier, dead, numlock-off keypad, and unmapped legacy keysyms yield `None`.
     #[test]
     fn keys_that_type_nothing_stay_silent() {
         for keysym in [
@@ -2561,13 +2148,7 @@ mod tests {
         }
     }
 
-    /// The `state` bitmask says a modifier is held, never which side. A user
-    /// holding RIGHT Shift used to end up with a phantom LShift that no release
-    /// could ever lift — the keysym path removed RShift, and the next pointer
-    /// event re-added LShift.
-    ///
-    /// NEGATIVE CONTROL: drop the `if !already` guard around the insert —
-    /// `LShift` appears and the first assertion fails.
+    /// Modifier bitmask updates do not add a phantom `LShift` while `RShift` is already held.
     #[test]
     fn a_held_right_modifier_grows_no_phantom_left_one() {
         let mut state = KeyboardState::default();
@@ -2586,8 +2167,7 @@ mod tests {
         assert!(!state.shift_down(), "a cleared bit lifts BOTH sides");
     }
 
-    /// Nothing held and the bit set: the left key stands in, so accelerators
-    /// still see the modifier.
+    /// When no side is recorded and a modifier bit is set, synthesize the left-side modifier key.
     #[test]
     fn a_set_bit_with_nothing_recorded_synthesizes_the_left_key() {
         let mut state = KeyboardState::default();
@@ -2596,11 +2176,7 @@ mod tests {
         assert!(state.is_key_down(VirtualKeyCode::LControl));
     }
 
-    /// AltGr (usually Mod5) had no mask at all, so an AltGr-composed
-    /// accelerator saw no modifier.
-    ///
-    /// NEGATIVE CONTROL: replace the `masks.altgr != 0 && (state & masks.altgr) != 0`
-    /// condition with `false` — RAlt never appears.
+    /// AltGr (`masks.altgr`) maps to `RAlt` independently of `masks.alt`.
     #[test]
     fn altgr_is_read_from_its_own_modifier_bit() {
         let m = masks(MOD1_MASK, MOD4_MASK, MOD5_MASK);
@@ -2613,13 +2189,7 @@ mod tests {
         assert!(!state.alt_down());
     }
 
-    /// WHICH `ModN` bit carries Alt / Super is a per-keyboard mapping;
-    /// Mod1/Mod4 are only the common case. Hardcoding them made every
-    /// remapped keyboard report the wrong modifiers.
-    ///
-    /// NEGATIVE CONTROL: substitute the literal `MOD1_MASK` for `masks.alt` in
-    /// `apply_modifier_mask_state` — Mod1 is read as Alt and the first
-    /// assertion fails.
+    /// Modifier bitmask decoding honors the queried per-keyboard `ModifierMasks` rather than hardcoded Mod1/Mod4.
     #[test]
     fn alt_follows_the_keyboards_own_modifier_map() {
         let m = masks(MOD3_MASK, MOD4_MASK, 0);
@@ -2632,13 +2202,7 @@ mod tests {
         assert!(state.alt_down());
     }
 
-    /// `XBufferOverflow` writes NOTHING and returns the size the commit needs.
-    /// The fixed 32-byte buffer overflows on any phrase past ~11 CJK
-    /// characters, and the untested status left the caller with a count it
-    /// never used — the whole composed sentence vanished.
-    ///
-    /// NEGATIVE CONTROL: delete the `if status == XBufferOverflow && count > 0`
-    /// retry block — `lookup_string_with` returns `None` and this fails.
+    /// Retries into a heap buffer when `XBufferOverflow` reports a commit exceeding the 32-byte stack buffer.
     #[test]
     fn an_ime_commit_larger_than_the_stack_buffer_is_not_dropped() {
         let phrase = "\u{3053}\u{308c}\u{306f}\u{65e5}\u{672c}\u{8a9e}\u{306e}\u{9577}\u{3044}\\
@@ -2684,8 +2248,7 @@ mod tests {
         assert_eq!(text.as_deref(), Some("ab"));
     }
 
-    /// A keysym-only lookup (Escape, arrows) reports no text — taking the
-    /// untouched buffer as a string would insert tofu into the document.
+    /// Keysym-only lookups (`XLookupKeySym`) ignore the uninitialized character buffer and return `None` text.
     #[test]
     fn a_keysym_only_lookup_yields_no_text() {
         let (text, keysym) = lookup_string_with(|_buf, _len, ks, st| {

@@ -1,24 +1,8 @@
-//! "Document modified, save?" lives in ONE place: the DOM event
-//! `EventFilter::Window(WindowEventFilter::CloseRequested)`, vetoed with
-//! `CallbackInfo::prevent_window_close()` (or the `CloseGuard` widget around
-//! the content). This proves, on the headless backend, that EVERY way a
-//! window is asked to close goes through that event before the window goes:
+//! Headless tests for `EventFilter::Window(WindowEventFilter::CloseRequested)` and close vetoes.
 //!
-//! - the window manager's close (`HeadlessEvent::Close`, the headless twin of
-//!   the title-bar X / Alt+F4 / WM_CLOSE / WM_DELETE_WINDOW);
-//! - the app's own `CallbackInfo::close_window()` (`CallbackChange::CloseWindow`);
-//! - the CSD titlebar's close button (`csd_close` queues a window state with
-//!   `flags.close_requested` raised);
-//!
-//! that a veto keeps the window open AND keeps what the vetoing callback
-//! changed (the title), that an unvetoed close closes after exactly one
-//! `CloseRequested`, and that the event reaches the DOM the app's last
-//! callback asked for (a save finished on a thread: `dirty = false` +
-//! `close_window` + `RefreshDom` in one writeback must not be held by the
-//! stale DOM's "unsaved" guard).
-//!
-//! The desktop backends share the protocol (`PlatformWindow::request_window_close`
-//! and `confirm_app_close`), so what this proves for headless is the shared half.
+//! Verifies that window-manager close, `CallbackInfo::close_window()`, and CSD close buttons all
+//! route through `CloseRequested`, honor `prevent_window_close()` while keeping callback state
+//! changes, close after one unvetoed request, and evaluate against pending DOM refreshes.
 
 use std::{
     cell::RefCell,
@@ -224,10 +208,7 @@ fn a_clean_window_closes_at_once() {
 
 #[test]
 fn close_requested_reaches_the_dom_the_apps_last_callback_asked_for() {
-    // The save ran on a thread; its writeback marks the document saved,
-    // asks for a new DOM and closes - in ONE callback. The DOM on screen
-    // still carries the "unsaved" veto; the close must be judged by the DOM
-    // the writeback asked for, or the user is asked again after saving.
+    // A callback clearing `dirty` alongside `RefreshDom` + `CloseWindow` must evaluate close against the new DOM.
     let (probe, mut window) = dirty_window_that_vetoes();
     probe.dirty.store(false, Ordering::SeqCst);
     window

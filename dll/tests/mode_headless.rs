@@ -1,15 +1,8 @@
-//! The app's light / dark MODE (`CallbackInfo::set_mode`) through the real
-//! shell pipeline (`HeadlessWindow`).
+//! Headless pipeline tests for app-wide light/dark mode (`CallbackInfo::set_mode`).
 //!
-//! What the layout-crate tests (`layout/tests/app_color_scheme_override.rs`)
-//! cannot see: that the switch reaches the window's light / dark at once, that
-//! it is a RESTYLE of the retained DOM (the app's `layout()` is not run again)
-//! unless `layout()` read the mode, that the desktop's own light / dark is
-//! remembered while the app pins one, and that windows opened afterwards start
-//! in the app's mode.
-//!
-//! The desktop here is the macOS light preset whatever the host runs, and
-//! `HeadlessWindow::set_system_theme` is the desktop flipping.
+//! Verifies immediate propagation, retained-DOM restyling without re-running `layout()`
+//! unless `layout()` reads the mode, preservation of the desktop theme while pinned, and
+//! inheritance by newly opened windows (using the macOS light preset as desktop baseline).
 
 use std::{
     cell::RefCell,
@@ -43,9 +36,8 @@ const PIN_LIGHT: OptionDarkLightMode = OptionDarkLightMode::Some(DarkLightMode::
 const PIN_DARK: OptionDarkLightMode = OptionDarkLightMode::Some(DarkLightMode::Dark);
 const FOLLOW: OptionDarkLightMode = OptionDarkLightMode::None;
 
-/// The mode is APP-wide: every window of ONE app shares it (`AppShared`). Each test opens its
-/// own app - from a config that follows the desktop unless the test pins a mode there - so
-/// the tests of this binary run side by side and none sees another's switch.
+/// Mode is app-wide across windows sharing an `AppShared`; each test creates its own
+/// app config so tests stay isolated when run in parallel.
 fn app_config() -> AppConfig {
     let mut config = AppConfig::default();
     config.system_style = light_desktop();
@@ -57,7 +49,7 @@ fn fresh_app() -> Arc<AppShared> {
     Arc::new(AppShared::new(&app_config()))
 }
 
-/// `AZ_MODE` outranks the app's mode; under it there is nothing to test.
+/// `AZ_MODE` overrides the app mode; skip mode-switching assertions when set.
 fn env_pinned() -> bool {
     azul_css::dynamic_selector::mode_pinned_by_env().is_some()
 }
@@ -65,8 +57,7 @@ fn env_pinned() -> bool {
 #[derive(Clone)]
 struct Model {
     layout_calls: Arc<AtomicU32>,
-    /// What the last `layout()` read through `get_mode`: 0 nothing, 1
-    /// light, 2 dark.
+    /// Mode observed by the last `layout()` via `get_mode`: 0 unset, 1 light, 2 dark.
     seen: Arc<AtomicU32>,
 }
 
@@ -87,8 +78,7 @@ impl Model {
     }
 }
 
-/// A `layout()` that never looks at the mode: its DOM is the same in both,
-/// every colour comes from the cascade.
+/// A `layout()` that never reads the mode (identical DOM in both, styled via cascade).
 extern "C" fn mode_blind_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     if let Some(model) = data.downcast_ref::<Model>() {
         model.layout_calls.fetch_add(1, Ordering::SeqCst);
@@ -124,7 +114,7 @@ fn light_desktop() -> azul_css::system::SystemStyle {
     azul_css::system::defaults::macos_modern_light()
 }
 
-/// What `make_window` opens: the layout callback and nothing else.
+/// Default window options carrying only the layout callback.
 fn window_options(layout: LayoutCallbackType) -> WindowCreateOptions {
     let mut options = WindowCreateOptions::default();
     options.window_state.layout_callback = LayoutCallback {
@@ -333,9 +323,7 @@ fn a_window_opened_after_the_switch_starts_in_the_apps_mode() {
     );
 }
 
-/// An app that switches the mode through `modify_window_state` gets it. The
-/// handler compared `theme`, asked for a `ModeChange` rebuild, and never
-/// WROTE the theme: the rebuilt `layout()` still saw the old mode.
+/// Verifies that updating `mode` via `modify_window_state` switches the window and rebuilds `layout()`.
 #[test]
 fn modify_window_state_with_a_new_mode_switches_the_window() {
     if env_pinned() {
@@ -358,9 +346,8 @@ fn modify_window_state_with_a_new_mode_switches_the_window() {
     assert_eq!(model.seen(), 2, "and the rebuilt layout() sees it");
 }
 
-/// A light / dark pushed through `modify_window_state` is the WINDOW's own
-/// choice, so the app's mode still outranks it (AZ_MODE > app > window >
-/// desktop).
+/// A mode pushed via `modify_window_state` is window-scoped and remains outranked by the app pin
+/// (`AZ_MODE > app > window > desktop`).
 #[test]
 fn modify_window_state_does_not_override_the_apps_pin() {
     if env_pinned() {
@@ -376,15 +363,10 @@ fn modify_window_state_does_not_override_the_apps_pin() {
     assert_eq!(mode_of(&window), DarkLightMode::Light);
 }
 
-// ---------------------------------------------------------------------------
-// The window's clear colour follows the MODE the window shows (W4 item 6.3)
-// ---------------------------------------------------------------------------
+// Window clear color follows the effective window mode (W4 item 6.3)
 
-/// A window as a DESKTOP shell opens it: the background is seeded from the
-/// scheme at creation (`resolve_initial_background_color`, which every shell
-/// calls before its `CommonWindowState`), and the CPU canvas follows the
-/// system background (every shell's `CpuBackend`; the headless one keeps a
-/// fixed canvas so offscreen output does not change with the machine).
+/// Opens a desktop-like window seeded with `resolve_initial_background_color` and
+/// `follow_system_background = true` (headless defaults to a fixed offscreen canvas).
 fn make_desktop_window_from(model: Model, options: WindowCreateOptions) -> HeadlessWindow {
     make_desktop_window_in(&fresh_app(), model, options)
 }
@@ -447,10 +429,7 @@ fn rgba(c: ColorU) -> [u8; 4] {
     [c.r, c.g, c.b, c.a]
 }
 
-/// The clear colour follows the scheme the window SHOWS. The background a
-/// shell seeds at creation came from the DESKTOP's palette and nothing moved
-/// it, so a dark pin on a light desktop painted dark widgets on a light
-/// canvas wherever the body did not reach.
+/// Verifies that the CPU clear color updates to match a pinned dark mode on a light desktop.
 #[test]
 fn a_dark_pin_clears_the_window_dark_on_a_light_desktop() {
     if env_pinned() {
@@ -469,8 +448,7 @@ fn a_dark_pin_clears_the_window_dark_on_a_light_desktop() {
     assert!(is_dark_rgba(clear), "the dark pin clears dark, got {clear:?}");
 }
 
-/// A window opened while the app is pinned dark starts on a dark canvas: the
-/// creation-time background was chosen from the DESKTOP's theme.
+/// Verifies that a window opened while the app is pinned dark starts on a dark canvas.
 #[test]
 fn a_window_opened_under_a_dark_pin_starts_on_a_dark_canvas() {
     if env_pinned() {
@@ -485,8 +463,7 @@ fn a_window_opened_under_a_dark_pin_starts_on_a_dark_canvas() {
     assert!(is_dark_rgba(clear), "a dark-pinned window clears dark, got {clear:?}");
 }
 
-/// A canvas nobody seeded takes the system window background - of the mode
-/// the window SHOWS, not of the desktop's palette.
+/// Verifies that an unseeded canvas uses the system background for the window's effective mode.
 #[test]
 fn an_unseeded_canvas_takes_the_system_background_of_the_mode_the_window_shows() {
     if env_pinned() {
@@ -603,14 +580,10 @@ fn modify_window_state_with_a_new_theme_moves_the_seeded_background() {
     assert!(is_dark_rgba(clear), "the pushed dark theme clears dark, got {clear:?}");
 }
 
-// ---------------------------------------------------------------------------
-// The native chrome follows the MODE too (W4 item 6.4)
-// ---------------------------------------------------------------------------
+// Native titlebar chrome follows the effective window mode (W4 item 6.4)
 
-/// Under a pin the native titlebar (macOS: `NSWindow.appearance`) is forced
-/// into the window's mode; while the window follows the desktop it inherits
-/// the desktop's. Nothing forced it, so a dark-pinned window kept a light
-/// titlebar on a light desktop.
+/// Verifies that native chrome (`NSWindow.appearance`) is forced when pinned and inherits from
+/// the desktop otherwise.
 #[test]
 fn the_native_chrome_is_forced_into_a_pinned_mode_and_inherits_otherwise() {
     if env_pinned() {

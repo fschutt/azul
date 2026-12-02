@@ -1,26 +1,10 @@
-//! The model of the built-in recognizer, and how it gets onto the disk: nothing of it is bundled, the
-//! program fetches it when it is first needed, once, if the app and the user allow it.
+//! Built-in speech model store and resumable downloader (`ModelFetch` seam).
 //!
-//! * the model is a pinned file ([`ModelSource`]: where it is, how large, which SHA-256), kept in a
-//!   folder of its own (the user's cache folder, or the one the app names) under a name that carries
-//!   the start of the checksum, so another model never reads the file of the first;
-//! * [`DownloadPolicy`] is the app's switch (the user's, through the app): `Never` fetches nothing, `Ask`
-//!   (the default) fetches nothing until the app has [allowed](ModelStore::allow) it, which is the
-//!   consent step an app shows its user ("the speech model, 16.9 MB from huggingface.co: download?"),
-//!   `Automatic` fetches at the first need. An offline program fetches nothing in any of them;
-//! * the download is resumable and windowed (`azul_layout::ranged_download`): it runs on a thread of its own,
-//!   its progress is read with [`ModelStore::state`] without waiting, [`ModelStore::cancel`] stops it at
-//!   the next window and keeps what came, and the next allow resumes from there;
-//! * what came is trusted only when its size and its checksum are the pinned ones; then, and only then,
-//!   the file gets its name (one `rename`: a program that dies half way leaves a `.partial` file, never a
-//!   model that is half a model).
-//!
-//! * only https is fetched from, redirects are capped by the shared download, and nothing that came is ever
-//!   executed or loaded as code: it is the DATA an engine that is already in the program reads. A store build
-//!   (iOS, Android, a store's desktop app) has this code and downloads data only: what a store forbids, a
-//!   program that fetches and installs a program of its own, is compiled out of such a build (the updater).
-//!
-//! The transport is a seam ([`ModelFetch`]) so the rules above are tested without a network.
+//! Models are not bundled; [`ModelStore`] fetches a pinned [`ModelSource`] (size + SHA-256)
+//! into a checksum-prefixed cache file according to [`DownloadPolicy`] (`Never`, `Ask` default,
+//! or `Automatic`) when online. Downloads run on a background thread via `azul_layout::ranged_download`
+//! into a `.partial` file, verify size and SHA-256 before atomic rename, and only allow HTTPS
+//! data downloads (no executable code, safe for app-store builds).
 
 // The items are `pub` for the tests and for the parts of the module that are re-exported.
 #![allow(unreachable_pub)]
@@ -44,7 +28,7 @@ pub struct ModelSource {
     pub sha256: &'static str,
     /// The size of the file, bytes.
     pub bytes: u64,
-    /// The licence the model's own card names, for the sentence that asks the user.
+    /// Model-card license name shown in download consent prompts.
     pub licence: &'static str,
 }
 
@@ -118,13 +102,12 @@ pub enum FetchError {
 
 /// How the bytes arrive, and how a file is checked: the seam the rules of the store are tested through.
 pub trait ModelFetch: Send + Sync {
-    /// Downloads `source` into `partial`, appending to what is there (an earlier, stopped attempt), and
-    /// calls `progress` with the bytes that are on disk and the size when it is known. `cancel` is asked
-    /// between the windows: true stops the download there.
+    /// Downloads `source` into `partial` (resuming if present), invoking `progress(done, total)`
+    /// and aborting between windows when `cancel()` returns `true`.
     ///
     /// # Errors
     ///
-    /// [`FetchError`] when it is stopped, refused or broke.
+    /// Returns [`FetchError`] if cancelled, refused, or failed.
     fn download(
         &self,
         source: &ModelSource,
@@ -133,11 +116,11 @@ pub trait ModelFetch: Send + Sync {
         cancel: &dyn Fn() -> bool,
     ) -> Result<(), FetchError>;
 
-    /// The SHA-256 of the file at `path`, 64 lowercase hex digits.
+    /// Computes the lowercase 64-character hex SHA-256 digest of `path`.
     ///
     /// # Errors
     ///
-    /// The sentence of the I/O error.
+    /// Returns an error message on I/O failure.
     fn sha256_hex(&self, path: &Path) -> Result<String, String>;
 }
 
@@ -233,9 +216,7 @@ fn host_of(url: &str) -> &str {
 }
 
 impl ModelStore {
-    /// A store for `source`, fetched through `fetch`, kept in `default_dir` (the platform's cache folder
-    /// for the program: `None` where the platform has none, and the app then names one). The policy is
-    /// `Ask`, and the program is online.
+    /// Creates a store for `source` using `fetch` and optional `default_dir` (`DownloadPolicy::Ask`, online by default).
     #[must_use]
     pub fn new(source: &'static ModelSource, fetch: Arc<dyn ModelFetch>, default_dir: Option<PathBuf>) -> Self {
         Self {
@@ -279,7 +260,7 @@ impl ModelStore {
         lock(&self.shared.config).policy
     }
 
-    /// An offline program fetches nothing, whatever the policy and whoever allowed it.
+    /// Disables all downloads regardless of policy or prior consent when `offline` is `true`.
     pub fn set_offline(&self, offline: bool) {
         lock(&self.shared.config).offline = offline;
     }
@@ -367,8 +348,8 @@ impl ModelStore {
         state
     }
 
-    /// The recognizer needs the model now: what the policy says happens. Present, offline, failed and
-    /// `Never` do nothing; `Automatic` (and `Ask` once allowed) starts the download. Answers the state.
+    /// Notifies the store that the recognizer needs the model; starts downloading under `Automatic`
+    /// (or consented `Ask`) and returns the resulting state.
     pub fn request(&self) -> ModelState {
         let state = self.state();
         if state.phase == ModelPhase::Missing {
@@ -381,9 +362,8 @@ impl ModelStore {
         state
     }
 
-    /// The app has asked its user and the user said yes (or the app decided so): fetches the model now,
-    /// unless it is there, the program is offline or there is no folder. Allowing again after a failure
-    /// tries again. Answers the state.
+    /// Records user consent and starts or retries downloading if online, configured with a folder,
+    /// and policy is not `Never`; returns the updated state.
     pub fn allow(&self) -> ModelState {
         {
             let mut config = lock(&self.shared.config);
@@ -391,7 +371,7 @@ impl ModelStore {
         }
         lock(&self.shared.live).failure = None;
         let state = self.state();
-        // `Never` is absolute: nothing is fetched, whoever allows it.
+        // `DownloadPolicy::Never` prohibits fetching even with consent.
         if self.policy() != DownloadPolicy::Never
             && matches!(state.phase, ModelPhase::Missing | ModelPhase::NeedsConsent | ModelPhase::Downloading)
         {
@@ -475,8 +455,7 @@ impl Shared {
         if self.complete(&file) {
             return Ok(());
         }
-        // Nothing is fetched over a plain connection: what arrives is checked, but a download the network can
-        // read and change is not asked for.
+        // Reject non-HTTPS URLs so unverified or tampered downloads are never requested.
         if !self.source.url.starts_with("https://") {
             return Err(Stop::Failed(format!(
                 "the model's address is not an https one ({}): nothing is fetched over a plain connection",

@@ -80,10 +80,8 @@ fn logical_px_and_the_shape_of_a_hole() {
     assert_eq!(guess_shape(Px { left: 400, top: 0, right: 680, bottom: 90 }), ShapeGuess::RoundedRect);
 }
 
-/// The engine asks Java for the window's first insets when its surface is created: five insets, then the features array. The split gives
-/// back what [`decode`] reads, and a snapshot with no features (a platform that refused them) is the insets alone.
-///
-/// Mutation: the split taken at 4 (the keyboard's inset read as the version of the features).
+/// Initial inset snapshots consist of 5 insets followed optionally by the display-features array
+/// (or just the 5 insets when features are unavailable).
 #[test]
 fn the_first_insets_snapshot_is_five_insets_then_the_features_array() {
     let mut snapshot = vec![128, 126, 0, 0, 0];
@@ -101,11 +99,8 @@ fn the_first_insets_snapshot_is_five_insets_then_the_features_array() {
     assert!(split_snapshot(&[]).is_none());
 }
 
-/// The system applies what the app asked of the system bars in the window's first dispatches: the very first shows the window before the request (the
-/// status bar still shown), the next one, a few milliseconds later, the bar hidden. A bar the app asked to hide that the snapshot still shows, or says
-/// nothing of, is a request the snapshot does not show yet; an app that asks nothing never waits.
-///
-/// Mutation: the answer true whenever the app asks for something (the gate that skipped the snapshot for `AzWriter` although it showed the request done).
+/// `bars_request_moves_insets` waits only when a requested bar-hiding change is not yet reflected
+/// in the snapshot's feature state (or when no features are present for a pending request).
 #[test]
 fn a_request_the_snapshot_shows_done_moves_nothing() {
     let bar = |visible| Some(Bar { rect: Px { left: 0, top: 0, right: 1080, bottom: 128 }, visible });

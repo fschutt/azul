@@ -1,10 +1,6 @@
-//! Dynamic loading of Win32 DLLs.
+//! Dynamic (`dlopen`-style) loading of Win32 DLLs and structs for cross-compilation without link-time Win32 libraries.
 //!
-//! This module provides safe abstractions for loading Win32 DLLs and their functions
-//! using `dlopen`-style dynamic loading. This is necessary for cross-compilation
-//! from macOS where the Win32 API is not available at link time.
-//!
-//! Safety: All function pointers are checked for null before being wrapped in Option types.
+//! Safety: All function pointers are checked for null before being wrapped in `Option` types.
 
 use std::sync::Arc;
 
@@ -37,7 +33,7 @@ pub type ATOM = u16;
 /// Window procedure callback type
 pub type WNDPROC = Option<unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>;
 
-/// Win32 RECT structure
+/// Win32 `RECT` structure.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RECT {
@@ -47,12 +43,7 @@ pub struct RECT {
     pub bottom: i32,
 }
 
-// -- Raw input (WM_INPUT) --
-//
-// Relative pointer motion that never stops at a screen edge. `WM_MOUSEMOVE`
-// cannot answer this: it reports an ABSOLUTE client position, so once the
-// cursor is confined (or hidden) by a pointer lock it stops changing and the
-// deltas vanish exactly when a first-person camera needs them.
+// Raw input (WM_INPUT): provides relative motion deltas even when the cursor is confined or hidden.
 
 /// One device registration for `RegisterRawInputDevices`.
 #[repr(C)]
@@ -77,21 +68,16 @@ pub struct RAWINPUTHEADER {
 #[derive(Debug, Clone, Copy)]
 pub struct RAWMOUSE {
     pub usFlags: u16,
-    /// The documented layout is a union of `ulButtons` with a
-    /// `{ usButtonFlags, usButtonData }` pair. Both are 4 bytes at the same
-    /// offset, and only the motion fields are read here, so the union is
-    /// represented by its `ULONG` arm.
+    /// Union with `{ usButtonFlags, usButtonData }` (4 bytes at same offset); kept as `u32` since only motion fields are read.
     pub ulButtons: u32,
     pub ulRawButtons: u32,
-    /// Motion since the last report. RELATIVE unless `usFlags` says otherwise.
+    /// Motion delta since the last report (relative unless `usFlags` indicates absolute).
     pub lLastX: i32,
     pub lLastY: i32,
     pub ulExtraInformation: u32,
 }
 
-/// `RAWINPUT` restricted to its mouse arm — the real type is a union over
-/// mouse / keyboard / HID, and `dwType` says which arm is live. Only
-/// `RIM_TYPEMOUSE` is read here, and the type is checked before the arm is.
+/// `RAWINPUT` mouse variant; callers must verify `header.dwType == RIM_TYPEMOUSE` before reading `mouse`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct RAWINPUTMOUSE {
@@ -99,12 +85,7 @@ pub struct RAWINPUTMOUSE {
     pub mouse: RAWMOUSE,
 }
 
-// These layouts are read straight out of an OS-filled buffer, so a wrong
-// offset does not fail — it silently returns a different field. `GetRawInputData`
-// is also handed `size_of::<RAWINPUTHEADER>()` as its header size, and the OS
-// validates that, so a wrong size there makes every call fail at runtime with
-// no diagnostic. Checked at COMPILE time instead, for the 64-bit ABI these
-// targets use.
+// Verified at compile time for 64-bit ABI because GetRawInputData validates header size and silent offset mismatches corrupt reads.
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use core::mem::{align_of, size_of};
@@ -136,15 +117,9 @@ pub const RIM_TYPEMOUSE: u32 = 0;
 /// `RAWMOUSE.usFlags`: motion is absolute, not the usual relative.
 pub const MOUSE_MOVE_ABSOLUTE: u16 = 0x01;
 
-// -- Generic HID over raw input (9f-i-b) --
-//
-// The same `WM_INPUT` stream the mouse arm above uses, with `dwType ==
-// RIM_TYPEHID`. What differs is that the payload is VARIABLE length:
-// `dwSizeHid * dwCount` bytes follow the struct, so it cannot be read into a
-// fixed-size type the way `RAWINPUTMOUSE` can.
+// Generic HID over WM_INPUT (RIM_TYPEHID): variable-length payload (`dwSizeHid * dwCount` bytes) follows the header.
 
-/// `RAWHID`. `bRawData` is a flexible array - the `[u8; 1]` matches the SDK's
-/// own declaration and is a HANDLE for the trailing bytes, never the extent.
+/// `RAWHID` with flexible `bRawData` tail (`[u8; 1]` placeholder matching the Windows SDK).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct RAWHID {
@@ -169,11 +144,7 @@ pub struct RAWINPUTDEVICELIST {
     pub dwType: u32,
 }
 
-/// `RID_DEVICE_INFO_HID` - vendor, product, usage page and usage.
-///
-/// This is why **hid.dll is not needed**: the 9f-i note said the vid/pid would
-/// require `HidD_GetAttributes`, but `GetRawInputDeviceInfoW(RIDI_DEVICEINFO)`
-/// already returns all four fields, so no extra library is loaded at all.
+/// `RID_DEVICE_INFO_HID`: vendor, product, usage page, and usage from `GetRawInputDeviceInfoW(RIDI_DEVICEINFO)` (avoids loading `hid.dll`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RID_DEVICE_INFO_HID {
@@ -184,13 +155,7 @@ pub struct RID_DEVICE_INFO_HID {
     pub usUsage: u16,
 }
 
-/// `RID_DEVICE_INFO`, with the union represented by its LARGEST arm.
-///
-/// The real type unions mouse (16 bytes), keyboard (24) and hid (16). The
-/// keyboard arm is the largest, so the union is 24 bytes and the struct is 32;
-/// `_union_pad` reserves exactly that and the HID arm is read from its head.
-/// The OS validates `cbSize`, so a wrong total makes every call fail with no
-/// diagnostic - which is what the compile-time assertion below exists to stop.
+/// `RID_DEVICE_INFO` padded to the largest union arm (keyboard = 24 bytes, total 32 bytes) so `cbSize` validation succeeds.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RID_DEVICE_INFO {
@@ -216,8 +181,7 @@ const _: () = {
 pub const RIM_TYPEHID: u32 = 2;
 /// `GetRawInputDeviceInfoW`: fill a `RID_DEVICE_INFO`.
 pub const RIDI_DEVICEINFO: u32 = 0x2000_000b;
-/// `GetRawInputDeviceInfoW`: the device interface path. NOTE its size is a
-/// CHARACTER count, not a byte count - the one command where that is true.
+/// `GetRawInputDeviceInfoW` device interface path command (size parameter is a character count, not bytes).
 pub const RIDI_DEVICENAME: u32 = 0x2000_0007;
 
 impl RECT {
@@ -234,7 +198,7 @@ impl RECT {
 pub const PM_REMOVE: u32 = 0x0001;
 pub const TME_LEAVE: u32 = 0x00000002;
 
-/// Win32 POINT structure
+/// Win32 `POINT` structure.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct POINT {
@@ -242,9 +206,7 @@ pub struct POINT {
     pub y: i32,
 }
 
-/// Win32 MONITORINFOEXW structure — `GetMonitorInfoW` with the device-name
-/// tail. `cbSize` must be set to the size of THIS struct (not MONITORINFO)
-/// or the call fails.
+/// Win32 `MONITORINFOEXW` structure; `cbSize` must be `size_of::<MONITORINFOEXW>()` (not `MONITORINFO`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct MONITORINFOEXW {
@@ -258,7 +220,7 @@ pub struct MONITORINFOEXW {
 /// `MonitorFromWindow` flag: return the monitor closest to the window.
 pub const MONITOR_DEFAULTTONEAREST: u32 = 2;
 
-/// Win32 TRACKMOUSEEVENT structure
+/// Win32 `TRACKMOUSEEVENT` structure.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct TRACKMOUSEEVENT {
@@ -292,7 +254,7 @@ impl Default for MSG {
     }
 }
 
-/// Win32 WNDCLASSW structure
+/// Win32 `WNDCLASSW` structure.
 #[repr(C)]
 pub struct WNDCLASSW {
     pub style: u32,
@@ -307,7 +269,7 @@ pub struct WNDCLASSW {
     pub lpszClassName: *const u16,
 }
 
-/// Win32 COMPOSITIONFORM structure for IME composition window positioning
+/// Win32 `COMPOSITIONFORM` structure for IME composition window positioning.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct COMPOSITIONFORM {
@@ -316,11 +278,7 @@ pub struct COMPOSITIONFORM {
     pub rcArea: RECT,
 }
 
-/// Win32 CANDIDATEFORM structure for IME candidate-list positioning.
-///
-/// The composition (preedit) window and the candidate list are positioned
-/// through two SEPARATE forms — `ImmSetCompositionWindow` moves only the
-/// former, so the candidate list has to be placed with this one.
+/// Win32 `CANDIDATEFORM` structure for IME candidate-list positioning (`ImmSetCompositionWindow` moves only the preedit window).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct CANDIDATEFORM {
@@ -330,11 +288,7 @@ pub struct CANDIDATEFORM {
     pub rcArea: RECT,
 }
 
-/// Win32 IMECHARPOSITION structure — the reply buffer of a
-/// `WM_IME_REQUEST` / `IMR_QUERYCHARPOSITION`, which is what TSF-based IMEs
-/// query instead of reading the IMM composition form. `dwSize` and
-/// `dwCharPos` are filled in by the IME; the application fills `pt`
-/// (SCREEN coordinates), `cLineHeight` and `rcDocument` (also screen).
+/// Win32 `IMECHARPOSITION` buffer for `WM_IME_REQUEST` / `IMR_QUERYCHARPOSITION` (TSF IMEs; app fills screen coordinates `pt`, `cLineHeight`, and `rcDocument`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct IMECHARPOSITION {
@@ -382,8 +336,7 @@ pub mod constants {
     pub const WS_THICKFRAME: u32 = 0x00040000;
     pub const WS_MINIMIZEBOX: u32 = 0x00020000;
     pub const WS_MAXIMIZEBOX: u32 = 0x00010000;
-    /// Same value as WS_MAXIMIZEBOX per Win32 API — they share the same bit
-    /// but apply in different contexts (child vs. overlapped windows).
+    /// Shares the `WS_MAXIMIZEBOX` bit, interpreted as tab-stop for child windows.
     pub const WS_TABSTOP: u32 = 0x00010000;
     pub const WS_POPUP: u32 = 0x80000000;
 
@@ -689,26 +642,20 @@ pub struct User32Functions {
     // `WM_LBUTTONUP`, so the only way to learn the button came up is to ask.
     pub GetKeyState: unsafe extern "system" fn(i32) -> i16,
 
-    // Frameless-window geometry (`WM_NCCALCSIZE`): a maximized window whose
-    // non-client area was removed still has its frame laid out OUTSIDE the
-    // monitor, so its client rect must be pinned to the monitor's work area.
+    // Needed for WM_NCCALCSIZE on maximized frameless windows to clamp client rects inside the monitor work area.
     pub IsZoomed: unsafe extern "system" fn(HWND) -> BOOL,
     pub SetCapture: unsafe extern "system" fn(HWND) -> HWND,
     pub ReleaseCapture: unsafe extern "system" fn() -> BOOL,
-    /// The window that currently owns the mouse capture (NULL = none). Used to
-    /// tell a real pointer-leave apart from the `WM_MOUSELEAVE` that fires
-    /// while a captured drag is still running.
+    /// Window owning mouse capture (`NULL` if none), used to ignore `WM_MOUSELEAVE` during captured drags.
     pub GetCapture: unsafe extern "system" fn() -> HWND,
     pub LoadCursorW: unsafe extern "system" fn(HINSTANCE, *const u16) -> HCURSOR,
     pub SetCursor: unsafe extern "system" fn(HCURSOR) -> HCURSOR,
     /// Confine the cursor to a screen rectangle; `null` releases it.
     pub ClipCursor: unsafe extern "system" fn(*const RECT) -> BOOL,
-    /// The "extra info" the injector stamped on the CURRENT message. For
-    /// pointer messages Windows uses it to say a pen or a finger produced
-    /// them; an ordinary mouse leaves it clear.
+    /// Extra injector info for the current message (distinguishes pen/touch from mouse).
     pub GetMessageExtraInfo: unsafe extern "system" fn() -> isize,
     pub RegisterRawInputDevices: unsafe extern "system" fn(*const RAWINPUTDEVICE, u32, u32) -> BOOL,
-    /// Returns the byte count written, or `u32::MAX` on error — NOT a BOOL.
+    /// Returns bytes written, or `u32::MAX` on error (not a `BOOL`).
     pub GetRawInputData:
         unsafe extern "system" fn(isize, u32, *mut core::ffi::c_void, *mut u32, u32) -> u32,
     /// Enumerate every raw-input device. `None` buffer = "how many?".
@@ -718,16 +665,12 @@ pub struct User32Functions {
     /// `RIDI_DEVICENAME` the interface path.
     pub GetRawInputDeviceInfoW:
         unsafe extern "system" fn(isize, u32, *mut core::ffi::c_void, *mut u32) -> u32,
-    /// Show/hide the cursor. This is a COUNTER, not a flag — every hide must
-    /// be matched by exactly one show or the cursor stays gone process-wide.
+    /// Adjusts the process-wide cursor visibility counter; every hide must be paired with a show.
     pub ShowCursor: unsafe extern "system" fn(BOOL) -> i32,
     pub TrackMouseEvent: unsafe extern "system" fn(*mut TRACKMOUSEEVENT) -> BOOL,
 
     // Keyboard
-    /// Snapshot of all 256 virtual-key states (high bit = down). The only way
-    /// to learn about key releases that were delivered to ANOTHER window —
-    /// after Alt+Tab the Alt release never reaches us, so the pressed set has
-    /// to be re-read from the OS on focus gain instead of tracked by messages.
+    /// Reads all 256 virtual-key states (high bit = down) to resync pressed keys after focus changes (e.g., Alt+Tab).
     pub GetKeyboardState: unsafe extern "system" fn(*mut u8) -> BOOL,
 
     // Pointer input (touch + pen, Windows 8+). Optional — None on older Windows.
@@ -745,13 +688,9 @@ pub struct User32Functions {
 
     // Messages
     pub SendMessageW: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
-    /// Build an HICON from an ICONINFO (a 32bpp colour bitmap + a mask).
-    /// The colour bitmap carries STRAIGHT alpha, not premultiplied - the
-    /// opposite of what `UpdateLayeredWindow` and `AlphaBlend` want, which is
-    /// why icons built by copying that code come out with dark fringes.
+    /// Creates an `HICON` from `ICONINFO` (expects straight-alpha 32bpp color bitmap, unlike `AlphaBlend`).
     pub CreateIconIndirect: unsafe extern "system" fn(*const IconInfo) -> HICON,
-    /// `WM_SETICON` does NOT take ownership and returns the PREVIOUS icon, so
-    /// the caller destroys both the old one and its own on teardown.
+    /// Destroys an `HICON`; callers must destroy both the previous icon returned by `WM_SETICON` and their own on teardown.
     pub DestroyIcon: unsafe extern "system" fn(HICON) -> BOOL,
     pub PostMessageW: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> BOOL,
     pub GetMessageW: unsafe extern "system" fn(*mut MSG, HWND, u32, u32) -> BOOL,
@@ -765,9 +704,7 @@ pub struct User32Functions {
     pub KillTimer: unsafe extern "system" fn(HWND, usize) -> BOOL,
 }
 
-/// `ICONINFO`. `fIcon = TRUE` means an icon (hotspot ignored); FALSE means a
-/// cursor. Both bitmaps are owned by the CALLER - `CreateIconIndirect` copies
-/// them, so they must be deleted afterwards or they leak on every icon change.
+/// `ICONINFO` (`fIcon = TRUE` for icons, `FALSE` for cursors); caller retains ownership of both bitmaps since `CreateIconIndirect` copies them.
 #[repr(C)]
 pub struct IconInfo {
     pub fIcon: BOOL,
@@ -781,9 +718,7 @@ pub struct IconInfo {
 #[derive(Copy, Clone)]
 pub struct Gdi32Functions {
     pub CreateSolidBrush: unsafe extern "system" fn(u32) -> HBRUSH,
-    /// (w, h, planes, bpp, bits) - used for an icon's 1bpp AND mask. With a
-    /// 32bpp colour bitmap the mask is ignored for blending, but ICONINFO still
-    /// requires one, so it is supplied all-zero.
+    /// Creates a bitmap (used for the 1bpp `ICONINFO` AND mask, supplied zeroed for 32bpp color icons).
     pub CreateBitmap: unsafe extern "system" fn(
         i32,
         i32,
@@ -825,10 +760,7 @@ pub struct Gdi32Functions {
         u32,
         u32,
     ) -> i32,
-    /// #27 native backbuffer: persistent DIB section the renderer draws into.
-    /// (hdc, lpbmi, usage, ppvBits, hSection, offset) — lpbmi points at a
-    /// `BitmapInfoBitfields` (BI_BITFIELDS + 3 masks) reinterpreted as the
-    /// plain header, exactly how GDI reads it.
+    /// Creates a persistent DIB section backbuffer (`lpbmi` points to `BitmapInfoBitfields` cast as `BitmapInfoHeader`).
     pub CreateDIBSection: unsafe extern "system" fn(
         HDC,
         *const BitmapInfoHeader,
@@ -843,8 +775,7 @@ pub struct Gdi32Functions {
     /// (dst, x, y, w, h, src, xSrc, ySrc, rop)
     pub BitBlt: unsafe extern "system" fn(HDC, i32, i32, i32, i32, HDC, i32, i32, u32) -> BOOL,
     pub DeleteDC: unsafe extern "system" fn(HDC) -> BOOL,
-    /// Reads one pixel as COLORREF (0x00BBGGRR) — the runtime probe that
-    /// proves the RGBA-mask DIB section is honored on this GDI stack.
+    /// Reads one pixel as `COLORREF` (`0x00BBGGRR`) to verify RGBA-mask DIB section ordering.
     pub GetPixel: unsafe extern "system" fn(HDC, i32, i32) -> u32,
     pub GetDeviceCaps: unsafe extern "system" fn(HDC, i32) -> i32,
     pub ChoosePixelFormat: unsafe extern "system" fn(HDC, *const PIXELFORMATDESCRIPTOR) -> i32,
@@ -854,8 +785,7 @@ pub struct Gdi32Functions {
     pub SwapBuffers: unsafe extern "system" fn(HDC) -> BOOL,
 }
 
-/// BI_BITFIELDS: `biCompression` value saying "channel masks follow the
-/// header" — how a DIB declares the renderer's R,G,B,A byte order (#27).
+/// `biCompression` value indicating channel masks follow the `BITMAPINFOHEADER`.
 pub const BI_BITFIELDS: u32 = 3;
 
 /// `BITMAPINFO` with the three BI_BITFIELDS channel masks (#27). GDI reads
@@ -869,7 +799,7 @@ pub struct BitmapInfoBitfields {
     pub masks: [u32; 3],
 }
 
-/// BITMAPINFOHEADER for StretchDIBits - describes pixel format of source data
+/// `BITMAPINFOHEADER` describing source pixel format for `StretchDIBits`.
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct BitmapInfoHeader {
@@ -888,10 +818,10 @@ pub struct BitmapInfoHeader {
 
 /// DIB_RGB_COLORS - color table contains literal RGB values
 pub const DIB_RGB_COLORS: u32 = 0;
-/// SRCCOPY raster operation - copy source to destination
+/// `SRCCOPY` raster operation (copy source to destination).
 pub const SRCCOPY: u32 = 0x00CC0020;
 
-/// HRGN type for region handles
+/// `HRGN` region handle.
 pub type HRGN = *mut core::ffi::c_void;
 
 /// Win32 imm32.dll function pointers for IME (Input Method Editor)
@@ -902,13 +832,9 @@ pub struct Imm32Functions {
     pub ImmGetCompositionStringW:
         unsafe extern "system" fn(HIMC, u32, *mut core::ffi::c_void, u32) -> i32,
     pub ImmSetCompositionWindow: unsafe extern "system" fn(HIMC, *const COMPOSITIONFORM) -> BOOL,
-    /// Positions the CANDIDATE list (`ImmSetCompositionWindow` only moves the
-    /// preedit window) — without it the candidate list stays wherever the IME
-    /// first placed it while the caret moves on.
+    /// Positions the IME candidate list (`ImmSetCompositionWindow` moves only the preedit window).
     pub ImmSetCandidateWindow: unsafe extern "system" fn(HIMC, *const CANDIDATEFORM) -> BOOL,
-    /// MWA-C-text_input: associate/dissociate the IME context per editable
-    /// focus (NULL HIMC = IME disabled for the window). Returns the
-    /// previously associated context.
+    /// Associates or dissociates an IME context (`NULL` disables IME for the window), returning the previous context.
     pub ImmAssociateContext: unsafe extern "system" fn(HWND, HIMC) -> HIMC,
 }
 
@@ -928,9 +854,7 @@ pub struct Kernel32Functions {
     pub GetModuleHandleW: unsafe extern "system" fn(*const u16) -> HINSTANCE,
 }
 
-// ============================================================================
 // DWM (Desktop Window Manager) API for Windows 11 transparency effects
-// ============================================================================
 
 /// DWM_SYSTEMBACKDROP_TYPE enum (Windows 11 22H2+)
 /// Used with DWMWA_SYSTEMBACKDROP_TYPE to set Mica/Acrylic effects
@@ -949,11 +873,11 @@ pub enum DWM_SYSTEMBACKDROP_TYPE {
     DWMSBT_TABBEDWINDOW = 4,
 }
 
-/// DWMWINDOWATTRIBUTE constants for DwmSetWindowAttribute
+/// `DWMWINDOWATTRIBUTE` constants for `DwmSetWindowAttribute`.
 pub const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 pub const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
 
-/// MARGINS structure for DwmExtendFrameIntoClientArea
+/// `MARGINS` structure for `DwmExtendFrameIntoClientArea`.
 #[repr(C)]
 #[derive(Debug, Copy, Clone, Default)]
 pub struct MARGINS {
@@ -976,8 +900,7 @@ impl MARGINS {
     }
 }
 
-/// DWM_BLURBEHIND structure for DwmEnableBlurBehindWindow
-/// Used to achieve true transparent background with OpenGL
+/// `DWM_BLURBEHIND` structure for `DwmEnableBlurBehindWindow` (OpenGL transparent backgrounds).
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct DWM_BLURBEHIND {
@@ -1070,13 +993,7 @@ pub struct Opengl32Functions {
     pub wglGetCurrentDC: unsafe extern "system" fn() -> HDC,
 }
 
-/// Pre-load commonly used Win32 DLLs.
-///
-/// DLL handles are wrapped in [`Arc`] so cheap clones (e.g. handing a copy
-/// to a tooltip window) keep the underlying libraries alive until every
-/// holder has dropped. The previous design replaced cloned handles with
-/// `None`, which left function pointers dangling once the original was
-/// dropped — a use-after-free risk fixed by refcounting here.
+/// Dynamically loaded Win32 DLLs and function tables (`Arc`-wrapped so clones keep handles alive until all holders drop).
 #[derive(Clone)]
 pub struct Win32Libraries {
     pub user32_dll: Option<Arc<DynamicLibrary>>,
@@ -1161,11 +1078,7 @@ impl Win32Libraries {
                 GetForegroundWindow: user32_dll.get_symbol("GetForegroundWindow")?,
                 IsProcessDPIAware: user32_dll.get_symbol("IsProcessDPIAware").ok(),
 
-                // Window properties
-                // SetWindowLongPtrW/GetWindowLongPtrW are 64-bit-aware wrappers
-                // that only exist as real exports on 64-bit Windows. On 32-bit
-                // Windows (including Win9x/XP), they're #defines to SetWindowLongW/
-                // GetWindowLongW. Fall back to the non-Ptr versions for compat.
+                // Fall back to SetWindowLongW/GetWindowLongW on 32-bit Windows where *PtrW may not be exported.
                 SetWindowLongPtrW: user32_dll
                     .get_symbol("SetWindowLongPtrW")
                     .or_else(|_| user32_dll.get_symbol("SetWindowLongW"))?,
@@ -1428,9 +1341,7 @@ mod tests {
     }
 }
 
-/// `GESTUREINFO` (winuser.h). Carries the gesture id, the screen-space anchor
-/// point and a 64-bit argument whose meaning depends on the id — the zoom
-/// distance for `GID_ZOOM`, the rotation angle for `GID_ROTATE`.
+/// `GESTUREINFO` (`winuser.h`) carrying gesture ID, screen anchor point, and ID-specific 64-bit argument.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GESTUREINFO {
@@ -1455,7 +1366,7 @@ pub const GID_ROTATE: u32 = 5;
 pub const GID_TWOFINGERTAP: u32 = 6;
 pub const GID_PRESSANDTAP: u32 = 7;
 
-/// `GESTUREINFO.dwFlags` — this is the first message of the gesture.
+/// `GESTUREINFO.dwFlags`: first message of the gesture.
 pub const GF_BEGIN: u32 = 0x0000_0001;
-/// `GESTUREINFO.dwFlags` — this is the last message of the gesture.
+/// `GESTUREINFO.dwFlags`: last message of the gesture.
 pub const GF_END: u32 = 0x0000_0004;

@@ -1,35 +1,14 @@
-//! Single-threaded capability pump (MWA-A1).
+//! Single-threaded capability pump running at the top of each `process_window_events` pass.
 //!
-//! Six managers (gamepad, sensors, geolocation, permission, biometric,
-//! keyring) receive data from native backends through the app's channels
-//! (`azul_layout::managers::app_services::AppServices`, held by every window
-//! as `LayoutWindow::app_services`). Historically those channels were
-//! drained only inside `regenerate_layout()`, which runs only when something
-//! *else* already caused UI work — so an idle app (blocked in WaitMessage /
-//! select / the NSApp run loop) never observed a pad press, a GPS fix, or a
-//! biometric prompt result, and even a busy app saw them one event-pass late.
-//!
-//! The pump fixes both halves WITHOUT a thread (user constraint: single
-//! threaded so the identical code path works on WASM):
-//!
-//! - [`pump`] runs at the **top of every `process_window_events` pass**, before event determination
-//!   — drained state raises the managers' pending-event flags, and the very same pass turns them
-//!   into `GamepadInput` / `SensorChanged` / `GeolocationFix` events. No +1-pass latency.
-//! - While a capability source needs attention with no other input arriving (a gamepad listener
-//!   exists, a `GeolocationProbe` is mounted, …), a recurring shell timer
-//!   (`CAPABILITY_PUMP_TIMER_ID`) is kept armed by `PlatformWindow::sync_capability_pump_timer`.
-//!   Its tick wakes the blocked platform loop through the ordinary timer machinery (timerfd /
-//!   SetTimer / NSTimer / headless tick) and `invoke_expired_timers` then fires an event pass. No
-//!   listeners → no timer → a fully idle app burns zero CPU.
-//!
-//! `regenerate_layout` keeps only the genuinely layout-coupled halves: the
-//! DOM walks that diff probe nodes / listener registrations into the
-//! managers (subscriptions are a function of the DOM; drains are not).
+//! Drains native backend channels in `AppServices` into the layout managers (`gamepad`, `sensors`,
+//! `geolocation`, `permission`, `biometric`, `keyring`, `eyedropper`, `notifications`) before
+//! event generation so results take effect in the same pass without dedicated background threads.
+//! While any source requires background polling or has in-flight async work,
+//! `PlatformWindow::sync_capability_pump_timer` arms `CAPABILITY_PUMP_TIMER_ID`.
 
 use azul_layout::window::LayoutWindow;
 
-/// Poll cadence while a `GamepadInput` listener exists (~60Hz — pad input is
-/// latency-sensitive).
+/// Poll cadence while a `GamepadInput` listener exists (~60 Hz; pad input is latency-sensitive).
 pub const GAMEPAD_INTERVAL_MS: u64 = 16;
 /// Poll cadence while a `SensorChanged` listener exists (20Hz is plenty for
 /// UI-driving motion sensors).
@@ -46,14 +25,10 @@ pub const PERMISSION_WAITING_PROBE_INTERVAL_MS: u64 = 250;
 /// is in flight and its result may be parked by an OS completion handler.
 pub const ASYNC_RESULT_INTERVAL_MS: u64 = 100;
 
-/// Drain every capability channel into the managers and dispatch queued
-/// outbound requests to the native backends. Returns `true` when any manager
-/// state advanced (the caller's event pass will then see pending-event flags
-/// from the providers).
+/// Drains capability channels into the layout managers and dispatches queued outbound requests;
+/// returns `true` if any manager state changed.
 ///
-/// Ordering note: outbound request dispatch (biometric / keyring) runs
-/// before the matching result drain so a synchronously-resolving stub's
-/// result is folded in the same call.
+/// Outbound request dispatch runs before result draining so synchronous stubs resolve in the same pass.
 pub fn pump(lw: &mut LayoutWindow) -> bool {
     let mut changed = false;
 
@@ -67,8 +42,8 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
         changed |= lw.gamepad_manager.set_state(state);
     }
 
-    // Sensors: started by DEMAND (a `SensorChanged` node, or an app that reads a kind: `get_sensor_reading`), never at
-    // launch, and stopped when nobody wants them any more (`sensors::sync`). The poll follows what runs.
+    // Start sensors on demand (`SensorChanged` listeners or active `get_sensor_reading` leases) and
+    // poll only while active.
     {
         let listeners = lw.sensor_manager.has_listeners();
         crate::desktop::extra::sensors::sync(&lw.app_services.sensors, listeners);
@@ -83,19 +58,8 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
         changed |= lw.sensor_manager.set_proximity(proximity);
     }
 
-    // Generic HID. Enumerated ONCE (hidraw offers no hotplug signal without
-    // libudev, and re-scanning /dev every pass would stat dozens of nodes at
-    // frame rate), then polled - and enumerated from the FIRST USE on, not at
-    // the first window activation: opening every HID device of the machine is
-    // 146 ms of this thread on a Mac (IOHIDDeviceOpen, measured by a stack
-    // sample of the recorder's demo) for an app that uses none of them. The
-    // first use is a node that listens for `HidReport`, a pad listened to
-    // (its IMU and touch surface ride the raw HID stream, below) or a callback
-    // that asks (`get_hid_devices()` / `get_hid_reports()`, poll-style
-    // accessors an app can call without ever subscribing: they ask for the
-    // enumeration, and the list is there from the next pass). Polling is
-    // skipped when nothing is open, which is the cost on a machine with no
-    // accessible hidraw node.
+    // Generic HID: enumerate once on first use (listeners or `get_hid_devices`/`get_hid_reports`),
+    // avoiding up to ~146 ms of upfront `IOHIDDeviceOpen` cost on macOS when unused, then poll.
     {
         let listening = lw.hid_manager.has_listeners() || lw.gamepad_manager.has_listeners();
         if lw.app_services.hid.claim_enumeration_if_used(listening) {
@@ -103,25 +67,18 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
         }
         crate::desktop::extra::hid::poll(&lw.app_services.hid);
     }
-    // `None` means UNCHANGED, not empty: treating it as empty would clear the
-    // device list on every pass that did not re-enumerate.
+    // `None` means unchanged rather than empty; keep the previous device list.
     if let Some(devices) = lw.app_services.hid.take_devices() {
         lw.hid_manager.set_devices(devices);
         changed = true;
     }
-    // PER-PASS: the manager holds THIS pass's reports for every reader
-    // (`get_hid_reports` copies, the pad parser of 8f-i-a-i-b reads the same
-    // slice). Nothing ever cleared it before, so `get_hid_reports` answered
-    // the whole process history and the buffer grew without bound.
+    // Retain only the current pass's HID reports for `get_hid_reports` and controller parsers.
     drop(lw.hid_manager.take_reports());
     for report in lw.app_services.hid.drain_reports() {
         lw.hid_manager.push_report(report);
         changed = true;
     }
-    // PlayStation pads' IMU and touch surface ride the raw HID stream
-    // (8f-i-a-i-b): decoded here, after the fold, off the same slice the
-    // app reads. Gated like the gilrs poll - motion nobody listens for is
-    // work nobody asked for.
+    // Decode PlayStation IMU and touchpad state from this pass's raw HID reports when listened to.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     if lw.gamepad_manager.has_listeners() {
         changed |= crate::desktop::extra::gamepad::ingest_hid_reports(lw);
@@ -142,13 +99,8 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
     for (capability, state) in lw.app_services.permission.drain() {
         changed |= lw.permission_manager.set_status(capability, state);
     }
-    // The platforms' QUIET read of the capabilities in use - the ones an app asked the state of and
-    // the ones with a probe node (it never prompts) - at most once a second, with each pass the loop
-    // runs (it arms no timer of its own; the window coming back from the settings is a pass): the OS knows more than the
-    // manager (a switch the user flipped in the settings, a camera a backend opened on its own)
-    // and `get_permission_status` reads the manager. An app that asks nothing reads nothing.
-    // A Subscribe that waits for the user's gesture is looked at again, sooner: the state the read
-    // finds may admit it (granted already: nothing can be asked), and so does a gesture.
+    // Quietly re-probe used capabilities (without prompting) to catch external OS settings changes;
+    // poll faster while a `Subscribe` is waiting on user interaction.
     let waiting = lw.permission_manager.has_held() || lw.geolocation_manager.has_held_subscribe();
     let every_ms = if waiting {
         PERMISSION_WAITING_PROBE_INTERVAL_MS
@@ -191,11 +143,8 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
         azul_core::run_mode::test_hooks().no_biometric,
     );
 
-    // Biometric: availability probe (OnceLock-cached native call), then
-    // dispatch queued prompts (tracked in-flight so the timer stays armed
-    // until the reply folds back), then fold parked outcomes. A completion
-    // always counts as a change — even a repeat outcome answers a fresh
-    // request and must dispatch a BiometricResult event.
+    // Biometric: cache availability probe, dispatch queued prompts, and fold completed results
+    // (every result marks `changed` so repeat outcomes still deliver a `BiometricResult` event).
     lw.biometric_manager.set_availability(crate::desktop::extra::biometric::availability_for(
         &lw.app_services.biometric.user,
     ));
@@ -239,18 +188,11 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
         changed = true;
     }
 
-    // Native notifications: hand queued posts / withdrawals to the backend
-    // (nothing is started while nothing is queued). Here as well as in the
-    // run loops' notification pump because THIS runs on every target - on
-    // mobile, where no run loop pumps notifications, it is what turns a post
-    // into a logged `Failed` instead of silence. Events are NOT delivered
-    // here: a delivery needs a window to invoke against, which the run loops
-    // have and this pass does not.
+    // Dispatch queued native notifications here as well as in run-loop pumps (which mobile targets
+    // lack); callback event delivery stays in the run loops, which have a target window.
     crate::desktop::notifications::dispatch_queued_requests(&lw.app_services);
 
-    // Eyedropper: only the results addressed to THIS window's requests (the
-    // loupe / system sampler answers by request id; another window's pick
-    // stays in the channel for that window).
+    // Eyedropper: drain only results matching request IDs issued by this window.
     let issued = lw.eyedropper_manager.issued().to_vec();
     if !issued.is_empty() {
         for result in lw.app_services.eyedropper.drain_results_for(&issued) {
@@ -267,9 +209,8 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
     changed
 }
 
-/// The pump-timer cadence the current subscription set wants, or `None` when
-/// nothing needs unsolicited wake-ups (timer gets disarmed — idle apps stay
-/// at zero CPU). The effective cadence is the fastest requirement.
+/// Returns the shortest poll interval required by active listeners or pending async capability
+/// work, or `None` when idle so the timer can be disarmed.
 #[must_use]
 pub fn desired_interval_ms(lw: &LayoutWindow) -> Option<u64> {
     let mut interval: Option<u64> = None;
@@ -288,16 +229,12 @@ pub fn desired_interval_ms(lw: &LayoutWindow) -> Option<u64> {
     if lw.geolocation_manager.has_active_subscription() {
         want(GEOLOCATION_INTERVAL_MS);
     }
-    // Async prompt outcomes (MWA-A1b): while a biometric / keyring op is in
-    // flight or an OS permission prompt is up, keep draining so the reply
-    // reaches callbacks even if the user never touches the window again.
+    // Keep polling while async prompts or OS permission dialogs are in flight.
     if lw.permission_manager.has_pending_async()
         || lw.biometric_manager.has_pending_async()
         || lw.keyring_manager.has_pending_async()
-        // MWA-C-biometric: requests QUEUED mid-pass (parked in the channel,
-        // not yet dispatched → in_flight still 0) must arm the timer too,
-        // or a prompt queued by a DoNothing callback would wait for an
-        // unrelated event before being shown.
+        // Requests queued mid-pass (not yet dispatched, so `in_flight` is still 0) must still arm
+        // the timer so a `DoNothing` callback does not stall the prompt.
         || lw.app_services.biometric.has_queued_requests()
         || lw.app_services.keyring.has_queued_requests()
         // A notification posted by a DoNothing callback must not wait for
@@ -313,9 +250,8 @@ pub fn desired_interval_ms(lw: &LayoutWindow) -> Option<u64> {
     interval
 }
 
-/// Build the recurring pump timer. Its callback is a no-op marker — the real
-/// work happens in `process_window_events` (top-of-pass [`pump`]), which
-/// `invoke_expired_timers` triggers whenever this timer expires.
+/// Builds the recurring pump marker timer; `invoke_expired_timers` drives [`pump`] via
+/// `process_window_events` when it fires.
 #[must_use]
 pub fn make_pump_timer(interval_ms: u64) -> azul_layout::timer::Timer {
     use azul_core::{
@@ -352,17 +288,11 @@ pub fn timer_interval_ms(timer: &azul_layout::timer::Timer) -> Option<u64> {
     }
 }
 
-/// MWA-B12: one-shot wake-up timer — fires once after `delay_ms`, causing
-/// `invoke_expired_timers` to run an event pass (see LONG_PRESS_TIMER_ID),
-/// then self-terminates via its callback.
+/// Builds a one-shot wake-up timer that fires after `delay_ms` to trigger an event pass
+/// (`LONG_PRESS_TIMER_ID`) and self-terminates.
 ///
-/// The DELAY is what makes it fire after `delay_ms`: `Timer::invoke` admits
-/// a timer that has never run at once unless it has a delay, and this one
-/// used to carry the span as its interval only, so the first timer pass of
-/// any kind ran it — on X11 and Wayland the pass on the loop turn right
-/// after the press. The interval stays the same span so the platform timer
-/// (`Timer::tick_millis`) wakes the loop once, at the deadline, instead of
-/// every 10 ms until then.
+/// Sets both `delay` and `interval` to `delay_ms` so `Timer::invoke` does not fire immediately
+/// on creation and `Timer::tick_millis` wakes once at the deadline.
 #[must_use]
 pub fn make_one_shot_pass_timer(delay_ms: u64) -> azul_layout::timer::Timer {
     use azul_core::{
@@ -400,11 +330,8 @@ extern "C" fn pump_timer_marker_callback(
     _data: azul_core::refany::RefAny,
     _info: azul_layout::timer::TimerCallbackInfo,
 ) -> azul_core::callbacks::TimerCallbackReturn {
-    // Intentionally empty: the timer exists to wake the blocked platform
-    // loop; invoke_expired_timers notices CAPABILITY_PUMP_TIMER_ID expired
-    // and runs a process_window_events pass, whose top-of-pass pump() does
-    // the actual draining. Keeping the callback inert means user-visible
-    // timer semantics (run_count, tick bookkeeping) stay ordinary.
+    // Inert marker callback: timer expiration triggers `process_window_events` (and `pump()`)
+    // without distorting user-visible timer state.
     azul_core::callbacks::TimerCallbackReturn::continue_unchanged()
 }
 

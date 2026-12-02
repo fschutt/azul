@@ -1,24 +1,8 @@
-//! When a vsync-driven frame pump runs: the ONE decision behind it.
+//! Platform-independent frame pacer state machine for vsync-driven display pumps (such as macOS `CVDisplayLink`).
 //!
-//! A display-synchronised pump (macOS `CVDisplayLink`) wakes its own thread
-//! and the main thread once per refresh. Left running while nothing changes,
-//! it keeps an idle app from ever going idle: measured 2026-09-30, every azul
-//! app sat at ~0.7% CPU doing nothing but this. The pump must run while
-//! frames are WANTED and stop shortly after the last one.
-//!
-//! [`FramePacer`] is that decision, pure and platform-free, so it is tested
-//! here rather than on a real display. The shell asks it two questions:
-//!
-//! * a frame is wanted ([`FramePacer::on_request`]) - start the pump, or let
-//!   the running one deliver it, or (a window that shows nothing) deliver it
-//!   now without a pump;
-//! * the pump ticked ([`FramePacer::on_tick`]) - render the pending work,
-//!   idle, or stop the pump after [`FramePacer::IDLE_TICKS_BEFORE_STOP`]
-//!   ticks with nothing to do.
-//!
-//! A couple of idle ticks, not zero: a request usually follows a frame
-//! (a scroll, a drag, a caret), and restarting the pump for each would pay
-//! the start latency every frame.
+//! Starts the pump when a frame is requested, keeps it alive across [`FramePacer::IDLE_TICKS_BEFORE_STOP`]
+//! idle ticks to avoid per-frame restart latency during interaction, and stops it once idle so idle apps
+//! sleep. When suspended (occluded/minimized), requests deliver immediately without starting the pump.
 
 /// What the shell does with a frame request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,10 +21,9 @@ pub enum FrameRequest {
 pub enum TickAction {
     /// Work is pending: render or deliver this frame.
     Render,
-    /// Nothing pending this tick; keep pumping a little longer.
+    /// No pending work this tick; keep pumping until the idle limit is reached.
     Idle,
-    /// Nothing pending for [`FramePacer::IDLE_TICKS_BEFORE_STOP`] ticks:
-    /// stop the pump. The next request starts it again.
+    /// Idle limit (`IDLE_TICKS_BEFORE_STOP`) reached; stop the pump until the next request.
     Stop,
 }
 
@@ -49,9 +32,9 @@ pub enum TickAction {
 pub struct FramePacer {
     /// The pump runs (as far as this pacer asked for).
     running: bool,
-    /// Ticks in a row with nothing pending.
+    /// Consecutive ticks with no pending work.
     idle_ticks: u8,
-    /// The window shows nothing (occluded / minimized): no pump at all.
+    /// Window is occluded or minimized; frame requests deliver immediately without a pump.
     suspended: bool,
 }
 
@@ -59,7 +42,7 @@ impl FramePacer {
     /// Idle ticks before the pump stops.
     pub const IDLE_TICKS_BEFORE_STOP: u8 = 2;
 
-    /// A stopped pump, nothing suspended.
+    /// Creates a stopped, unsuspended [`FramePacer`].
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -89,10 +72,9 @@ impl FramePacer {
         }
     }
 
-    /// The pump ticked; `pending` says whether a frame is owed.
+    /// Advances pacer state on a display pump tick (`pending` indicates whether work is queued).
     ///
-    /// A tick that arrives after the pump was stopped (the pump thread had
-    /// already queued it) renders pending work but touches nothing else.
+    /// Stragglers arriving after the pump stops still render pending work without restarting the pump.
     pub fn on_tick(&mut self, pending: bool) -> TickAction {
         if pending {
             if self.running {
@@ -140,7 +122,7 @@ impl FramePacer {
 mod tests {
     use super::*;
 
-    /// The measured bug: an idle app's pump ran forever.
+    /// Verifies an idle pump stops after `IDLE_TICKS_BEFORE_STOP` empty ticks.
     #[test]
     fn a_pump_with_nothing_to_do_stops_after_the_idle_ticks() {
         let mut p = FramePacer::new();
@@ -198,10 +180,7 @@ mod tests {
         assert!(p.is_running());
     }
 
-    /// The pump thread may already have queued a tick when the main thread
-    /// stopped it. That tick must not stop anything twice nor count toward
-    /// the next run's idle budget - and pending work it finds is still
-    /// rendered.
+    /// Verifies a stray tick arriving after stop renders pending work without changing pump state.
     #[test]
     fn a_tick_that_arrives_after_the_stop_changes_nothing() {
         let mut p = FramePacer::new();

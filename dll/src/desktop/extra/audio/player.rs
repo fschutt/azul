@@ -1,21 +1,12 @@
-//! Playing audio files - the `AudioPlayer` handle.
+//! Asynchronous gapless audio file playback (`AudioPlayer`).
 //!
-//! An app that plays music hands the player FILES (a path, or the bytes) and asks it what is
-//! heard; it never touches samples. The player decodes on its own thread
-//! ([`super::decode::FileSource`]), converts to the output's format (channels remixed, the rate
-//! resampled), feeds an `AudioSink` a short lead ahead of the listener (so a pause or a seek is
-//! heard at once: the sink pauses in place and drops its queue on a seek), and plays queued tracks
-//! GAPLESSLY: the next file's first sample follows the last one's last sample in the same output
-//! stream, with no reopen and no silence.
+//! Decodes files on a worker thread ([`super::decode::FileSource`]), converts channels and sample
+//! rate to the output format, and feeds `AudioSink` ahead of the play head so pauses and seeks
+//! take effect immediately and queued tracks play gaplessly in the same output stream.
 //!
-//! What the player reports ([`AudioPlayerState`]) is what the listener HEARS - the track and the
-//! position at the output's play head, not at the decoder (with a gapless queue the decoder is
-//! already in the next track while the end of the last one is still queued) - plus the level of
-//! the audio being heard, for a level meter.
-//!
-//! The arithmetic is [`super::playback`]'s; [`PlayerCore`] is the player's state machine, a pure
-//! step function (`pump`) over a [`PcmOutput`] so it is tested without a device; the handle runs
-//! it on a thread.
+//! [`AudioPlayerState`] reports the track, play-head position, and audio levels at the output
+//! rather than the decoder's ahead-of-playback state. [`PlayerCore`] implements the pure state
+//! machine (`pump`) over [`PcmOutput`] using arithmetic from [`super::playback`].
 
 use std::collections::VecDeque;
 
@@ -112,9 +103,8 @@ impl PcmOutput for super::AudioSink {
     }
 }
 
-/// The player's state machine: the track being decoded and the queue after it, the conversion
-/// to the output's format, and the clock of what is heard. [`pump`](Self::pump) feeds the
-/// output up to the lead; everything else is a command.
+/// Pure playback state machine tracking active/queued tracks, format conversion, and play-head clock;
+/// [`pump`](Self::pump) feeds the output up to the lead buffer.
 pub(crate) struct PlayerCore {
     /// The track being decoded (id, source).
     current: Option<(u64, Box<dyn PcmSource>)>,
@@ -197,9 +187,8 @@ impl PlayerCore {
         self.start_now(id, source, out);
     }
 
-    /// Makes `source` (track `id`) the track heard next, from `position_s`, and HOLDS: nothing
-    /// is heard until [`set_paused`](Self::set_paused)`(false)`; what was playing and queued is
-    /// dropped.
+    /// Sets `source` (track `id`) as the next track at `position_s` and pauses until
+    /// [`set_paused`](Self::set_paused)`(false)`, clearing any active or queued tracks.
     pub(crate) fn preload(
         &mut self,
         id: u64,
@@ -234,8 +223,7 @@ impl PlayerCore {
     /// Plays `source` (track `id`) after the queue, gaplessly.
     pub(crate) fn enqueue(&mut self, id: u64, source: Box<dyn PcmSource>) {
         if self.current.is_none() && self.queue.is_empty() {
-            // Nothing is being decoded (all ran out, or nothing was loaded): this one follows
-            // whatever the output still has to play.
+            // No track is currently decoding; schedule this track right after remaining output audio.
             let start = self.written
                 + self
                     .held
@@ -299,14 +287,14 @@ impl PlayerCore {
         };
     }
 
-    /// Drops everything: nothing plays, nothing is queued.
+    /// Stops playback and clears the active track, queue, and output buffer.
     pub(crate) fn stop(&mut self, out: &dyn PcmOutput) {
         self.queue.clear();
         self.current = None;
         self.restart_output(out);
     }
 
-    /// The next chunk in the output's format, the gain applied; `None` when nothing is left.
+    /// Returns the next converted chunk with gain applied, or `None` when the input is exhausted.
     fn next_chunk(&mut self) -> Option<Vec<f32>> {
         loop {
             if let Some(chunk) = self.chunker.pop() {
@@ -368,9 +356,8 @@ impl PlayerCore {
         chunk
     }
 
-    /// Feeds the output up to the lead. Returns the frames written. Held, it writes nothing (an
-    /// output that cannot hold would play it) but keeps the next chunk decoded, so a play - a
-    /// preloaded track's first - starts at once.
+    /// Feeds converted audio into the output up to the lead buffer, returning frames written.
+    /// When paused, skips output writes while keeping the next chunk pre-decoded for instant start.
     pub(crate) fn pump(&mut self, out: &dyn PcmOutput) -> u64 {
         if self.paused {
             if self.held.is_none() {
@@ -447,7 +434,7 @@ impl PlayerCore {
     }
 }
 
-// ==== The AudioPlayer handle: PlayerCore on a thread, feeding an AudioSink ====
+// AudioPlayer handle: runs PlayerCore on a worker thread feeding an AudioSink.
 
 /// Opens the output a player plays on: the platform's (`AudioSink::open`), or a test's.
 pub(crate) type OpenOutput = fn(azul_core::audio::AudioConfig) -> super::AudioSink;
@@ -996,7 +983,7 @@ mod handle_tests {
     use super::{AudioPlayer, AudioPlayerState};
     use crate::desktop::extra::audio::{decode::fixtures, AudioSink};
 
-    /// The headless synthetic output: plays in real time, hears nothing.
+    /// Headless synthetic output that advances playback in real time without audio hardware.
     fn synthetic(config: AudioConfig) -> AudioSink {
         AudioSink::open_as(config, MockDevice::Synthetic)
     }
@@ -1376,7 +1363,7 @@ pub(crate) mod player_tests {
         core.load(1, Ramp::boxed(1000, 2000, 0.0), &out);
         core.pump(&out);
         out.advance(100);
-        // (The load dropped the output's queue too: a new track never plays after old audio.)
+        // Loading already cleared the output queue so the seek starts from a clean baseline.
         let clears = out.clears.get();
         core.seek(1.5, &out);
         assert_eq!(

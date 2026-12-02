@@ -1,13 +1,8 @@
-//! YUV 4:2:0 pictures in a codec's buffers, pure Rust over byte slices (`yuv420_test.rs`).
+//! YUV 4:2:0 codec buffer layout and frame conversion (`yuv420_test.rs`).
 //!
-//! A hardware or software codec reads and writes a picture in a layout of its own: the Y plane
-//! with a row stride that is at least the width, the chroma planes after `slice_height` rows,
-//! either as one plane of interleaved Cb,Cr pairs (NV12, "semi-planar") or as two planes (I420,
-//! "planar"), and the visible picture a window inside it (cropping). This module says where every
-//! sample is ([`Planes`], [`Picture`]), builds that from a codec's output format
-//! ([`plan_output`]), and moves pictures between a codec's layout and the engine's frames:
-//! tightly packed NV12 out of a decoder's buffer ([`Picture::to_nv12`]), NV12 or RGB into an
-//! encoder's buffer ([`write_picture`]).
+//! Resolves codec buffer layouts (Y stride, `slice_height`-aligned chroma planes, NV12 semi-planar
+//! or I420 planar, and crop rectangles) via [`Planes`], [`Picture`], and [`plan_output`], and
+//! converts between codec buffers and engine frames ([`Picture::to_nv12`], [`write_picture`]).
 
 use super::h264;
 
@@ -29,7 +24,7 @@ pub(super) const COLOR_QCOM_YUV420_SEMI_PLANAR_32M: i32 = 0x7FA3_0C04;
 /// The largest picture side the backend takes, in pixels.
 pub(super) const MAX_SIDE: usize = 16384;
 
-/// The colour matrix of an RGB <-> YCbCr conversion.
+/// Color matrix for RGB <-> YCbCr conversion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Matrix {
     Bt601,
@@ -222,9 +217,7 @@ impl Picture {
     }
 }
 
-// ---------------------------------------------------------------------------
-// A decoder's output format
-// ---------------------------------------------------------------------------
+// Decoder output format
 
 /// The integers of a decoder's output `AMediaFormat` that say how its buffers are laid out, and
 /// its `image-data`, read as they are.
@@ -311,14 +304,11 @@ fn parse_media_image(blob: &[u8]) -> Option<(Planes, usize, usize)> {
     ))
 }
 
-/// Where the visible picture is in the buffers of a decoder that reports `raw` as its output
-/// format. `Err` says in words why the layout cannot be told (an unknown colour format with no
-/// `image-data`, a size that is not a picture).
+/// Computes the visible picture layout for a decoder `raw` output format.
 ///
-/// `visible_hint` is the picture size the stream's SPS says (cropping applied). A format that
-/// gives no crop window (Android before 9 cannot read the rect) names the coded size, which an
-/// OMX decoder pads to the macroblock (1088 rows for a 1080p stream): the hint is the window
-/// then, from the top left corner, when it fits in what the format names.
+/// Returns `Err` if the color format (without `image-data`) or dimensions are unsupported.
+/// Falls back to `visible_hint` (from SPS cropping) when the format omits a crop rect (e.g.,
+/// pre-Android 9 or macroblock-padded OMX decoders) and the hint fits within the coded bounds.
 pub(super) fn plan_output(
     raw: &RawOutputFormat,
     visible_hint: Option<(usize, usize)>,
@@ -391,14 +381,11 @@ pub(super) fn plan_output(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Colour
-// ---------------------------------------------------------------------------
+// Color
 
-/// The matrix and range of a decoded picture: what the codec's output format says
-/// (`color-standard`: 1 is BT.709, 2 and 4 are BT.601, 6 is BT.2020 and read as BT.709;
-/// `color-range`: 1 is full, 2 is limited), else what the stream's VUI says, else the convention
-/// of players: BT.709 from 720 rows up, BT.601 below, limited range. Returns `(matrix, full)`.
+/// Resolves decoded `(matrix, full)` from codec format (`color-standard` 1/2/4/6,
+/// `color-range` 1/2), falling back to stream VUI or player defaults (BT.709 for >= 720 rows,
+/// else BT.601, limited range).
 pub(super) fn picture_colour(
     standard: Option<i32>,
     range: Option<i32>,
@@ -427,9 +414,7 @@ pub(super) fn picture_colour(
     (matrix, full)
 }
 
-// ---------------------------------------------------------------------------
-// RGB -> YCbCr (the encoder's input)
-// ---------------------------------------------------------------------------
+// RGB -> YCbCr (encoder input)
 
 /// Limited-range luma of an RGB triple (0..=255 each).
 fn rgb_to_y(r: i32, g: i32, b: i32, matrix: Matrix) -> u8 {

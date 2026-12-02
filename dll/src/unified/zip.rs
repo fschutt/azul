@@ -10,7 +10,7 @@ use azul_css::{AzString, U8Vec};
 pub use crate::desktop::extra::zip::*;
 
 /// wasm stub of the desktop `Zip` handle (no compressor on wasm).
-/// Identical `#[repr(C)]` layout to the real type — the C-ABI transmutes
+/// Identical `#[repr(C)]` layout to the real type -- the C-ABI transmutes
 /// between the two.
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 #[repr(C)]

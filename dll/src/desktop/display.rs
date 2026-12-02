@@ -1,7 +1,4 @@
-//! Display/Monitor management for all platforms
-//!
-//! This module provides cross-platform display enumeration and information.
-//! Used primarily for menu positioning to avoid overflow at screen edges.
+//! Cross-platform display/monitor enumeration and work-area lookup (used e.g. for menu placement).
 
 use std::{
     sync::Mutex,
@@ -35,31 +32,17 @@ pub struct DisplayInfo {
     pub video_modes: Vec<VideoMode>,
 }
 
-/// Get all available displays
+/// Returns all connected displays/monitors (primary display typically first).
 ///
-/// This function queries the OS for all connected displays/monitors.
-/// The first display in the list is typically the primary display.
-///
-/// # Platform Notes
-///
-/// - **Windows**: Uses EnumDisplayMonitors + GetMonitorInfoW
-/// - **macOS**: Uses NSScreen.screens
-/// - **X11**: Uses XRandR extension (fallback to single display if unavailable)
-/// - **Wayland**: Not directly available - compositor manages positioning
+/// - **Windows**: `EnumDisplayMonitors` + `GetMonitorInfoW`
+/// - **macOS**: `NSScreen.screens`
+/// - **X11**: XRandR (falls back to single display)
+/// - **Wayland**: `wl_output` state with CLI tool fallback
 pub fn get_displays() -> Vec<DisplayInfo> {
-    // Short-lived memo in front of the real enumeration.
-    //
-    // WHY: `get_display_at_point` is called from the X11 ConfigureNotify arm,
-    // which fires once per PIXEL of pointer travel during a window drag. Each
-    // uncached call there costs XOpenDisplay + XRRGetScreenResourcesCurrent +
-    // N * XRRGetCrtcInfo + XCloseDisplay, so a 400px drag paid 400 of them.
-    // (mod wayland has had its own 15s cache for exactly this reason; it just
-    // never covered X11, Windows or macOS.)
-    //
-    // The TTL is deliberately short. It is a within-one-gesture memo, not a
-    // topology cache: anything longer would let a monitor hotplug go unseen.
-    // Backends that KNOW the topology changed call `invalidate_display_cache()`
-    // first, so a refresh never reads through a stale entry regardless of TTL.
+    // Short-lived memo avoids repeating XOpenDisplay + XRRGetScreenResourcesCurrent +
+    // N * XRRGetCrtcInfo + XCloseDisplay per ConfigureNotify during a drag (400 px -> 400 calls).
+    // Kept short so monitor hotplugs stay visible; topology-change handlers call
+    // `invalidate_display_cache()` before re-reading.
     const DISPLAY_MEMO_TTL: Duration = Duration::from_millis(250);
 
     if let Ok(guard) = DISPLAY_MEMO.lock() {
@@ -78,12 +61,10 @@ pub fn get_displays() -> Vec<DisplayInfo> {
     fresh
 }
 
-/// Drop the [`get_displays`] memo.
+/// Invalidates the [`get_displays`] memo.
 ///
-/// Call this from a backend's display-change handler BEFORE re-reading the
-/// monitor list (`WM_DISPLAYCHANGE`, `RRScreenChangeNotify`,
-/// `NSApplicationDidChangeScreenParameters`, wl_registry global add/remove),
-/// so the refresh cannot be served a pre-change entry.
+/// Call from display-change handlers (`WM_DISPLAYCHANGE`, `RRScreenChangeNotify`,
+/// `NSApplicationDidChangeScreenParameters`, `wl_registry`) before re-reading monitors.
 pub fn invalidate_display_cache() {
     if let Ok(mut guard) = DISPLAY_MEMO.lock() {
         *guard = None;
@@ -96,12 +77,8 @@ fn get_displays_uncached() -> Vec<DisplayInfo> {
     #[cfg(target_os = "windows")]
     return windows::get_displays();
 
-    // X11 on this Mac (`x11-macos`, `AZ_BACKEND=x11`): the monitors the X
-    // SERVER reports, in its own pixels. The AppKit list carries the backing
-    // scale (2.0 on a Retina panel), while XQuartz draws one X pixel per point
-    // unless told otherwise - so an X11 window sized from the AppKit list
-    // through `detect_initial_dpi` came up at twice the size it asked for, and
-    // placed against screens the X server does not have.
+    // Under X11 on macOS (`x11-macos`, `AZ_BACKEND=x11`), query the X server's monitors in X pixels
+    // rather than AppKit's list (2.0 Retina scale vs XQuartz drawing 1 X pixel per point).
     #[cfg(all(target_os = "macos", az_x11))]
     if crate::desktop::shell2::common::x11_host::active() {
         return linux::get_displays();
@@ -117,10 +94,7 @@ fn get_displays_uncached() -> Vec<DisplayInfo> {
     return vec![];
 }
 
-/// Get all monitors as Monitor structs with stable MonitorId
-///
-/// This is the recommended API for getting monitor information.
-/// Returns a MonitorVec with stable MonitorId values that persist across frames.
+/// Returns all monitors as `Monitor` structs with stable `MonitorId` values across frames.
 pub fn get_monitors() -> MonitorVec {
     let monitors = get_displays().into_iter().enumerate().map(|(i, display)| display.to_monitor(i)).collect();
     number_monitors(monitors, &native_display_ids()).into()
@@ -192,12 +166,7 @@ impl DisplayInfo {
     }
 }
 
-/// Re-read the monitor list, bypassing the [`get_displays`] memo.
-///
-/// This is what a display-change handler wants: `WM_DISPLAYCHANGE`,
-/// `RRScreenChangeNotify`, `windowDidChangeScreen:` and the wl_registry
-/// output add/remove all mean "the topology you have is wrong", so serving
-/// them a memo entry from before the change would defeat the refresh entirely.
+/// Invalidates the [`get_displays`] memo and re-reads monitors (for display-change handlers).
 pub fn refresh_monitors() -> MonitorVec {
     invalidate_display_cache();
     get_monitors()
@@ -225,16 +194,9 @@ pub fn get_display_at_point(point: ScreenPoint) -> Option<DisplayInfo> {
         .find(|display| display.bounds.contains(point))
 }
 
-/// Get the display containing the given window
+/// Returns the display containing the given window (falling back to its center point).
 ///
-/// Uses platform-specific APIs to determine which monitor the window is on.
-/// Falls back to the display containing the window's center point.
-///
-/// # Platform Notes
-///
-/// - **Windows**: Uses MonitorFromWindow API
-/// - **macOS**: Uses NSScreen.screens and window frame
-/// - **X11/Wayland**: Uses window position to find containing display
+/// Uses `MonitorFromWindow` (Windows), `NSScreen.screens` (macOS), or window position (X11/Wayland).
 pub fn get_window_display(
     window_position: ScreenPoint,
     window_size: ScreenSize,
@@ -263,10 +225,8 @@ pub(crate) struct X11WorkAreas {
     pub root: ScreenSize,
 }
 
-/// The strips a dock reserves along the root window's edges, as EWMH's
-/// `_NET_WM_STRUT_PARTIAL` gives them: how far each strip reaches in from its
-/// edge of the ROOT window, and the range along that edge it covers (both ends
-/// included), all in root-window pixels.
+/// Dock-reserved edge strips from EWMH `_NET_WM_STRUT_PARTIAL`, giving depth from each
+/// root-window edge and inclusive range along that edge (in root-window pixels).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct X11Strut {
     pub left: f32,
@@ -324,12 +284,10 @@ impl X11Strut {
     }
 }
 
-/// The monitor `bounds` less the strips the docks' `struts` reserve on it, for
-/// a root window of `root` size. A strip is measured from the ROOT's edge, so a
-/// dock on the inner edge of the right monitor of two reserves a strip that
-/// reaches across the whole left one; it is cut off the monitor its inner edge
-/// lies on - where the dock is - and only where its range along the edge meets
-/// that monitor.
+/// Subtracts dock `struts` from monitor `bounds` for a `root`-sized screen.
+///
+/// Struts are measured from root edges, so a dock on an inner edge applies only to the
+/// monitor containing that inner edge where its range overlaps.
 #[must_use]
 pub(crate) fn x11_strut_work_area(
     bounds: ScreenRect,
@@ -383,13 +341,9 @@ pub(crate) fn x11_strut_work_area(
     }
 }
 
-/// The work area of one X11 monitor of `bounds`, in root-window pixels, as GTK
-/// works it out: the per-monitor work area the window manager publishes for the
-/// current desktop (`_GTK_WORKAREAS_D<desktop>`, mutter) that lies on the
-/// monitor; else the desktop's single `_NET_WORKAREA` rect cut to the monitor
-/// (right for the panels on the outer edges of the whole screen); else the
-/// monitor less the strips its docks' struts reserve on it; else the whole
-/// monitor - a desktop that publishes none of these keeps no panels clear.
+/// Computes an X11 monitor's work area in root-window pixels: prefers per-monitor
+/// `_GTK_WORKAREAS_D<desktop>`, then `_NET_WORKAREA` clamped to the monitor, then dock struts,
+/// falling back to full monitor `bounds`.
 #[must_use]
 pub(crate) fn x11_monitor_work_area(bounds: ScreenRect, published: &X11WorkAreas) -> ScreenRect {
     let gtk_workareas = &published.per_monitor;
@@ -443,9 +397,8 @@ mod windows {
 
     const MONITORINFOF_PRIMARY: u32 = 0x00000001;
 
-    // NOTE: DEVMODEW contains a union at offset 44 (position/orientation for displays
-    // vs. printer fields). We flatten it to display-only fields since we only query
-    // display settings via ENUM_CURRENT_SETTINGS.
+    // DEVMODEW has a union at offset 44 (display position/orientation vs printer fields);
+    // flattened to display-only fields for ENUM_CURRENT_SETTINGS.
     #[repr(C)]
     struct DEVMODEW {
         dm_device_name: [u16; 32],
@@ -694,16 +647,8 @@ mod macos {
     }
 
     pub(super) fn get_displays() -> Vec<DisplayInfo> {
-        // AppKit screen enumeration is main-thread only. This used to be
-        // `.expect("Must be called on main thread")`, which made the PUBLIC
-        // `App::get_monitors()` a hard panic when called from a worker thread
-        // or a headless test. Only `transient.rs::placement_bounds` guarded
-        // against it; every other caller was one thread-hop from aborting.
-        //
-        // Degrade to "no monitors known" instead. Callers already handle an
-        // empty list (it is what the headless and web backends always return),
-        // and an empty list is honest, where a synthesised 1920x1080 would
-        // silently place windows against a monitor that does not exist.
+        // AppKit screen enumeration is main-thread only; return an empty list off the main
+        // thread instead of panicking or synthesizing placeholder monitor dimensions.
         let Some(mtm) = MainThreadMarker::new() else {
             log_debug!(
                 LogCategory::Window,
@@ -786,9 +731,7 @@ mod macos {
     }
 }
 
-/// The Linux monitor list: X11 (XRandR) and Wayland. Also built wherever the
-/// X11 backend is (`az_x11`), where only its X11 half exists: on a macOS host
-/// running X11 it is the list the X11 windows are sized and placed against.
+/// Linux monitor enumeration via X11 (XRandR) and Wayland; also built for `az_x11` on macOS.
 #[cfg(all(az_x11, not(target_arch = "wasm32")))]
 mod linux {
     use super::*;
@@ -962,10 +905,8 @@ mod linux {
         /// `XA_WINDOW`, the type of `_NET_CLIENT_LIST`.
         const XA_WINDOW: std::os::raw::c_ulong = 33;
 
-        /// The work areas the window manager publishes for the current desktop:
-        /// mutter's per-monitor `_GTK_WORKAREAS_D<desktop>` and the EWMH
-        /// `_NET_WORKAREA` rect, each as far as it is published, and - only
-        /// when neither is - the struts of the managed windows (the docks).
+        /// Reads published desktop work areas (`_GTK_WORKAREAS_D<desktop>`, `_NET_WORKAREA`),
+        /// falling back to client `_NET_WM_STRUT_PARTIAL`/`_NET_WM_STRUT` when neither exists.
         #[allow(clippy::cast_precision_loss, clippy::cast_sign_loss)] // root pixels, window ids
         unsafe fn published_work_areas(
             xlib: &Xlib,
@@ -1270,27 +1211,16 @@ mod linux {
         const DETECTION_CHAIN: &[DisplayProvider] =
             &[try_swaymsg, try_hyprctl, try_kscreen_doctor, try_wlr_randr];
 
-        /// Monitor topology changes on hotplug, not per frame — callers
-        /// (including per-second probe timers) must not pay four process
-        /// spawns per query.
+        /// Cache TTL for external display probes; avoids spawning four processes per query.
         const DISPLAY_CACHE_TTL: Duration = Duration::from_secs(15);
 
-        /// Hard deadline for one external detection tool. These run ON THE
-        /// UI THREAD; a tool that never exits (observed live: the fourth
-        /// per-tick detection call on KDE Wayland never returned) froze the
-        /// whole app — the window could no longer even close.
+        /// Deadline for external display-detection commands, which run on the UI thread and can hang.
         const DETECT_TOOL_TIMEOUT: Duration = Duration::from_secs(2);
 
         static DISPLAY_CACHE: Mutex<Option<(Instant, Vec<DisplayInfo>)>> = Mutex::new(None);
 
-        /// Run an external detection tool with [`DETECT_TOOL_TIMEOUT`].
-        ///
-        /// `Command::output()` waits UNBOUNDED on the child; this variant
-        /// polls `try_wait` and kills the child at the deadline, so a wedged
-        /// compositor query can cost at most the timeout, never the app.
-        /// stdout is read only after exit — the tools emit small JSON, far
-        /// under the pipe buffer, so a full pipe cannot deadlock the child
-        /// before the kill fires.
+        /// Runs an external detection tool with [`DETECT_TOOL_TIMEOUT`], polling `try_wait` and
+        /// killing on timeout. Reads stdout after exit (small JSON payloads fit in the pipe buffer).
         fn run_detect_tool(mut cmd: Command) -> Result<String, ()> {
             use std::process::Stdio;
             let mut child = cmd
@@ -1331,13 +1261,8 @@ mod linux {
         }
 
         pub fn get_displays() -> Vec<DisplayInfo> {
-            // BEFORE the cache: the compositor's answer is always the freshest
-            // truth, and the FIRST `get_displays()` runs before the registry
-            // roundtrip has delivered a single `wl_output.done`. Checking the
-            // cache first would pin that startup fallback - a hardcoded
-            // 1920x1080 - for the whole TTL, and the real answer would be
-            // ignored for 15 seconds after it arrived. This costs one mutex,
-            // where the cache exists to avoid four PROCESS SPAWNS.
+            // Prefer compositor-published `wl_output` state before the cache so an early startup
+            // fallback (1920x1080 before registry roundtrip) is never pinned for the whole TTL.
             if let Some(displays) = published_wayland_displays() {
                 log_debug!(
                     LogCategory::General,
@@ -1354,17 +1279,7 @@ mod linux {
                     }
                 }
             }
-            // The COMPOSITOR's own answer first. `wl_output` carries the
-            // position, mode, refresh and scale of every output, and the
-            // Wayland backend already receives all of it - asking an external
-            // process for what the protocol just told us is both slower and,
-            // on most compositors, wrong: the chain below is swaymsg, hyprctl,
-            // kscreen-doctor and wlr-randr, and on KDE Plasma Wayland not one
-            // of them answers, so every query fell through to a hardcoded
-            // 1920x1080. Those spawns also run ON THE UI THREAD (see
-            // DETECT_TOOL_TIMEOUT, added after a tool that never returned froze
-            // the app).
-            // Try each detection method in order
+            // External CLI fallback when `wl_output` has not been published (runs on the UI thread).
             let mut result = None;
             for provider in DETECTION_CHAIN {
                 if let Ok(displays) = provider() {
@@ -1427,7 +1342,7 @@ mod linux {
 
         // --- Sway/swaymsg Implementation ---
         fn try_swaymsg() -> Result<Vec<DisplayInfo>, ()> {
-            // Only run if SWAYSOCK is set, which is specific to Sway
+            // Only run if `SWAYSOCK` is set (Sway-specific).
             if std::env::var("SWAYSOCK").is_err() {
                 return Err(());
             }
@@ -1671,13 +1586,11 @@ mod linux {
 
             #[cfg(feature = "desktop")]
             {
-                // Parse wlr-randr text output using string ops (no regex).
-                // Header lines are non-indented, non-empty, and contain a quoted name, e.g.:
+                // Parse wlr-randr text output without regex:
                 //   HDMI-A-1 "Dell U2415" (focused)
-                // Property lines are indented, e.g.:
-                //   Position: 0,0
-                //   1920x1200 px, 59.95 Hz (preferred, current)
-                //   Scale: 1.000000
+                //     Position: 0,0
+                //     1920x1200 px, 59.95 Hz (preferred, current)
+                //     Scale: 1.000000
 
                 let mut displays = Vec::new();
                 let lines: Vec<&str> = stdout.lines().collect();
@@ -1793,12 +1706,7 @@ mod linux {
     }
 }
 
-/// One output as the COMPOSITOR describes it over `wl_output`.
-///
-/// The Wayland backend already receives every one of these fields
-/// (`geometry` -> x/y/make/model, `mode` -> width/height/refresh,
-/// `scale` -> scale) and stores them in `MonitorState`. This is the shape it
-/// publishes to the display layer so enumeration can stop shelling out.
+/// Compositor-reported output geometry, mode, refresh rate, and scale from `wl_output`.
 #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
 #[derive(Debug, Clone, Default)]
 pub struct WaylandOutput {
@@ -1843,8 +1751,7 @@ fn wayland_output_to_display(out: &WaylandOutput, is_primary: bool) -> DisplayIn
         video_modes: vec![VideoMode {
             size: LayoutSize::new(out.width as isize, out.height as isize),
             bit_depth: 32,
-            // mHz -> Hz, ROUNDED: a 144 Hz panel reports 143997 mHz, and the
-            // frame pacer divides by this. Truncating paces every frame late.
+            // Round mHz to Hz (e.g., 143997 mHz -> 144 Hz) because the frame pacer divides by this.
             refresh_rate: u16::try_from((out.refresh_mhz + 500) / 1000)
                 .unwrap_or(60)
                 .max(1),
@@ -1920,18 +1827,7 @@ fn published_wayland_displays() -> Option<Vec<DisplayInfo>> {
 mod wayland_output_tests {
     use super::*;
 
-    /// On Wayland the compositor TELLS us the outputs over `wl_output`, and the
-    /// backend already stores every field of them. Enumeration nevertheless
-    /// went through `DETECTION_CHAIN` - `swaymsg`, `hyprctl`, `kscreen-doctor`,
-    /// `wlr-randr` - four external process spawns, on the UI thread, none of
-    /// which works on KWin. Observed on KDE Plasma Wayland, 2026-09-05:
-    ///
-    ///     [display] All Wayland detection methods failed. Falling back to
-    ///     default display.
-    ///
-    /// so every monitor query returned a hardcoded 1920x1080 guess. (This box
-    /// also has `kscreen-doctor` SEGFAULTING in dmesg, and the chain's own
-    /// comment records a live freeze when the fourth tool never returned.)
+    /// Verifies that compositor `wl_output` fields map to `DisplayInfo` with rounded refresh rate.
     #[test]
     fn a_compositor_output_becomes_a_display() {
         let out = WaylandOutput {
@@ -1958,8 +1854,7 @@ mod wayland_output_tests {
         assert_eq!(d.video_modes[0].size.width, 2560);
     }
 
-    /// A published snapshot must WIN over the CLI chain, or the spawns and the
-    /// 1920x1080 guess come back.
+    /// Prefers published compositor snapshots over the CLI fallback chain; empty snapshots stay `None`.
     #[test]
     fn a_published_snapshot_is_preferred_over_the_cli_chain() {
         publish_wayland_outputs(vec![WaylandOutput {
@@ -2012,10 +1907,7 @@ mod x11_work_area_tests {
         }
     }
 
-    /// With no published work area, the docks' struts are cut per monitor: a
-    /// top panel over the left monitor only, and a dock on the inner (left)
-    /// edge of the right monitor - whose strip, measured from the root's left
-    /// edge, spans the whole left monitor but is the right monitor's.
+    /// Cuts dock struts per monitor when no work area is published (e.g., an inner dock on the right monitor).
     #[test]
     fn an_x11_monitor_without_published_work_areas_is_cut_by_its_docks_struts() {
         let top_panel = X11Strut::from_cardinals(&[0, 0, 32, 0, 0, 0, 0, 0, 0, 1919, 0, 0], ROOT)
@@ -2096,8 +1988,7 @@ mod x11_work_area_tests {
 mod tests {
     use super::*;
 
-    // NOTE: These tests require the main thread on macOS and real display hardware.
-    // They are marked as #[ignore] for regular unit testing but can be run manually.
+    // Requires the main thread on macOS and real display hardware; marked #[ignore] for CI.
 
     #[test]
     #[ignore = "Requires main thread and real display hardware"]

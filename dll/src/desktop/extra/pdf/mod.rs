@@ -1,18 +1,8 @@
-//! PDF for AzulDoc (SUPER_PLAN_2 §4 P5.1), via `printpdf`.
+//! PDF reading, writing, and DOM-to-PDF export via `printpdf` (`pdf` Cargo feature).
 //!
-//! Like `Db` (P4.3), the `Pdf` API is **always present** and the engine
-//! sits behind the `pdf` feature - so it flows through normal api.json
-//! codegen with no feature-gating. Without `pdf`, `Pdf::from_dom` /
-//! `write_json` return empty bytes (printpdf isn't compiled).
-//!
-//! `printpdf` is pulled with `default-features = false`: its default `html`
-//! feature would drag in `azul-layout` (printpdf's own layout integration)
-//! and cycle with our local crate. We use only printpdf's core
-//! `PdfDocument`/`Op` API and walk **Azul's** display list ourselves.
-//!
-//! Dispatch status: `DisplayListItem::Rect` (solid fills / backgrounds) ->
-//! `Op::DrawRectangle`. Text / Image / Border (research/06 §2.3.2's table;
-//! `TextLayout` is half-wired) land in follow-ups.
+//! The `Pdf` API stays un-gated for `api.json` codegen while `printpdf` (with `default-features = false`
+//! to avoid a cycle with `azul-layout`) is gated behind `pdf`; disabled builds return empty results
+//! and log once per process.
 
 use azul_core::{dom::Dom, json::Json};
 use azul_css::U8Vec;
@@ -25,10 +15,7 @@ pub use parsed::*;
 #[cfg(feature = "pdf")]
 mod stamp;
 
-/// Say once per process that the `pdf` feature is compiled out. Every stub
-/// arm below returns an empty/none result that is byte-for-byte
-/// indistinguishable from "the document rendered to nothing" — the same
-/// silent-degradation trap as the video pipeline stub.
+/// Logs once per process when a PDF entry point runs without the `pdf` feature enabled.
 #[cfg(not(feature = "pdf"))]
 fn announce_pdf_stub(what: &str) {
     static ANNOUNCE: std::sync::Once = std::sync::Once::new();
@@ -76,11 +63,8 @@ pub fn pdf_read_json(bytes: &[u8]) -> Json {
     }
 }
 
-/// Lay out `styled_dom` at `page_width_px` x `page_height_px` (logical px) and
-/// render it to PDF bytes - the printpdf-WASM-style "HTML/DOM -> PDF" path.
-/// Headless: no window, no file I/O. Multi-page (Azul's paged layout fragments
-/// the DOM into one page per sheet). The caller saves the returned bytes.
-/// Empty without the `pdf` feature or on layout failure.
+/// Lays out `dom` at `page_width_px` x `page_height_px` (logical px) using paged layout and
+/// renders it to PDF bytes without window or file I/O (empty on failure or without `pdf`).
 pub fn dom_to_pdf(dom: Dom, page_width_px: f32, page_height_px: f32) -> U8Vec {
     #[cfg(feature = "pdf")]
     {
@@ -458,11 +442,8 @@ impl Pdf {
     }
 }
 
-/// PDF bytes -> per-page SVG strings (see [`Pdf::to_svg_pages`]). Renders
-/// EVERY page: a viewer parses once with [`ParsedPdf`] and renders only the
-/// pages it shows. Same render path (`ParsedPdf::page_to_svg`); empty without
-/// the `pdf` feature (`ParsedPdf::create_from_bytes` announces that) or on a parse
-/// failure.
+/// Converts PDF bytes into one SVG string per page via [`ParsedPdf`] (empty on parse failure or
+/// without the `pdf` feature).
 pub fn pdf_to_svg_pages(bytes: &[u8]) -> Vec<String> {
     let pdf = ParsedPdf::create_from_bytes(bytes);
     (0..pdf.page_count())
@@ -526,14 +507,8 @@ mod engine {
     // Azul logical px are assumed at 96 DPI (CSS reference px).
     const PX_TO_PT: f32 = 72.0 / 96.0;
 
-    /// Collect every RAW image in the display lists into printpdf XObjects and
-    /// rewrite the items so the bridge can reference them. The bridge's Image
-    /// arm only understands `NullImage {{ tag: <key> }}` lookups into a
-    /// `ResolvedImages` map (the HTML `<img src>` pattern); a Dom built in
-    /// code carries real `DecodedImage::Raw` refs, which it silently skips —
-    /// so images never reached the PDF. We key each raw image by its
-    /// `ImageRef` hash, register the pixels under `image_xobject_id(key)`,
-    /// and swap the item's ref for a tagged NullImage of the same size.
+    /// Collects `DecodedImage::Raw` images from `display_lists` into `images` (converting NV12
+    /// video frames to RGBA8) and replaces their refs with tagged `NullImage`s for the HTML bridge.
     fn resolve_raw_images(
         display_lists: &mut Vec<azul_layout::solver3::display_list::DisplayList>,
         images: &mut printpdf::html::bridge::ResolvedImages,
@@ -616,25 +591,12 @@ mod engine {
         }
     }
 
-    /// Walk one page's display list into printpdf draw ops via printpdf's own
-    /// html bridge — rectangles, borders, images AND TEXT (SetFont/ShowText
-    /// from `azul_layout::text3::glyphs::get_glyph_runs_pdf`). Replaces the
-    /// old `rect_ops` walk that handled `DisplayListItem::Rect` only and
-    /// produced textless PDFs (the azul-writer "writer without text" bug).
-    ///
-    /// Also extracts every font used by the page's `TextLayout` items into
-    /// `font_data` (keyed by glyph font-hash) so the caller can register them
-    /// on the `PdfDocument` under the same `F{hash}` ids the bridge's
-    /// `SetFont` ops reference.
+    /// Converts a page's display list into printpdf ops via the HTML bridge and collects every
+    /// referenced font into `font_data` keyed by font hash.
     fn page_ops(
         dl: &azul_layout::solver3::display_list::DisplayList,
-        // POINTS, not px. printpdf's CoordTransform computes
-        // `page_height - layout_y * (72/96)`: it scales the LAYOUT
-        // coordinate from CSS px into pt and subtracts from a page height
-        // that must already BE in pt. Handing it the pixel height put every
-        // drawing op ~1.33x too high — on A4 the whole content landed above
-        // the 842pt page box, so exported PDFs carried correct text ops,
-        // embedded fonts and page objects yet rendered BLANK.
+        // Page dimensions in points (not CSS px): `CoordTransform` scales layout px by 72/96 and
+        // subtracts from `page_size_pt.height`.
         page_size_pt: azul_core::geom::LogicalSize,
         font_manager: &azul_layout::font_traits::FontManager<azul_css::props::basic::FontRef>,
         images: &printpdf::html::bridge::ResolvedImages,
@@ -664,12 +626,7 @@ mod engine {
         // printpdf's xml_to_pdf_pages).
         for item in dl.items.iter() {
             if let DisplayListItem::TextLayout { layout, .. } = item {
-                // (d5) TextPayload carries both forms; the font-collection
-                // walk reads the sparse half until d6, when the dense
-                // run.font_hash walk replaces it.
-                // (d6h) Post-retirement the payload's sparse half is the
-                // EMPTY sentinel — the font hashes come straight from the
-                // dense runs (one per run instead of one per glyph).
+                // Read font hashes from dense runs when sparse items are empty (`TextPayload`).
                 if let Some(p) =
                     layout.downcast_ref::<azul_layout::solver3::layout_tree::TextPayload>()
                 {
@@ -702,9 +659,7 @@ mod engine {
                                 if font_data.contains_key(&key) {
                                     continue;
                                 }
-                                // The ONE lookup: PDF export of icon text (a
-                                // `StyleFontFamily::Ref` face) used to find nothing
-                                // here and silently drop the glyphs.
+                                // Resolve icon fonts (`StyleFontFamily::Ref`) via `resolve_font_by_hash`.
                                 if let Some(font_ref) =
                                     font_manager.resolve_font_by_hash(glyph.font_hash)
                                 {
@@ -723,12 +678,8 @@ mod engine {
         ops
     }
 
-    /// Headless `dom -> paged PDF bytes` with a FRESH font manager and an
-    /// empty image cache. Standalone conversions (no running window) get the
-    /// system fonts via `build_font_cache`; a callback that wants the PDF to
-    /// match the window pixel-for-pixel should use
-    /// [`dom_to_bytes_with`] via [`super::Pdf::from_dom_in_callback`], which
-    /// shares the WINDOW's font manager and image cache instead.
+    /// Headless DOM-to-PDF conversion using a fresh system `FontManager` and empty `ImageCache`;
+    /// callbacks needing exact window parity should use [`dom_to_bytes_with`].
     pub fn dom_to_bytes(dom: Dom, page_w_px: f32, page_h_px: f32) -> Vec<u8> {
         use azul_layout::{font::loading::build_font_cache, font_traits::FontManager};
 
@@ -746,16 +697,8 @@ mod engine {
         )
     }
 
-    /// Headless `dom -> paged PDF bytes`. Lays out `styled_dom` at
-    /// `page_w_px` x `page_h_px` (logical px) via Azul's paged layout (one
-    /// DisplayList per sheet), walks each page's display list into printpdf
-    /// ops, and saves the multi-page document to bytes. No window, no file I/O.
-    /// Empty on layout failure.
-    ///
-    /// `font_manager` / `image_cache` are the resolution context: pass the
-    /// window's own (see [`super::Pdf::from_dom_in_callback`]) and the PDF
-    /// resolves exactly the fonts and images the screen did — the print
-    /// preview cannot drift from the window.
+    /// Converts `dom` to paged PDF bytes at `page_w_px` x `page_h_px` using the caller's
+    /// `font_manager` and `image_cache` so embedded fonts and images match the live window.
     pub fn dom_to_bytes_with(
         dom: Dom,
         page_w_px: f32,
@@ -770,16 +713,8 @@ mod engine {
         styled_dom_to_bytes_with(styled_dom, page_w_px, page_h_px, font_manager, image_cache)
     }
 
-    /// Like [`dom_to_bytes_with`], but takes an ALREADY-STYLED DOM — the
-    /// cascade state is used as-is. This is the print-parity entry: a
-    /// callback clones the window's live `StyledDom`
-    /// (`CallbackInfo::get_styled_dom_clone`) and the PDF re-lays-out
-    /// exactly the styled content the screen shows, with the resources it
-    /// resolved.
-    /// The precalculation twin of [`styled_dom_to_bytes_with`]: same layout
-    /// pipeline, stops after the break analysis (no page is sliced).
-    /// `policy`: the break-awareness of the analysis (see
-    /// `Pdf::compute_pagination_with_policy`; the default is plain slicing).
+    /// Computes page breaks and structural DOM break paths for an already-styled `StyledDom`
+    /// without slicing or rendering pages, obeying `policy`.
     pub fn styled_dom_pagination_with_policy(
         styled_dom: &azul_core::styled_dom::StyledDom,
         page_w_px: f32,
@@ -840,11 +775,7 @@ mod engine {
             },
         )
         .ok()?;
-        // Map every break to its STRUCTURAL DOM position while the cache
-        // that computed it is still alive — this is the only moment the
-        // paths can be derived, and it is what `PaginationSnapshot::
-        // break_path` hands to API consumers (the document editor's
-        // page-split addresses).
+        // Resolve structural DOM break paths while `layout_cache` is still live (`PaginationSnapshot::break_path`).
         let structural = azul_layout::solver3::paged_layout::pagination_to_dom_breaks(
             &layout_cache,
             styled_dom,
@@ -891,17 +822,8 @@ mod engine {
         let font_loader = |bytes, index| loader.load_font_shared(bytes, index);
         let page_config = FakePageConfig::new();
 
-        // K30c: runtime engine opt-in (design doc §6.1/§6.4 — printpdf is
-        // the FIRST consumer of the token engine; the slicer stays the
-        // default until the differential gate has covered the full corpus).
-        // Both engines produce the SAME thing — one display list per page —
-        // and both flow into the shared PDF-op path below. (This branch used
-        // to `return Ok(..)`/`return Err(..)` from a `-> Vec<u8>` function,
-        // which broke every `pdf`-feature build including CI's `build-dll`
-        // check; the token path had simply never been compiled.)
-        // `Pdf::from_dom` and its siblings are public C-ABI entry points a host calls with no
-        // window and no app in reach: the choice is read once per export, through the one
-        // process reader (`ExtraSettings::of_process`).
+        // Read runtime pagination-engine preference once per export (`ExtraSettings::of_process`);
+        // both the token engine and the slicer produce one `DisplayList` per page.
         let tokens_requested = crate::desktop::extra::extra_settings::ExtraSettings::of_process()
             .pagination_tokens;
         let tokenized: Option<Vec<azul_layout::solver3::display_list::DisplayList>> =
@@ -991,8 +913,7 @@ mod engine {
             .collect();
 
         let mut doc = PdfDocument::new("AzulDoc");
-        // Register the fonts under the SAME ids the bridge's SetFont ops use
-        // (FontId("F{hash}")) — mirrors printpdf::html::add_xml_to_document.
+        // Register collected fonts under `"F{hash}"` matching the bridge's `SetFont` ops.
         for (font_hash, parsed_font) in font_data.into_iter() {
             let font_id = printpdf::FontId(format!("F{}", font_hash.font_hash));
             // printpdf 0.11 wraps fonts in its own ParsedFont newtype; from_azul adopts
@@ -1001,8 +922,7 @@ mod engine {
                 printpdf::font::PdfFont::new(printpdf::font::ParsedFont::from_azul(parsed_font));
             doc.resources.fonts.map.insert(font_id, pdf_font);
         }
-        // Register the raw images the pre-pass collected, under the SAME
-        // deterministic ids the bridge's UseXobject ops reference.
+        // Register collected raw image XObjects under deterministic IDs matching `UseXobject`.
         for (_key, (xobject_id, raw_image)) in images.into_iter() {
             doc.resources
                 .xobjects
@@ -1022,9 +942,7 @@ mod tests {
 
     use super::*;
 
-    /// The whole point of the bridge walk: PDFs produced from a Dom with text
-    /// must EMBED the fonts the SetFont ops reference. The old rect_ops walk
-    /// produced rectangle-only PDFs (azul-writer exported textless documents).
+    /// Verifies that DOM text exports embed referenced fonts in the generated PDF.
     #[test]
     fn dom_to_pdf_embeds_text_fonts() {
         let dom =
@@ -1051,10 +969,7 @@ mod tests {
         assert!(!doc.pages.is_empty(), "PDF has no pages");
     }
 
-    /// Raw images placed in the Dom must land in the PDF as Image XObjects
-    /// (the bridge only resolves tagged NullImages, so the resolve_raw_images
-    /// pre-pass keys + registers the pixels; without it images silently
-    /// vanished from Dom-built PDFs).
+    /// Verifies that raw images in the DOM are registered as Image XObjects by `resolve_raw_images`.
     #[test]
     fn dom_to_pdf_embeds_raw_images() {
         use azul_core::resources::{ImageRef, RawImage, RawImageData, RawImageFormat};
@@ -1080,10 +995,7 @@ mod tests {
             &mut warnings,
         )
         .expect("PDF with image must parse back");
-        // Assert at the BYTE level: the saved PDF must contain an Image
-        // XObject dictionary (uncompressed dictionary keys are plaintext).
-        // (The parser does not reconstruct resources.xobjects, so asserting
-        // on the parsed doc tests the wrong layer.)
+        // Check raw PDF bytes because `PdfDocument::parse` does not populate `resources.xobjects`.
         let hay = String::from_utf8_lossy(bytes.as_ref());
         assert!(
             hay.contains("/Image"),
@@ -1091,7 +1003,7 @@ mod tests {
         );
     }
 
-    /// REVERSE path: PDF bytes -> per-page SVG -> Dom.
+    /// Verifies PDF -> SVG page -> DOM round-trip conversion.
     #[test]
     fn pdf_roundtrips_to_svg_pages_and_dom() {
         let dom =

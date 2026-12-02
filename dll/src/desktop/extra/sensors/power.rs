@@ -1,35 +1,13 @@
-//! The computer's POWER STATE for background work: whether it runs from mains power, and how
-//! long the user has not touched it. An app asks before it starts something heavy that can wait
-//! (AzDrive's recompression pass of an encrypted drive: only idle and on mains).
+//! Synchronous cached/queried system power and user-idle state for throttling background work.
 //!
-//! A synchronous READING, cheap enough to ask once a minute, from any thread. Where the
-//! platform does not say, the answer is the cautious one ([`PowerState::UNKNOWN`]: on battery,
-//! not idle), so background work waits rather than drains a battery or slows the user down.
-//!
-//! * macOS: IOKit's providing power source (`IOPSGetProvidingPowerSourceType`: "AC Power") and
-//!   CoreGraphics' seconds since the last input event of the session
-//!   (`CGEventSourceSecondsSinceLastEventType`, any input event; no permission needed).
-//! * Windows: `GetSystemPowerStatus` (`ACLineStatus`; a computer without a system battery is on
-//!   mains) and `GetLastInputInfo` against `GetTickCount` (the session's last input).
-//! * Linux: `/sys/class/power_supply` (a `Mains` or `USB` supply online, or no system battery,
-//!   or a battery that is not discharging) and, in an X11 session, the MIT-SCREEN-SAVER
-//!   extension's idle time (`XScreenSaverQueryInfo`, libXss through dlopen). A Wayland session
-//!   has no synchronous idle query (`ext-idle-notify-v1` speaks in events; X11's idle time
-//!   under XWayland sees only X clients): idle stays 0 there for now.
-//! * iOS, Android: not yet ([`PowerState::UNKNOWN`]).
-//! * A headless or E2E TEST run (`AZ_BACKEND=headless`, `AZ_E2E_TEST`; a build with the cargo
-//!   feature `test-hooks` only, a shipped build reads the machine): the fixed
-//!   [`PowerState::HEADLESS`] - on mains, never idle - so no test depends on the machine it runs
-//!   on and no background pass starts behind a test's back. On battery when the battery's
-//!   switch file (`AZ_BATTERY_STATE_FILE`, see `super::battery`) names a battery off its
-//!   charger: one file drains a test's battery and unplugs its power.
-//!
-//! What is read, and that nothing of it leaves the device: the privacy section of
-//! `crate::desktop::extra::sensors`.
-//!
-//! The battery's own reading (its level, Low Power Mode, the thermal state) is
-//! `super::battery`'s; on macOS and Windows it reads the power sources this module loads
-//! (the platform module's `internal_battery` / `system_power_status`).
+//! Returns [`PowerState::UNKNOWN`] (`on_mains: false`, `idle_secs: 0`) where unsupported.
+//! - **macOS**: IOKit (`IOPSGetProvidingPowerSourceType`) and CoreGraphics (`CGEventSourceSecondsSinceLastEventType`).
+//! - **Windows**: `GetSystemPowerStatus` (`ACLineStatus`) and `GetLastInputInfo` / `GetTickCount`.
+//! - **Linux**: `/sys/class/power_supply` (`Mains`/`USB` or non-discharging battery) and X11
+//!   `XScreenSaverQueryInfo` via `libXss` (Wayland reports `idle_secs = 0`).
+//! - **Android**: derives `on_mains` from `BatteryState::charging` (idle time unsupported); **iOS**: `UNKNOWN`.
+//! - **Headless / E2E (`test-hooks`)**: returns [`PowerState::HEADLESS`] unless `AZ_BATTERY_STATE_FILE`
+//!   specifies a discharging battery.
 
 /// The computer's power state (see the module documentation).
 #[repr(C)]
@@ -102,9 +80,7 @@ impl PowerState {
     }
 }
 
-/// A headless run's power: on mains ([`PowerState::HEADLESS`]) - on battery when the battery
-/// switch file at `path` (`AZ_BATTERY_STATE_FILE`, [`super::battery::BatteryState::from_words`])
-/// names a battery off its charger, so one file drains a test's battery and unplugs its power.
+/// Computes headless [`PowerState`] from `AZ_BATTERY_STATE_FILE` (`on_mains: false` if discharging).
 fn power_of_battery_file(path: Option<&std::path::Path>) -> PowerState {
     let battery = super::battery::reading_of_file(path);
     if battery.present && !battery.charging {
@@ -271,10 +247,8 @@ pub(super) mod platform {
         }
     }
 
-    /// The internal battery among the power sources: `(present, charging, level_percent)`
-    /// (IOKit's `Current Capacity` of its `Max Capacity`; on its charger: `Is Charging`, or its
-    /// power source state "AC Power"). A Mac without one (a desktop) has no battery; `None`
-    /// without a snapshot.
+    /// Reads the internal battery `(present, charging, level_percent)` from IOKit power sources
+    /// (`None` if no snapshot is available).
     pub(in crate::desktop::extra::sensors) fn internal_battery() -> Option<(bool, bool, u8)> {
         // SAFETY: the snapshot and the list are released after their descriptions were read;
         // each description is only read while the snapshot lives.
@@ -472,10 +446,7 @@ mod platform {
         },
     };
 
-    /// From `/sys/class/power_supply`: a mains or USB supply online is mains; without one, a
-    /// system battery that discharges is battery power, and no system battery at all (a
-    /// desktop, a virtual machine) is mains. Batteries of devices (a mouse: `scope` `Device`)
-    /// do not count.
+    /// Reads mains power status from `/sys/class/power_supply` (ignores `scope = Device` batteries).
     fn on_mains() -> Option<bool> {
         let entries = std::fs::read_dir("/sys/class/power_supply").ok()?;
         let (mut mains_online, mut battery, mut discharging) = (false, false, false);
@@ -595,10 +566,8 @@ mod platform {
     }
 }
 
-/// Android: a phone is "on mains" when its battery is on a charger (the reading the battery monitor keeps from
-/// `BatteryManager`, `BatteryState::charging`: charging, or full and kept full there). Android tells an app nothing about
-/// the user's input outside of its own windows: no idle time. This answered `(None, None)`: on mains false and idle 0
-/// for ever, on the charger too (ledger AN-12).
+/// Android power reading: derives `on_mains` from `BatteryState::charging` (idle time is
+/// unavailable outside the app's own windows).
 #[cfg(target_os = "android")]
 mod platform {
     pub(super) fn read() -> (Option<bool>, Option<u64>) {

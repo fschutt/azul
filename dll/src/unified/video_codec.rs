@@ -3,26 +3,17 @@
 #[cfg(az_desktop)]
 pub use crate::desktop::extra::video_codec::*;
 
-/// wasm fallback for the `VideoWidget::dom()` shim: no decode worker on wasm, so
-/// render the placeholder DOM directly (the desktop `video_widget_dom`, which
-/// wires the streaming worker, is glob-re-exported above on non-wasm targets).
+/// wasm fallback for `VideoWidget::dom()`: renders the placeholder DOM directly since
+/// wasm has no streaming decode worker.
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 pub fn video_widget_dom(widget: azul_layout::widgets::video::VideoWidget) -> azul_core::dom::Dom {
     widget.dom()
 }
 
-/// Always-present `pipeline` surface for the C-ABI bindings.
-///
-/// The real batch decoder lives in `desktop::extra::video_codec::pipeline`
-/// behind the `video-native` feature (Linux/Windows), and api.json exposes
-/// `DecodedVideo` / `decode_mp4_h264` through this target-stable `unified` path.
-/// Codegen has no per-entry feature gating, so the path MUST resolve in every
-/// `cabi_internal` build — but `link-static` (the default) enables `cabi_internal`
-/// without `video-native`, and wasm has no desktop module at all. When the real
-/// module isn't compiled this repr-C-identical stub stands in and reports "no
-/// frames" — the same "handle always present, engine opt-in" convention as the
-/// `Db` / `Pdf` handles. Mutually exclusive with the glob re-export above (which
-/// supplies the real `pipeline` only under `cabi_internal + !wasm + video-native`).
+/// Always-present `pipeline` stub for C-ABI builds without `video-native` (such as
+/// `link-static` or wasm). Exposes a `#[repr(C)]`-identical `DecodedVideo` /
+/// `decode_mp4_h264` surface that reports no frames when the real decoder is omitted,
+/// mutually exclusive with the `video-native` re-export above.
 #[cfg(all(
     feature = "cabi_internal",
     any(target_arch = "wasm32", az_engine_stubs, not(feature = "video-native"))
@@ -72,10 +63,8 @@ pub mod pipeline {
         }
     }
 
-    /// No video-decode backend in this build: resumes with `video: None`.
-    ///
-    /// Says so once on first use — a permanent `None` is otherwise
-    /// indistinguishable from "the clip just produced no frames".
+    /// Stub decoder when no native video backend is compiled; logs once on first use
+    /// and resumes with `video: None`.
     pub fn decode_mp4_h264(
         bytes: azul_css::U8Vec,
         data: azul_core::refany::RefAny,
@@ -325,19 +314,15 @@ impl VideoDecoder {
     pub fn close(&mut self) {}
 }
 
-/// wasm stubs of the desktop `provision` startup-check types (no GPU driver /
-/// kernel provisioning on wasm). `#[repr(C)]` layout MUST match the desktop
-/// `video_codec::provision::{VideoStartupCheck, VideoProvisionOutcome}` because
-/// the C-ABI bindings `transmute` between these and the `Az*` structs.
+/// wasm stubs for `provision` startup checks (`#[repr(C)]` layout must match
+/// `video_codec::provision::{VideoStartupCheck, VideoProvisionOutcome}` for C-ABI transmutes).
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 pub mod provision {
     use azul_css::AzString;
 
-    // The `#[cfg(any(target_arch = "wasm32", az_engine_stubs))]` on each item (redundant with the
-    // module cfg above) is what the autofix type-indexer's `is_wasm32_only`
-    // check looks for — it inspects per-item attrs, so without this it would
-    // index these stubs as real types and clobber the canonical desktop
-    // `video_codec::provision::*` definitions (which DO have the From impl).
+    // Per-item `#[cfg(any(target_arch = "wasm32", az_engine_stubs))]` is required by
+    // the autofix type-indexer's `is_wasm32_only` check so these stubs do not
+    // overwrite the canonical desktop `video_codec::provision::*` definitions.
     #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
     #[repr(C)]
     #[derive(Debug, Clone)]
@@ -360,7 +345,7 @@ pub mod provision {
     }
 
     impl VideoStartupCheck {
-        /// No hardware-decode provisioning on wasm: reports "unavailable", nothing to do.
+        /// Stub check on wasm: reports hardware decode as unavailable.
         pub fn run() -> VideoStartupCheck {
             VideoStartupCheck {
                 hw_decode_ready: false,
@@ -408,12 +393,8 @@ pub mod provision {
     }
 }
 
-// ==== MP4 container handles (wasm stubs) ====
-//
-// The desktop `video_codec::container::{Mp4Demuxer, Mp4Muxer}` over the `mp4`
-// crate; on wasm there is no container engine, so the demuxer never opens
-// (and says why) and the muxer does not open. `#[repr(C)]` layout MUST match
-// the desktop handles (the C-ABI bindings `transmute`).
+// MP4 container handle stubs for wasm (`#[repr(C)]` layout must match
+// `video_codec::container::{Mp4Demuxer, Mp4Muxer}` for C-ABI transmutes).
 
 /// wasm stub of the desktop `Mp4Demuxer` handle.
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]

@@ -1,59 +1,22 @@
-//! Wayland implementation for Linux.
+//! Wayland backend implementing `PlatformWindow` for Linux via `dlopen`.
 //!
-//! This module implements the PlatformWindow trait for Wayland.
-//! It supports GPU-accelerated rendering via EGL and WebRender, with a
-//! fallback to a CPU-rendered surface if GL context creation fails.
-//!
-//! Key subsystems:
-//! - Dual render paths: GPU (EGL/WebRender) and CPU (wl_shm shared memory)
-//! - Input handling: XKB keyboard translation, pointer events, scroll physics
-//! - IME support: text-input v3 protocol with GTK IM context fallback
-//! - Tooltips: xdg_popup-based tooltips, placed by the compositor
-//! - Popups: xdg_popup for context menus
-//! - D-Bus screensaver inhibition (org.freedesktop.ScreenSaver)
-//! - KDE blur protocol (org.kde.kwin.blur) for material effects
-//!
-//! Note: Uses dynamic loading (dlopen) to avoid linker errors
-//! and ensure compatibility across Linux distributions.
+//! - Rendering: EGL + WebRender GPU path with `wl_shm` CPU fallback (double-buffered, fractional scaling via `wp_viewporter`).
+//! - Input and IME: multi-seat XKB keyboard/pointer/touch/tablet handling and `zwp_text_input_v3` with GTK IM fallback.
+//! - Surfaces and desktop integration: `xdg_toplevel`, `xdg_popup` menus/tooltips, clipboard/primary selection, KDE blur, and D-Bus inhibit.
+//! - Protocol constraints: client-side key repeat, compositor-controlled placement, and explicit `wl_buffer.release` ownership tracking.
 
 use crate::impl_platform_window_getters;
 
-// ============================================================================
-// PLATFORM TRACE — deliberately NOT behind `feature = "logging"`
-// ============================================================================
-//
-// Every `log_debug!` / `log_warn!` / `log_error!` in this backend expands to
-// NOTHING unless azul-dll is built with the `logging` feature. That feature is
-// in `default`, but an application that links azul-dll with
-// `default-features = false` (miniword does, and so does anything following the
-// lean `link-static` recipe) silently loses the entire platform log.
-//
-// That is not hypothetical: on 2026-08-07 a Wayland protocol error disconnected
-// the client mid-run. `poll_event`'s dead-connection detector was present and
-// correct, and printed nothing at all, because its `log_warn!` had been compiled
-// out. The run produced `Error sending request: Broken pipe` from libwayland and
-// no azul diagnosis whatsoever..
-//
-// So the OS-level trace uses `eprintln!` and a RUNTIME switch. A diagnostic that
-// a build flag can silently delete is not a diagnostic.
-//
-//   AZ_WL_TRACE=1                    -> on
-//   AZ_LOG=trace | debug | 1 | on    -> on  (AZ_LOG=off/0/none wins and forces off)
-//
-// Fatal conditions (lost connection, protocol error) print UNCONDITIONALLY and
-// ignore both switches.
+// OS-level trace uses a runtime switch instead of `feature = "logging"` so
+// applications built with `default-features = false` retain platform diagnostics.
+//   AZ_WL_TRACE=1                 -> on
+//   AZ_LOG=trace | debug | 1 | on -> on (`AZ_LOG=off/0/none` forces off)
+// Fatal connection/protocol errors print unconditionally.
 
 /// Runtime gate for [`wl_trace!`].
 ///
-/// Delegates to [`azul_core::log_filter`] — the SAME gate every `log_*!` uses —
-/// rather than parsing `AZ_LOG` a second time. The second parser is not a
-/// hypothetical hazard: the first version of this function matched the whole
-/// variable against `"debug"`, so `AZ_LOG=debug,-layout` (the invocation that
-/// makes the log readable) silently produced no platform trace at all.
-///
-/// `AZ_WL_TRACE=1` (`forced`, `LinuxSettings::wl_trace`) forces it on
-/// regardless of level, for the case where you want ONLY this trace and
-/// nothing else.
+/// Delegates to [`azul_core::log_filter`] so `AZ_LOG` filter rules apply uniformly.
+/// `AZ_WL_TRACE=1` (`forced`, `LinuxSettings::wl_trace`) enables only this trace.
 pub(super) fn wl_trace_enabled(forced: bool) -> bool {
     if forced {
         return true;
@@ -70,10 +33,7 @@ pub(super) fn wl_trace_enabled(forced: bool) -> bool {
 macro_rules! wl_trace {
     ($forced:expr, $($arg:tt)*) => {
         if $crate::desktop::shell2::linux::wayland::wl_trace_enabled($forced) {
-            // Through the shared sink, so this trace gets the same timestamp
-            // and the same `AZ_LOG_FILE` destination as everything else. It
-                // used to `eprintln!` directly, which is why the mouse-resize
-            // capture had 1 500 untimed `[WL]` lines in it.
+            // Route through the shared log sink for consistent timestamps and `AZ_LOG_FILE` output.
             $crate::desktop::shell2::common::log_gate::emit(
                 $crate::desktop::shell2::common::debug_server::LogLevel::Debug,
                 $crate::desktop::shell2::common::debug_server::LogCategory::Platform,
@@ -84,13 +44,8 @@ macro_rules! wl_trace {
 }
 pub(super) use wl_trace;
 
-/// Live/created/destroyed `CpuFallbackState` census.
-///
-/// §29 of the RSS map counted 1 279 `wl_shm_pool` proxies still attached at
-/// teardown of an interactive session and asked for exactly this measurement:
-/// "count pools created against configure events in the SAME run". These are
-/// that count, and they are always maintained (the atomics are free) so the
-/// numbers are available the moment a trace is switched on.
+/// Atomic counters tracking `CpuFallbackState` pool creations vs. configure events.
+/// Always maintained so counts are available whenever tracing is enabled.
 pub(super) static POOLS_CREATED: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
 pub(super) static POOLS_DESTROYED: core::sync::atomic::AtomicUsize =
@@ -101,14 +56,10 @@ pub(super) static CONFIGURES_SEEN: core::sync::atomic::AtomicUsize =
 pub(super) static CONFIGURES_RESIZED: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
 
-/// Spell out the errno `wl_display_get_error` returns, because the two common
-/// values mean opposite things about WHERE the fault is:
+/// Format the errno returned by `wl_display_get_error`.
 ///
-/// * `EPIPE` — the compositor had already closed the socket when we wrote. The protocol violation
-///   happened BEFORE this and is not visible here; the compositor's own log (`error in client
-///   communication (pid N)` from libwayland-server) is the corroborating record.
-/// * `EPROTO` — libwayland raised the error locally; `wl_display_get_protocol_error` then names the
-///   interface, object id and error code.
+/// - `EPIPE`: compositor already closed the socket before write; check compositor logs for the prior violation.
+/// - `EPROTO`: libwayland raised a local protocol error; `wl_display_get_protocol_error` identifies the object and code.
 pub(super) fn errno_name(e: i32) -> &'static str {
     match e {
         0 => "no error",
@@ -121,16 +72,11 @@ pub(super) fn errno_name(e: i32) -> &'static str {
     }
 }
 
-/// The compositor's `wl_display.error` event, if it is still unread in `bytes`.
+/// Parse an unread `wl_display.error` event (object 1, opcode 0) from `bytes`.
 ///
-/// A compositor that rejects a request queues `wl_display.error` (sender
-/// object 1, opcode 0: offending object id, error code, message) and closes
-/// the socket. When our next WRITE hits the closed socket first, libwayland
-/// latches EPIPE and never reads again, so the event that names the rejected
-/// request stays in the kernel's receive buffer. `bytes` is a `MSG_PEEK` of
-/// that buffer; it may begin mid-message (libwayland reads in chunks), so every
-/// offset is tried and a match must be self-consistent: the header's size
-/// equals the padded string length plus 20, and the string ends in its NUL.
+/// When a write hits a closed socket first, libwayland latches `EPIPE` and leaves the queued
+/// error in the kernel receive buffer. `bytes` is a `MSG_PEEK` slice that may start mid-message,
+/// so every offset is checked for a NUL-terminated string matching header size `padded_len + 20`.
 pub(super) fn find_display_error_event(bytes: &[u8]) -> Option<(u32, u32, String)> {
     let word = |at: usize| {
         bytes
@@ -153,11 +99,8 @@ pub(super) fn find_display_error_event(bytes: &[u8]) -> Option<(u32, u32, String
     })
 }
 
-/// Wall-clock milliseconds of the previous `poll_event`, so a lost
-/// connection can say how long the event loop was away before it. A client
-/// that stops reading lets the compositor's per-client event buffer fill, and
-/// libwayland-server drops such a client WITHOUT a protocol error — the same
-/// EPIPE, told apart only by this gap.
+/// Wall-clock timestamp (ms) of the previous `poll_event`.
+/// Used on disconnect to detect an event-loop stall that caused the server to drop the client without a protocol error.
 static LAST_POLL_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 fn wall_clock_ms() -> u64 {
@@ -166,24 +109,12 @@ fn wall_clock_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// Trim IME surrounding text to the protocol's size budget, keeping the
-/// cursor (and, when it fits, the anchor) inside the returned window.
+/// Trim IME surrounding text to `zwp_text_input_v3.set_surrounding_text`'s size budget,
+/// keeping the cursor (and anchor when it fits) inside the returned window.
 ///
-/// `zwp_text_input_v3.set_surrounding_text` is documented with a 4000-byte
-/// budget, and libwayland enforces a HARD ~4096-byte cap on any single wire
-/// message — a longer string does not get truncated, it makes the send fail
-/// and the compositor CLOSE THE CONNECTION ("error in client communication",
-/// then EPIPE client-side, then the window vanishes while the process lives).
-/// miniword sent the focused node's ENTIRE text here, so clicking into any
-/// paragraph over ~4 KB was fatal. This is the strongest candidate yet for
-/// the long-standing "selecting text kills the window" crash — it survived
-/// the data_offer fix because it is a different message on the same socket.
-///
-/// Returns `(byte_range_of_window, cursor_in_window, anchor_in_window)`;
-/// offsets are rebased to the window and clamped to it (the spec wants both
-/// inside the sent text; when the selection itself exceeds the budget the
-/// anchor is clamped to the window edge — the compositor still gets valid,
-/// self-consistent context, just less of it).
+/// `set_surrounding_text` specifies a 4000-byte limit and libwayland enforces a ~4096-byte
+/// per-message wire cap; exceeding it fails the send and disconnects the client.
+/// Returns `(window_byte_range, cursor_in_window, anchor_in_window)` with rebased, clamped offsets.
 fn trim_surrounding_text(
     text: &str,
     cursor_byte: usize,
@@ -204,8 +135,8 @@ fn trim_surrounding_text(
     }
 
     let (lo, hi) = (cursor.min(anchor), cursor.max(anchor));
-    // Centre the window on the selection when it fits, on the CURSOR when the
-    // selection alone exceeds the budget.
+    // Center the window on the selection when it fits, or on the cursor when
+    // the selection exceeds the budget.
     let (centre_lo, centre_hi) = if hi - lo <= BUDGET {
         (lo, hi)
     } else {
@@ -216,9 +147,8 @@ fn trim_surrounding_text(
     let mut end = (start + BUDGET).min(len);
     start = end.saturating_sub(BUDGET);
 
-    // Snap INWARD to char boundaries — snapping outward could re-exceed the
-    // budget, and a non-boundary split would send invalid UTF-8 (its own
-    // protocol violation).
+    // Snap inward to UTF-8 char boundaries so the window neither exceeds the
+    // budget nor splits a multi-byte character.
     while start < len && !text.is_char_boundary(start) {
         start += 1;
     }
@@ -319,18 +249,16 @@ struct ShmSlot {
     buffer: *mut defines::wl_buffer,
     /// Byte offset of this slot inside the shared pool.
     offset: usize,
-    /// Heap flag flipped to `false` by the `wl_buffer.release` listener.
-    /// While `true` the compositor may still be reading the buffer — writing
-    /// to it is a protocol violation (visible as tearing).
+    /// Heap flag cleared by `wl_buffer.release`; while `true`, writing to the
+    /// buffer violates the protocol and causes tearing.
     busy: *mut bool,
-    /// Buffer-px regions updated in the OTHER slot since this slot was last
-    /// presented — they must be copied forward before a partial update here.
+    /// Buffer-px regions updated in the sibling slot since this slot was last
+    /// presented; copied forward before a partial update here.
     stale: Vec<(i32, i32, i32, i32)>,
-    /// Too many stale rects accumulated → full copy on next use.
+    /// Too many stale rects accumulated -> copy full buffer on next use.
     stale_overflow: bool,
-    /// This slot has held at least one COMPLETE frame (full render or full
-    /// cross-slot copy). Until then partial catch-up is meaningless — the
-    /// slot's other pixels are undefined (#27).
+    /// True once this slot holds at least one complete frame; before that,
+    /// partial catch-up is skipped because remaining pixels are undefined.
     valid: bool,
     /// Given back while the window was idle (WAYLAND8): `buffer` is null (the
     /// `wl_buffer` was destroyed) and the slot's pages were punched out of the
@@ -349,36 +277,30 @@ pub(crate) static SHM_ABGR8888_ADVERTISED: core::sync::atomic::AtomicBool =
 struct CpuFallbackState {
     wayland: Rc<Wayland>,
     pool: *mut defines::wl_shm_pool,
-    /// Two buffers, alternated so the client never writes into a buffer the
-    /// compositor still holds (the old single-buffer path violated the
-    /// protocol on every frame after the first).
+    /// Double-buffered slots alternated so the client never writes into a
+    /// buffer still held by the compositor.
     slots: [ShmSlot; 2],
     /// Slot to draw into / attach next.
     active: usize,
     data: *mut u8,
     pool_size: usize,
-    /// Buffer dimensions in PHYSICAL px (logical × scale).
+    /// Buffer dimensions in physical pixels (`logical * scale`).
     width: i32,
     height: i32,
     stride: i32,
     /// Integer buffer scale (`wl_surface.set_buffer_scale`); 1 on non-HiDPI.
     scale: i32,
-    /// Pixel format the pool's buffers were created with:
-    /// `WL_SHM_FORMAT_ABGR8888` (renderer byte order — presents copy rows
-    /// verbatim and the renderer may target a slot DIRECTLY, #27) or the
-    /// mandatory `WL_SHM_FORMAT_ARGB8888` (needs the R↔B swizzle at every
-    /// copy). Fixed for the pool's lifetime.
+    /// Pool pixel format (fixed for the pool's lifetime):
+    /// `WL_SHM_FORMAT_ABGR8888` matches renderer byte order (direct rendering/verbatim copy),
+    /// while `WL_SHM_FORMAT_ARGB8888` requires R<->B swizzling on commit or copy.
     format: u32,
     fd: i32, // Keep fd open until drop
     /// Bytes from one slot to the next (page-aligned, `shm::pool_layout`).
     slot_bytes: usize,
     /// When a buffer was last attached - the idle clock of `shm::idle_spare`.
     last_attach: std::time::Instant,
-    /// Damage rects (x, y, w, h) of the last render pass, in BUFFER (physical)
-    /// coordinates. Filled by the CPU present path from
-    /// `CpuBackend::last_present_damage`; drained into per-rect
-    /// `wl_surface_damage_buffer` (or scale-divided `wl_surface_damage`) at
-    /// commit. Empty = nothing changed on screen.
+    /// Damage rects `(x, y, w, h)` in buffer (physical) coordinates from `CpuBackend::last_present_damage`.
+    /// Drained into `wl_surface_damage_buffer` (or scaled `wl_surface_damage`) at commit; empty means unchanged.
     damage_rects: Vec<(i32, i32, i32, i32)>,
     /// `AZ_WL_TRACE` as the app read it: the pool traces its life whatever `AZ_LOG` says.
     wl_trace: bool,
@@ -389,9 +311,8 @@ struct CpuFallbackState {
     native_backbuffer: bool,
 }
 
-/// `wl_buffer.release`: compositor is done with the buffer — mark reusable.
-/// `data` is the slot's heap `busy` flag; events are dispatched on the
-/// window's own thread, so a plain bool is race-free.
+/// `wl_buffer.release`: mark slot reusable when the compositor finishes reading it.
+/// `data` points to the slot's `busy` bool; dispatched on the window thread so a plain bool is race-free.
 extern "C" fn wl_buffer_release_handler(data: *mut c_void, _buffer: *mut defines::wl_buffer) {
     if !data.is_null() {
         unsafe {
@@ -446,19 +367,14 @@ impl MonitorState {
     }
 }
 
-/// How long to wait for `wl_surface.frame`'s `done` before assuming it is never
-/// coming and rendering anyway.
+/// Timeout before proceeding without `wl_surface.frame`'s `done` callback.
 ///
-/// Generous on purpose: this is a deadlock escape, not a frame-pacing knob. At
-/// 60 Hz a healthy compositor answers in ~16 ms, so half a second is ~30 missed
-/// frames — long enough that it cannot fire on a merely slow machine, short
-/// enough that a user who un-minimises a window does not sit looking at a frozen
-/// one.
+/// Deadlock escape rather than frame-pacing: 500 ms (~30 frames at 60 Hz) avoids
+/// firing on slow frames while preventing an occluded or un-minimized window from stalling.
 const FRAME_CALLBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// One `wl_pointer` frame's accumulated axis events for a non-primary seat
-/// (9b-ii-b) - the same fields the primary keeps on the window, boxed per
-/// seat so two seats' frames cannot mix.
+/// Accumulated `wl_pointer` axis events for one frame on a non-primary seat,
+/// isolating concurrent seats' scroll frames.
 #[derive(Debug, Default, Clone, Copy)]
 pub(super) struct SeatAxisFrame {
     pub(super) source: u32,
@@ -466,21 +382,17 @@ pub(super) struct SeatAxisFrame {
     pub(super) discrete: (f32, f32),
     pub(super) value120_seen: bool,
     pub(super) pending: bool,
-    /// `axis_relative_direction` per axis for THIS seat (9b-ii-b-i), the
-    /// per-seat twin of the window's `axis_inverted`. Recorded like the
-    /// primary's; neither is consumed today - the compositor already hands
-    /// over deltas in the direction the user configured, and the engine's
-    /// natural-scroll sign is applied centrally in `record_scroll_input`.
+    /// Per-axis `axis_relative_direction` for this seat.
+    /// Recorded only; compositor deltas already reflect user settings and `record_scroll_input` applies scroll sign.
     pub(super) inverted: (bool, bool),
 }
 
-/// One non-primary seat's keyboard (9b-ii-a-i-b).
+/// Keyboard state and key-repeat timer for a non-primary seat.
 pub(super) struct SeatKeyboard {
     pub(super) xkb: events::WaylandKeyboardState,
     pub(super) pressed_key_vks: std::collections::BTreeMap<u32, azul_core::window::VirtualKeyCode>,
-    /// This seat's key-repeat timer (9b-ii-a-i-b-i): a timerfd of its own,
-    /// fed from ITS `wl_keyboard.repeat_info`, so a second person's held key
-    /// repeats like the first's. `-1` when the fd could not be created.
+    /// Per-seat key-repeat `timerfd` configured from `wl_keyboard.repeat_info`
+    /// (`-1` if timerfd creation failed).
     pub(super) repeat_fd: i32,
     /// The scancode currently repeating on this seat, if any.
     pub(super) repeat_keycode: Option<u32>,
@@ -561,9 +473,8 @@ impl Drop for SeatKeyboard {
 pub struct WaylandWindow {
     wayland: Rc<Wayland>,
     xkb: Rc<Xkb>,
-    /// libgtk-3's input method context, handed the caret rectangle after the text-input v3 protocol. Loaded at the FIRST
-    /// caret position (`sync_ime_position_to_os`), not when the window is created: libgtk-3 pulls in GDK, Pango, Cairo,
-    /// GIO and about a hundred more libraries (see `linux/gtk_im.rs`).
+    /// GTK input method context (`linux/gtk_im.rs`), lazily loaded on the first
+    /// caret update (`sync_ime_position_to_os`) to avoid pulling in GTK libraries at startup.
     gtk_im: std::cell::OnceCell<Option<super::gtk_im::GtkImFallback>>,
     text_input_manager: Option<*mut defines::zwp_text_input_manager_v3>, /* Wayland text-input
                                  * v3 manager */
@@ -572,39 +483,29 @@ pub struct WaylandWindow {
                                                           * text input for our surface */
     text_input_enabled: bool, // Whether we've called enable() for current focus
     text_input_pending: events::TextInputPendingState, // Pending IME state between events
-    /// The other seats' `zwp_text_input_v3` (9b-ii-a-i-d-ii-c), by seat id.
+    /// Non-primary seats' `zwp_text_input_v3` proxies, keyed by seat id.
     seat_text_inputs: std::collections::BTreeMap<u64, *mut defines::zwp_text_input_v3>,
     /// Their pending IME state between events, by seat id.
     seat_text_input_pending: std::collections::BTreeMap<u64, events::TextInputPendingState>,
     /// The seats whose text input is currently enabled (the seat has a caret).
     seat_text_input_enabled: std::collections::BTreeSet<u64>,
-    /// The caret rectangle last sent to each seat's text input
-    /// (9b-ii-a-i-d-ii-c-ii), so an unchanged one is not re-sent every pass.
+    /// Last caret rectangle sent to each seat's text input, to skip redundant updates.
     seat_ime_rects: std::collections::BTreeMap<u64, azul_core::geom::LogicalRect>,
     pub display: *mut defines::wl_display,
     registry: *mut defines::wl_registry,
     compositor: *mut defines::wl_compositor,
     shm: *mut defines::wl_shm,
     seat: *mut defines::wl_seat,
-    /// EVERY seat this window bound, primary first (9b-ii-a). `seat` above
-    /// stays the primary - the one every pre-existing consumer (text input,
-    /// the data device, the tablet seat, gestures, xdg move/resize) means -
-    /// and each later `wl_seat` global is a pointer seat of its own, keyed by
-    /// its registry name. The pointer handlers look their seat up by the
-    /// `wl_pointer` proxy an event names, because listener user-data is
-    /// re-pointed wholesale by `rebind_listeners` and cannot carry a seat.
+    /// All bound seats, primary first (`seat` above remains the primary for IME/data-device/tablet/gestures).
+    /// Pointer handlers resolve their seat from the `wl_pointer` proxy since `rebind_listeners` overwrites user-data.
     seats: crate::desktop::shell2::common::seats::SeatTable<*mut std::ffi::c_void>,
-    /// The in-progress `wl_pointer` axis frame of each NON-PRIMARY seat
-    /// (9b-ii-b). The primary's accumulator is the `pending_axis_*` fields
-    /// below; a second seat's axis events used to be dropped because mixing
-    /// them into those fields would have scrolled under the first cursor.
+    /// In-progress `wl_pointer` axis frame for each non-primary seat (primary uses
+    /// `pending_axis_*` fields), keeping concurrent pointer scrolls separate.
     seat_axis: std::collections::BTreeMap<u64, SeatAxisFrame>,
-    /// The last `wl_pointer.enter` serial of each NON-PRIMARY seat
-    /// (9b-ii-a-ii): `wl_pointer.set_cursor` is only honoured with the serial
-    /// of the enter it answers, so a seat's cursor image needs its own.
+    /// Last `wl_pointer.enter` serial per non-primary seat; required by
+    /// `wl_pointer.set_cursor` when updating that seat's cursor image.
     seat_serials: std::collections::BTreeMap<u64, u32>,
-    /// One `zwp_primary_selection_device_v1` per NON-primary seat
-    /// (9b-ii-b-i-b-i-a-i), bound by `try_init_seat_primary_selections`.
+    /// `zwp_primary_selection_device_v1` per non-primary seat, bound by `try_init_seat_primary_selections`.
     seat_primary_selection_devices:
         std::collections::BTreeMap<u64, *mut defines::zwp_primary_selection_device_v1>,
     /// The live source per seat, replaced on every publish.
@@ -613,21 +514,14 @@ pub struct WaylandWindow {
     /// What each seat source serves, keyed by the source proxy address (the
     /// `send` callback only gets the source).
     seat_primary_texts: std::collections::BTreeMap<usize, String>,
-    /// The current primary-selection OFFER per seat (the seat device's
-    /// `selection` event), what that seat's middle click pastes
-    /// (9b-ii-b-i-b-i-a-i-a).
+    /// Current primary-selection offer per seat (set by `selection` events for middle-click paste).
     seat_primary_offers:
         std::collections::BTreeMap<u64, *mut defines::zwp_primary_selection_offer_v1>,
-    /// One cursor surface per non-primary seat, created on first use like the
-    /// primary's `pointer_state.cursor_surface`. A `wl_surface` takes the
-    /// "cursor" role once; giving every pointer its own keeps the roles
-    /// separate rather than relying on a compositor accepting one surface as
-    /// two pointers' cursor.
+    /// Lazily created cursor `wl_surface` per non-primary seat; each pointer
+    /// requires its own surface for the cursor role.
     seat_cursor_surfaces: std::collections::BTreeMap<u64, *mut defines::wl_surface>,
-    /// The non-primary seats whose pointer is currently over the active menu
-    /// POPUP's surface (9b-ii-a-iii) - the per-seat twin of
-    /// `pointer_over_popup`. A popup's coordinates are the popup's, and
-    /// reading them against the main surface hit-tested the wrong node.
+    /// Non-primary seats whose pointer is currently over the active menu popup's
+    /// surface (per-seat twin of `pointer_over_popup`) so hit-testing uses popup coordinates.
     seat_over_popup: std::collections::BTreeSet<u64>,
     xdg_wm_base: *mut defines::xdg_wm_base,
     pub(crate) surface: *mut defines::wl_surface,
@@ -639,18 +533,14 @@ pub struct WaylandWindow {
     // wl_keyboard / wl_touch proxies (created in seat_capabilities_handler). Stored so
     // rebind_listeners() can re-point their listener user-data to the stable boxed `self`.
     keyboard: *mut defines::wl_keyboard,
-    /// The NON-primary seats' keyboards (9b-ii-a-i-b): each bound seat that
-    /// advertises a keyboard gets its own `wl_keyboard` (held in `seats`),
-    /// its own xkb keymap / state (the keymap event is per keyboard) and its
-    /// own scancode -> keycode map. The primary keeps `keyboard` and
-    /// `keyboard_state`.
+    /// Per-seat `wl_keyboard` state (XKB keymap/state and scancode map) for
+    /// non-primary seats; the primary seat uses `keyboard` and `keyboard_state`.
     seat_keyboards: std::collections::BTreeMap<u64, SeatKeyboard>,
     touch: *mut defines::wl_touch,
     tablet_manager: *mut defines::zwp_tablet_manager_v2,
     tablet_seat: *mut defines::zwp_tablet_seat_v2,
     tablet_initialized: bool,
-    /// The other seats' `zwp_tablet_seat_v2` (9b-ii-b-i-b-i), by seat id: a
-    /// second `wl_seat`'s tablet reports through its own tablet seat.
+    /// Non-primary seats' `zwp_tablet_seat_v2` proxies, keyed by seat id.
     seat_tablet_seats: std::collections::BTreeMap<u64, *mut defines::zwp_tablet_seat_v2>,
     /// Which seat announced each tool (`zwp_tablet_tool_v2` pointer -> seat
     /// id); a tool not in here is the primary's.
@@ -677,29 +567,25 @@ pub struct WaylandWindow {
     /// Whether the three gesture objects have been created (needs both the
     /// global and the pointer, which arrive in either order).
     pointer_gestures_initialized: bool,
-    /// Rotation accumulated across the current pinch. The protocol sends a
-    /// per-update DELTA in degrees, so an absolute angle only exists as a sum.
+    /// Cumulative pinch rotation in degrees (the protocol reports per-update deltas).
     pinch_accumulated_rotation: f32,
     /// A pinch began and has not reported an update yet: its first update
     /// carries `DetectedPinch::began` (the protocol's `scale` is already
     /// cumulative since the begin).
     pinch_began: bool,
-    /// Travel accumulated across the current swipe. The direction is only
-    /// decided at `end` — the protocol streams deltas and never classifies.
+    /// Cumulative swipe travel; direction is classified at `end` since the protocol streams raw deltas.
     swipe_accumulated: (f32, f32),
-    // wl_data_device family (file drag-and-drop DESTINATION). Bound from the
-    // registry; the data_device is created once both manager + seat are ready
-    // (see events::try_init_data_device). `drag` holds the live transfer state.
+    // wl_data_device family for file drag-and-drop destination; created once
+    // manager and seat are ready (`events::try_init_data_device`). `drag` holds live transfer state.
     data_device_manager: *mut defines::wl_data_device_manager,
     data_device: *mut defines::wl_data_device,
-    /// MWA-B3: current clipboard selection offer from the compositor
-    /// (null = no selection). Set by events::data_device_selection.
+    /// Current clipboard selection offer from the compositor (null if none),
+    /// set by `events::data_device_selection`.
     clipboard_offer: *mut defines::wl_data_offer,
-    /// MWA-B3: our live outgoing clipboard source (null when another client
-    /// owns the selection). Destroyed and replaced on every copy.
+    /// Live outgoing clipboard `wl_data_source` (null when another client owns
+    /// the selection), replaced on every copy.
     clipboard_source: *mut defines::wl_data_source,
-    /// MWA-B3: most recent input serial (pointer button OR key press) —
-    /// wl_data_device.set_selection requires a real input serial.
+    /// Most recent pointer button or key press serial, required by `wl_data_device.set_selection`.
     last_input_serial: u32,
     // zwp_primary_selection_v1 — the Wayland select-to-copy / middle-click
     // paste idiom. Null when the compositor does not implement the protocol,
@@ -713,38 +599,22 @@ pub struct WaylandWindow {
     /// owns it). Destroyed and replaced on every selection.
     primary_selection_source: *mut defines::zwp_primary_selection_source_v1,
     primary_selection_initialized: bool,
-    /// MWA-C-scroll: wl_pointer.axis_source of the current pointer frame
-    /// (0=wheel, 1=finger, 2=continuous, 3=wheel_tilt). Finger/continuous
-    /// axis events classify as TrackpadContinuous so the physics timer
-    /// applies deltas directly (OS/compositor momentum) instead of wheel
-    /// impulses; axis_stop then emits TrackpadEnd for rubber-band
-    /// spring-back.
-    ///
-    /// Reset to `wheel` by `handle_pointer_frame`. The protocol scopes
-    /// axis_source to ONE frame ("carries the source information for all events
-    /// within that frame"); when it was sticky instead, the first wheel tick
-    /// after any trackpad scroll inherited TrackpadContinuous and scrolled with
-    /// touchpad physics.
+    /// `wl_pointer.axis_source` of the current pointer frame (0=wheel, 1=finger,
+    /// 2=continuous, 3=wheel_tilt); reset to `wheel` by `handle_pointer_frame`.
+    /// Finger/continuous events map to `TrackpadContinuous` (direct deltas) and `axis_stop` emits `TrackpadEnd`.
     current_axis_source: u32,
-    /// Axis deltas accumulated within the current wl_pointer frame, in the
-    /// engine's raw-delta convention (sign already flipped).
-    ///
-    /// A wl_pointer frame is the atomic unit: a diagonal trackpad scroll carries
-    /// X and Y in ONE frame and must produce ONE scroll, not two full event
-    /// passes with two synthetic Scroll dispatches.
+    /// Axis deltas accumulated in the current `wl_pointer` frame (raw-delta sign convention).
+    /// Flushed once per frame so diagonal scrolls dispatch as a single scroll event.
     pending_axis_value: (f32, f32),
-    /// `wl_pointer.axis_discrete` detents accumulated in the current frame, same
-    /// sign convention as `pending_axis_value`. Non-zero only for ratcheting
-    /// wheels; it is what lets the flush convert to the shared 20px-per-detent
-    /// magnitude instead of the compositor's raw ~10-15px axis value.
+    /// `wl_pointer.axis_discrete` detents in the current frame (non-zero for ratcheting wheels),
+    /// converted to 20px per detent on flush instead of the compositor's ~10-15px raw value.
     pending_axis_discrete: (f32, f32),
     /// Whether `axis_value120` claimed the current frame. v8+ compositors send
     /// it instead of `axis_discrete`, but a client that listens for both must
     /// not accumulate both.
     pending_axis_value120_seen: bool,
-    /// Per-axis "natural scrolling" flag from `axis_relative_direction` (v9+).
-    /// Recorded, not applied — the compositor has already applied the user's
-    /// preference to the deltas.
+    /// Per-axis natural scrolling flag from `axis_relative_direction` (v9+);
+    /// recorded only since the compositor already applies it to deltas.
     axis_inverted: (bool, bool),
     /// Whether the current frame carries any axis input to flush.
     pending_axis: bool,
@@ -763,8 +633,7 @@ pub struct WaylandWindow {
     tablet_tools: std::collections::HashMap<usize, events::TabletToolStatic>,
     /// Identity (name + USB ids) of the announced `zwp_tablet_v2` device.
     tablet_info: events::TabletStatic,
-    /// Every announced tablet's static record, by `zwp_tablet_v2` proxy
-    /// (9b-ii-b-i-b-i-b); `tablet_info` is the last-announced fallback.
+    /// Static metadata for announced tablets keyed by `zwp_tablet_v2` proxy; `tablet_info` is the fallback.
     tablets: std::collections::HashMap<usize, events::TabletStatic>,
     /// Which tablet each tool was last in proximity over (tool proxy ->
     /// tablet proxy).
@@ -773,28 +642,15 @@ pub struct WaylandWindow {
     tablet_pad_static: Option<events::TabletPadStatic>,
     // False until the first poll rebinds all proxy listeners to the stable boxed `self`.
     listeners_rebound: bool,
-    /// EVERY proxy whose listener dereferences its user-data as `*mut WaylandWindow`,
-    /// recorded by [`Self::track_listener`] AT THE MOMENT OF REGISTRATION.
-    ///
-    /// This is what makes `rebind_listeners` correct BY CONSTRUCTION. It used to
-    /// re-point a hand-written array of named fields, which silently missed any
-    /// proxy that had no field of its own or that a maintainer forgot to add —
-    /// `xdg_wm_base` (bound inside `registry_global_handler`, so it has no
-    /// registration site in `new()`) and every `wl_output` were both missing, and
-    /// the first `xdg_wm_base.ping` the compositor sent after the window was boxed
-    /// dereferenced the dead `new()` stack frame and SIGSEGV'd the process
-    /// (`events.rs:xdg_wm_base_ping_handler`, `mov 0x180(%rax)` with `rax` read out
-    /// of reclaimed stack). Registration now records; nothing can be forgotten.
+    /// Proxies registered with `*mut WaylandWindow` user-data before heap boxing,
+    /// recorded by [`Self::track_listener`] so [`Self::rebind_listeners`] updates all
+    /// of them (including dynamically bound globals like `xdg_wm_base` and `wl_output`).
     listener_proxies: Vec<*mut defines::wl_proxy>,
     is_open: bool,
     configured: bool,
-    /// Set by `xdg_toplevel_configure_handler` when the configure batch being
-    /// processed carries a SIZE change; read + reset by
-    /// `xdg_surface_configure_handler` (which arrives at the end of that same
-    /// batch) to decide how the mandatory commit-after-ack happens. A size
-    /// change's commit comes from the real present with the new-size buffer; a
-    /// state-only / repeated configure gets an immediate EMPTY commit — see
-    /// the ack handler for why skipping that commit stalls the compositor.
+    /// Set by `xdg_toplevel_configure_handler` when a configure batch changes size,
+    /// then consumed by `xdg_surface_configure_handler`: size changes wait for the
+    /// new-size buffer commit, while state-only configures commit immediately after ack.
     configure_size_changed: bool,
 
     // Wayland protocols
@@ -814,21 +670,17 @@ pub struct WaylandWindow {
     // (a notification click's `ActivationToken`). Bound from the registry.
     xdg_activation: Option<*mut defines::xdg_activation_v1>,
 
-    // wp-fractional-scale-v1 + wp-viewporter (fractional HiDPI). When the
-    // compositor advertises both, `preferred_scale` (scale×120) drives
-    // size.dpi, buffers are allocated at physical size WITHOUT
-    // set_buffer_scale (must stay 1) and the viewport maps them to the
-    // logical surface size via set_destination. When either protocol is
-    // missing, the integer wl_output scale path below is used unchanged.
+    // Fractional HiDPI (`wp-fractional-scale-v1` + `wp-viewporter`): when both
+    // are present, `preferred_scale` (scale * 120) drives `size.dpi`, buffers stay at
+    // buffer_scale=1 in physical pixels, and `wp_viewport.set_destination` scales to logical.
     fractional_scale_manager: Option<*mut defines::wp_fractional_scale_manager_v1>,
     viewporter: Option<*mut defines::wp_viewporter>,
     /// Per-surface wp_fractional_scale_v1 (delivers preferred_scale events).
     fractional_scale: Option<*mut defines::wp_fractional_scale_v1>,
     /// Per-surface wp_viewport for the main surface.
     viewport: Option<*mut defines::wp_viewport>,
-    /// Last compositor-preferred scale ×120 (None until the first
-    /// preferred_scale event = integer path active). Full precision lives
-    /// here; size.dpi holds the rounded ×96 value.
+    /// Last compositor-preferred scale * 120 (`None` until first event, meaning
+    /// integer scaling); preserves full precision while `size.dpi` stores rounded `* 96`.
     pub(crate) preferred_scale_120: Option<u32>,
 
     // Tooltip
@@ -844,36 +696,26 @@ pub struct WaylandWindow {
 
     render_mode: RenderMode,
 
-    /// GPU damage rects from the last layout pass. Used to call
-    /// wl_surface_damage per-rect instead of full surface in GPU mode,
-    /// so the Wayland compositor can skip recompositing unchanged regions.
+    /// GPU damage rects from the last layout pass, submitted via per-rect
+    /// `wl_surface_damage` so the compositor can skip unchanged regions.
     gpu_damage_rects: Vec<azul_core::geom::LogicalRect>,
 
-    /// Whether the last GPU render was actually presented (swapped). The
-    /// Wayland GPU path skips the swap for 0-draw-call frames; WebRender's
-    /// internal buffer-damage tracker still records such frames, so its
-    /// frame counter and EGL's buffer-age counter drift apart. After a
-    /// skipped present the next frame passes buffer_age=0 (= full render),
-    /// resynchronizing conservatively.
+    /// Whether the last GPU frame was swapped; skipped 0-draw-call frames advance
+    /// WebRender's damage tracker without advancing EGL buffer age, so the next
+    /// frame forces `buffer_age = 0` to resynchronize.
     gpu_last_render_presented: bool,
 
-    /// Shared CPU rendering backend (same as the headless + X11 paths): owns the
-    /// retained pixmap, compositor, glyph cache, display-list damage diff AND the
-    /// scroll-shift / eligibility / present-split machinery. Replaces the former
-    /// per-backend glyph_cache / retained_pixmap / previous_display_list fields.
+    /// Shared CPU rendering backend (retained pixmap, glyph cache, damage diff,
+    /// and scroll-shift logic), matching the headless and X11 paths.
     #[cfg(feature = "cpurender")]
     cpu_backend: crate::desktop::shell2::headless::CpuBackend,
 
-    /// The shm buffer's on-screen content is stale/undefined (first frame,
-    /// buffer recreated on resize) — the next CPU present must copy + damage
-    /// the FULL frame even if `render_frame` reports no damage. Consumed by
-    /// the CPU present path in `generate_frame_if_needed`.
+    /// True when the shm buffer contents are stale (first frame or resize), forcing
+    /// the CPU present path in `generate_frame_if_needed` to copy and damage the full frame.
     os_present_requested: bool,
 
-    /// Client-side key repeat. Wayland compositors do NOT repeat keys for
-    /// clients (`wl_keyboard` delivers exactly one pressed/released pair) —
-    /// without this timer, holding Backspace deletes ONE character.
-    /// Interval in ms between repeats (0 = repeat disabled by compositor).
+    /// Client-side key-repeat interval in ms (0 = disabled by compositor).
+    /// Wayland delivers only single press/release pairs, so clients must synthesize repeats.
     key_repeat_rate_ms: u32,
     /// Delay in ms before the first repeat.
     key_repeat_delay_ms: u32,
@@ -882,17 +724,10 @@ pub struct WaylandWindow {
     /// The evdev keycode currently held (armed for repeat).
     key_repeat_keycode: Option<u32>,
 
-    /// evdev keycode → the `VirtualKeyCode` its PRESS put into
-    /// `pressed_virtual_keycodes`.
+    /// Maps each pressed evdev keycode to the `VirtualKeyCode` resolved at press time.
     ///
-    /// `xkb_state_key_get_one_sym` returns the keysym for the modifier state at
-    /// that instant, so the press and the release of one physical key can resolve
-    /// to different keysyms (release Shift/AltGr before the key and they always
-    /// do). Translating the release keysym independently therefore removes the
-    /// wrong code — or none — and leaves the pressed key latched forever, which
-    /// the engine reads as a modifier that never came up. Releases consult this
-    /// map instead. Only mapped keys get an entry; unmapped keysyms add nothing
-    /// to either structure and so need nothing removed.
+    /// Modifier state changes between press and release can alter `xkb_state_key_get_one_sym`,
+    /// so releases look up this map instead of re-translating to avoid stuck keys or modifiers.
     pressed_key_vks: std::collections::BTreeMap<u32, azul_core::window::VirtualKeyCode>,
 
     // Monitor tracking for multi-monitor support
@@ -901,26 +736,13 @@ pub struct WaylandWindow {
 
     // V2 Event system state
     pub frame_callback_pending: bool, // Wayland frame callback synchronization
-    /// When `frame_callback_pending` was armed. The latch has no other escape:
-    /// it is cleared ONLY by `frame_done_callback`, and a compositor is entitled
-    /// to never send `done` — wayland.xml says a server "should avoid signaling
-    /// the frame callbacks if the surface is not visible in any way, e.g. the
-    /// surface is off-screen, or completely obscured by other opaque surfaces",
-    /// and Weston implements that literally. Without an expiry, minimising or
-    /// occluding a window froze it permanently: Wayland has no Expose, and
-    /// poll_event never calls generate_frame_if_needed, so nothing would ever
-    /// retry. See FRAME_CALLBACK_TIMEOUT.
+    /// Timestamp when `frame_callback_pending` was armed.
+    /// Compositors may withhold `done` when a surface is off-screen or occluded;
+    /// `FRAME_CALLBACK_TIMEOUT` prevents permanent stalls in that case.
     pub frame_callback_armed_at: Option<std::time::Instant>,
-    /// Raised when a visual update is needed but no layout regeneration is
-    /// required. This happens when scroll offsets change (timer callbacks) or
-    /// GPU values are updated. The next `generate_frame_if_needed()` sends a
-    /// lightweight transaction.
-    ///
-    /// A latched request, not a bare bool, and PRIVATE to this module. It is
-    /// raised from INSIDE `generate_frame_if_needed` — the CPU
-    /// both-buffers-held retry, and the scrollbar-fade re-arm — so retiring it
-    /// with a bare `= false` at the end of that function would eat exactly the
-    /// frames those paths just asked for. Retire by epoch instead.
+    /// Latched redraw request for visual updates that do not require layout
+    /// regeneration (scroll offsets, GPU values), retired by epoch so in-frame
+    /// retries and fade re-arms are not lost.
     needs_redraw: super::super::common::event::LatchedRequest,
 
     // Native timer support via timerfd (Linux-specific)
@@ -936,19 +758,12 @@ pub struct WaylandWindow {
     /// Processed in Phase 3 of the event loop
     pub pending_window_creates: Vec<WindowCreateOptions>,
 
-    /// Active menu popup, if any (xdg_popup nested under this parent surface).
-    /// Wayland clients cannot position their own toplevels, so menus are
-    /// anchored to the trigger rect on the parent via xdg_positioner and grab
-    /// the seat for click-outside dismiss. Driven by `drive_active_popup()`.
-    /// The menus opened on it (its submenus) hang off it as its `child`
-    /// chain, each nested on the surface of the one before.
+    /// Active menu popup (`xdg_popup` anchored via `xdg_positioner` with seat
+    /// grab for click-outside dismissal), with nested submenus chained via `child`.
     pub active_popup: Option<Box<WaylandPopup>>,
 
     /// Whether the most recent `wl_pointer.enter` targeted the active popup's
-    /// surface (rather than this parent surface). The xdg_popup grab routes all
-    /// pointer events through this parent's seat listeners, so we use this flag
-    /// — set from the surface carried by `enter` — to forward subsequent
-    /// motion/button events (which carry no surface) to the popup's layout.
+    /// surface, routing subsequent surface-less motion/button events to the popup.
     pub pointer_over_popup: bool,
     /// The surface of the popup the pointer is over, of the chain of open
     /// popups (`active_popup` and the menus opened on it); 0 for none.
@@ -977,17 +792,10 @@ pub enum WaylandEvent {
 
 // Wayland Popup Window (for menus using xdg_popup)
 
-/// Wayland popup window using xdg_popup protocol
-///
-/// This is used for menus and other transient popup surfaces. Unlike WaylandWindow
-/// which uses xdg_toplevel, this uses xdg_popup which provides:
-/// - Parent-relative positioning
-/// - Compositor-managed stacking
-/// - Automatic grab support
-/// - Automatic dismissal on outside clicks
+/// Transient popup surface using `xdg_popup` (parent-relative positioning,
+/// compositor stacking, grab support, and outside-click dismissal).
 pub struct WaylandPopup {
-    /// The menu opened ON this popup (a submenu, a context menu inside it),
-    /// nested on its surface; it closes before this popup does.
+    /// Nested submenu or context menu opened from this popup (closes before its parent).
     pub child: Option<Box<WaylandPopup>>,
     wayland: Rc<Wayland>,
     xkb: Rc<Xkb>,
@@ -1008,17 +816,13 @@ pub struct WaylandPopup {
     // Listener context - must be freed on drop
     listener_context: *mut PopupListenerContext,
 
-    /// The window state every `PlatformWindow` shares: layout window, current /
-    /// previous window state, hit testers, regeneration flags. The popup IS a
-    /// `PlatformWindow` — it runs the same event pipeline as a toplevel
-    /// (hover, drag, pointer capture, text input, lifecycle events, the
-    /// transient-window dismiss hooks), fed by the parent's seat listeners.
+    /// Shared `PlatformWindow` state; the popup runs the same event pipeline
+    /// (hover, drag, capture, text input, lifecycle, transient dismiss) via parent seat listeners.
     pub common: event::CommonWindowState,
     /// Windows a callback inside the popup asked to create (a submenu, a
     /// nested popup); the parent drains these into its own queue.
     pub pending_window_creates: Vec<WindowCreateOptions>,
-    /// Scancode → the VirtualKeyCode it mapped to on press, so the release
-    /// removes the right one (mirrors `WaylandWindow::pressed_key_vks`).
+    /// Evdev scancode -> `VirtualKeyCode` pressed map so releases remove the press code.
     pressed_key_vks: std::collections::BTreeMap<u32, azul_core::window::VirtualKeyCode>,
     render_mode: RenderMode,
 
@@ -1031,15 +835,8 @@ pub struct WaylandPopup {
     /// wl_shm handle (borrowed from the parent) for lazily creating the CPU buffer.
     shm: *mut defines::wl_shm,
 
-    /// Snapshot of the parent window's `ImageCache` id map, taken at popup
-    /// creation. The popup builds its own `LayoutWindow` lazily; without this
-    /// seed, `url("...")` / css-id images in popup menus resolve to nothing
-    /// (the popup's cache starts empty and nothing ever fills it).
-    /// wp_viewporter (borrowed from the parent) + the parent's preferred
-    /// fractional scale ×120. When both are present the popup buffer is
-    /// allocated at the exact physical size and mapped to logical via a
-    /// wp_viewport (buffer scale stays 1) instead of the integer
-    /// set_buffer_scale path.
+    /// Borrowed `wp_viewporter` from the parent; paired with `preferred_scale_120`
+    /// to size popup buffers physically and map to logical via `wp_viewport`.
     viewporter: Option<*mut defines::wp_viewporter>,
     preferred_scale_120: Option<u32>,
     /// The popup surface's own wp_viewport (created lazily in
@@ -1047,18 +844,10 @@ pub struct WaylandPopup {
     viewport: Option<*mut defines::wp_viewport>,
     /// Whether the menu DOM has already been rendered into the buffer.
     rendered: bool,
-    /// Set when the popup's content changed and it must paint again.
-    ///
-    /// `rendered` alone was a ONE-SHOT latch: `render_if_ready` returned early
-    /// forever once the first frame was drawn, so a popup could never repaint.
-    /// That is not academic — popups DO receive pointer input (see
-    /// `pointer_over_popup`, and the hover resolve that maps popup-surface
-    /// coordinates to a menu-item node), so the hover highlight was computed on
-    /// every motion event and then never drawn. Same for a selected state, a
-    /// scroll inside the popup, or a submenu opening.
+    /// Set when popup content changes (hover, selection, scroll, submenu) so
+    /// `render_if_ready` paints subsequent frames after the initial `rendered` frame.
     needs_repaint: bool,
-    /// Shared CPU rendering backend (the menu is painted via the headless CPU
-    /// path, same as the X11/Wayland CPU fallback — popups never use WebRender).
+    /// Shared CPU rendering backend (popups always use the headless CPU path, never WebRender).
     #[cfg(feature = "cpurender")]
     cpu_backend: crate::desktop::shell2::headless::CpuBackend,
 }
@@ -1074,17 +863,14 @@ const WL_AXIS_SOURCE_WHEEL: u32 = 0;
 const WL_AXIS_SOURCE_FINGER: u32 = 1;
 const WL_AXIS_SOURCE_CONTINUOUS: u32 = 2;
 
-/// Pixels per discrete wheel detent — the shared cross-backend constant.
+/// Pixels per discrete wheel detent -- shared cross-backend constant.
 const WHEEL_TICK_PIXELS: f32 = crate::desktop::shell2::common::event::WHEEL_SCROLL_PIXELS_PER_LINE;
 
 /// `wl_pointer.frame` and `.axis_discrete` were both added in wl_seat v5.
 const WL_POINTER_FRAME_SINCE_VERSION: u32 = 5;
 
-/// Write the down-flag of exactly ONE mouse button, leaving the others untouched.
-///
-/// Every button transition — press and release alike — must go through here.
-/// Broadcasting `button == X` across all three flags is what turned "press Right
-/// while Left is held" into a phantom LeftMouseUp in the state diff.
+/// Update a single mouse button's down flag without clearing the other buttons,
+/// preventing multi-button presses from synthesizing spurious release events.
 fn set_mouse_button_down(
     mouse_state: &mut azul_core::window::MouseState,
     button: MouseButton,
@@ -1098,25 +884,11 @@ fn set_mouse_button_down(
     }
 }
 
-/// Apply ONE `wl_keyboard.key` transition to the engine's keyboard state.
+/// Apply one `wl_keyboard.key` press or release to `KeyboardState`.
 ///
-/// `current_virtual_keycode` MUST be cleared on release: the shared diff
-/// derives VirtualKeyUp from `previous.is_some() && current.is_none()`, and a
-/// leftover `Some(vk)` also swallows the next discrete press of the SAME key
-/// (no `Some → Some` delta) — the "Backspace only works every other tap"
-/// report.
-///
-/// An unmapped keysym (`virtual_keycode == None`) invents no code: nothing is
-/// written to `current_virtual_keycode`, nothing is added to
-/// `pressed_virtual_keycodes`, and so the release has nothing to fail to
-/// remove. The scancode list is the PHYSICAL key list and is written either
-/// way — `handle_key`'s repeat detection reads it.
-///
-/// The release removes the code the PRESS recorded for this physical key
-/// (`pressed_key_vks`), never whatever the release keysym resolves to:
-/// `xkb_state_key_get_one_sym` reports the EFFECTIVE keysym, so German AltGr+Q
-/// is `XK_at` (→ Key2) on the way down and `XK_q` (→ Q) on the way up once
-/// AltGr is released first.
+/// - Clears `current_virtual_keycode` on release so `VirtualKeyUp` diffs and repeat taps trigger cleanly.
+/// - Leaves unmapped keysyms (`None`) out of virtual key state while still recording physical scancodes.
+/// - Removes the `VirtualKeyCode` stored at press time (`pressed_key_vks`) rather than re-translating the release keysym.
 fn apply_key_state_change(
     keyboard_state: &mut KeyboardState,
     pressed_key_vks: &mut std::collections::BTreeMap<u32, azul_core::window::VirtualKeyCode>,
@@ -1127,12 +899,8 @@ fn apply_key_state_change(
     use azul_core::window::OptionVirtualKeyCode;
 
     if is_pressed {
-        // AUTO-REPEAT. Wayland compositors do NOT repeat keys; the client
-        // does, and this backend's timerfd replays the held key through this
-        // same path (`handle_key(keycode, 1)`). The key was never released, so
-        // it is still in `pressed_key_vks` — which makes "a press for a key
-        // already recorded as pressed" the repeat test, the same rule X11 uses
-        // under detectable auto-repeat.
+        // Key repeats are synthesized client-side via timerfd through `handle_key(..., 1)`;
+        // an entry still in `pressed_key_vks` identifies a repeat press.
         keyboard_state.is_repeat = pressed_key_vks.contains_key(&key);
         keyboard_state.current_virtual_keycode = virtual_keycode.into();
         if let Some(vk) = virtual_keycode {
@@ -1152,9 +920,7 @@ fn apply_key_state_change(
         // A release is never a repeat.
         keyboard_state.is_repeat = false;
     }
-    // The PHYSICAL position. `wl_keyboard.key` IS an evdev code (X11's is that
-    // plus 8), so no keymap lookup is needed and the answer holds whatever
-    // layout xkb has loaded.
+    // `wl_keyboard.key` is an evdev code (X11 minus 8), independent of the active keymap.
     keyboard_state.current_physical_key = if is_pressed {
         azul_core::window::OptionPhysicalKey::Some(azul_core::window::PhysicalKey::from_evdev(key))
     } else {
@@ -1163,18 +929,10 @@ fn apply_key_state_change(
     keyboard_state.sync_modifiers();
 }
 
-/// Does this `wl_pointer.axis_source` describe a finger on a surface rather
-/// than a ratcheting wheel?
+/// Return whether a pointer-button event should trigger middle-click primary paste.
 ///
-/// Finger and continuous sources deliver POSITION deltas; treating them as
-/// wheel ticks stacked velocity impulses and made touchpad scrolling fly.
-/// Does this pointer-button event ask for a middle-click paste?
-///
-/// The RELEASE, not the press — the press is what moved the caret to the click
-/// point, and pasting on it would insert at wherever the caret used to be.
-/// Only when something editable has focus: the read waits on the selection
-/// OWNER, so a middle click anywhere else must not pay for it (and
-/// `record_text_input` would drop the text anyway).
+/// Triggers on middle-button release (after press positions the caret) and only when
+/// an editable node has focus so unrelated middle-clicks avoid waiting on the selection owner.
 pub(super) fn primary_paste_wanted(
     button: MouseButton,
     is_down: bool,
@@ -1187,17 +945,11 @@ fn axis_source_is_trackpad(source: u32) -> bool {
     source == WL_AXIS_SOURCE_FINGER || source == WL_AXIS_SOURCE_CONTINUOUS
 }
 
-/// The scroll distance of ONE completed `wl_pointer.frame`.
+/// Compute the scroll distance for one completed `wl_pointer.frame`.
 ///
-/// A ratcheting wheel detent is worth [`WHEEL_TICK_PIXELS`] on every other
-/// backend (X11 button 4/5 = ±1 × 20, Win32 = WHEEL_DELTA/120 × 20). The raw
-/// `wl_pointer.axis` value for one detent is compositor-defined (~10-15 px), so
-/// the same wheel scrolled a visibly shorter distance on Wayland.
-/// `wl_pointer.axis_discrete` carries the detent count, which is the only
-/// compositor-independent quantity available here; without it (a pre-v5
-/// compositor, or a continuous source) fall back to the raw value.
-///
-/// Trackpad deltas are already pixel distances and pass through untouched.
+/// Ratcheting wheels convert `axis_discrete` detents using [`WHEEL_TICK_PIXELS`] (20 px) for
+/// cross-backend parity instead of the ~10-15 px compositor raw axis value; trackpad deltas
+/// and pre-v5 seats without `axis_discrete` pass through raw values.
 fn axis_frame_delta(is_trackpad: bool, raw: (f32, f32), discrete: (f32, f32)) -> (f32, f32) {
     if !is_trackpad && (discrete.0 != 0.0 || discrete.1 != 0.0) {
         (
@@ -1209,18 +961,8 @@ fn axis_frame_delta(is_trackpad: bool, raw: (f32, f32), discrete: (f32, f32)) ->
     }
 }
 
-// XKB Keyboard Translation
-//
-// There is NO Wayland-specific keysym table. Keysyms are an X11/xkb concept
-// that both backends receive verbatim, so the single maintained mapping lives
-// in `x11::events::keysym_to_virtual_keycode` and this backend reaches it
-// through `events::keysym_to_virtual_keycode` — the one entry point. The
-// hand-rolled table that used to live here returned a bare VirtualKeyCode with
-// `_ => VirtualKeyCode::Escape` as its catch-all, so every key it did not know
-// (Shift+digit, F13+, the whole keypad, every non-Latin letter) pressed AND
-// released Escape: menus closed and Escape default-actions fired on innocent
-// keystrokes. The shared table returns `Option` instead — an unmapped keysym
-// is *no* virtual key, never a wrong one.
+// XKB keyboard translation delegates to the shared `x11::events::keysym_to_virtual_keycode`
+// mapping via `events::keysym_to_virtual_keycode`, returning `None` for unmapped keysyms.
 
 // Lifecycle methods (formerly on PlatformWindow V1 trait)
 
@@ -1236,15 +978,9 @@ impl WaylandWindow {
         // Check timers and threads before processing Wayland events
         self.check_timers_and_threads();
 
-        // Drain the Wayland socket non-blockingly. The old code only called
-        // wl_display_dispatch_queue_pending, which dispatches events ALREADY queued but
-        // never READS the fd -- so the socket was only ever drained as a side effect of
-        // eglSwapBuffers. An idle window (not rendering) therefore processed no events at
-        // all, including xdg_toplevel.close, so it couldn't be closed from the taskbar
-        // and ignored input until something forced a redraw. Use libwayland's canonical
-        // race-free non-blocking read: prepare_read (retrying after draining if the queue
-        // isn't empty), flush our requests, poll the fd with timeout 0, then read_events
-        // if readable or cancel_read if not, and finally dispatch what we read.
+        // Drain the Wayland socket non-blockingly using libwayland's prepare_read,
+        // flush, poll(0), read_events/cancel_read, and dispatch_queue_pending sequence
+        // so idle windows still receive events such as `xdg_toplevel.close`.
         let mut hung_up = false;
         let dispatched = unsafe {
             while (self.wayland.wl_display_prepare_read_queue)(self.display, self.event_queue) != 0
@@ -1276,26 +1012,12 @@ impl WaylandWindow {
             (self.wayland.wl_display_dispatch_queue_pending)(self.display, self.event_queue)
         };
 
-        // A DEAD CONNECTION MUST END THE WINDOW, not spin.
-        //
-        // libwayland latches a fatal error on the display (compositor gone,
-        // protocol error, socket hangup); from then on every call fails and
-        // `dispatch_queue_pending` just keeps returning -1. Without this
-        // check the loop treated "nothing dispatched" as "idle" and ran
-        // forever with no window on screen — the process outlived its own
-        // surface as an orphan, invisible and unkillable from the taskbar.
-        // (Observed when a slow frame made the client miss the
-        // configure/ping handshake and KWin dropped the surface.)
+        // Close the window on a fatal display error or socket hangup instead of
+        // treating repeated -1 dispatches as an idle loop.
         let display_error = unsafe { (self.wayland.wl_display_get_error)(self.display) };
         if hung_up || display_error != 0 || dispatched < 0 {
-            // UNCONDITIONAL, and deliberately not a log macro.
-            //
-            // This detector was correct and silent on 2026-08-07: `log_warn!` in
-            // a `debug-server` build routes into the debug server's in-memory
-            // queue and never reaches stderr, so a compositor disconnect
-            // produced libwayland's bare `Error sending request: Broken pipe`
-            // and not one word from azul. Losing the display is fatal to the
-            // window, so it prints no matter how logging is configured.
+            // Print connection loss unconditionally (bypassing `log_warn!`, which
+            // may be compiled out or buffered by `debug-server`).
             let fatal = format!(
                 "[WL] CONNECTION LOST — closing the window. hup={hung_up} errno={display_error} \
                  ({}) dispatched={dispatched}{} — previous poll {}ms before this one, \
@@ -1307,9 +1029,7 @@ impl WaylandWindow {
                 pool_census(),
             );
             eprintln!("{fatal}");
-            // Also into the log FILE. A fatal line that exists only on a
-            // terminal is lost the moment the terminal scrolls, which is
-            // exactly how the 2026-08-07 disconnect went undiagnosed.
+            // Also emit to the log file so fatal disconnect details survive terminal scrollback.
             crate::desktop::shell2::common::log_gate::emit(
                 crate::desktop::shell2::common::debug_server::LogLevel::Error,
                 LogCategory::EventLoop,
@@ -1322,10 +1042,8 @@ impl WaylandWindow {
                 self.describe_protocol_error(display_error),
             );
             self.is_open = false;
-            // NONE, not Some(Close): the run loop drains with
-            // `while poll_event().is_some()`, so a Close here would spin as
-            // hard as the bug it fixes. Ending the drain lets the loop's
-            // `!window.is_open()` pass unregister and drop the window.
+            // Return `None` rather than `Some(Close)` because the run loop drains with
+            // `while poll_event().is_some()`, then unregisters when `!window.is_open()`.
             return None;
         }
 
@@ -1340,24 +1058,11 @@ impl WaylandWindow {
         }
     }
 
-    /// Name the object that killed the connection, for the "connection lost"
-    /// log line.
+    /// Format the protocol error details that closed the display connection.
     ///
-    /// See also [`errno_name`]: `wl_display_get_error` returns a bare errno and
-    /// the two that matter read very differently. EPIPE means WE wrote to a
-    /// socket the compositor had already closed — the violation happened
-    /// earlier and this is only the aftermath. EPROTO means libwayland itself
-    /// rejected something, and then the protocol-error detail below names it.
-    ///
-    /// `wl_display_get_error` returns a bare errno, and EPROTO (71) covers
-    /// every protocol violation there is — which is how a `wl_data_offer`
-    /// id collision presented as an unexplained vanishing window. libwayland
-    /// keeps the details, so ask for them:
-    /// `wl_display_get_protocol_error` returns the interface-defined error
-    /// CODE and fills in the interface and the offending object id.
-    ///
-    /// Empty string for anything that is not a protocol error (a hangup, a
-    /// dead socket), so the caller can append it unconditionally.
+    /// For `EPIPE`, reports that the compositor closed the socket before the client wrote;
+    /// for `EPROTO`, queries `wl_display_get_protocol_error` for the interface, object id, and code.
+    /// Returns an empty string for non-protocol disconnects.
     fn describe_protocol_error(&self, display_error: i32) -> String {
         if display_error == libc::EPIPE {
             // The compositor's verdict is usually still on the socket: it
@@ -1408,12 +1113,6 @@ impl WaylandWindow {
         format!(" [protocol error: {name}@{id} code {code}]")
     }
 
-    // NOTE: `WaylandWindow::present` is deliberately GONE (with its sole
-    // caller `LinuxWindow::present`). The real present path is
-    // `generate_frame_if_needed` → `render_and_present`; the deleted body
-    // attached buffers without a busy check, bypassed the frame-callback
-    // latch, and hard-exited on AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER.
-
     pub fn is_open(&self) -> bool {
         self.is_open
     }
@@ -1447,9 +1146,8 @@ impl WaylandWindow {
         self.is_open = false;
     }
 
-    /// The EGL binding of the thread before this window's teardown, with what
-    /// gives it back (`EglBinding::restore_unless`): the library and this
-    /// window's own context. `None` on the CPU path.
+    /// Current thread EGL binding to restore after teardown (`EglBinding::restore_unless`),
+    /// or `None` on the CPU path.
     fn egl_binding(
         &self,
     ) -> Option<(
@@ -1469,15 +1167,9 @@ impl WaylandWindow {
         ))
     }
 
-    /// The window's GPU side in its OWN context: WebRender's renderer is
-    /// deinit()'d (texture deletion happens inside a frame), the app's GL
-    /// textures of this document go, and so does the GL context pointer,
-    /// whose last clone deletes the SVG / FXAA / brush shader programs. Real
-    /// GL calls all, and with several windows open the current context is
-    /// whichever window drew last: run in that one, they would free another
-    /// window's textures and programs that happen to have the same numbers.
-    /// The EGL context itself goes with the surface it wraps, in `Drop`.
-    /// A second call finds nothing left to release.
+    /// Release WebRender, app GL textures, and shader programs while this window's
+    /// EGL context is current so GL calls never target another window's context.
+    /// Idempotent across repeated calls; the EGL context itself drops with `render_mode`.
     fn release_gpu_in_own_context(&mut self) {
         if let RenderMode::Gpu(ref gl_context, _) = self.render_mode {
             gl_context.make_current();
@@ -1489,28 +1181,16 @@ impl WaylandWindow {
         self.common.gl_context_ptr = OptionGlContextPtr::None;
     }
 
-    /// Re-point every proxy's listener user-data to this (now stable, boxed) `self`.
+    /// Re-point registered Wayland listener user-data pointers to this boxed `self`.
     ///
-    /// All Wayland listeners are registered in `new()` against the stack-local
-    /// `&mut window`, which the run loop then MOVES into a heap `Box`. libwayland stores
-    /// the user-data *pointer* (not a copy) and hands that exact pointer to every event
-    /// callback — so without this fixup every event (configure, close, pointer, keyboard,
-    /// touch, IME, …) is delivered with a dangling `new()`-stack pointer. The most visible
-    /// symptom: `xdg_toplevel.close` writes `is_open = false` into the dead stack copy, so
-    /// the run loop (reading the live boxed copy) never sees it and the window won't close.
-    /// Other state updates leak through shared heap pointers as use-after-free, producing
-    /// erratic, focus-dependent input behaviour. Verified empirically: registration addr
-    /// `0x7ffe…` (stack) vs live boxed addr `0x5bcb…` (heap).
+    /// Listeners registered in `new()` point to the temporary stack `WaylandWindow`
+    /// before the run loop moves it into a `Box`; updating them prevents dangling
+    /// user-data pointers on subsequent compositor events.
     fn rebind_listeners(&mut self) {
         let set = self.wayland.wl_proxy_set_user_data;
         let me = self as *mut Self as *mut std::ffi::c_void;
-        // `listener_proxies` is the COMPLETE set: every `*_add_listener` call that
-        // can run before this rebind hands its proxy to `track_listener` first, so
-        // the list is built by the registration itself and cannot drift out of sync
-        // with it. Proxies created LATER (frame callbacks, per-drag wl_data_offers,
-        // popups) are made by handlers that already hold the stable pointer, so they
-        // inherit it automatically and are deliberately not recorded — that also
-        // keeps this list bounded (one frame callback per frame would not be).
+        // `listener_proxies` holds every proxy bound before this rebind; proxies
+        // created later by callbacks already capture the heap address.
         for i in 0..self.listener_proxies.len() {
             let p = self.listener_proxies[i];
             if !p.is_null() {
@@ -1519,15 +1199,8 @@ impl WaylandWindow {
         }
     }
 
-    /// Record a proxy whose listener dereferences its user-data as
-    /// `*mut WaylandWindow`, so [`Self::rebind_listeners`] re-points it once the
-    /// window reaches its final (heap) address.
-    ///
-    /// MUST be called next to every `*_add_listener` that passes a
-    /// `*mut WaylandWindow` as user-data and can run before the rebind — i.e.
-    /// everything registered from `new()` or from a handler dispatched by the
-    /// initial `wl_display_roundtrip_queue`. Calling it after the rebind is a
-    /// no-op: by then registration already uses the stable pointer.
+    /// Record a proxy whose listener carries `*mut WaylandWindow` user-data so
+    /// [`Self::rebind_listeners`] updates it after heap boxing (no-op once rebound).
     pub(super) fn track_listener<T>(&mut self, proxy: *mut T) {
         if self.listeners_rebound || proxy.is_null() {
             return;
@@ -1555,12 +1228,7 @@ impl WaylandWindow {
             return;
         }
 
-        // Body shared with every other backend
-        // (`PlatformWindow::dispatch_accessibility_actions`): apply each action,
-        // mark the display list dirty for a non-empty affected set, dispatch the
-        // callbacks it mapped to and honour the `Update` they return. This used
-        // to be a hand-copy per backend, and a hand-copy is how the callback
-        // dispatch went missing here in the first place.
+        // Delegate to the shared `PlatformWindow::dispatch_accessibility_actions` implementation.
         use crate::desktop::shell2::common::event::PlatformWindow as _;
         self.dispatch_accessibility_actions(actions);
         self.request_redraw();
@@ -1576,11 +1244,8 @@ impl WaylandWindow {
 
 // PlatformWindow Trait Implementation (Cross-platform V2 Event System)
 
-/// `wl_surface.set_input_region` from the frame's alpha outline. Rects are
-/// PHYSICAL pixels; a wl_region is in surface-local (logical) coordinates,
-/// so they are divided by the buffer scale (outward-rounded, so an
-/// anti-aliased edge stays clickable). The compositor does the visual part
-/// on its own: an ARGB buffer's transparent pixels just are not drawn.
+/// Update `wl_surface.set_input_region` from physical-pixel alpha bounds,
+/// dividing by buffer scale (rounded outward) to match surface-local coordinates.
 fn apply_input_region_from_shape(
     wayland: &Wayland,
     compositor: *mut defines::wl_compositor,
@@ -1640,10 +1305,8 @@ impl PlatformWindow for WaylandWindow {
         Some(views as &mut dyn crate::desktop::shell2::common::webview::WebViewBackend)
     }
 
-    /// `handle_key` forwards every key to a focus-taking `active_popup` (the
-    /// `xdg_popup` grab) before the shared pass sees it, so the shared
-    /// mailbox forwarding must not deliver it a second time. (A list popup's
-    /// keys run the parent's pipeline; see `deliver_forwarded_keys`.)
+    /// `handle_key` routes keys directly to a focus-taking `active_popup`,
+    /// so shared mailbox forwarding is skipped (list popups use `deliver_forwarded_keys`).
     fn popups_route_keys_natively(&self) -> bool {
         true
     }
@@ -1664,8 +1327,8 @@ impl PlatformWindow for WaylandWindow {
         self.drive_active_popup();
     }
 
-    /// The window publishes on ITSELF. The registry route would turn a raw
-    /// pointer back into `&mut WaylandWindow` while this very call holds one.
+    /// Publish clipboard content directly on `self` to avoid re-entrantly
+    /// borrowing `&mut WaylandWindow` through the window registry.
     fn write_clipboard_payload(
         &mut self,
         payload: &crate::desktop::shell2::common::clipboard::ClipboardPayload,
@@ -1700,9 +1363,8 @@ impl PlatformWindow for WaylandWindow {
         apply_input_region_from_shape(&self.wayland, self.compositor, self.surface, rects, scale);
     }
 
-    /// Wayland owns its shm pool / EGL drawable, so an application-initiated
-    /// resize must rebuild them here — the compositor will not send a
-    /// configure for a size the client chose itself.
+    /// Rebuild the owned shm pool or EGL drawable on application-initiated resize,
+    /// since the compositor does not send a configure event for client-driven sizes.
     fn resize_platform_surface(&mut self, width: i32, height: i32) {
         self.resize_surface(width, height);
     }
@@ -1747,9 +1409,7 @@ impl PlatformWindow for WaylandWindow {
     // Timer Management (Wayland Implementation - uses timerfd for native OS timer support)
 
     fn flush_a11y_tree_update(&mut self) {
-        // MWA-A3e: push incremental a11y updates (text edits / caret moves)
-        // parked in last_tree_update by the event pass; previously they only
-        // reached AT-SPI on the next full relayout.
+        // Push incremental a11y updates (text edits / caret moves) parked in `last_tree_update`.
         #[cfg(feature = "a11y")]
         {
             let pending = self
@@ -1880,9 +1540,8 @@ impl PlatformWindow for WaylandWindow {
                 }
             }
         }
-        // The nested xdg_popup is not a registered window, and it is OWNED by
-        // this one (whose callback is on the stack): it only takes the
-        // light / dark and a rebuild request, no pass from in here.
+        // Nested `xdg_popup`s are owned by this window (whose callback is on the stack),
+        // so only update light/dark mode and request a rebuild.
         for depth in 0..self.popup_surfaces().len() {
             if let Some(p) = self.popup_at_depth_mut(depth) {
                 if p.adopt_app_mode_deferred() {
@@ -1896,7 +1555,7 @@ impl PlatformWindow for WaylandWindow {
         self.pending_window_creates.push(options);
     }
 
-    // REQUIRED: Menu Display
+    // Menu display
 
     fn show_menu_from_callback(
         &mut self,
@@ -1937,15 +1596,10 @@ impl PlatformWindow for WaylandWindow {
         self.hide_tooltip();
     }
 
-    /// Pointer lock via `zwp_pointer_constraints_v1` + `zwp_relative_pointer_v1`.
+    /// Toggle pointer lock via `zwp_pointer_constraints_v1` and `zwp_relative_pointer_v1`.
     ///
-    /// Unlike X11's `XGrabPointer` and Win32's `ClipCursor`, this is TWO
-    /// protocols and both are required: constraints stop the cursor moving,
-    /// relative-pointer supplies the deltas that replace it. A compositor may
-    /// advertise one without the other, and either alone is useless.
-    ///
-    /// There is also no "ungrab" request — the constraint exists exactly as
-    /// long as its object, so destroying it IS the release.
+    /// Both protocols are required (constraints lock position; relative-pointer provides deltas).
+    /// Destroying the constraint object releases the lock.
     fn handle_set_pointer_lock(&mut self, locked: bool) -> bool {
         // The listener data pointer is the window itself, the same convention
         // every other listener here uses.
@@ -1983,21 +1637,15 @@ impl PlatformWindow for WaylandWindow {
 }
 
 impl WaylandWindow {
-    /// Show a fallback window-based menu at the given position.
-    ///
-    /// The same menu window every backend opens (`desktop::menu::show_menu`,
-    /// through `menu::menu_options`), opened without screen coordinates: a
-    /// Wayland client has none, so the compositor's positioner places the
-    /// `xdg_popup` against the control (or the pointer) on this surface.
+    /// Show a fallback window-based menu anchored via `xdg_positioner` against
+    /// the trigger control (or pointer), since Wayland clients have no screen coordinates.
     fn show_fallback_menu(
         &mut self,
         menu: &azul_core::menu::Menu,
         position: azul_core::geom::LogicalPosition,
         anchor: Option<azul_core::geom::LogicalRect>,
     ) {
-        // A real anchor rect is what an xdg_popup positioner wants: the
-        // compositor flips and slides against the CONTROL, not against a
-        // zero-sized point, and the menu can be sized to match it.
+        // Pass the control's anchor rect so `xdg_positioner` flips, slides, and sizes against it.
         let menu_options = self::menu::menu_options(
             self.common.menu_picks.clone(),
             menu,
@@ -2017,24 +1665,14 @@ impl WaylandWindow {
         self.pending_window_creates.push(menu_options);
     }
 
-    /// Open a menu (`WindowType::Menu` create options) as a nested `xdg_popup`
-    /// anchored to its trigger rect on this parent surface, instead of a
-    /// mispositioned, event-capturing `xdg_toplevel`. Replaces any open menu.
-    ///
-    /// The trigger/anchor rect was stashed in the menu layout callback's RefAny
-    /// (`desktop::menu::MenuWindowData`), in parent-surface-relative
-    /// coordinates — Wayland clients cannot address absolute screen coordinates,
-    /// so the compositor positions the popup from this rect.
+    /// Open a `WindowType::Menu` as a nested `xdg_popup` anchored to its trigger
+    /// rect from `MenuWindowData` (parent-surface coordinates), replacing any open menu.
     pub fn open_menu_popup(&mut self, options: WindowCreateOptions) -> Result<(), String> {
         // A new menu replaces any currently-open one.
         self.dismiss_active_popup();
 
-        // The placement: a menu carries its rule in its `MenuWindowData` (the
-        // one menu model of every backend); a `<transient-window>` carries its
-        // rule in the shared mailbox (`common::transient::TransientWindowData::
-        // floating`). Both are parent-surface-relative, which is all a Wayland
-        // client can say; the compositor's positioner does the placing, by the
-        // same rule every other backend places by (`xdg_positioner_rules`).
+        // Placement rules come from `MenuWindowData` or `TransientWindowData::floating`
+        // in parent-surface coordinates and map directly to `xdg_positioner_rules`.
         let placement = crate::desktop::menu::menu_placement_of(&options)
             .or_else(|| match &options.window_state.layout_callback.ctx {
                 azul_core::refany::OptionRefAny::Some(refany) => {
@@ -2087,18 +1725,13 @@ impl WaylandWindow {
     /// destroys its wl objects and releases the seat grab.
     pub fn dismiss_active_popup(&mut self) {
         if let Some(mut popup) = self.active_popup.take() {
-            // A `<transient-window>` popup tells its parent — this window —
-            // through the mailbox, so the engine's manager and the widget
-            // learn it was dismissed (popup_done / click-outside) instead of
-            // keeping a ghost "open" that the next swatch click only closes.
+            // Notify `<transient-window>` owners of dismissal through the mailbox
+            // so widget open state stays in sync after `popup_done` or outside clicks.
             use crate::desktop::shell2::common::transient::{
                 poll_popup, post_dismissed, PopupAction,
             };
-            // A screen-color pick the popup asked for must not die with it:
-            // the answer is routed by request id, and the picker subtree in
-            // THIS window's DOM carries the same ScreenColorPicked callback
-            // over the same shared state — so adopt the outstanding ids here
-            // and the reply still lands (and the in-flight count still drains).
+            // Adopt outstanding screen-color pick request IDs from the closing popup
+            // so replies still reach the picker callbacks in this parent DOM.
             let orphaned_picks = popup
                 .common
                 .layout_window
@@ -2128,12 +1761,8 @@ impl WaylandWindow {
     /// dismissed it (click-outside / popup_done), otherwise render it once the
     /// compositor has configured it.
     pub fn drive_active_popup(&mut self) {
-        // Any popup of the chain closing ends it: the compositor dismissed it,
-        // it closed itself (Escape, focus loss, a menu item's
-        // `close_requested`), or the parent's engine told it to close through
-        // the mailbox (the app set `open=false`, a press in the parent). A
-        // pick in a submenu closes the menu it came from too, as on every
-        // backend.
+        // Close the whole popup chain when any popup is dismissed by the compositor,
+        // Escape/focus loss, a menu selection, or the parent mailbox.
         if self.active_popup.is_none() {
             return;
         }
@@ -2152,10 +1781,8 @@ impl WaylandWindow {
             self.dismiss_active_popup();
             return;
         }
-        // Windows a callback inside a popup asked for: a menu opens ON that
-        // popup (a submenu beside its item, a context menu in a popover), so
-        // the menu it came from stays open; anything else is the parent's to
-        // create, replacing the active popup.
+        // Menus requested from inside a popup nest on that popup (keeping it open);
+        // other window requests fall back to the parent and replace the active popup.
         for depth in 0..self.popup_surfaces().len() {
             let Some(opener) = self.popup_at_depth_mut(depth) else {
                 break;
@@ -2183,10 +1810,8 @@ impl WaylandWindow {
         }
     }
 
-    /// Open the menu `options` ON the popup `depth` deep in the chain, nested
-    /// on its surface `on_surface`: anchored at its item in that popup's own
-    /// coordinates, placed by the compositor's positioner. It replaces the menu
-    /// that popup had open (another item's submenu).
+    /// Open `options` as a nested submenu on popup `depth` (`on_surface`), anchored
+    /// in that popup's local coordinates and replacing any existing child popup.
     fn open_menu_on_popup(
         &mut self,
         depth: usize,
@@ -2514,11 +2139,7 @@ impl WaylandWindow {
             webviews: None,
         };
 
-        // Initialize the accessibility adapter (open the AT-SPI connection via
-        // accesskit_unix). X11 does this at window creation (x11/mod.rs); Wayland
-        // previously constructed the adapter but never initialized it, so
-        // `update_tree()` silently no-op'd (inner Adapter stayed None) and NO
-        // a11y tree was ever published on native Wayland. Mirror X11 here.
+        // Initialize the AT-SPI accessibility adapter via `accesskit_unix` (mirroring X11).
         #[cfg(feature = "a11y")]
         {
             let window_name = "Azul Window";
@@ -2545,23 +2166,12 @@ impl WaylandWindow {
             )
         };
         window.track_listener(registry);
-        // The registry — and every object bound from it — lives on our custom
-        // `event_queue`, so the initial global-binding roundtrip MUST dispatch
-        // THAT queue. `wl_display_roundtrip()` pumps only the default queue,
-        // leaving wl_compositor/xdg_wm_base unbound (null) → segfault below in
-        // create_surface. Use the queue-aware roundtrip.
+        // The registry and bound globals live on `event_queue`, so the initial
+        // roundtrip must dispatch that queue rather than the default queue.
         unsafe { (window.wayland.wl_display_roundtrip_queue)(display, window.event_queue) };
-        // A SECOND roundtrip before the monitor cache is seeded. Each
-        // wl_output bound above describes itself (geometry, mode, scale,
-        // done) only in reply to that bind, so those events are still queued
-        // here. Seeding first meant `get_monitors()` found no compositor
-        // answer and fell through to the CLI chain on EVERY launch, spawning
-        // swaymsg / hyprctl / kscreen-doctor / wlr-randr from the UI thread.
-        // On KDE Plasma with the NVIDIA driver `kscreen-doctor -o --json`
-        // aborts inside libnvidia-eglcore, so each Azul app start put a crash
-        // notification on the desktop. Once this roundtrip has run,
-        // `wl_output_done_handler` has published the outputs and the seed
-        // below reads them.
+        // Run a second roundtrip so newly bound `wl_output` globals deliver their
+        // geometry/mode/scale/`done` events before seeding the monitor cache (avoiding
+        // fallback CLI monitor-detection spawns at startup).
         unsafe { (window.wayland.wl_display_roundtrip_queue)(display, window.event_queue) };
 
         // Initialize monitor cache once at window creation
@@ -2597,12 +2207,8 @@ impl WaylandWindow {
         };
         window.track_listener(window.surface);
 
-        // Fractional-scale support (wp-fractional-scale-v1 + wp-viewporter).
-        // Both managers were bound in the registry roundtrip above (if the
-        // compositor has them); create the per-surface objects now. The
-        // wp_fractional_scale_v1.preferred_scale event then drives size.dpi
-        // (see events::wp_fractional_scale_preferred_scale_handler); until it
-        // arrives the integer wl_output scale path runs unchanged.
+        // Create per-surface `wp-fractional-scale-v1` and `wp-viewporter` objects if bound;
+        // integer `wl_output` scaling remains active until `preferred_scale` arrives.
         if let Some(mgr) = window.fractional_scale_manager {
             unsafe {
                 // get_fractional_scale: opcode 1, "no" (new_id, object<wl_surface>)
@@ -2689,30 +2295,14 @@ impl WaylandWindow {
         };
         window.track_listener(window.xdg_toplevel);
 
-        // Negotiate decorations (xdg-decoration-unstable-v1). Which MODE is
-        // decided further down from `flags.decorations` (MWA-B6): azul renders
-        // its own titlebar — `desktop::csd` + `azul_layout::widgets::titlebar`
-        // — so a window that wants CSD, or is frameless, asks for
-        // `client_side` and the compositor draws nothing. Everything else asks
-        // for `server_side`. (This comment used to say azul does not render
-        // client-side decorations; that has not been true since CSD landed,
-        // and the `else` branch below now falls back to a CSD titlebar on a
-        // compositor that offers no xdg-decoration at all, such as GNOME.)
-        //
-        // Which mode is live also decides whether a CLIENT-SIDE screenshot can
-        // see the decorations: under CSD they are part of the surface azul
-        // paints, under SSD they live in the compositor and are out of reach.
-        // get_toplevel_decoration:
-        // opcode 1, "no" (new_id<zxdg_toplevel_decoration_v1>, object<xdg_toplevel>),
-        // then set_mode(server_side=2): opcode 1, "u". The compositor confirms via the
-        // configure event (toplevel_decoration_configure_handler).
+        // Negotiate decorations via `xdg-decoration-unstable-v1`: CSD/frameless
+        // windows request `client_side` (1), others request `server_side` (2).
+        // Compositor-less or unsupported setups fall back to CSD.
         if let Some(mgr) = window.decoration_manager {
             unsafe {
                 let deco_iface = defines::get_zxdg_toplevel_decoration_v1_interface();
-                // Use wl_proxy_marshal_constructor (proxy, opcode, new-interface,
-                // NULL new_id placeholder, ...args) -- the same proven path as
-                // xdg_surface_get_toplevel etc. (The wl_proxy_marshal_flags variant
-                // returned NULL here.) get_toplevel_decoration: opcode 0, "no".
+                // Use `wl_proxy_marshal_constructor` (`get_toplevel_decoration`: opcode 0, "no")
+                // because `wl_proxy_marshal_flags` returns null for this constructor.
                 type GetDecoCtor = unsafe extern "C" fn(
                     *mut defines::wl_proxy,
                     u32,
@@ -2738,21 +2328,13 @@ impl WaylandWindow {
                     (window.wayland.wl_proxy_add_listener)(
                         deco,
                         &DECO_LISTENER as *const _ as *const _,
-                        // MWA-B6/MWA-D: same pattern as every other listener
-                        // registered in this constructor — the pointer to
-                        // the stack local is TEMPORARY by design; the first
-                        // poll re-binds all proxy listeners to the stable
-                        // boxed `self` (see `listeners_rebound`), and the
-                        // configure handler (which acts on the window since
-                        // MWA-B6) only runs during event dispatch, i.e.
-                        // after that rebind.
+                        // Temporary stack pointer; `rebind_listeners` updates it
+                        // to the boxed `self` before any configure event dispatches.
                         &mut window as *mut WaylandWindow as *mut _,
                     );
                     window.track_listener(deco);
-                    // MWA-B6: honor flags.decorations instead of forcing
-                    // server-side. CSD-wanting and frameless windows request
-                    // client_side (compositor draws nothing); everything
-                    // else requests server_side. client_side=1, server_side=2.
+                    // Request `client_side` (1) for CSD/frameless windows and
+                    // `server_side` (2) otherwise, honoring `flags.decorations`.
                     let flags = &window.common.current_window_state().flags;
                     let mode: u32 =
                         xdg_decoration_mode(flags.has_decorations, flags.decorations);
@@ -2775,10 +2357,8 @@ impl WaylandWindow {
                 }
             }
         } else {
-            // MWA-B6: no xdg-decoration protocol (e.g. GNOME) — the
-            // compositor will NEVER draw a frame. If the user asked for
-            // normal decorations, flip this window to CSD so it isn't a
-            // bare, immovable, uncloseable rectangle.
+            // Without `xdg-decoration` (e.g., GNOME), the compositor draws no frame;
+            // enable CSD for decorated windows so they retain titlebars and controls.
             if window.common.current_window_state().flags.decorations
                 != azul_core::window::WindowDecorations::None
             {
@@ -2798,13 +2378,8 @@ impl WaylandWindow {
         let title = CString::new(options.window_state.title.as_str()).unwrap();
         unsafe { (window.wayland.xdg_toplevel_set_title)(window.xdg_toplevel, title.as_ptr()) };
 
-        // app_id is the window's IDENTITY on Wayland: KWin keys remembered
-        // geometry, window rules and taskbar/.desktop matching off it. Without
-        // one, every azul window falls into the compositor's anonymous bucket
-        // and inherits whatever size/placement rule accumulated there.
-        // Fallback: the app's one identity (`desktop::app_identity`) - the
-        // same string as the notifications' `desktop-entry` hint and the X11
-        // WM_CLASS default: the binary name, or `FLATPAK_ID` in a sandbox.
+        // Set `app_id` for compositor window rules and taskbar/.desktop matching,
+        // falling back to `desktop::app_identity` (binary name or `FLATPAK_ID`).
         let app_id: String = options
             .window_state
             .platform_specific_options
@@ -2822,14 +2397,10 @@ impl WaylandWindow {
         let width = options.window_state.size.dimensions.width as i32;
         let height = options.window_state.size.dimensions.height as i32;
 
-        // Backend selection.
-        //  - AZ_BACKEND=cpu (or HwAcceleration::Disabled): NO GL trial at all — render purely on
-        //    the CPU (wl_shm + cpurender, zero Mesa), leaving gl_context_ptr = None so image/canvas
-        //    callbacks produce CPU pixmaps instead of GL textures.
-        //  - AZ_BACKEND=gpu: force GL even if it turns out to be a software driver.
-        //  - default (Auto): try GL, but if the driver is a software rasteriser (llvmpipe/swrast)
-        //    drop it and render on the CPU — tiny-skia cpurender is faster than software GL and
-        //    avoids desktop-GLSL shader issues.
+        // Backend selection:
+        // - `AZ_BACKEND=cpu` / `HwAcceleration::Disabled`: pure CPU (`wl_shm` + `cpurender`), no GL.
+        // - `AZ_BACKEND=gpu`: force GL even on software drivers.
+        // - Auto: try GL, falling back to CPU on software rasterizers (`llvmpipe`/`swrast`).
         use crate::desktop::shell2::common::compositor::{AzBackend, GpuCheckResult};
         let backend = AzBackend::resolve(
             resources.app_shared.settings().shell.backend.as_deref(),
@@ -2883,11 +2454,9 @@ impl WaylandWindow {
                             )?));
                         }
                     };
-                    // Detect a software rasteriser; under Auto, prefer cpurender.
+                    // Detect a software rasterizer; under Auto, prefer cpurender.
                     gl_context.make_current();
-                    // Keep the blacklist detail — the X11 twin prints the
-                    // renderer string, and "software GL" alone doesn't say
-                    // WHICH driver was rejected or why.
+                    // Query renderer info so diagnostics identify the rejected software GL driver.
                     let software_info =
                         match crate::desktop::shell2::common::compositor::query_gpu_info(
                             &gl_functions.functions,
@@ -2944,9 +2513,7 @@ impl WaylandWindow {
             )
         });
 
-        // Initialize WebRender on the GPU context; if it fails (e.g. shaders won't
-        // compile on this driver) fall back to CPU rendering for this window rather
-        // than failing window creation — "GPU init failed" must never mean "no window".
+        // Initialize WebRender on the GPU context; fall back to CPU on shader/init failure.
         let webrender_failed =
             if let RenderMode::Gpu(gl_context, gl_functions) = &mut window.render_mode {
                 gl_context.make_current();
@@ -2981,17 +2548,8 @@ impl WaylandWindow {
         unsafe { (window.wayland.wl_display_flush)(display) };
         startup.mark("wayland:surface_committed");
 
-        // TODO: Window positioning on Wayland
-        // Wayland does not support programmatic window positioning - the compositor
-        // decides where windows are placed. The options.window_state.position and
-        // options.window_state.monitor fields are hints that may be ignored.
-        //
-        // For feature parity with X11/Windows/macOS, we would position the window here,
-        // but Wayland protocol intentionally does not provide this capability.
-        // Applications should handle windows opening on unexpected monitors gracefully
-        // by tracking actual monitor via wl_surface enter/leave events.
-        //
-        // See: https://wayland.freedesktop.org/docs/html/ch04.html#sect-Protocol-xdg_surface
+        // Wayland delegates window placement to the compositor; position and monitor
+        // fields act only as hints (`position_window_on_monitor` is a no-op).
         window.position_window_on_monitor(&options);
 
         // Initialize GNOME menu integration V2 (dlopen-based, no compile-time dependency)
@@ -3041,8 +2599,8 @@ impl WaylandWindow {
             }
         }
 
-        // Invoke create_callback if provided (for GL resource upload, config loading, etc.)
-        // This runs AFTER GL context is ready but BEFORE any layout is done
+        // Invoke create_callback if provided (for GL resource upload, config loading, etc.).
+        // This runs after GL context is ready but before any layout is done.
         if let Some(mut callback) = create_callback.into_option() {
             use azul_core::window::RawWindowHandle;
 
@@ -3187,19 +2745,8 @@ impl WaylandWindow {
 
     /// Position window on requested monitor (Wayland does not support this)
     fn position_window_on_monitor(&mut self, _options: &WindowCreateOptions) {
-        // TODO: Wayland limitation
-        // Unlike X11/Windows/macOS, Wayland does not allow applications to position
-        // windows programmatically. The compositor controls all window placement.
-        //
-        // This function exists for API consistency across platforms, but is a no-op
-        // on Wayland. Applications should:
-        // 1. Use options.window_state.monitor as a hint (may be ignored by compositor)
-        // 2. Track actual monitor via get_current_monitor_id() after mapping
-        // 3. Handle windows opening on unexpected monitors gracefully
-        //
-        // Possible future improvements:
-        // - Use xdg_toplevel_set_fullscreen(output) for fullscreen windows
-        // - Use layer-shell protocol for positioned overlays (requires compositor support)
+        // No-op on Wayland: the compositor controls window placement.
+        // Fullscreen output selection or `zwlr_layer_shell_v1` could be added later.
     }
 
     fn initialize_webrender(
@@ -3232,10 +2779,8 @@ impl WaylandWindow {
         )
         .map_err(|e| WindowError::PlatformError(format!("WebRender init failed: {:?}", e)))?;
 
-        // External-image-backed content (the paint canvas, GL textures) needs an
-        // ExternalImageHandler or WebRender panics ("Found external image, but no
-        // handler set!"). macOS/Windows register this; Linux must too — without it,
-        // azul-paint crashes the instant external-image content renders (#9).
+        // Register an `ExternalImageHandler` so canvas/GL texture external images
+        // resolve instead of panicking inside WebRender.
         renderer.set_external_image_handler(Box::new(
             crate::desktop::wr_translate2::Compositor::default(),
         ));
@@ -3243,10 +2788,7 @@ impl WaylandWindow {
         self.common.renderer = Some(renderer);
         self.common.render_api = Some(sender.create_api());
 
-        // In PHYSICAL pixels, by the rule of every later frame
-        // (`get_physical_size`: rounded), as the X11 shell does: the logical
-        // size truncated was half the framebuffer at 2x until the first
-        // transaction set the document view (audit A10-15).
+        // Size the initial framebuffer in rounded physical pixels (`get_physical_size`), matching X11.
         let phys = self.common.current_window_state().size.get_physical_size();
         let framebuffer_size = webrender::api::units::DeviceIntSize::new(
             (phys.width as i32).max(1),
@@ -3260,8 +2802,7 @@ impl WaylandWindow {
         ));
         let hit_tester_request = render_api.request_hit_tester(wr_doc_id);
         self.common.hit_tester = Some(AsyncHitTester::Requested(hit_tester_request));
-        // R1: software GL (llvmpipe/swrast) can't compile desktop GLSL-150 SVG/FXAA
-        // shaders — detect it and mark the GlContextPtr Software so they're skipped.
+        // Downgrade software GL drivers (`llvmpipe`/`swrast`) so desktop GLSL-150 SVG/FXAA shaders are skipped.
         let mut renderer_type = match crate::desktop::shell2::common::compositor::query_gpu_info(
             &gl_functions.functions,
         ) {
@@ -3279,13 +2820,8 @@ impl WaylandWindow {
             }
             _ => RendererType::Hardware,
         };
-        // PROVE the context: a non-blacklisted driver can still reject our
-        // SVG/brush shaders at every GLSL version. is_gl_usable() actually
-        // compiles them; on failure downgrade to Software so the GPU SVG/FXAA/
-        // brush shaders are skipped (WebRender, created above, keeps compositing).
-        // This is the Wayland analogue of the X11 "context unusable -> CPU"
-        // fallback -- here the already-committed WebRender renderer makes a
-        // Software downgrade the safe equivalent of a full CPU switch.
+        // Probe shader compilation with `is_gl_usable()`; on failure downgrade
+        // `GlContextPtr` to Software while keeping WebRender active.
         if matches!(renderer_type, RendererType::Hardware) {
             let probe = GlContextPtr::new(RendererType::Hardware, gl_functions.functions.clone());
             if !probe.is_gl_usable() {
@@ -3320,28 +2856,9 @@ impl WaylandWindow {
             return Ok(()); // Events were processed
         }
 
-        // Render anything still OWED before parking in poll().
-        //
-        // A frame request can be raised at a moment when it cannot be acted on,
-        // and on Wayland the raise alone schedules nothing:
-        //   * the CPU present found BOTH shm buffers still held by the compositor and skipped the
-        //     attach. The wl_buffer.release that later frees a slot only flips the slot's `busy`
-        //     flag — its listener user-data IS the bare bool, it cannot re-run the frame;
-        //   * the first CPU frame ran before the lazy shm allocation existed;
-        //   * a redraw was requested while the frame-callback latch was armed, and the `done` that
-        //     cleared the latch was dispatched later in the same batch, after the request had
-        //     already been swallowed.
-        // In all of these the needs_redraw / regeneration request is still
-        // raised, but nothing was committed and no frame callback was armed,
-        // so a `-1` poll below would sleep ON TOP OF work it owes until the
-        // user happens to supply another input event — the "type once, then
-        // the screen only updates when you scroll" freeze. X11 has the same
-        // guard at the top of its poll_event (regeneration / vview /
-        // needs_redraw gate before render_and_present).
-        //
-        // generate_frame_if_needed() re-checks the frame-callback latch, so
-        // this cannot over-render: with a fresh `done` outstanding it returns
-        // immediately and the retry rides on frame_done_callback instead.
+        // Flush any pending render before parking in `poll()`: CPU buffer-held retries,
+        // initial lazy shm allocation, or coalesced redraws after `done` leave work owed
+        // with no outstanding frame callback (`generate_frame_if_needed` still honors the latch).
         let closing_now = !self.is_open || self.common.current_window_state().flags.close_requested;
         if self.configured && !closing_now {
             let vview_pending = self
@@ -3360,11 +2877,8 @@ impl WaylandWindow {
             }
         }
 
-        // App-level work no descriptor in the set below will announce: D-Bus
-        // messages libdbus parsed during a blocking call, a notification a
-        // callback posted this iteration, a listener thread's
-        // `loop_waker::wake`. Return instead of parking; the main loop's
-        // app-event collector serves it at the top of the next iteration.
+        // Skip parking when `loop_waker` signals pending app-level work (D-Bus
+        // messages, notifications, or thread wakes) for the main loop to drain.
         if crate::desktop::loop_waker::must_not_park() {
             unsafe {
                 (self.wayland.wl_display_flush)(self.display);
@@ -3420,7 +2934,7 @@ impl WaylandWindow {
                     revents: 0,
                 });
             }
-            // The other seats' repeat timers (9b-ii-a-i-b-i): one fd each.
+            // Per-seat key-repeat timer fds (one fd per non-primary seat).
             let seat_repeat_idx: Vec<(u64, usize)> = self
                 .seat_keyboards
                 .iter()
@@ -3436,13 +2950,8 @@ impl WaylandWindow {
                 })
                 .collect();
 
-            // Desktop light/dark switch. There is NO Wayland protocol for the
-            // colour scheme, so the mechanism is the xdg-desktop-portal
-            // `SettingChanged` signal, and it arrives on a watcher thread that
-            // has no way to reach this loop — except this eventfd. Without it in
-            // the poll set the change sat in the watcher's atomic until an
-            // unrelated compositor event woke us, which on an idle window is
-            // never: the timeout below is `-1`.
+            // Poll the `xdg-desktop-portal` `SettingChanged` eventfd so runtime
+            // light/dark color-scheme changes wake an otherwise idle window.
             let theme_wake_idx = pollfds.len();
             let theme_wake_fd = super::system_style::theme_wake_fd(
                 &self.resources.app_shared.settings().platform,
@@ -3455,12 +2964,8 @@ impl WaylandWindow {
                 });
             }
 
-            // The app-level sources: the tray's and the notification server's
-            // D-Bus socket and the loop waker the hotkey portal's listener
-            // thread raises. Readability is all they report; the main loop's
-            // app-event collector reads them at the top of the next
-            // iteration. They replace the old 100 ms cap that ran whenever a
-            // tray, a notification or a hotkey existed.
+            // Include app-level wake fds (tray/notification D-Bus sockets and hotkey
+            // portal waker) so readability wakes the main loop's collector.
             for fd in crate::desktop::loop_waker::wait_fds() {
                 pollfds.push(libc::pollfd {
                     fd,
@@ -3469,31 +2974,16 @@ impl WaylandWindow {
                 });
             }
 
-            // Background threads (e.g. MapWidget tile fetches) have NO fd in the
-            // poll set, so their completion can't wake poll(). While any thread is
-            // in flight, poll on a ~16ms tick and drain thread writebacks on every
-            // wake; otherwise block indefinitely (timerfd's still wake us). Without
-            // this the fetch workers finish but their writebacks never process
-            // until some unrelated Wayland event happens to wake the loop.
+            // Background worker threads have no poll fd; poll at ~16 ms while
+            // active to drain writebacks, otherwise block until an fd wakes.
             let has_threads = self
                 .common
                 .layout_window
                 .as_ref()
                 .map(|lw| !lw.threads.is_empty())
                 .unwrap_or(false);
-            // NEVER block indefinitely once this window is on its way out.
-            //
-            // `-1` sleeps until the compositor sends something. After the window
-            // has been closed there is no reason for it to send anything ever
-            // again, so the loop parked here and the process hung on exit —
-            // until a user CLICKED the window, which produced an event, woke the
-            // poll, and let teardown finish. That is the whole bug: exiting was
-            // waiting on input that only arrives if someone happens to provide
-            // it. It reproduced about 1 run in 2 locally, which is exactly what
-            // "depends on whether a stray event turns up" looks like.
-            //
-            // While closing, poll with 0 so the iteration completes and the run
-            // loop reaches its `get_all_window_ids()` check and unregisters.
+            // Use a zero timeout while closing so the run loop never blocks
+            // indefinitely waiting for compositor events after the window closed.
             let closing = !self.is_open || self.common.current_window_state().flags.close_requested;
             let timeout_ms: i32 = if closing {
                 0
@@ -3531,28 +3021,10 @@ impl WaylandWindow {
             if result > 0 {
                 // Check Wayland display fd
                 if pollfds[0].revents & libc::POLLIN != 0 {
-                    // Drain the socket with the canonical NON-BLOCKING triple —
-                    // prepare_read_queue (dispatching anything already queued),
-                    // read_events, dispatch_queue_pending — the same sequence
-                    // poll_event uses.
-                    //
-                    // NOT wl_display_dispatch_queue: that call returns only once
-                    // an event lands on THIS queue, and POLLIN does not promise
-                    // that. The readable bytes can belong entirely to a
-                    // different queue — the display's own delete_id bookkeeping
-                    // queue (libwayland ≥ 1.5), an open menu popup's queue, or
-                    // (GPU mode) the EGL implementation's internal queues. In
-                    // that case dispatch_queue consumes them and then goes back
-                    // to sleep in ITS OWN internal poll on the display fd
-                    // ALONE. Our timerfds, the key-repeat fd and the 16 ms
-                    // thread tick are not in that poll, so the window froze
-                    // whole — no repaint, no timers, no key repeat — until the
-                    // compositor happened to send an event for this queue,
-                    // i.e. until the user supplied more input. That is the
-                    // reported "key press freezes the screen, scrolling
-                    // revives it": a key press is the one input you give with
-                    // the pointer parked, so nothing follows it to wake the
-                    // stuck dispatch.
+                    // Drain the socket non-blockingly (`prepare_read_queue`, `read_events`,
+                    // `dispatch_queue_pending`) rather than `wl_display_dispatch_queue`,
+                    // which would sleep on the display fd alone if readable bytes belonged
+                    // to another queue (delete_id, popup, or EGL) and starve timerfds.
                     while (self.wayland.wl_display_prepare_read_queue)(
                         self.display,
                         self.event_queue,
@@ -3570,25 +3042,16 @@ impl WaylandWindow {
                     );
                 }
 
-                // A dead compositor connection reports POLLERR/POLLHUP (or
-                // POLLNVAL) and can never become POLLIN-readable again — but
-                // poll() keeps returning immediately, so ignoring it turned a
-                // compositor crash/logout into this loop spinning at 100% CPU
-                // dispatching nothing, forever. Treat it as a close request:
-                // the run loop honours the flag, unregisters the window and
-                // tears it down.
+                // Treat `POLLERR`/`POLLHUP`/`POLLNVAL` on the display fd as a close
+                // request so a dead compositor never spins `poll()` at 100% CPU.
                 if pollfds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
                     log_error!(
                         LogCategory::Platform,
                         "[Wayland] display connection lost (revents {:#x}) — closing window",
                         pollfds[0].revents,
                     );
-                    // Tell the app before we go, the same way the titlebar X
-                    // does — otherwise a compositor crash discarded unsaved
-                    // work with no callback ever running. Unlike
-                    // xdg_toplevel.close this is NOT vetoable: the connection
-                    // is gone, so the flag goes back up whatever the callback
-                    // did with it. The pass is also what consumes the delta.
+                    // Dispatch a final close notification so the app sees the event,
+                    // then force `close_requested = true` since the disconnect is non-vetoable.
                     self.snapshot_window_state_baseline("wayland.display_connection_lost");
                     self.common
                         .update_window_state(event::WindowStateSource::Os, |ws| {
@@ -3633,10 +3096,8 @@ impl WaylandWindow {
                         self.handle_key(keycode, 1);
                     }
                 }
-                // The desktop's colour scheme moved. Acknowledge the wake and
-                // let `check_timers_and_threads` below do the adopting — it
-                // already owns that call, so there stays exactly ONE theme path
-                // in this backend.
+                // Drain the theme-change wake eventfd; `check_timers_and_threads`
+                // applies the updated color scheme.
                 if theme_wake_fd >= 0
                     && theme_wake_idx < pollfds.len()
                     && pollfds[theme_wake_idx].revents & libc::POLLIN != 0
@@ -3645,8 +3106,7 @@ impl WaylandWindow {
                     theme_woke = true;
                 }
 
-                // A seat's timer fired: replay ITS key as a press on that seat
-                // (9b-ii-a-i-b-i); the seat's key state marks it a repeat.
+                // Replay the repeating key for any seat whose timerfd fired.
                 for (seat_id, idx) in &seat_repeat_idx {
                     if *idx >= pollfds.len() || pollfds[*idx].revents & libc::POLLIN == 0 {
                         continue;
@@ -3664,11 +3124,8 @@ impl WaylandWindow {
                 }
             }
 
-            // Invoke expired timer AND thread callbacks via the shared
-            // check_timers_and_threads, which ALSO raises needs_redraw when a
-            // callback produced a visual change. Run on every wake while threads
-            // are active (the 16ms tick guarantees we get here) so tile-fetch
-            // writebacks drain promptly.
+            // Run expired timer and thread callbacks via `check_timers_and_threads`,
+            // which raises `needs_redraw` if callbacks changed visual state.
             if any_timer_fired || has_threads || theme_woke {
                 self.check_timers_and_threads();
             }
@@ -3679,15 +3136,8 @@ impl WaylandWindow {
         Ok(())
     }
 
-    /// Export the application menu bar to GNOME Shell via DBus.
-    ///
-    /// When GNOME native menus are active the software menu bar is suppressed
-    /// (`common::layout::inject_software_menubar` returns the DOM unchanged), so
-    /// the menu must instead be exported over DBus. This extracts the `Menu`
-    /// from the root DOM node — the same source the Windows `inject_menu_bar`
-    /// path uses — and hands it to the manager, which converts + registers it
-    /// (skipping the work when the menu is unchanged). No-op when GNOME menus
-    /// are not in use or the root DOM declares no menu bar.
+    /// Export the root DOM's menu bar to GNOME Shell over DBus when native
+    /// GNOME menus are active (no-op otherwise or when unchanged).
     fn update_gnome_menu(&self) {
         let manager = match self.gnome_menu.as_ref() {
             Some(m) => m,
@@ -3716,11 +3166,7 @@ impl WaylandWindow {
         }
     }
 
-    /// Process pending menu callbacks from GNOME DBus.
-    ///
-    /// When a menu item is clicked in GNOME Shell, the DBus handler queues
-    /// the callback data. This function drains the queue and invokes each
-    /// callback with proper CallbackInfo context.
+    /// Drain and invoke queued GNOME DBus menu item callbacks with `CallbackInfo`.
     fn process_pending_menu_callbacks(&mut self) {
         use super::gnome_menu::drain_pending_menu_callbacks;
 
@@ -3797,11 +3243,8 @@ impl WaylandWindow {
             use azul_core::events::ProcessEventResult;
             match event_result {
                 ProcessEventResult::ShouldIncrementalRelayout => {
-                    // Restyle / runtime edit (hover/focus CSS, set_css_property,
-                    // set_node_text): re-run layout on the EXISTING StyledDom instead
-                    // of a full regenerate_layout(). Mirrors the macOS arm.
-                    // The relayout-only request then makes generate_frame_if_needed() skip
-                    // regenerate_layout() and only rebuild + send the transaction.
+                    // Re-run layout on the existing `StyledDom` and set relayout-only so
+                    // `generate_frame_if_needed()` skips `regenerate_layout()` and sends the transaction.
                     let mut debug_messages = None;
                     if let Err(e) = self.incremental_relayout_dispatching(
                         crate::desktop::shell2::common::event::IncrementalRelayout::Restyle,
@@ -3840,9 +3283,8 @@ impl WaylandWindow {
         // Only process key press events (state == 1)
         let is_pressed = state == 1;
 
-        // Save previous state BEFORE making changes.
-        // Detect key repeat: if the key is already in pressed_virtual_keycodes,
-        // clear current_virtual_keycode in the snapshot for state-diff detection.
+        // Save previous state before changes; clear `current_virtual_keycode` in
+        // the snapshot on repeat so state-diff emits a fresh key press.
         let mut prev_snapshot = self.common.current_window_state().clone();
         if is_pressed {
             // We can't resolve the VK here yet (need XKB), but we can check
@@ -3882,7 +3324,7 @@ impl WaylandWindow {
         if xkb_state.is_null() {
             // XKB not initialized yet - V2 input system will handle text input
             self.common.keyboard_state_mut().current_virtual_keycode = OptionVirtualKeyCode::None;
-            // SANCTIONED SWALLOW: no translation possible, no event owed.
+            // Unmapped key: no virtual key translation, no event emitted.
             {
                 use crate::desktop::shell2::common::event::PlatformWindow as _;
                 self.discard_input_delta("wayland.handle_key.xkb_null");
@@ -3901,19 +3343,13 @@ impl WaylandWindow {
             return;
         }
 
-        // Translate keysym to VirtualKeyCode through the SHARED xkb table
-        // (`x11::events::keysym_to_virtual_keycode`). `None` means "this keysym
-        // has no virtual key" — it must stay None all the way down: inventing a
-        // code here is what made every unmapped key act like Escape. Character
-        // production does NOT depend on this: it comes from
-        // `xkb_state_key_get_utf8` further down, so an unmapped key still types.
+        // Translate keysym via the shared XKB table (`events::keysym_to_virtual_keycode`),
+        // leaving unmapped keysyms as `None` (printable text still comes from `xkb_state_key_get_utf8`).
         let virtual_keycode: Option<azul_core::window::VirtualKeyCode> =
             events::keysym_to_virtual_keycode(keysym);
 
-        // Client-side key repeat: arm on press of a repeatable key, disarm
-        // when THAT key is released. The keymap decides what repeats — modifiers,
-        // Compose, dead keys and level-switch keys are all non-repeating there,
-        // and only the keymap knows which of them a given layout defines.
+        // Arm client-side key repeat on press of a keymap-repeatable key and disarm
+        // when that key is released (modifiers, Compose, and dead keys do not repeat).
         {
             // The shared `Xkb` binding (one dlopen path per library — the
             // codebase convention) resolves the symbol; the fallback below
@@ -3925,10 +3361,7 @@ impl WaylandWindow {
                 (Some(key_repeats), false) => unsafe {
                     key_repeats(self.keyboard_state.keymap, xkb_keycode) != 0
                 },
-                // No keymap / symbol unavailable: fall back to "everything except
-                // the modifiers we can name repeats". An unmapped keysym (None)
-                // is not a modifier we can name, and text keys are exactly what
-                // needs to repeat, so it repeats.
+                // Fallback without a keymap: repeat everything except known modifier keys.
                 _ => {
                     use azul_core::window::VirtualKeyCode as VK;
                     !matches!(
@@ -3956,19 +3389,9 @@ impl WaylandWindow {
             }
         }
 
-        // While a popup is open it holds the keyboard (the xdg_popup grab):
-        // every key goes to IT, through the same pipeline a toplevel runs —
-        // Escape dismisses via the engine's transient hooks (a plain menu
-        // closes on Escape the same way), Return activates whatever is
-        // focused, typing lands in the popup's text fields. The typed text is
-        // resolved here through the parent's xkb state, since the popup has
-        // none of its own.
-        //
-        // Not a popup that LEAVES focus on its invoker (a combobox's list):
-        // typing keeps editing the field, so its keys run the parent's own
-        // pipeline, which forwards the list's navigation keys through the
-        // mailbox (`common::transient::parent_key_route`) and replays them in
-        // the popup (`deliver_forwarded_keys`).
+        // Focus-taking popups (with `xdg_popup` grab) consume keys directly via
+        // the parent's XKB state; non-focus popups (e.g., combobox lists) stay on
+        // the parent pipeline and forward navigation keys via `parent_key_route`.
         let popup_holds_keyboard = self.topmost_popup().is_some_and(|p| {
             crate::desktop::shell2::common::transient::popup_takes_focus(
                 p.common.current_window_state(),
@@ -4004,7 +3427,7 @@ impl WaylandWindow {
             }
             // The popup may have asked to close (Escape): service it now.
             self.drive_active_popup();
-            // SANCTIONED SWALLOW: the popup consumed the key.
+            // Popup consumed the key.
             {
                 use crate::desktop::shell2::common::event::PlatformWindow as _;
                 self.discard_input_delta("wayland.handle_key.popup_route");
@@ -4012,28 +3435,9 @@ impl WaylandWindow {
             return;
         }
 
-        // Update current_virtual_keycode + the pressed_virtual_keycodes /
-        // pressed_scancodes lists. current_virtual_keycode MUST be cleared on
-        // release: the shared diff derives VirtualKeyUp from
-        // `previous.is_some() && current.is_none()`, and a leftover Some(vk) also
-        // swallows the next discrete press of the SAME key (no Some → Some delta),
-        // which is why Backspace/Enter/arrows only registered every other tap.
-        //
-        // An unmapped keysym (`virtual_keycode == None`) leaves
-        // current_virtual_keycode at None — no key code is invented, so
-        // `determine_all_events` emits neither KeyDown nor KeyUp for it — and it
-        // adds NOTHING to `pressed_virtual_keycodes`, so there is nothing for the
-        // release to fail to remove.
-        //
-        // The release removes the code THE PRESS RECORDED for this physical key
-        // (`pressed_key_vks`), not whatever the release keysym happens to resolve
-        // to. `xkb_state_key_get_one_sym` reports the EFFECTIVE keysym, so the same
-        // physical key yields different keysyms depending on the modifiers held at
-        // that instant: press AltGr+Q on a German layout and the keysym is XK_at
-        // (→ Key2), release AltGr first and the release keysym is XK_q (→ Q). The
-        // shared table folds the common shifted forms onto one code, which covers
-        // Shift+digit and the keypad, but it cannot cover the level-3 layouts —
-        // remembering the press is what makes press/release symmetric for every key.
+        // Update `current_virtual_keycode`, `pressed_virtual_keycodes`, and `pressed_scancodes`:
+        // clear `current_virtual_keycode` on release, leave unmapped keysyms unset, and remove
+        // the press-time code from `pressed_key_vks` (modifier changes can alter the release keysym).
         apply_key_state_change(
             self.common.keyboard_state_mut(),
             &mut self.pressed_key_vks,
@@ -4042,10 +3446,8 @@ impl WaylandWindow {
             is_pressed,
         );
 
-        // Compose sequences (dead keys, the Compose key) come FIRST: they are
-        // defined over keysyms, and `xkb_state_key_get_utf8` below knows
-        // nothing about them — it hands back the dead key's own accent
-        // character, which is how `´` + `e` typed `´e` instead of `é`.
+        // Process Compose/dead-key sequences before `xkb_state_key_get_utf8`,
+        // which otherwise returns the dead key's raw accent character.
         let compose = if is_pressed {
             match self.keyboard_state.compose.as_mut() {
                 Some(sequencer) => sequencer.feed(keysym),
@@ -4064,10 +3466,7 @@ impl WaylandWindow {
                 return;
             }
             ComposeAction::Composing | ComposeAction::Cancelled => {
-                // The key belongs to the sequence, not to the document: no
-                // text, and the pass still runs so the keydown itself reaches
-                // the app (a shortcut must not be swallowed by a sequence that
-                // is only half typed).
+                // Key belongs to an in-progress Compose sequence: emit no text, still run keydown.
                 let result = self.process_window_events(0);
                 self.handle_process_event_result(result);
                 return;
@@ -4095,12 +3494,8 @@ impl WaylandWindow {
                 // Use safe UTF-8 validation — XKB should always produce valid UTF-8,
                 // but a corrupt keymap could cause UB with unchecked conversion.
                 if let Ok(utf8_str) = std::str::from_utf8(raw_bytes) {
-                    // Don't feed CONTROL characters into text input. xkb returns a byte
-                    // for keys like Backspace (0x08), Tab (0x09), Enter (0x0d), Escape
-                    // (0x1b) and Delete (0x7f); recording those inserts a glyphless
-                    // "tofu" rect. The edit commands themselves (delete a char / newline
-                    // / etc.) are driven by the VirtualKeyCode path in
-                    // process_window_events below — only PRINTABLE text belongs here.
+                    // Skip control characters (Backspace, Tab, Enter, Escape, Delete);
+                    // edit commands run via `VirtualKeyCode` below, so only printable text belongs here.
                     let is_control_only = utf8_str.chars().all(|c| c.is_control());
                     if !utf8_str.is_empty() && !is_control_only {
                         if let Some(ref mut layout_window) = self.common.layout_window {
@@ -4111,11 +3506,7 @@ impl WaylandWindow {
             }
         }
 
-        // V2: Process events through the SHARED state-diffing handler — same as the
-        // pointer/motion/touch paths. The old inline match here swallowed
-        // ShouldUpdateDisplayList / ShouldIncrementalRelayout in `_ => {}` and never
-        // requested a redraw after a DOM regen, so typed text only became visible on the
-        // next event that happened to repaint (e.g. a mouse click).
+        // Dispatch through the shared state-diffing event handler.
         let result = self.process_window_events(0);
         self.handle_process_event_result(result);
     }
@@ -4123,12 +3514,8 @@ impl WaylandWindow {
     fn handle_process_event_result(&mut self, result: ProcessEventResult) {
         match result {
             ProcessEventResult::ShouldIncrementalRelayout => {
-                // Restyle / runtime edit: re-run layout on the EXISTING StyledDom
-                // instead of a full regenerate_layout() (mirrors the macOS arm).
-                // generate_frame_if_needed() then takes the relayout-only path
-                // (relayout-only): skip regenerate_layout, but still rebuild the
-                // CPU hit-tester + build & send the full WebRender transaction + present
-                // (an incremental relayout does NOT send the transaction itself).
+                // Re-run layout on the existing `StyledDom`, then let `generate_frame_if_needed()`
+                // take the relayout-only path to rebuild hit-testing and submit the transaction.
                 let mut debug_messages = None;
                 if let Err(e) = self.incremental_relayout_dispatching(
                     crate::desktop::shell2::common::event::IncrementalRelayout::Restyle,
@@ -4142,19 +3529,8 @@ impl WaylandWindow {
             ProcessEventResult::ShouldRegenerateDomCurrentWindow
             | ProcessEventResult::ShouldRegenerateDomAllWindows
             | ProcessEventResult::UpdateHitTesterAndProcessAgain => {
-                // Layout/content changed → take the FULL rebuild path:
-                // generate_frame_if_needed() runs regenerate_layout + rebuilds the CPU
-                // hit-tester + builds & sends the WebRender transaction + presents, but
-                // only when a regeneration is pending. Calling regenerate_layout()
-                // directly here does NOT build/send the transaction on Wayland, so the
-                // change never reached the screen until a later redraw — that was why
-                // typed text (a content change) only appeared on the next mouse click.
-                //
-                // RefreshDomAllWindows: ALSO mark every other registered
-                // Wayland window (mirrors the X11 fan-out). Without this, a
-                // popup/second-window callback mutating shared app data (e.g.
-                // app-global undo) refreshed only itself; other windows kept
-                // rendering the stale DOM until they got their own input.
+                // Layout/content changed: request full regeneration in `generate_frame_if_needed()`
+                // (for `ShouldRegenerateDomAllWindows`, mark every registered window).
                 if result == ProcessEventResult::ShouldRegenerateDomAllWindows {
                     for wid in super::registry::get_all_window_ids() {
                         if wid == self.surface as u64 {
@@ -4184,21 +3560,10 @@ impl WaylandWindow {
         self.sync_ime_after_input();
     }
 
-    /// Keep the IME in step with the FOCUS and the CARET, not with DOM
-    /// regeneration.
+    /// Sync IME focus and caret rectangle after an input pass.
     ///
-    /// `sync_text_input_v3_focus_state` / `update_ime_position_from_cursor` used
-    /// to run only from `regenerate_layout_inner`. Clicking into a
-    /// contenteditable normally produces a re-render, not a regeneration, so
-    /// `zwp_text_input_v3.enable()` was deferred until some unrelated DOM rebuild
-    /// happened to occur — CJK composition had nothing to attach to — and the
-    /// cursor rectangle went stale while typing. This runs at the end of every
-    /// input pass instead, after any incremental relayout above has refreshed
-    /// the caret geometry.
-    ///
-    /// The early-out keeps it off the mouse-motion hot path, and the rectangle
-    /// only goes on the wire when it actually moved: `sync_ime_position_to_os`
-    /// marshals + commits + flushes on every call.
+    /// Runs after input/incremental relayout (not only on DOM regeneration) so
+    /// `zwp_text_input_v3.enable()` and caret updates stay current while typing.
     fn sync_ime_after_input(&mut self) {
         let editing = self
             .common
@@ -4223,14 +3588,8 @@ impl WaylandWindow {
         }
     }
 
-    /// Handle pointer motion event
-    /// Merge a touch point (down/motion) into touch_state by id, then process.
-    /// `x`/`y` are surface-local logical coords (wl_fixed already /256.0).
-    /// `wl_touch.shape` — record the contact ellipse for one point.
-    ///
-    /// Arrives BETWEEN `down`/`motion` and `frame`, describing a point that
-    /// already exists, so an id with no matching point is a compositor sending
-    /// shape for a contact we never saw and is dropped rather than invented.
+    /// Record the contact ellipse (`wl_touch.shape`) for an active touch point.
+    /// Arrives between `down`/`motion` and `frame`; unknown contact IDs are ignored.
     pub fn handle_touch_shape(&mut self, id: i32, major: f32, minor: f32) {
         use azul_core::window::TouchPointVec;
         let ts = self.common.touch_state_mut();
@@ -4249,11 +3608,8 @@ impl WaylandWindow {
         ts.touch_points = TouchPointVec::from_vec(pts);
     }
 
-    /// `wl_touch.orientation` — record the ellipse's rotation.
-    ///
-    /// Wayland measures degrees clockwise from the Y axis; `TouchPoint` stores
-    /// radians from the X axis, so this is a quarter turn plus a unit change,
-    /// not a straight assignment.
+    /// Record the contact ellipse orientation (`wl_touch.orientation`).
+    /// Converts Wayland degrees clockwise from +Y to radians from +X.
     pub fn handle_touch_orientation(&mut self, id: i32, degrees_from_y: f32) {
         use azul_core::window::TouchPointVec;
         let radians_from_x = (degrees_from_y - 90.0).to_radians();
@@ -4270,9 +3626,8 @@ impl WaylandWindow {
         self.handle_touch_point_for_seat(azul_core::window::PRIMARY_POINTER_SEAT, id, x, y);
     }
 
-    /// A contact down or moving on seat `seat_id`'s touchscreen (9b-ii-a-i-c):
-    /// the point is keyed by (seat, id), and the gesture session by the
-    /// seat-namespaced `touch_point_key`, so two seats' finger 0 never meet.
+    /// Handle a touch down or motion on `seat_id`'s touchscreen, keying points
+    /// and gesture sessions by `(seat_id, id)` so seats do not collide.
     pub fn handle_touch_point_for_seat(&mut self, seat_id: u64, id: i32, x: f64, y: f64) {
         use azul_core::window::{touch_point_key, TouchPoint, TouchPointVec};
         let pos = LogicalPosition::new(x as f32, y as f32);
@@ -4378,21 +3733,8 @@ impl WaylandWindow {
         self.handle_process_event_result(result);
     }
 
-    /// Feed the accumulated tablet PAD state (ExpressKeys + ring/strip).
-    ///
-    /// The pad is not a pointer: it never moves the cursor and has no surface
-    /// coordinates, so it does not go through the pointer path at all. It is
-    /// published straight into the gesture manager, where
-    /// `CallbackInfo::get_tablet_pad` reads it — that accessor existed and
-    /// returned `None` on every platform until this producer.
-    /// (Re)build the published tablet-device list from the accumulated
-    /// `zwp_tablet_v2` descriptive state and hand it to the gesture manager
-    /// (`CallbackInfo::get_tablet_devices`). Called from the `done` /
-    /// `removed` listeners and again after the layout window is created —
-    /// the descriptive burst usually arrives during the initial roundtrips,
-    /// before any layout window exists to hold the result.
-    /// The USB vid/pid composite of the tablet behind `tablet` (`0` when the
-    /// proxy is unknown or has not been described yet).
+    /// Return the combined `(vendor_id << 32) | product_id` for `tablet`,
+    /// or `0` if the proxy is unknown or undescribed.
     pub(super) fn tablet_composite_id(&self, tablet: *mut defines::zwp_tablet_v2) -> u64 {
         self.tablets
             .get(&(tablet as usize))
@@ -4415,8 +3757,7 @@ impl WaylandWindow {
         let composite_id =
             ((self.tablet_info.vendor_id as u64) << 32) | self.tablet_info.product_id as u64;
         for (tool, stat) in &self.tablet_tools {
-            // The tool's OWN tablet when it has been in proximity over one
-            // (9b-ii-b-i-b-i-b); the last-announced tablet otherwise.
+            // Use the tool's associated tablet when known; fall back to the last-announced tablet.
             let info = self
                 .tablet_tool_tablets
                 .get(tool)
@@ -4520,24 +3861,7 @@ impl WaylandWindow {
         }
     }
 
-    /// Feed the accumulated tablet pen state on the tool's `frame` event —
-    /// and drive the POINTER pipeline from it.
-    ///
-    /// The second half is not optional: once a client binds tablet-v2, the
-    /// compositor routes a tool in proximity through these events INSTEAD of
-    /// `wl_pointer`. Without the bridge the cursor froze, nothing hit-tested
-    /// and no Mouse* callback ever fired while drawing — the pen updated
-    /// `get_pen_state()` and did nothing else. X11 never had the problem
-    /// because the pen rides the master pointer there; this bridge is what
-    /// makes the two backends agree.
-    ///
-    /// Mapping (W3C PointerEvent, pointerType "pen"): tip contact = LEFT
-    /// button, either barrel button = RIGHT button, tool position = pointer
-    /// position. Deliberate v1 limits: no scrollbar / CSD-resize-edge
-    /// interaction and no popup routing from the pen — those stay
-    /// pointer-only until a pen needs them.
-    /// The seat a tablet tool belongs to (9b-ii-b-i-b-i): the one whose tablet
-    /// seat announced it; the primary for a tool nobody recorded.
+    /// Return the seat id that owns `tool`, defaulting to the primary seat if unrecorded.
     pub(super) fn seat_of_tablet_tool(&self, tool: *mut defines::zwp_tablet_tool_v2) -> u64 {
         self.tablet_tool_seats
             .get(&(tool as usize))
@@ -4569,11 +3893,8 @@ impl WaylandWindow {
         }
     }
 
-    /// The non-primary twin of `handle_tablet_frame` (9b-ii-b-i-b-i): the
-    /// seat's pen state, pointer state and hit test move; its gesture
-    /// sessions follow from the pointer-seat diff (`feed_seat_gesture_sessions`)
-    /// like a second mouse's. No context menu and no X primary selection
-    /// here - both are the primary's (9b-ii-b-i-b-i-a).
+    /// Process a tablet tool `frame` for a non-primary seat, updating its
+    /// pen/pointer state, hit-testing, gesture sessions, context menu, and primary selection.
     pub fn handle_tablet_frame_for_seat(&mut self, seat_id: u64) {
         let Some(p) = self.seat_tablet_pens.get(&seat_id).copied() else {
             return;
@@ -4619,9 +3940,7 @@ impl WaylandWindow {
             );
         }
 
-        // The barrel EDGE, read before the seat's state is overwritten below:
-        // a barrel press behaves like a right click (parity with the
-        // primary's handle_tablet_frame), resolved against THIS seat's hover.
+        // Snapshot prior button state so a barrel press edges into a seat-hovered right click.
         let (was_left, was_right) = self
             .common
             .current_window_state()
@@ -4643,17 +3962,14 @@ impl WaylandWindow {
             self.update_seat_hit_test_at(seat_id, p.position);
         }
 
-        // Barrel press over a node with a context menu opens it, from the
-        // SEAT's hovered node (9b-ii-b-i-b-i-a). Until this the seat's barrel
-        // opened nothing: the only opener read the primary's hover.
+        // Open any context menu on the seat's hovered node on barrel press.
         if p.barrel_button && !was_right && self.try_show_context_menu_for(seat_id, p.position) {
             self.request_redraw();
         }
 
         let result = self.process_window_events(0);
         self.handle_process_event_result(result);
-        // The pen-up that ends a seat's selection gesture claims that SEAT's
-        // PRIMARY through the seat's own device (9b-ii-b-i-b-i-a-i).
+        // Claim this seat's primary selection when pen-up ends a selection gesture.
         if was_left && !p.in_contact {
             self.publish_seat_primary_selection(seat_id);
         }
@@ -4664,9 +3980,8 @@ impl WaylandWindow {
         self.snapshot_window_state_baseline("wayland.handle_tablet_frame");
 
         if !p.in_proximity {
-            // proximity_out: the tool is gone. Clear the engine pen state
-            // (the Some→None diff fires PenLeave) and release the
-            // synthesized buttons so nothing stays latched down.
+            // On `proximity_out`, clear pen state (triggering `PenLeave`) and release
+            // synthesized buttons so no button stays latched.
             if let Some(lw) = self.common.layout_window.as_mut() {
                 lw.gesture_drag_manager.clear_pen_state();
             }
@@ -4695,10 +4010,8 @@ impl WaylandWindow {
                 p.in_contact,
                 p.is_eraser,
                 p.barrel_button,
-                // Device identity = the TABLET's USB vid/pid - the tablet this
-                // tool came into proximity over (9b-ii-b-i-b-i-b); the per-tool
-                // hardware serial goes in tool_id (truncated — Wintab tool
-                // ids are 32-bit as well).
+                // Identify the device by the proximity tablet's USB vid/pid and pass
+                // the truncated 32-bit tool hardware serial in `tool_id`.
                 device_id,
                 p.tangential,
                 p.rotation,
@@ -4715,11 +4028,7 @@ impl WaylandWindow {
             });
         }
 
-        // 2) The pointer bridge: position, hover hit-test, button edges.
-        //
-        // This bridge is exactly the case PointerSource exists for: the events
-        // it synthesizes are indistinguishable from a mouse, and without the
-        // tag an app has no way to know a stylus is driving.
+        // 2) Pointer bridge: tag `PointerSource` as stylus/eraser before synthesizing pointer events.
         self.common.mouse_state_mut().pointer_source = if p.is_eraser {
             azul_core::events::PointerSource::Eraser
         } else {
@@ -4750,8 +4059,7 @@ impl WaylandWindow {
         }
 
         let result = self.process_window_events(0);
-        // The pen-up that ends a selection gesture claims PRIMARY, exactly
-        // like a left-button release does on the pointer path.
+        // Claim primary selection on pen-up, matching left-button release.
         if was_left && !now_left {
             self.publish_primary_selection();
         }
@@ -4780,24 +4088,18 @@ impl WaylandWindow {
             return;
         }
 
-        // Save previous state BEFORE making changes
+        // Save previous state before making changes.
         self.snapshot_window_state_baseline("wayland.handle_pointer_motion");
 
         self.common.mouse_state_mut().cursor_position = CursorPosition::InWindow(logical_pos);
 
-        // A held scrollbar thumb takes the motion (the press router's other
-        // half). The shared helper records the cursor and swallows the delta
-        // (SANCTIONED SWALLOW: it must not surface as a MouseMove later).
+        // Route active scrollbar thumb drags first and consume the motion event.
         if let Some(result) = PlatformWindow::route_pointer_move(
             self,
             logical_pos,
             "wayland.pointer_motion.scrollbar_drag",
         ) {
-            // Route like every other pointer path: a scroll callback can restyle
-            // (ShouldIncrementalRelayout → incremental fast path) or rebuild the DOM
-            // (ShouldRegenerateDom* → request_regeneration). DoNothing stays a
-            // no-op and the redraw-only variants still request_redraw, so plain
-            // scrollbar drags behave exactly as before.
+            // Dispatch scrollbar drag results through the standard event handler.
             self.handle_process_event_result(result);
             return;
         }
@@ -4825,8 +4127,7 @@ impl WaylandWindow {
         // since a press) follows it.
         let _ = PlatformWindow::route_webview_pointer(self, logical_pos, WebViewPointer::Move);
 
-        // Update cursor based on CSS cursor properties
-        // This is done BEFORE callbacks so callbacks can override the cursor
+        // Update cursor from CSS cursor properties before callbacks so callbacks can override it.
         if let Some(layout_window) = self.common.layout_window.as_ref() {
             if let Some(hit_test) = layout_window
                 .hover_manager
@@ -4849,12 +4150,10 @@ impl WaylandWindow {
     /// Handle pointer button event
     pub fn handle_pointer_button(&mut self, serial: u32, button: u32, state: u32) {
         self.pointer_state.serial = serial;
-        self.last_input_serial = serial; // MWA-B3: valid serial for set_selection
+        self.last_input_serial = serial; // Valid serial for set_selection
 
-        // While the pointer is over an open menu popup, route the click to the
-        // popup's layout (the xdg_popup grab delivers it through this parent's
-        // seat). A left-press over a menu item fires its callback; the menu then
-        // closes (menus dismiss on selection).
+        // Route clicks to the active menu popup when hovered (delivered via `xdg_popup` grab);
+        // left-press activates an item and dismisses the menu.
         if self.pointer_over_popup && self.active_popup.is_some() {
             crate::plog_info!(
                 "[wayland-popup] pointer button (btn={:#x} state={}) -> routing to popup",
@@ -4893,12 +4192,11 @@ impl WaylandWindow {
             position.y
         );
 
-        // Save previous state BEFORE making changes
+        // Save previous state before making changes.
         self.snapshot_window_state_baseline("wayland.handle_pointer_button");
 
-        // MWA-B11: CSD resize edges — frameless windows previously had NO
-        // way to resize. A press in the border band hands the resize to the
-        // compositor (xdg_toplevel.resize); edge codes per xdg-shell.
+        // CSD resize edges: hand border-band presses on frameless windows to
+        // `xdg_toplevel.resize` using xdg-shell edge codes.
         if is_down && button == 0x110
         // BTN_LEFT
         {
@@ -4908,14 +4206,8 @@ impl WaylandWindow {
             let ws = self.common.current_window_state();
             let size = ws.size.dimensions;
             let (decorations, frame) = (ws.flags.decorations, ws.flags.frame);
-            // The frame check is the shared rule now: a maximized or
-            // fullscreen window has no resizable edge, and the `return` below
-            // precedes `record_input_sample`, so eating the press here costs
-            // the DragStart and the DoubleClick the title bar needs.
-            // Wayland asks for client-side decoration for all three of
-            // these (see the `wants_csd` request), and the compositor then
-            // draws NOTHING - no border, no resize handles. A `NoTitle`
-            // window could not be resized by dragging any edge of it.
+            // Skip maximized/fullscreen windows so titlebar drag/double-click still work;
+            // CSD/frameless windows rely on client-side resize handles because the compositor draws no frame.
             let frameless = {
                 use azul_core::window::WindowDecorations as D;
                 matches!(decorations, D::None | D::NoTitle | D::NoControls)
@@ -4947,10 +4239,8 @@ impl WaylandWindow {
             }
         }
 
-        // The press router FIRST (before state changes): scrollbar, then
-        // content. The shared helpers record what the scrollbar consumed (the
-        // button stays PHYSICALLY DOWN for the whole thumb drag) and swallow
-        // it.
+        // Route press to scrollbars first; if consumed, the button remains down
+        // for the thumb drag and the press event is swallowed.
         if is_down {
             if let Some(result) = PlatformWindow::route_pointer_press(
                 self,
@@ -4967,14 +4257,9 @@ impl WaylandWindow {
                 }
             }
 
-            // Check for context menu (right-click).
-            // MWA-C-hover: read the LIVE hover manager (X11 pattern) —
-            // common.last_hovered_node has no writer anywhere, so hit-node
-            // context menus never opened on Wayland.
+            // Check for right-click context menu using the live hover manager.
             if mouse_button == MouseButton::Right {
-                // Hit-test the PRESS position itself (X11 does the same):
-                // the hover snapshot is the last motion's, and a press that
-                // arrives before any motion has none.
+                // Hit-test the press position directly in case no motion preceded the click.
                 self.update_hit_test(position);
                 if self.try_show_context_menu(position) {
                     // Context menu was shown, consume the event
@@ -4990,19 +4275,15 @@ impl WaylandWindow {
         )
         .is_some()
         {
-            // The release let go of a held thumb and cleared the button the
-            // press latched. Whether that STOPS the button event here is the
-            // shared rule - `scrollbar_stops_the_button_event`.
+            // Release a held scrollbar thumb and check whether the shared rule consumes the release.
             self.request_redraw();
             if scrollbar_stops_the_button_event(is_down, true) {
                 return;
             }
         }
 
-        // Only the button that actually changed may be written. Assigning all
-        // three from `mouse_button == …` cleared the OTHER buttons, so pressing
-        // Right while Left was held made the state diff synthesize a phantom
-        // LeftMouseUp — drags and text selections died mid-gesture.
+        // Update only the button that changed so pressing a second button does not
+        // synthesize a release for an already-held button.
         set_mouse_button_down(self.common.mouse_state_mut(), mouse_button, is_down);
         self.pointer_state.button_down = if is_down { Some(mouse_button) } else { None };
 
@@ -5026,11 +4307,8 @@ impl WaylandWindow {
         };
         self.record_input_sample(position, button_state, is_down, !is_down, None);
 
-        // Middle-click paste: the primary selection is inserted at the caret,
-        // which the button-2 PRESS already moved to the click point. Recorded
-        // BEFORE the pass so the changeset is applied by it, exactly like typed
-        // text — the same shape as `x11/events.rs`, which has had this for
-        // years while Wayland had neither half of the idiom.
+        // Record middle-click primary-selection paste before the event pass so it
+        // applies at the caret positioned by the press.
         if primary_paste_wanted(
             mouse_button,
             is_down,
@@ -5039,10 +4317,7 @@ impl WaylandWindow {
                 .as_ref()
                 .is_some_and(|lw| lw.text_edit_manager.has_active_editing()),
         ) {
-            // THIS window's seat, not whichever the registry listed first:
-            // the offer, the device and the serial are all per-connection
-            // here, and the window the click landed in is already on the
-            // stack.
+            // Read primary selection from this window's own connection/seat.
             if let Some(text) = clipboard::get_primary_content(self) {
                 if !text.is_empty() {
                     if let Some(ref mut layout_window) = self.common.layout_window {
@@ -5055,9 +4330,7 @@ impl WaylandWindow {
         // V2: Process events through state-diffing system
         let result = self.process_window_events(0);
 
-        // The release that ends a selection gesture claims the primary
-        // selection (run AFTER the pass, which is what finalizes the
-        // selection).
+        // Claim primary selection after the event pass finalizes a left-drag text selection.
         if !is_down && mouse_button == MouseButton::Left {
             self.publish_primary_selection();
         }
@@ -5065,14 +4338,8 @@ impl WaylandWindow {
         self.handle_process_event_result(result);
     }
 
-    /// Claim the Wayland primary selection for the current text selection.
-    ///
-    /// On Wayland as on X11, *selecting* text is itself a primary-selection
-    /// claim — no copy involved — and middle-click pastes it.
-    /// A SEAT's select-to-copy (9b-ii-b-i-b-i-a-i): its own selection
-    /// (`seat_selected_text`), its own serial and its own primary-selection
-    /// device, so it never clobbers the primary's PRIMARY. Same shape as
-    /// `wayland_set_primary_selection`, per seat.
+    /// Claim a non-primary seat's Wayland primary selection for its active text selection,
+    /// using that seat's own selection state, serial, and primary-selection device.
     fn publish_seat_primary_selection(&mut self, seat_id: u64) {
         let Some(text) = self
             .common
@@ -5154,12 +4421,8 @@ impl WaylandWindow {
         }
     }
 
-    /// The text a SEAT's middle click pastes (9b-ii-b-i-b-i-a-i-a). When the
-    /// seat's current selection is our OWN source, its text is served
-    /// directly - reading our own offer through a pipe on this thread would
-    /// wait for a `send` this same thread has to answer (the primary path's
-    /// `native_primary_text` shortcut, per seat); `cancelled` clears it, so
-    /// a live source is the current selection.
+    /// Read the primary-selection text for `seat_id`, serving our own live source
+    /// directly in-process to avoid self-deadlocking on a pipe read.
     fn read_seat_primary_selection(&self, seat_id: u64) -> Option<String> {
         if let Some(src) = self.seat_primary_selection_sources.get(&seat_id) {
             if let Some(text) = self.seat_primary_texts.get(&(*src as usize)) {
@@ -5228,18 +4491,11 @@ impl WaylandWindow {
         let _ = clipboard::write_to_primary(self, &text);
     }
 
-    /// Accumulate one `wl_pointer.axis` event into the current pointer frame.
-    ///
-    /// Nothing is dispatched here — `handle_pointer_frame` flushes the frame as a
-    /// single scroll. See [`Self::pending_axis_value`].
+    /// Accumulate one `wl_pointer.axis` event into the current pointer frame;
+    /// `handle_pointer_frame` flushes it via [`Self::pending_axis_value`].
     pub fn handle_pointer_axis(&mut self, axis: u32, value: f64) {
-        // MWA-B13: wl_pointer.axis is POSITIVE toward bottom/right (the
-        // "natural" content direction), but azul's raw-delta chokepoint uses
-        // the X11 convention (button 4 / up = +1, button 5 / down = −1) —
-        // ScrollManager's scroll_sign() normalizes from THAT. Passing the wl
-        // value through unsigned inverted every wheel/trackpad scroll on
-        // Wayland. NEEDS-RUNTIME-VERIFY: direction on a real compositor
-        // (with and without natural-scroll enabled).
+        // Negate `wl_pointer.axis` (positive toward bottom/right) to match
+        // `ScrollManager`'s X11 raw-delta convention (+1 up, -1 down).
         match axis {
             WL_POINTER_AXIS_HORIZONTAL_SCROLL => {
                 self.pending_axis_value.0 -= value as f32;
@@ -5250,7 +4506,7 @@ impl WaylandWindow {
             _ => return,
         }
         self.pending_axis = true;
-        // No wl_pointer.frame on a pre-v5 seat — nothing would ever flush this.
+        // Pre-v5 seats emit no `wl_pointer.frame`, so flush immediately.
         if self.seat_version < WL_POINTER_FRAME_SINCE_VERSION {
             self.flush_pending_axis();
         }
@@ -5258,10 +4514,7 @@ impl WaylandWindow {
 
     /// Accumulate one `wl_pointer.axis_discrete` (detent count) into the frame.
     pub fn handle_pointer_axis_discrete(&mut self, axis: u32, discrete: i32) {
-        // v8+ compositors send `axis_value120` INSTEAD of this for wheels, and
-        // both would otherwise land in the same frame accumulator and double
-        // the scroll. The v120 handler claims the frame; this one defers once
-        // it has.
+        // Defer to `axis_value120` when present on v8+ compositors to avoid double-counting.
         if self.pending_axis_value120_seen {
             return;
         }
@@ -5277,14 +4530,8 @@ impl WaylandWindow {
         self.pending_axis = true;
     }
 
-    /// `wl_pointer.axis_value120` — high-resolution wheel, v8+.
-    ///
-    /// 120 is one traditional detent and anything smaller is a fraction of
-    /// one, matching Windows' `WHEEL_DELTA`. Dividing by 120 yields the same
-    /// units `axis_discrete` reports, so the rest of the scroll path is
-    /// unchanged — it simply stops being integral, which is the entire point:
-    /// a free-spinning wheel emits several of these per detent and quantising
-    /// them either threw the motion away or multiplied it.
+    /// Accumulate `wl_pointer.axis_value120` (v8+ high-resolution wheel deltas).
+    /// Divides by 120 (`WHEEL_DELTA`-equivalent) for fractional detent units.
     pub fn handle_pointer_axis_value120(&mut self, axis: u32, value120: i32) {
         let detents = value120 as f32 / WL_POINTER_AXIS_VALUE120_PER_DETENT;
         match axis {
@@ -5300,29 +4547,15 @@ impl WaylandWindow {
         self.pending_axis = true;
     }
 
-    /// `wl_pointer.axis_relative_direction` — v9+.
-    ///
-    /// Reports whether this device's motion is inverted relative to the
-    /// surface, which is how the compositor tells a client that "natural
-    /// scrolling" is on. Nothing else on Linux exposes it; macOS calls the
-    /// same fact `isDirectionInvertedFromDevice`.
-    ///
-    /// It is recorded rather than applied: the compositor has ALREADY applied
-    /// the user's preference to the deltas it sends, so inverting here would
-    /// undo it. What it is good for is a client that wants to present motion
-    /// in device terms — a scrollbar drag, or a 3D viewport that should orbit
-    /// with the hand rather than with the page.
+    /// Record `wl_pointer.axis_relative_direction` (v9+ natural-scroll flag).
+    /// Stored for callers needing device-space direction; deltas from the compositor are already adjusted.
     pub fn handle_pointer_axis_relative_direction(&mut self, axis: u32, direction: u32) {
         let inverted = direction == WL_POINTER_AXIS_RELATIVE_DIRECTION_INVERTED;
         match axis {
             WL_POINTER_AXIS_HORIZONTAL_SCROLL => self.axis_inverted.0 = inverted,
             WL_POINTER_AXIS_VERTICAL_SCROLL => {
                 self.axis_inverted.1 = inverted;
-                // The compositor's own word on natural scrolling (9b-ii-b-i-a):
-                // "inverted" = the deltas run against the physical motion =
-                // natural scrolling is on. Reported as the platform's
-                // preference, to this window and to the app (a window opened
-                // later starts with it); the engine never flips on top of it.
+                // Propagate the compositor's natural-scroll preference without double-inverting deltas.
                 self.resources
                     .app_shared
                     .set_system_natural_scroll(Some(inverted));
@@ -5334,8 +4567,7 @@ impl WaylandWindow {
         }
     }
 
-    /// `wl_pointer.frame` — the frame is complete. Flush its accumulated axis
-    /// input and drop the frame-scoped axis source.
+    /// Flush accumulated `wl_pointer` axis input for the completed frame and reset `current_axis_source`.
     pub fn handle_pointer_frame(&mut self) {
         self.flush_pending_axis();
         self.current_axis_source = WL_AXIS_SOURCE_WHEEL;
@@ -5354,14 +4586,8 @@ impl WaylandWindow {
         let (raw_x, raw_y) = std::mem::replace(&mut self.pending_axis_value, (0.0, 0.0));
         let (disc_x, disc_y) = std::mem::replace(&mut self.pending_axis_discrete, (0.0, 0.0));
 
-        // THE WHEEL BELONGS TO WHAT THE POINTER IS OVER, and an open menu
-        // popup is a surface of its own. `handle_pointer_motion` and
-        // `handle_pointer_button` both stop here; the axis frame did not, so
-        // it fell through to the parent, re-hit-tested at the parent's stale
-        // cursor position and scrolled the page BEHIND the open menu. The
-        // accumulators above are already drained, so the frame is consumed
-        // rather than deferred: a popup has no axis entry point yet, which is
-        // why a long menu cannot scroll its own list on any backend.
+        // When the pointer is over an open menu popup, forward the drained
+        // axis frame to the popup rather than scrolling the parent window.
         if self.pointer_over_popup && self.active_popup.is_some() {
             let is_trackpad = axis_source_is_trackpad(self.current_axis_source);
             let (dx, dy) = axis_frame_delta(is_trackpad, (raw_x, raw_y), (disc_x, disc_y));
@@ -5372,10 +4598,7 @@ impl WaylandWindow {
         }
 
         let is_trackpad = axis_source_is_trackpad(self.current_axis_source);
-        // `wl_pointer.axis_source` is the ONLY place Wayland says whether the
-        // pointer behind this scroll is a wheel or a finger — the motion
-        // events themselves are identical. Recording it here is what lets an
-        // app know a pinch is possible at all.
+        // Tag `PointerSource` from `wl_pointer.axis_source` since motion events alone do not distinguish mouse vs. touchpad.
         self.common.mouse_state_mut().pointer_source = if is_trackpad {
             azul_core::events::PointerSource::Touchpad
         } else {
@@ -5387,13 +4610,10 @@ impl WaylandWindow {
             return;
         }
 
-        // Save previous state BEFORE making changes
+        // Save previous state before making changes.
         self.snapshot_window_state_baseline("wayland.flush_pending_axis");
 
-        // The scroll target is whatever is under the cursor NOW. Reusing the
-        // hover manager's last hit test meant a stationary cursor over content
-        // that had scrolled/relaid-out beneath it kept scrolling the node that
-        // used to be there (X11 re-runs the hit test for exactly this reason).
+        // Re-run hit-testing at the cursor position in case content scrolled or relaid out underneath.
         let hover_pos = match self
             .common
             .current_window_state()
@@ -5424,16 +4644,8 @@ impl WaylandWindow {
         self.handle_process_event_result(result);
     }
 
-    /// MWA-C-scroll: wl_pointer.axis_stop — fingers lifted from the
-    /// touchpad. Emits a zero-delta `TrackpadEnd` at the current scroll
-    /// target so the physics timer runs its rubber-band spring-back (the
-    /// same signal macOS derives from NSEventPhase::Ended). Without it an
-    /// overshot Wayland touchpad scroll stayed stuck past the boundary.
-    /// Record one scroll delta for `input_id` with the scroll manager and arm
-    /// the physics timer if it asks for one - the part of a flushed axis
-    /// frame that is the same for every seat (9b-ii-b). The primary's flush
-    /// passes `InputPointId::Mouse`; a second seat's passes its own point, so
-    /// the manager resolves the target from THAT seat's hover history.
+    /// Record a scroll delta for `input_id` with the scroll manager and arm the
+    /// scroll-physics timer if requested, resolving targets from that input's hover history.
     fn dispatch_scroll_delta(
         &mut self,
         input_id: InputPointId,
@@ -5451,11 +4663,8 @@ impl WaylandWindow {
 
                 let now = Instant::from(std::time::Instant::now());
 
-                // MWA-C-scroll: classify by wl_pointer.axis_source — finger
-                // (touchpad) and continuous (e.g. trackpoint with kinetic
-                // scrolling) deltas are position deltas, not wheel ticks;
-                // treating them as WheelDiscrete stacked velocity impulses
-                // and made touchpad scrolling fly. axis_stop → TrackpadEnd.
+                // Classify finger/continuous `axis_source` as `TrackpadContinuous` (direct
+                // position deltas) and wheel sources as `WheelDiscrete` (`axis_stop` -> `TrackpadEnd`).
                 let (source, device) = if is_trackpad {
                     (
                         ScrollInputSource::TrackpadContinuous,
@@ -5498,15 +4707,8 @@ impl WaylandWindow {
                         now,
                     )
                 {
-                    // GUARD: `start_timer` only means "the input queue was drained
-                    // when this event arrived", which the 16 ms physics tick
-                    // makes true for almost every event of a gesture. Without
-                    // also checking that the timer is not already registered,
-                    // `start_timer` below REPLACED the live `ScrollPhysicsState`
-                    // — throwing away velocity, animate targets and pending
-                    // positions mid-gesture, and resetting the tick phase. The
-                    // shared arming site in `common/event.rs` has always had
-                    // this check.
+                    // Only arm the scroll-physics timer if it is not already registered,
+                    // so incoming gesture events do not reset active `ScrollPhysicsState`.
                     should_start_timer = start_timer
                         && !layout_window
                             .timers
@@ -5533,7 +4735,7 @@ impl WaylandWindow {
         // V2: Process events through state-diffing system
     }
 
-    // ─── Axis frames of additional seats (9b-ii-b) ──────────────────────
+    // Axis frames of additional seats
 
     pub(super) fn handle_seat_pointer_axis(&mut self, seat_id: u64, axis: u32, value: f64) {
         let frame = self.seat_axis.entry(seat_id).or_default();
@@ -5601,8 +4803,7 @@ impl WaylandWindow {
         }
     }
 
-    /// `wl_pointer.axis_relative_direction` for a second seat (9b-ii-b-i):
-    /// recorded on the seat's own frame, as the primary's is on the window.
+    /// Record `wl_pointer.axis_relative_direction` on a non-primary seat's frame.
     pub(super) fn handle_seat_pointer_axis_relative_direction(
         &mut self,
         seat_id: u64,
@@ -5618,10 +4819,8 @@ impl WaylandWindow {
         }
     }
 
-    /// `wl_pointer.axis_stop` for a second seat (9b-ii-b-i): the fingers
-    /// lifted from THAT seat's touchpad, so its momentum phase - the
-    /// `TrackpadEnd` that releases a rubber-banded axis - is recorded under
-    /// the seat's own input point, where its scroll deltas went.
+    /// Handle `wl_pointer.axis_stop` for a non-primary seat, flushing its frame
+    /// and recording `TrackpadEnd` under that seat's input point.
     pub(super) fn handle_seat_pointer_axis_stop(&mut self, seat_id: u64) {
         use azul_core::task::Instant;
         use azul_layout::managers::{hover::InputPointId, scroll_state::ScrollInputSource};
@@ -5648,9 +4847,7 @@ impl WaylandWindow {
         }
     }
 
-    /// The seat's version of `flush_pending_axis`: its own frame, its own
-    /// cursor position, its own hover history. No gesture latch / momentum
-    /// phase for a second seat - `axis_stop` is primary-only (9b-ii-b-i).
+    /// Flush accumulated `wl_pointer` axis input for a non-primary seat using its own frame and hover history.
     fn flush_seat_axis(&mut self, seat_id: u64) {
         let Some(frame) = self.seat_axis.get_mut(&seat_id) else {
             return;
@@ -5666,14 +4863,8 @@ impl WaylandWindow {
         // rest of `self`.
         let axis_source = frame.source;
 
-        // THE WHEEL BELONGS TO WHAT THE POINTER IS OVER, and an open menu
-        // popup is a surface of its own. `handle_pointer_motion` and
-        // `handle_pointer_button` both stop here; the axis frame did not, so
-        // it fell through to the parent, re-hit-tested at the parent's stale
-        // cursor position and scrolled the page BEHIND the open menu. The
-        // accumulators above are already drained, so the frame is consumed
-        // rather than deferred: a popup has no axis entry point yet, which is
-        // why a long menu cannot scroll its own list on any backend.
+        // When the pointer is over an open menu popup, forward the drained
+        // axis frame to the popup rather than scrolling the parent window.
         if self.pointer_over_popup && self.active_popup.is_some() {
             let is_trackpad = axis_source_is_trackpad(axis_source);
             let (dx, dy) = axis_frame_delta(is_trackpad, (raw_x, raw_y), (disc_x, disc_y));
@@ -5719,8 +4910,7 @@ impl WaylandWindow {
         use azul_core::task::Instant;
         use azul_layout::managers::{hover::InputPointId, scroll_state::ScrollInputSource};
 
-        // axis_stop rides in the same frame as any axis events that preceded it,
-        // and TrackpadEnd is only meaningful AFTER them.
+        // Flush prior axis events in the same frame before recording `TrackpadEnd`.
         self.flush_pending_axis();
 
         if self.current_axis_source != WL_AXIS_SOURCE_FINGER
@@ -5742,22 +4932,12 @@ impl WaylandWindow {
                 &InputPointId::Mouse,
                 now,
             );
-            // No timer start here: a TrackpadEnd only matters after
-            // TrackpadContinuous inputs, which already started the physics
-            // timer; if it somehow expired, there is no overshoot to spring
-            // back from either.
+            // Do not start the physics timer here; any active overshoot already armed it.
         }
     }
 
-    /// Handle pointer enter event.
-    ///
-    /// `over_popup` is `true` when the entered `wl_surface` (carried by
-    /// `wl_pointer.enter`, compared against the popup's surface in the listener)
-    /// is the active menu popup's surface. When a menu popup is open, the
-    /// xdg_popup grab routes pointer events through this parent's seat listeners
-    /// regardless of which surface they target; this flag tells us whether to
-    /// forward this (and subsequent, surface-less motion/button) events to the
-    /// popup's own layout instead of the parent's.
+    /// Handle `wl_pointer.enter`; `over_popup` marks whether the entered surface
+    /// belongs to the active menu popup so subsequent grab-routed events forward to it.
     pub fn handle_pointer_enter(&mut self, serial: u32, x: f64, y: f64, over_popup: bool) {
         self.pointer_state.serial = serial;
         let logical_pos = LogicalPosition::new(x as f32, y as f32);
@@ -5777,9 +4957,7 @@ impl WaylandWindow {
             return;
         }
 
-        // MWA-C-hover: save previous state + run the event pass so
-        // MouseEnter callbacks and :hover styling fire on the entry itself
-        // instead of on the first subsequent motion event.
+        // Snapshot state and run the event pass so `MouseEnter` and `:hover` fire immediately.
         self.snapshot_window_state_baseline("wayland.handle_pointer_enter");
         self.common.mouse_state_mut().cursor_position = CursorPosition::InWindow(logical_pos);
         self.update_hit_test(logical_pos);
@@ -5788,14 +4966,7 @@ impl WaylandWindow {
         self.request_redraw();
     }
 
-    // --- A second seat's keyboard (9b-ii-a-i-b) ---
-    //
-    // The per-seat twin of `handle_key` / `handle_keyboard_enter` /
-    // `handle_keyboard_leave`, minus what is the primary's alone: the popup
-    // route (menus follow the seat that opened them), compose sequences and
-    // the IME (one composition per window), and key repeat (one timer -
-    // 9b-ii-a-i-b-i). A seat's keys land on the SAME focused node, since
-    // azul's focus is shared (9b-ii-a-i-d).
+    // Non-primary seat keyboard handling (per-seat XKB state, repeat timer, and focus).
 
     pub(super) fn seat_keyboard_mut(&mut self, seat_id: u64) -> &mut SeatKeyboard {
         self.seat_keyboards
@@ -5829,9 +5000,7 @@ impl WaylandWindow {
                 is_pressed,
             );
         }
-        // Key repeat on THIS seat's own timer (9b-ii-a-i-b-i), from ITS keymap's
-        // per-key repeat flag, with the primary's modifier fallback when there
-        // is no keymap to ask.
+        // Arm key repeat on this seat's timerfd using its keymap's repeat rules (with modifier fallback).
         {
             let keymap = self
                 .seat_keyboards
@@ -5885,7 +5054,7 @@ impl WaylandWindow {
                 if let Ok(text) = std::str::from_utf8(raw) {
                     if !text.is_empty() && !text.chars().all(char::is_control) {
                         if let Some(ref mut layout_window) = self.common.layout_window {
-                            // This seat's text lands in ITS focused node (9b-ii-a-i-d-ii).
+                            // Record text input for this seat's focused node.
                             layout_window.record_text_input_for_seat(seat_id, text);
                         }
                     }
@@ -5959,29 +5128,20 @@ impl WaylandWindow {
         // Focus is gone — the compositor will not send the key release.
         self.disarm_key_repeat();
         self.snapshot_window_state_baseline("wayland.handle_keyboard_leave");
-        // A pointer lock ends with focus here as on every other backend
-        // (9d-ii-c): a `LIFETIME_PERSISTENT` constraint would otherwise
-        // re-activate by itself on focus return, the one behaviour the user
-        // ruled out - the app is told (`PointerLockChange`) and re-requests.
+        // Release any active pointer lock on focus loss so a persistent constraint
+        // does not silently re-activate on refocus without app consent.
         {
             use crate::desktop::shell2::common::event::PlatformWindow;
             self.release_pointer_lock_on_focus_loss();
         }
         self.common.update_unsynced_state(|ws| {
             ws.window_focused = false;
-            // Release the mouse buttons: focus left while a button was down, so the
-            // OS delivers the mouse-UP elsewhere and `left_down` would stay true
-            // forever — every later move reads as a DRAG (text selects, buttons stop
-            // clicking). Clearing the flags lets the normal state diff emit the
-            // MouseUp that unwinds it. See macos::window_did_resign_key.
+            // Clear held mouse buttons on focus loss since the release event will go
+            // to the newly focused window instead.
             ws.mouse_state.left_down = false;
             ws.mouse_state.right_down = false;
             ws.mouse_state.middle_down = false;
-            // Drop every held KEY for the same reason as the buttons above: the
-            // key-UP of whatever caused the focus change goes to the app that
-            // took focus. On macOS that is Cmd of Cmd-Tab, which then stays
-            // latched and turns every later keystroke into a shortcut. Windows
-            // has done this since it was written; the other three never did.
+            // Clear `current_virtual_keycode` because key-up events go to the newly focused window.
             ws.keyboard_state.current_virtual_keycode =
                 azul_core::window::OptionVirtualKeyCode::None;
             ws.keyboard_state.pressed_virtual_keycodes =
@@ -5990,11 +5150,7 @@ impl WaylandWindow {
                 azul_core::window::ScanCodeVec::from_vec(Vec::new());
         });
         self.dynamic_selector_context.window_focused = false;
-        // Every held key is released somewhere we will never hear about, so drop
-        // them all now. Engine modifiers are DERIVED from pressed_virtual_keycodes
-        // (core/src/window.rs, KeyboardState::*_down) — leaving Ctrl in the list
-        // made the whole app behave as if Ctrl were held forever after an
-        // Alt-Tab away with a modifier down.
+        // Drop all held virtual keys since modifiers are derived from `pressed_virtual_keycodes`.
         self.common.keyboard_state_mut().pressed_virtual_keycodes =
             azul_core::window::VirtualKeyCodeVec::new();
         self.common.keyboard_state_mut().pressed_scancodes = azul_core::window::ScanCodeVec::new();
@@ -6004,14 +5160,11 @@ impl WaylandWindow {
         // across the focus change keeps an entry that a much later release of the
         // same physical key would use to remove a code nobody pressed.
         self.pressed_key_vks.clear();
-        // A half-typed compose sequence dies with the focus too: leaving it
-        // armed makes the FIRST keystroke after coming back complete a
-        // sequence the user started in another window.
+        // Reset any in-progress Compose sequence on focus loss.
         if let Some(compose) = self.keyboard_state.compose.as_mut() {
             compose.reset();
         }
-        // MWA-A3b: forward to AT-SPI — accesskit_unix never learns window
-        // focus on its own (Orca got no focus events on Wayland).
+        // Forward keyboard focus loss to AT-SPI (`accesskit_unix` does not infer it).
         #[cfg(feature = "a11y")]
         self.accessibility_adapter.set_focus(false);
         // Run the state-diff pass so WindowFocusLost callbacks fire and
@@ -6028,28 +5181,21 @@ impl WaylandWindow {
         unsafe { (self.wayland.wl_display_get_fd)(self.display) }
     }
 
-    /// Integer buffer scale for this window (dpi is maintained by the
-    /// wl_output enter/leave handlers; 96 → 1, 192 → 2, …).
+    /// Integer buffer scale derived from `size.dpi` (96 -> 1, 192 -> 2, ...).
     fn buffer_scale(&self) -> i32 {
         (self.common.current_window_state().size.dpi as f32 / 96.0)
             .round()
             .max(1.0) as i32
     }
 
-    /// `true` when fractional viewport scaling drives presentation: the
-    /// compositor sent a `preferred_scale` AND we have a wp_viewport to map
-    /// the physical buffer onto the logical surface. In this mode
-    /// `set_buffer_scale` must NOT be called (buffer scale stays 1) and the
-    /// present path calls `wp_viewport.set_destination(logical_w, logical_h)`.
+    /// Return whether fractional viewport scaling is active (`preferred_scale` and `wp_viewport` present),
+    /// keeping buffer scale at 1 and scaling via `wp_viewport.set_destination`.
     fn fractional_scale_active(&self) -> bool {
         self.viewport.is_some() && self.preferred_scale_120.is_some()
     }
 
-    /// The factor of this window's frames and shm buffers (A10-10): on the
-    /// fractional path the compositor's own `preferred_scale / 120`, not
-    /// `size.dpi / 96`, which is that scale rounded to a whole DPI (110 % is
-    /// DPI 106 = 1.104: a 1104 px buffer for an 1100 px surface, resampled
-    /// as a whole). `size.dpi / 96` on the integer path.
+    /// Scale factor for frames and shm buffers (`preferred_scale / 120` when fractional
+    /// scaling is active, otherwise `size.dpi / 96`).
     fn frame_factor(&self) -> f32 {
         azul_layout::window::present_geometry::wayland_frame_scale(
             self.common.current_window_state().size.dpi,
@@ -6067,16 +5213,8 @@ impl WaylandWindow {
         }
     }
 
-    /// (physical_width, physical_height, buffer_scale) for the CPU shm
-    /// buffers at the given LOGICAL size.
-    ///
-    /// - Fractional path: physical = round(logical × dpi/96), half away from zero - the size
-    ///   wp-fractional-scale-v1 gives a toplevel in device pixels, the only buffer size the
-    ///   compositor shows 1:1 (`present_geometry::surface_len_px`; A10-09) - with buffer scale 1
-    ///   (the viewport maps it back to logical). The CPU arm hands `render_frame` the logical
-    ///   size that renders to exactly this.
-    /// - Integer path: physical = logical × round(dpi/96), buffer scale = round(dpi/96) (announced
-    ///   via set_buffer_scale at attach).
+    /// Compute `(physical_width, physical_height, buffer_scale)` for CPU shm buffers from logical size:
+    /// fractional scaling rounds `logical * dpi / 96` with `buffer_scale = 1`; integer scaling multiplies by rounded scale.
     fn cpu_buffer_spec(&self, logical_w: i32, logical_h: i32) -> (i32, i32, i32) {
         if self.fractional_scale_active() {
             let d = self.frame_factor().max(0.01);
@@ -6098,15 +5236,8 @@ impl WaylandWindow {
         if self.key_repeat_fd < 0 || self.key_repeat_rate_ms == 0 {
             return;
         }
-        // Already armed for THIS key: leave the timer alone and let
-        // it_interval drive. The repeat replay goes through handle_key(state=1),
-        // which lands back here — re-arming would reset it_value (the initial
-        // delay) on every replayed press, so the timer never got past its
-        // first period and "repeat" fired at the DELAY cadence (~600 ms per
-        // character on KDE defaults) instead of the advertised rate. A real
-        // re-press of the same key always passes through a release first,
-        // which disarms (key_repeat_keycode = None), so it still re-arms with
-        // the full initial delay; a different key held re-arms below.
+        // Skip re-arming if this key is already repeating so `it_interval` drives
+        // the repeat rate rather than resetting the initial `it_value` delay.
         if self.key_repeat_keycode == Some(keycode) {
             return;
         }
@@ -6142,20 +5273,11 @@ impl WaylandWindow {
         }
     }
 
-    /// Handle `wl_keyboard.enter` — the compositor gave this surface keyboard
-    /// focus. This was a stub: `window_focused` only ever became true after
-    /// the first KEYPRESS (handle_key inferred it), so click-to-focus alone
-    /// left the window styled/behaving as unfocused, and WindowFocusReceived
-    /// callbacks never fired on Wayland.
-    // --- Native Wayland clipboard (MWA-B3) ---
+    // Native Wayland clipboard
 
-    /// Take clipboard ownership: create a `wl_data_source` offering the
-    /// plain-text mime spellings and set it as the seat selection with the
-    /// last input serial. Returns `false` when prerequisites are missing
-    /// (no data device, no input serial yet) so the caller can fall back to
-    /// the XWayland path. The text itself is parked in
-    /// `clipboard::NATIVE_COPY`; the compositor pulls it through
-    /// `events::data_source_send`.
+    /// Claim Wayland clipboard ownership with a `wl_data_source` backed by
+    /// `clipboard::NATIVE_COPY` (served via `events::data_source_send`); returns
+    /// `false` if prerequisites (`data_device` or input serial) are missing.
     pub(super) fn wayland_set_selection(&mut self) -> bool {
         if self.data_device_manager.is_null() || self.data_device.is_null() {
             crate::plog_info!("[wl-clipboard] set_selection: no data_device — copy dropped");
@@ -6171,10 +5293,7 @@ impl WaylandWindow {
         unsafe {
             // Destroy any previous outgoing source. destroy: opcode 1, "".
             if !self.clipboard_source.is_null() {
-                // BOTH halves, like every destructor (see dlopen.rs
-                // destroy_proxy_after_request): the request tells the server,
-                // wl_proxy_destroy frees the client id. This site sent only
-                // the request — one leaked proxy per clipboard copy.
+                // Destroy on both sides: protocol destroy request plus `wl_proxy_destroy`.
                 let destroy: unsafe extern "C" fn(*mut defines::wl_proxy, u32) =
                     std::mem::transmute(self.wayland.wl_proxy_marshal);
                 destroy(self.clipboard_source as *mut defines::wl_proxy, 1);
@@ -6201,11 +5320,7 @@ impl WaylandWindow {
                 return false;
             }
 
-            // offer(mime_type): opcode 0, "s" — one call per flavor the
-            // parked payload carries, plus the pre-MIME plain-text spellings
-            // so GTK/Qt/terminal clients still match. This is what makes a
-            // Wayland copy a real fan-out: the peer picks which one it wants
-            // and `data_source_send` names it back to us.
+            // Advertise all parked MIME flavors plus legacy plain-text spellings via `offer` (opcode 0).
             let offer: unsafe extern "C" fn(
                 *mut defines::wl_proxy,
                 u32,
@@ -6213,12 +5328,8 @@ impl WaylandWindow {
             ) = std::mem::transmute(self.wayland.wl_proxy_marshal);
             let mimes = clipboard::native_copy_mimes();
             if mimes.is_empty() {
-                // Nothing parked to serve. Taking the selection anyway would
-                // make every paste from this app return an empty pipe.
-                //
-                // BOTH halves of the teardown, like every destructor here: the
-                // request tells the server, `wl_proxy_destroy` frees the client
-                // id. Skipping the request leaks the server-side object.
+                // No flavors parked to serve: destroy the source on both server and
+                // client sides rather than taking ownership with an empty pipe.
                 let destroy: unsafe extern "C" fn(*mut defines::wl_proxy, u32) =
                     std::mem::transmute(self.wayland.wl_proxy_marshal);
                 destroy(src, 1);
@@ -6280,23 +5391,10 @@ impl WaylandWindow {
         Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    /// Read the current clipboard offer with EXACTLY ONE pipe transfer.
+    /// Read the current clipboard offer with a single pipe transfer.
     ///
-    /// Driven by the offer's own advertised mime list (captured at
-    /// `wl_data_device.selection`), not by guesswork: `wl_data_offer.receive`
-    /// with a mime the source never offered is answered by a pipe the source
-    /// is under no obligation to close, so each blind guess costs the full
-    /// transfer deadline.
-    ///
-    /// And exactly ONE of the advertised ones, because a transfer costs the UI
-    /// thread `events::PASTE_UI_DEADLINE` whether it is the flavor we end up
-    /// using or not. This used to transfer every flavor it had a codec for and
-    /// hand `decode_payload` the lot, which then kept the richest and threw
-    /// the rest away — four deadlines' worth of frozen event loop to build a
-    /// payload three quarters of which was discarded.
-    /// `clipboard::best_offered_mime` applies the decoder's own ranking to the
-    /// advertised list first, so the one flavor transferred is the one that
-    /// would have survived anyway.
+    /// Selects the highest-ranked MIME flavor via `clipboard::best_offered_mime` from the
+    /// offer's advertised list instead of guessing or transferring multiple flavors synchronously.
     pub(super) fn read_wayland_selection_payload(
         &mut self,
     ) -> Option<rich_clipboard::ClipboardPayload> {
@@ -6320,24 +5418,16 @@ impl WaylandWindow {
             return Some(payload);
         }
 
-        // Nothing worth asking for was advertised (an offer whose
-        // advertisements we missed), or the source answered with nothing. Fall
-        // back to the single-flavor read, which asks for plain text
-        // unconditionally — the ONLY path on which a paste costs a second
-        // transfer.
+        // Fall back to an unconditional plain-text read if no usable MIME
+        // type was advertised or the transfer returned empty.
         let text = self.read_wayland_selection()?;
         rich_clipboard::encode(&rich_clipboard::RichItem::Text(text), Platform::Unix).ok()
     }
 
     // --- Primary selection (zwp_primary_selection_v1) ---
 
-    /// Claim the primary selection for `text`.
-    ///
-    /// On Wayland as on X11, *selecting* text claims PRIMARY — no copy
-    /// involved, and CLIPBOARD is untouched. Returns `false` when the
-    /// compositor does not implement the protocol (GNOME did not until 42) or
-    /// when there is no input serial yet, so the caller can stay silent rather
-    /// than pretend.
+    /// Claim the Wayland primary selection for the current selection text without
+    /// modifying the clipboard; returns `false` if unsupported or missing an input serial.
     pub(super) fn wayland_set_primary_selection(&mut self) -> bool {
         if self.primary_selection_manager.is_null() || self.primary_selection_device.is_null() {
             return false;
@@ -6395,8 +5485,7 @@ impl WaylandWindow {
                 self as *mut Self as *mut _,
             );
 
-            // set_selection(source, serial): opcode 0 on the DEVICE — not the
-            // 1 of wl_data_device.set_selection.
+            // `set_selection(source, serial)` is opcode 0 on the primary-selection device.
             let set_selection: unsafe extern "C" fn(
                 *mut defines::wl_proxy,
                 u32,
@@ -6435,12 +5524,8 @@ impl WaylandWindow {
         Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    /// Handle keyboard enter event (window gained focus).
-    ///
-    /// `held_scancodes` are the evdev keycodes the compositor reports as already
-    /// down at focus time (the `wl_keyboard.enter` keys array). They get no press
-    /// events, so they must be seeded here or the engine's derived modifier set
-    /// stays wrong until each of them is released.
+    /// Handle `wl_keyboard.enter`, seeding `held_scancodes` reported as already
+    /// down at focus time so derived modifier state starts accurate.
     pub fn handle_keyboard_enter(&mut self, held_scancodes: &[u32]) {
         self.snapshot_window_state_baseline("wayland.handle_keyboard_enter");
         self.common
@@ -6468,9 +5553,7 @@ impl WaylandWindow {
             }
             // XKB keycode = evdev keycode + 8 (same offset as handle_key).
             let keysym = unsafe { (self.xkb.xkb_state_key_get_one_sym)(xkb_state, scancode + 8) };
-            // Same shared table, same rule: a keysym with no virtual key seeds
-            // nothing. Record what we DID seed so the eventual release removes
-            // exactly that code (see the bookkeeping in `handle_key`).
+            // Record press-time virtual keycodes for unmapped-safe removal on release.
             if let Some(vk) = events::keysym_to_virtual_keycode(keysym) {
                 self.common
                     .keyboard_state_mut()
@@ -6479,7 +5562,7 @@ impl WaylandWindow {
                 self.pressed_key_vks.insert(scancode, vk);
             }
         }
-        // MWA-A3b: mirror of handle_keyboard_leave — forward focus to AT-SPI.
+        // Forward keyboard focus gain to AT-SPI.
         #[cfg(feature = "a11y")]
         self.accessibility_adapter.set_focus(true);
         let result = self.process_window_events(0);
@@ -6510,11 +5593,7 @@ impl WaylandWindow {
             CursorPosition::InWindow(pos) => pos,
             _ => LogicalPosition::zero(),
         };
-        // MWA-C-hover: save the previous state and RUN the event pass —
-        // previously this handler only pushed the empty hit test and
-        // requested a redraw, so per-node MouseLeave callbacks, the tooltip
-        // stop and the :hover restyle were all deferred to whatever event
-        // happened to arrive next (macOS/X11/Windows all diff immediately).
+        // Snapshot state and run the event pass immediately so `MouseLeave`, tooltip stop, and `:hover` update.
         self.snapshot_window_state_baseline("wayland.handle_pointer_leave");
         self.common.mouse_state_mut().cursor_position = CursorPosition::OutOfWindow(last_pos);
         if let Some(ref mut layout_window) = self.common.layout_window {
@@ -6527,20 +5606,14 @@ impl WaylandWindow {
         self.request_redraw();
     }
 
-    // ─── Additional seats (9b-ii-a) ─────────────────────────────────────
+    // Additional seats
 
-    /// Which pointer SEAT a `wl_pointer` event came from: the primary for the
-    /// seat bound first - and for a pointer the table does not know, which
-    /// keeps every pre-existing path exactly as it was - otherwise the seat's
-    /// registry name.
+    /// Resolve the seat id for `pointer`, defaulting to the primary seat if unknown.
     pub(super) fn seat_id_for_pointer(&self, pointer: *mut defines::wl_pointer) -> u64 {
         self.seats.seat_id_for_pointer(pointer.cast())
     }
 
-    /// A second cursor entered the surface. Its own seat state, its own hover
-    /// history, the ordinary diff pass - and NOT the popup routing, the
-    /// scrollbar drag, the gesture samples or the cursor-shape sync, which are
-    /// all the primary cursor's (see 9b-ii-b and 9b-ii-a-ii).
+    /// Handle `wl_pointer.enter` for a non-primary seat, updating its own cursor and hover state.
     pub(super) fn handle_seat_pointer_enter(
         &mut self,
         seat_id: u64,
@@ -6551,14 +5624,9 @@ impl WaylandWindow {
     ) {
         use crate::desktop::shell2::common::event::PlatformWindow;
         let pos = LogicalPosition::new(x as f32, y as f32);
-        // The enter serial is what `set_cursor` for THIS seat must answer
-        // with (9b-ii-a-ii).
+        // Save the enter serial required by `wl_pointer.set_cursor` for this seat.
         self.seat_serials.insert(seat_id, serial);
-        // OVER THE MENU POPUP (9b-ii-a-iii): the same routing the primary gets.
-        // A popup is not per seat - any cursor clicking an item selects it -
-        // so the popup's own enter/motion/button handlers serve every seat;
-        // what is per seat is knowing whose events are the popup's, which
-        // used to be a single bool and so only ever the primary's.
+        // Track per-seat popup hover so this seat's pointer events route to the popup.
         if over_popup && self.active_popup.is_some() {
             self.seat_over_popup.insert(seat_id);
             if let Some(popup) = self.input_popup_mut() {
@@ -6575,10 +5643,8 @@ impl WaylandWindow {
         self.request_redraw();
     }
 
-    /// Give seat `seat_id` the cursor image of the node under IT (9b-ii-a-ii)
-    /// - the primary's motion path does the same from its own hit test. Falls
-    /// back to the default arrow with nothing hit, because an unanswered
-    /// enter is an invisible pointer, not an arrow.
+    /// Set `seat_id`'s cursor image from the hovered node under its pointer,
+    /// falling back to the default arrow when unhit so the cursor remains visible.
     fn sync_seat_cursor_image(&mut self, seat_id: u64) {
         let icon = self
             .common
@@ -6645,10 +5711,8 @@ impl WaylandWindow {
         self.request_redraw();
     }
 
-    /// Same button decoding as the primary (`BTN_LEFT` / `BTN_RIGHT` /
-    /// `BTN_MIDDLE`), applied to the seat's own state. The serial is NOT
-    /// recorded as `last_input_serial`: that one authorises the PRIMARY seat's
-    /// data device, and a serial from another seat would be rejected there.
+    /// Handle `wl_pointer.button` for a non-primary seat without overwriting
+    /// `last_input_serial` (which authorizes the primary seat's data device).
     pub(super) fn handle_seat_pointer_button(&mut self, seat_id: u64, button: u32, state: u32) {
         use crate::desktop::shell2::common::event::{apply_pointer_button_state, PlatformWindow};
         if self.seat_over_popup.contains(&seat_id) && self.active_popup.is_some() {
@@ -6657,16 +5721,8 @@ impl WaylandWindow {
             }
             return;
         }
-        // A PRESS OUTSIDE THE POPUP dismisses it (9b-ii-a-iii-a). For the seat
-        // that opened the menu the compositor decides this: the xdg_popup grab
-        // turns an outside press into `popup_done` and the parent never sees
-        // the press. xdg-shell allows ONE grabbing seat per popup, so another
-        // seat's outside press arrives here, on the parent surface, as an
-        // ordinary button - and "a press on the parent while a menu is open"
-        // IS the click-outside, the same bounds rule the X11 backend applies
-        // in its own grab window. Swallowed like there, and like the
-        // compositor swallows the primary's: the press that closes a menu
-        // does not also click through to what was under it.
+        // An xdg_popup grabs only the seat that opened it; treat a press on the
+        // parent from another seat as click-outside dismissal and consume it.
         if state == 1 && self.active_popup.is_some() {
             if let Some(popup) = self.active_popup.as_mut() {
                 popup.mark_dismissed();
@@ -6685,10 +5741,7 @@ impl WaylandWindow {
             .pointer_seat(seat_id)
             .and_then(|s| s.cursor_position.get_position())
             .unwrap_or_else(LogicalPosition::zero);
-        // Right press over a node with a context menu: the SEAT's hovered
-        // node (9b-ii-b-i-b-i-a), consumed like the primary's right click in
-        // handle_pointer_button. The seat's hover is current from its motion
-        // path (update_seat_hit_test_at on every seat enter/motion).
+        // Open any context menu on this seat's hovered node on right-click.
         if state == 1
             && mouse_button == MouseButton::Right
             && self.try_show_context_menu_for(seat_id, position)
@@ -6704,9 +5757,7 @@ impl WaylandWindow {
             state == 1,
         );
         self.update_seat_hit_test_at(seat_id, position);
-        // Middle-click paste on a SEAT (9b-ii-b-i-b-i-a-i-a): the seat's own
-        // primary selection is inserted at the SEAT's caret, recorded BEFORE
-        // the pass so the pass applies it - the primary's idiom, per seat.
+        // Record this seat's middle-click primary paste before the event pass applies it.
         let seat_editing = self
             .common
             .layout_window
@@ -6723,8 +5774,7 @@ impl WaylandWindow {
         }
         let result = self.process_window_events(0);
         self.handle_process_event_result(result);
-        // The left release that ends a seat's selection gesture claims that
-        // SEAT's PRIMARY (9b-ii-b-i-b-i-a-i), like the primary's path does.
+        // Claim this seat's primary selection when left-release ends a selection.
         if state == 0 && mouse_button == MouseButton::Left {
             self.publish_seat_primary_selection(seat_id);
         }
@@ -6760,11 +5810,7 @@ impl WaylandWindow {
 
     /// Update hit test at current cursor position
     fn update_hit_test(&mut self, position: LogicalPosition) {
-        // Delegate to the shared CommonWindowState::perform_hit_test, which resolves
-        // the (now-refreshed, see generate_frame_if_needed) WebRender hit-tester in GPU
-        // mode and falls back to the cpu_hit_tester in CPU mode. The previous inline
-        // logic only acted `if let Resolved(..)`, but the hit-tester was left in the
-        // `Requested` state forever -> it never ran -> no hover/click callbacks.
+        // Resolve WebRender (GPU) or `cpu_hit_tester` (CPU) via `CommonWindowState::perform_hit_test`.
         let hit_test = self.common.perform_hit_test(position);
         if let Some(ref mut layout_window) = self.common.layout_window {
             layout_window
@@ -6773,10 +5819,8 @@ impl WaylandWindow {
         }
     }
 
-    /// wl_data_device drag entering / moving over the surface (emits
-    /// `EventType::FileHover`). `position` is window-local; Wayland does not
-    /// expose the file paths until the drop, so `paths` is a placeholder marker
-    /// so the hover transition fires. Mirrors the X11/macOS handlers.
+    /// Handle `wl_data_device` drag enter/motion, emitting `EventType::FileHover`
+    /// with a placeholder path list until drop exposes the dropped URIs.
     pub fn handle_file_drag_entered(
         &mut self,
         position: LogicalPosition,
@@ -6786,8 +5830,7 @@ impl WaylandWindow {
         self.common.mouse_state_mut().cursor_position = CursorPosition::InWindow(position);
         if !paths.is_empty() {
             if let Some(layout_window) = self.common.layout_window.as_mut() {
-                // MWA-B7: pass EVERY path — multi-file drops were silently
-                // truncated to the first file at this ingress.
+                // Pass all dropped file paths rather than truncating multi-file drops.
                 layout_window
                     .file_drop_manager
                     .set_hovered_files(paths.iter().map(|p| p.clone().into()).collect());
@@ -6823,8 +5866,7 @@ impl WaylandWindow {
         self.common.mouse_state_mut().cursor_position = CursorPosition::InWindow(position);
         if !paths.is_empty() {
             if let Some(layout_window) = self.common.layout_window.as_mut() {
-                // MWA-B7: pass EVERY path — multi-file drops were silently
-                // truncated to the first file at this ingress.
+                // Pass all dropped file paths rather than truncating multi-file drops.
                 layout_window
                     .file_drop_manager
                     .set_dropped_files(paths.iter().map(|p| p.clone().into()).collect());
@@ -6838,23 +5880,13 @@ impl WaylandWindow {
         result
     }
 
-    /// Try to show the context menu under the PRIMARY pointer at `position`.
-    /// Returns true if a context menu was shown.
+    /// Try to show a context menu under the primary pointer at `position`, returning whether one opened.
     fn try_show_context_menu(&mut self, position: LogicalPosition) -> bool {
         self.try_show_context_menu_for(azul_core::window::PRIMARY_POINTER_SEAT, position)
     }
 
-    /// Try to show the context menu under SEAT `seat_id`'s own pointer
-    /// (9b-ii-b-i-b-i-a) at `position` - a seat's pen barrel and a seat's
-    /// right button resolve from that seat's hover, not the primary's.
-    /// Returns true if a context menu was shown.
-    ///
-    /// WHICH menu is the engine's one answer
-    /// (`LayoutWindow::context_menu_under_seat`, shared with every other
-    /// shell): the front-most node under the pointer, walking up - out of a
-    /// `VirtualView` page into its host too - to the nearest node carrying a
-    /// menu. This used to start at the highest `NodeId` of the LOWEST dom, so
-    /// a page composited over its host was never asked.
+    /// Try to show a context menu under `seat_id`'s hovered node at `position`.
+    /// Resolves the front-most hovered node (including nested `VirtualView`s) via `context_menu_under_seat`.
     fn try_show_context_menu_for(&mut self, seat_id: u64, position: LogicalPosition) -> bool {
         let Some((owner, context_menu)) = self
             .common
@@ -6879,14 +5911,8 @@ impl WaylandWindow {
         true
     }
 
-    /// Queue a window-based context menu for creation in the event loop.
-    ///
-    /// This is part of the unified multi-window menu system (Shell2 V2).
-    /// Wayland clients can't address absolute screen coordinates, so the
-    /// popup is anchored relative to the parent surface via
-    /// `menu::menu_options`. The cursor position is recorded as
-    /// a zero-sized trigger rect; the eventual xdg_popup positioner will
-    /// anchor against it.
+    /// Queue a window-based context menu anchored to a zero-sized trigger rect
+    /// at the cursor position for `xdg_positioner` placement.
     fn show_window_based_context_menu(
         &mut self,
         menu: &azul_core::menu::Menu,
@@ -6917,9 +5943,7 @@ impl WaylandWindow {
     pub fn regenerate_layout_inner(
         &mut self,
     ) -> Result<crate::desktop::shell2::common::layout::LayoutRegenerateResult, String> {
-        // Consume the reason tag BEFORE borrowing the layout window: this is
-        // the regeneration this window asked for, and the tag travels with
-        // the request (see CommonWindowState::request_regeneration).
+        // Consume the relayout reason tag before mutably borrowing `layout_window`.
         let relayout_reason = self.common.take_relayout_reason();
 
         let borrows = self.common.layout_borrows();
@@ -6964,17 +5988,13 @@ impl WaylandWindow {
             }
         }
 
-        // NOTE: Do NOT request a regeneration here!
-        // The caller (generate_frame_if_needed) manages this flag.
-        // Setting it to true here would cause unnecessary re-layouts.
+        // Do not request regeneration here; `generate_frame_if_needed` owns that flag.
 
         // Update accessibility tree on Wayland
         #[cfg(feature = "a11y")]
         {
-            // Scroll moved the content: throttled full rebuild into the slot
-            // (bounds + scroll_x/y) before it is drained. Done on the local
-            // directly — the `self`-taking trait helper cannot run while
-            // `layout_window` is borrowed here.
+            // Rebuild full a11y bounds/scroll tree after scroll when due
+            // (called directly while `layout_window` is already borrowed).
             if layout_window.a11y_rebuild_after_scroll_due(
                 std::time::Instant::now(),
                 std::time::Duration::from_millis(100),
@@ -6986,22 +6006,13 @@ impl WaylandWindow {
             }
         }
 
-        // Drain accessibility actions queued by the AT-SPI adapter (a screen
-        // reader's 'click' etc.). The accesskit thread only parks them in
-        // pending_actions; process_accessibility_actions() existed on every
-        // backend but NOTHING ever called it — do_action() returned True at the
-        // D-Bus level and the action was never dispatched.
+        // Dispatch accessibility actions queued by the AT-SPI adapter thread.
         #[cfg(feature = "a11y")]
         self.process_accessibility_actions();
 
-        // Drain lifecycle events (Mount / AfterMount / Unmount) produced by this
-        // layout's reconciliation and dispatch them through the normal callback
-        // pipeline — the SAME step headless + X11 run. Without this,
-        // EventFilter::Component(AfterMount) callbacks never fire on Wayland, so
-        // e.g. the MapWidget's first tile-fetch (kicked from AfterMount) never
-        // starts. (The 16ms thread-poll tick below then drains the writebacks.)
+        // Dispatch Mount / AfterMount / Unmount lifecycle events produced by layout reconciliation.
 
-        // Phase 2: Post-Layout callback - sync IME position after layout (MOST IMPORTANT)
+        // Phase 2: Sync IME caret position and focus state after layout.
         self.update_ime_position_from_cursor();
         self.sync_text_input_v3_focus_state();
         self.sync_seat_text_inputs();
@@ -7029,16 +6040,8 @@ impl WaylandWindow {
         }
     }
 
-    /// Apply initial window state at startup for fields not set during window creation.
-    ///
-    /// During new(), the following are already applied directly:
-    /// - title (via xdg_toplevel_set_title)
-    /// - size (via GL context / CPU buffer)
-    /// - background_material (via apply_background_material)
-    ///
-    /// This method applies the remaining fields and seeds both baselines
-    /// (event-diff and OS-sync) so that sync_window_state() works correctly for
-    /// future changes.
+    /// Apply startup window state fields not set in `new()` (where title, size,
+    /// and background material are already applied) and seed both event and OS-sync baselines.
     fn apply_initial_window_state(&mut self) {
         use azul_core::{geom::OptionLogicalSize, window::WindowFrame};
 
@@ -7120,11 +6123,8 @@ impl WaylandWindow {
             }
         }
 
-        // Seed BOTH baselines: the event-diff one (so the first pass has
-        // something to diff against) and the OS-sync one — everything above is
-        // now applied on the toplevel, so sync_window_state() must not re-push
-        // it. Until mark_os_synced() has run, take_os_sync_diff() answers None
-        // and nothing is pushed at the compositor.
+        // Seed both event-diff and OS-sync baselines so `sync_window_state()` only
+        // pushes subsequent changes after initial startup state is applied.
         self.seed_window_state_baseline("wayland.apply_initial_window_state");
         self.common.mark_os_synced();
     }
@@ -7135,15 +6135,11 @@ impl WaylandWindow {
     pub fn sync_window_state(&mut self) {
         use azul_core::window::WindowFrame;
 
-        // Diff against the OS-SYNC baseline, not the event baseline:
-        // `previous_window_state` is advanced by every completed event pass and
-        // is free to hold a live delta, so diffing it here would push (and echo)
-        // state the compositor itself just reported in a configure.
-        // `take_os_sync_diff` hands over (baseline, current) and advances the
-        // baseline in the same call.
+        // Diff against the OS-sync baseline (not `previous_window_state`, which advances
+        // per event pass) so compositor configure state is not echoed back.
         let (previous, current) = match self.common.take_os_sync_diff() {
             Some(pair) => pair,
-            None => return, // First frame, nothing to sync
+            None => return, // First frame: no state diff to sync
         };
 
         // Note: Wayland state changes must be committed
@@ -7265,16 +6261,10 @@ impl WaylandWindow {
         }
     }
 
-    /// Apply window background material for Wayland
+    /// Apply window background material (opaque region and compositor blur).
     ///
-    /// Wayland transparency handling:
-    /// - Wayland compositors assume surfaces are opaque by default
-    /// - To enable transparency: set opaque region to NULL
-    /// - To optimize opaque windows: set opaque region covering entire surface
-    /// - Blur effects (Mica, Acrylic) are compositor-specific:
-    ///   - KDE Plasma: Uses `org.kde.kwin.blur` protocol
-    ///   - GNOME: Does not support client-requested blur (window will be transparent only)
-    ///   - Other compositors: Falls back to transparency without blur
+    /// Clears the opaque region (`NULL`) when transparent, sets full-surface opaque
+    /// region otherwise, and enables `org.kde.kwin.blur` on KDE when requested.
     fn apply_background_material(&mut self, material: azul_core::window::WindowBackgroundMaterial) {
         use azul_core::window::WindowBackgroundMaterial;
 
@@ -7380,10 +6370,7 @@ impl WaylandWindow {
         }
     }
 
-    /// Apply KDE blur effect to the surface
-    ///
-    /// Uses the org.kde.kwin.blur protocol available on KDE Plasma.
-    /// The blur effect will cover the entire window.
+    /// Enable whole-surface blur via KDE's `org.kde.kwin.blur` protocol.
     fn apply_kde_blur(&mut self) {
         let blur_manager = match self.blur_manager {
             Some(bm) => bm,
@@ -7393,14 +6380,9 @@ impl WaylandWindow {
         // Remove any existing blur first
         self.remove_kde_blur();
 
-        // Create the per-surface blur object.
-        // org_kde_kwin_blur_manager.create: opcode 0, signature "no"
-        //   (new_id<org_kde_kwin_blur> id, object<wl_surface> surface).
-        // A `new_id` REQUIRES a valid interface so libwayland can build the typed
-        // proxy — the previous code passed a null interface (which libwayland
-        // rejects: "null value passed for arg N"). We pass the hand-built
-        // org_kde_kwin_blur interface and marshal via wl_proxy_marshal_flags
-        // (with a wl_proxy_marshal_constructor fallback for libwayland < 1.20).
+        // Create the blur proxy (`org_kde_kwin_blur_manager.create`: opcode 0, "no")
+        // with an explicit interface (`wl_proxy_marshal_flags`, falling back to
+        // `wl_proxy_marshal_constructor` on libwayland < 1.20).
         unsafe {
             let blur_iface = defines::get_kde_blur_interface();
             let version =
@@ -7462,8 +6444,7 @@ impl WaylandWindow {
                 std::ptr::null::<defines::wl_region>(),
             );
 
-            // commit() => apply. opcode 0 (NOT 2 — opcode 2 is `release`, the
-            // destructor; the old code committed with 2 and tore the blur down).
+            // `commit()` is opcode 0 on `org_kde_kwin_blur` (opcode 2 is `release`).
             type CommitFn = unsafe extern "C" fn(*mut defines::wl_proxy, u32);
             let commit_fn: CommitFn = std::mem::transmute(self.wayland.wl_proxy_marshal);
             commit_fn(blur as *mut defines::wl_proxy, 0);
@@ -7477,36 +6458,20 @@ impl WaylandWindow {
         }
     }
 
-    /// Render a frame if needed, sending the appropriate WebRender transaction.
+    /// Render and present a frame if work is pending.
     ///
-    /// Two paths:
-    /// 1. **Full path** (a regeneration is pending): Regenerate layout, build full transaction
-    ///    (fonts, images, display lists, scroll offsets, GPU values).
-    /// 2. **Lightweight path** (only a redraw is pending, layout unchanged): Build lightweight
-    ///    transaction (image callbacks, scroll offsets, GPU values only — skip scene builder).
-    ///
-    /// After sending the transaction, renders via WebRender and swaps buffers.
-    /// Sets up Wayland frame callback for VSync.
+    /// Runs either the full/relayout-only path (regenerating layout/hit-testing and
+    /// sending a full WebRender transaction) or the lightweight path (scroll, GPU
+    /// values, and image callbacks only), then presents and arms a frame callback.
     pub fn generate_frame_if_needed(&mut self) {
-        // Queued VirtualView re-renders count as work owed. They are queued
-        // OUT-OF-BAND by background writebacks (`trigger_all_virtual_view_
-        // rerender` — e.g. the MapWidget's tile-fetch worker delivering a
-        // tile) and are only ever drained inside this function; a gate that
-        // ignores them leaves the queue sitting until some unrelated event
-        // happens to repaint, and the async-loaded tiles never appear. X11's
-        // poll_event gate names `vview_pending` for exactly this reason.
+        // Treat queued out-of-band VirtualView re-renders (e.g., async tile writebacks) as pending frame work.
         let vview_pending = self
             .common
             .layout_window
             .as_ref()
             .map(|lw| !lw.pending_virtual_view_updates.is_empty())
             .unwrap_or(false);
-        // Time the WHOLE frame — layout, render, attach/damage, commit — so
-        // Wayland can be compared with X11's `render_and_present` on the same
-        // basis. `resize_surface`'s `took=` is NOT that: it times only the
-        // buffer reallocation (the shm pool rebuild / GL resize), which is why
-        // it reports single-digit milliseconds and must never be read as a
-        // repaint cost.
+        // Measure total frame duration (layout, render, attach/damage, commit) for comparison with X11.
         let frame_started = std::time::Instant::now();
         let needs_work = self.common.regeneration_pending()
             || self.common.relayout_only_pending()
@@ -7517,14 +6482,7 @@ impl WaylandWindow {
             return;
         }
         if self.frame_callback_pending {
-            // Expire a latch the compositor is never going to release.
-            //
-            // This flag is armed unconditionally after a commit and cleared ONLY
-            // in frame_done_callback. It is also armed on paths that committed no
-            // buffer at all (lazy CPU alloc, the GPU should_present skip, a
-            // missing renderer), so there was nothing for the compositor to
-            // answer. Combined with an occluded surface — where the protocol
-            // explicitly permits withholding `done` — the window froze for good.
+            // Expire stale `frame_callback_pending` if the compositor withheld `done` (e.g., surface occluded).
             let stale = self
                 .frame_callback_armed_at
                 .is_some_and(|t| t.elapsed() > FRAME_CALLBACK_TIMEOUT);
@@ -7542,60 +6500,23 @@ impl WaylandWindow {
             self.frame_callback_armed_at = None;
         }
 
-        // Did this frame actually put content on the surface? Set by the GPU swap
-        // and by the CPU attach. Everything below keys off it: a frame that
-        // committed nothing must NOT arm the frame-callback latch, because the
-        // compositor has nothing to answer `done` for and the latch would then
-        // block every future frame until the watchdog expires it.
-        //
-        // Reachable paths that commit nothing: the lazy CPU allocation
-        // (RenderMode::Cpu(None) renders nothing on its first pass), the GPU
-        // `should_present == false` skip, an empty CPU damage list, and a missing
-        // renderer.
-        // The frame clock for scope="present" (app_frame_seconds). X11 gets
-        // this from the shared cpu_backend render fn; the Wayland present
-        // path never passed through it, so Grafana under-counted Wayland
-        // presents ~10x while the real event->render latency measured a
-        // healthy 16ms p50 (wait_for_render probe, 2026-08-29). One pump per
-        // generate_frame pass, ended on drop.
-        // Gated like every other telemetry call site (see app.rs): the module
-        // only exists behind the feature, so an ungated call broke every build
-        // that does not enable it — the demos among them.
+        // Begin telemetry frame clock for scope="present" (one per `generate_frame_if_needed` pass).
         #[cfg(feature = "telemetry")]
         let _frame_pump = azul_layout::telemetry::FramePump::begin("present");
 
         let mut surface_committed = false;
 
-        // Did this frame RENDER to completion and simply find nothing changed
-        // on screen (empty damage diff / zero GPU draw calls)? Such a frame has
-        // fully satisfied the requests it saw even though it committed no
-        // buffer, and they must be retired below exactly as X11 does at the end
-        // of render_and_present. Leaving them raised looked harmless but
-        // wasn't: the FIRST visually-inert regeneration (e.g. the AzMaps
-        // startup frame re-rendering identical tile placeholders after
-        // AfterMount re-raised the request) left `regeneration_pending` stuck,
-        // so EVERY subsequent frame — every hover, every caret tick — took the
-        // full regenerate_layout() path (rebuild the DOM, re-run layout)
-        // instead of the lightweight one, forever. Stays `false` on the paths
-        // that could NOT render/present (lazy shm alloc, both buffers held,
-        // missing renderer), which genuinely still owe a frame.
+        // True when rendering completed (even with empty damage / zero draw calls)
+        // so pending requests retire by epoch; remains false if presentation was skipped.
         let mut frame_visually_complete = false;
 
-        // CRITICAL: Make OpenGL context current BEFORE generate_frame
-        // The image callbacks (RenderImageCallback) need the GL context to be current
-        // to allocate textures and draw to them
+        // Make the OpenGL context current before `generate_frame` so image callbacks can allocate/draw textures.
         if let RenderMode::Gpu(ref gl_context, _) = self.render_mode {
             gl_context.make_current();
         }
 
-        // RESIZE FAST PATH (coalesced). Any number of configures since the last
-        // frame collapse into ONE incremental relayout of the EXISTING
-        // StyledDom at the LATEST size — a drag delivers one configure per
-        // pixel, and this consume-per-frame latch is what turns 75 configure/s
-        // into (at most) frame-rate relayouts with zero layout() re-invocations.
-        // A concurrent FULL regeneration request supersedes it: the full
-        // rebuild lays out at the new size anyway, so the latch is consumed and
-        // dropped rather than left to fire a redundant relayout afterwards.
+        // Coalesced resize fast path: run one incremental relayout at the latest size
+        // unless superseded by a pending full layout regeneration.
         if self.common.take_resize_relayout() && !self.common.regeneration_pending() {
             let mut resize_relayout_failed = false;
             let mut debug_messages = None;
@@ -7621,24 +6542,17 @@ impl WaylandWindow {
             }
         }
 
-        // Captured BEFORE either path renders: a callback inside the render can
-        // raise a new regeneration request, and only what we saw here may be
-        // retired.
+        // Snapshot request epochs before rendering so requests raised mid-frame survive retirement.
         let regen_epoch_seen = self.common.regen_epoch();
         // Same for the redraw request: the CPU "both buffers held" retry and the
         // scrollbar-fade re-arm BOTH raise it from inside this function.
         let redraw_epoch_seen = self.needs_redraw.epoch();
         let relayout_only = self.common.take_relayout_only();
         if self.common.regeneration_pending() || relayout_only {
-            // FULL or RELAYOUT-ONLY PATH: both rebuild the CPU hit-tester + build &
-            // send the full WebRender transaction below. Only the FULL path re-runs
-            // regenerate_layout() (re-invokes the user's layout_callback + rebuilds the
-            // StyledDom). The RELAYOUT-ONLY path's layout was already re-run by
-            // incremental_relayout() in the ShouldIncrementalRelayout event arm
-            // (relayout-only) — re-running regenerate_layout() here would discard
-            // that work and re-invoke the layout_callback.
+            // Full or relayout-only path: both rebuild CPU hit-testing and send a full
+            // transaction; only full regeneration re-invokes `regenerate_layout()`.
             if self.common.regeneration_pending() && !relayout_only {
-                // FULL PATH: Regenerate layout
+                // Regenerate DOM and layout.
                 if let Err(e) = self.regenerate_layout() {
                     log_error!(
                         LogCategory::Layout,
@@ -7647,19 +6561,10 @@ impl WaylandWindow {
                     );
                 }
             }
-            // The regeneration request is NOT retired here — it is retired at
-            // the very end, together with the redraw request, on the only path
-            // that actually commits a buffer. Retiring it here meant the three
-            // early returns below (WebRender render error, eglSwapBuffers
-            // failure, and the "nothing was committed" bail that the lazy CPU
-            // buffer allocation takes on its first pass) dropped the rebuild on
-            // the floor: no frame reached the screen and no request was left to
-            // produce one.
+            // Defer retiring `regeneration_pending` until a frame commits (or completes visually)
+            // so early returns or held-buffer skips do not drop pending layout rebuilds.
 
-            // Rebuild the CPU hit-tester from the fresh layout. CPU mode has no
-            // WebRender hit-tester (render_api is None), and without this rebuild every
-            // hit test returns nothing -> dead mouse hover / click / text selection /
-            // focus. (GPU mode has cpu_hit_tester == None and uses the WebRender tester.)
+            // Rebuild the CPU hit-tester from the fresh layout (CPU mode has no WebRender hit-tester).
             self.common.rebuild_cpu_hit_tester();
 
             // Send the full transaction (regenerate_layout only re-runs layout, doesn't
@@ -7677,7 +6582,7 @@ impl WaylandWindow {
                 );
             }
         } else {
-            // LIGHTWEIGHT PATH: Scroll offsets + GPU values + image callbacks only
+            // Lightweight path: update scroll offsets, GPU values, and image callbacks only.
             if let (Some(ref mut layout_window), Some(ref mut render_api), Some(document_id)) = (
                 self.common.layout_window.as_mut(),
                 self.common.render_api.as_mut(),
@@ -7710,10 +6615,7 @@ impl WaylandWindow {
                         &self.common.gl_context_ptr,
                     );
                 } else {
-                    // Sends nothing when nothing changed - see
-                    // common::layout::submit_lightweight_frame. The scene-builder
-                    // flush is done unconditionally further down, so it is not
-                    // requested here.
+                    // No-op when unchanged; the scene-builder flush runs unconditionally below.
                     let _sent = crate::desktop::shell2::common::layout::submit_lightweight_frame(
                         layout_window,
                         render_api,
@@ -7726,20 +6628,11 @@ impl WaylandWindow {
             }
         }
 
-        // Synchronously flush the scene builder so the transaction we just sent is
-        // fully built before we render + present (this mirrors the working X11 path).
-        // Without it, the GPU branch's old non-blocking readiness check bailed before
-        // the very first swap, so the wl_surface never received a buffer and the
-        // xdg_toplevel was never mapped -- the compositor showed only a taskbar icon.
+        // Flush the scene builder synchronously before rendering so the first frame
+        // produces and maps a buffer cleanly.
         if let Some(ref mut render_api) = self.common.render_api {
             render_api.flush_scene_builder();
-            // Refresh the WebRender hit-tester so it reflects the freshly-built
-            // display list. AsyncHitTester::resolve() CACHES the resolved tester and
-            // never re-resolves a newer scene, so a tester first resolved against the
-            // initial (empty) display list stays stale forever -> hit tests return
-            // nothing -> no hover/click callbacks fire (dead buttons). Re-requesting
-            // after each flush (as macOS does) keeps it current. CPU mode has no
-            // render_api, so it falls through to the cpu_hit_tester in perform_hit_test.
+            // Re-request `AsyncHitTester` after flushing because `resolve()` caches its scene.
             if let Some(doc_id) = self.common.document_id {
                 let req =
                     render_api.request_hit_tester(wr_translate2::wr_translate_document_id(doc_id));
@@ -7747,19 +6640,10 @@ impl WaylandWindow {
             }
         }
 
-        // NOTE: the redraw request is NOT retired here. It used to be, and every
-        // early return below this line therefore destroyed it: the WebRender
-        // render error, the eglSwapBuffers failure, and the "no buffer was
-        // committed" bail all return with the request already gone and nothing
-        // left to re-schedule them, so one transient GPU hiccup silently cost a
-        // repaint nobody would ever ask for again. It is retired at the END, by
-        // epoch, on the path that actually committed a frame — mirroring X11's
-        // render_and_present.
+        // Defer retiring `needs_redraw` by epoch until the commit path so
+        // transient render/swap failures or skipped presents do not drop repaints.
 
-        // Fractional-scale presentation state (computed before the
-        // render_mode borrow): with a viewport + preferred_scale the buffer
-        // scale stays 1 and set_destination maps the physical buffer to the
-        // LOGICAL surface size.
+        // Query fractional scaling before borrowing `render_mode` (buffer_scale stays 1, viewport scales to logical).
         let fractional = self.fractional_scale_active();
         // The factor of the frame and of the shm buffers (A10-10), read
         // before the borrows below.
@@ -7770,17 +6654,13 @@ impl WaylandWindow {
         };
         // Read before `self.common.renderer` is borrowed mutably below.
         let physical_size = self.common.current_window_state().size.get_physical_size();
-        // The canvas follows the mode the window shows (THE clear colour),
-        // WebRender's and the backbuffer's below alike.
+        // Match the WebRender/backbuffer clear color to the current window mode.
         let clear = self.common.sync_renderer_clear_color();
 
         match &mut self.render_mode {
             RenderMode::Gpu(gl_context, gl_functions) => {
                 if let Some(renderer) = &mut self.common.renderer {
-                    // Scene builder was flushed above -> the frame is ready. Clear the
-                    // async readiness flag and render unconditionally; the previous
-                    // `if !ready { return }` skipped the first present and left the
-                    // window unmapped.
+                    // Scene builder was flushed above; clear the readiness flag and render.
                     {
                         let (lock, _cvar) = &*self.new_frame_ready;
                         if let Ok(mut ready) = lock.lock() {
@@ -7788,22 +6668,13 @@ impl WaylandWindow {
                         }
                     }
 
-                    // 1.5. Clear the EGL window backbuffer before WebRender draws.
-                    // On this Wayland/EGL surface the default framebuffer comes back
-                    // as uninitialized VRAM after each swap; WebRender's clear_color
-                    // only clears its own offscreen render targets, so undrawn regions
-                    // of the on-screen FBO showed stray pixels ("garbage dots"). Bind
-                    // FBO 0, set the full viewport, and clear to the window background.
-                    // (GenericGlContext is the same fn table used on macOS/X11.)
+                    // Clear FBO 0 to the window background when undefined; WebRender's
+                    // `clear_color` only clears offscreen render targets.
                     use azul_core::gl as gl_types;
                     gl_context.make_current();
 
-                    // Back buffer age (EGL_EXT_buffer_age): lets WebRender
-                    // render only the dirty regions accumulated over the last
-                    // `age` frames. 0 = unsupported / undefined content ⇒
-                    // full render (today's behavior). Pass 0 after a skipped
-                    // present (see gpu_last_render_presented) — WR's damage
-                    // tracker counts renders while EGL counts swaps.
+                    // Query `EGL_EXT_buffer_age` for incremental rendering, passing 0 after
+                    // a skipped swap because WebRender counts renders while EGL counts swaps.
                     let buffer_age = if self.gpu_last_render_presented {
                         gl_context.buffer_age()
                     } else {
@@ -7819,11 +6690,8 @@ impl WaylandWindow {
                         physical_size.width as gl_types::GLint,
                         physical_size.height as gl_types::GLint,
                     );
-                    // Clear the whole backbuffer ONLY when its content is
-                    // undefined (age 0). With EGL_EXT_buffer_age reporting
-                    // age >= 1 the buffer's previous content is guaranteed
-                    // preserved — a full clear would wipe the regions
-                    // WebRender is about to SKIP (partial render).
+                    // Only clear the full backbuffer when content is undefined (`buffer_age == 0`),
+                    // keeping preserved regions intact for partial renders (`age >= 1`).
                     if buffer_age == 0 {
                         gl_functions.functions.clear_color(
                             f32::from(clear.r) / 255.0,
@@ -7842,13 +6710,8 @@ impl WaylandWindow {
                         physical_size.width as i32,
                         physical_size.height as i32,
                     );
-                    // Present only when WebRender actually drew something. A no-op redraw
-                    // (e.g. a lightweight frame, or a regen that rebuilds an unchanged
-                    // scene after a duplicate compositor configure) renders 0 draw calls;
-                    // since the EGL surface is multi-buffered, swapping that empty buffer
-                    // would wipe the last good frame on the alternate buffer and blank the
-                    // window. X11 only renders on real events so it never hit this; the
-                    // Wayland frame-callback loop did. Gate strictly on draw calls.
+                    // Skip `eglSwapBuffers` on 0-draw-call frames so multi-buffered EGL
+                    // does not swap an untouched backbuffer over the last presented frame.
                     let mut should_present = false;
                     match renderer.render(device_size, buffer_age) {
                         Ok(results) => {
@@ -7897,12 +6760,8 @@ impl WaylandWindow {
                     // should_present above). Swapping an empty (0-draw-call) buffer would
                     // wipe the last good frame, since the EGL surface is multi-buffered.
                     if should_present {
-                        // Buffer-age partial present: WebRender reported the
-                        // TOTAL damage region (current frame ∪ previous
-                        // `buffer_age - 1` frames) through the wr_damage cell.
-                        // eglSwapBuffersWithDamage passes it to the compositor
-                        // (and posts the wl_surface damage itself, so the
-                        // manual wl_surface_damage hints below are skipped).
+                        // Pass accumulated `buffer_age` damage via `eglSwapBuffersWithDamage`,
+                        // which also posts `wl_surface` damage.
                         let fb_w = physical_size.width;
                         let fb_h = physical_size.height;
                         let present_rects = if gl_context.partial_present.swap_with_damage.is_some()
@@ -7929,19 +6788,13 @@ impl WaylandWindow {
                             return;
                         }
                         self.gpu_last_render_presented = true;
-                        // eglSwapBuffers attaches, damages AND commits. Record it
-                        // so step 4 does not commit a second time and so the
-                        // frame-callback latch is only armed against a surface
-                        // that actually has content pending.
+                        // `eglSwapBuffers` attaches, damages, and commits; record it
+                        // to avoid a duplicate commit before arming the frame callback.
                         surface_committed = true;
                         let swap_carried_damage =
                             matches!(&present_rects, Some(r) if !r.is_empty());
 
-                        // 3.5. Inform Wayland compositor which regions changed (GPU damage
-                        // hints). EGL handles buffer attachment via eglSwapBuffers, but
-                        // explicit wl_surface_damage calls let the compositor skip
-                        // recompositing unchanged regions. Skipped when the swap itself
-                        // already carried the damage region.
+                        // Post per-rect `wl_surface_damage` hints when the swap did not carry damage.
                         if swap_carried_damage {
                             self.gpu_damage_rects.clear();
                         } else if !self.gpu_damage_rects.is_empty() {
@@ -7972,10 +6825,7 @@ impl WaylandWindow {
                             }
                         }
                     } else {
-                        // Rendered but NOT presented: WR's buffer-damage
-                        // tracker recorded this frame while EGL's buffer age
-                        // did not advance — force a full render next frame to
-                        // resynchronize, and drop the stale damage region.
+                        // Swap skipped: force `buffer_age = 0` on the next frame and drop stale damage.
                         self.gpu_last_render_presented = false;
                         let _ = gl_context.wr_damage.take();
                         // Zero draw calls = the scene is visually unchanged;
@@ -8000,16 +6850,8 @@ impl WaylandWindow {
                 {
                     use azul_core::dom::DomId;
 
-                    // Re-invoke any VirtualViews queued for in-place re-render
-                    // (e.g. MapWidget tiles delivered by a background writeback
-                    // that called trigger_all_virtual_view_rerender). The GPU
-                    // path drains this inside generate_frame; the CPU path has
-                    // no generate_frame, so without this the queue is never
-                    // drained and async-loaded VirtualView content never
-                    // appears (same fix as the X11 CPU branch). Must run
-                    // BEFORE render_frame reads layout_results.
-                    // One drain for every backend: it re-invokes in place AND rebuilds
-                    // the CPU hit-tester (the rebuilt child DOMs carry fresh NodeIds).
+                    // Drain queued VirtualView in-place re-renders (e.g., async tile
+                    // writebacks) and refresh the CPU hit-tester before `render_frame`.
                     self.common.drain_virtual_view_updates();
 
                     // Shared per-frame content preparation (journal clock, image
@@ -8029,22 +6871,11 @@ impl WaylandWindow {
                         // need to know one exists before computing window dims.
                         if layout_window.layout_results.contains_key(&dom_id) {
                             let ws = &layout_window.current_window_state;
-                            // THE factor of the window's frame (A10-17). On
-                            // the fractional path the shell knows it more
-                            // exactly than `size.dpi` does, and says so
-                            // (A10-10): `frame_scale()` then IS that factor,
-                            // the one `cpu_buffer_spec` sized the buffers with.
+                            // Pass exact fractional `frame_scale()` to match `cpu_buffer_spec`.
                             layout_window.set_frame_scale(fractional.then_some(frame_factor));
                             let dpi = layout_window.frame_scale();
-                            // A10-09: at a fractional scale the surface is
-                            // round(logical * scale) device pixels, and the
-                            // shm buffers are that size (`cpu_buffer_spec`).
-                            // The renderer's own ceil(logical * scale) is one
-                            // pixel more for one size in four at 125 % / 175 %
-                            // (1001 units at 125 %: 1252 for 1251), which the
-                            // compositor would resample over the whole window.
-                            // Hand it the logical size that renders to exactly
-                            // the buffer; whole scales keep their sizes.
+                            // At fractional scale, pass the logical size whose `ceil(logical * scale)`
+                            // matches the rounded `round(logical * scale)` shm buffer size to avoid resampling.
                             let logical = ws.size.dimensions;
                             let (width, height) = if fractional
                                 && logical.width > 0.0
@@ -8066,16 +6897,8 @@ impl WaylandWindow {
                             };
 
                             if width > 0.0 && height > 0.0 {
-                                // #27 native backbuffer: with an ABGR8888 pool
-                                // (renderer byte order) the CPU renderer draws
-                                // DIRECTLY into the free shm slot — no owned
-                                // intermediate frame, no swizzle copy. The
-                                // slot is first caught up to the previous
-                                // frame (cross-slot copy of the rects it
-                                // missed) so the incremental model stays
-                                // sound. A size mismatch (configure race)
-                                // skips the arm; that frame takes the legacy
-                                // owned+copy path below and the next re-arms.
+                                // Native backbuffer: render directly into the free shm slot
+                                // after catching up missed sibling rects; falls back to owned+copy on size mismatch.
                                 let native_expected_w = (width * dpi).ceil() as u32;
                                 let native_expected_h = (height * dpi).ceil() as u32;
                                 let mut native_slot: Option<usize> = None;
@@ -8098,41 +6921,17 @@ impl WaylandWindow {
                                                 );
                                             }
                                             if !cpu_state.slots[slot].valid {
-                                                // A never-filled slot (fresh
-                                                // pool after a resize with no
-                                                // valid sibling to copy from)
-                                                // must receive a FULL render:
-                                                // the incremental path rasters
-                                                // only damage strips directly
-                                                // into the slot and the rest
-                                                // stays TRANSPARENT zeroed shm
-                                                // - maximize let the window
-                                                // below shine through (KDE
-                                                // Wayland, 2026-08-29).
-                                                // Dropping the previous DL
-                                                // forces the diff onto the
-                                                // full-repaint arm.
+                                                // A never-filled slot (e.g., after resize with no valid sibling)
+                                                // must take a full render by clearing `previous_display_list`.
                                                 self.cpu_backend.previous_display_list = None;
                                             }
-                                            // Whether THIS slot holds frame
-                                            // N-1: `catch_up_slot` above has
-                                            // replayed what it owed, so a
-                                            // valid slot now does. A
-                                            // never-filled one holds zeroed
-                                            // shm, and rastering damage
-                                            // strips into that presents the
-                                            // zeroes everywhere the diff
-                                            // found nothing.
+                                            // True if this slot now holds frame N-1 after catch-up.
                                             self.cpu_backend
                                                 .native_target_holds_previous_frame =
                                                 cpu_state.slots[slot].valid;
                                             self.cpu_backend.native_target_pool_order =
                                                 cpu_state.needs_commit_swizzle();
-                                            // The slot's rows are padded to a
-                                            // 256-byte pitch (shm.rs): the
-                                            // renderer sees a pixmap as wide
-                                            // as the pitch and is told how
-                                            // much of it is padding.
+                                            // Pass 256-byte-aligned row padding from `shm.rs` to the renderer.
                                             let pitch_px = cpu_state.pitch_px();
                                             self.cpu_backend.native_target_row_padding_px =
                                                 pitch_px.saturating_sub(native_expected_w);
@@ -8146,14 +6945,8 @@ impl WaylandWindow {
                                             native_slot = Some(slot);
                                         }
                                         None => {
-                                            // Both buffers compositor-held:
-                                            // nothing is rendered or consumed
-                                            // this cycle, so the release-driven
-                                            // retry re-enters as a clean first
-                                            // attempt (unlike the legacy path,
-                                            // no force-full is needed for
-                                            // correctness — but os_present_
-                                            // requested also wakes the retry).
+                                            // Both slots compositor-held: skip rendering this cycle
+                                            // and arm retry via `needs_redraw` + `os_present_requested`.
                                             self.needs_redraw.raise();
                                             self.os_present_requested = true;
                                             present_skipped_buffers_held = true;
@@ -8162,11 +6955,7 @@ impl WaylandWindow {
                                     }
                                 }
 
-                                // Shared CPU renderer (same path as headless + X11):
-                                // damage diff + scroll-offset feed + thin-strip
-                                // scroll-shift with eligibility + offset-aware render.
-                                // Replaces the logic that used to live here and lacked
-                                // all the scroll machinery (#13/#14).
+                                // Render via the shared CPU backend (damage diff + scroll-shift).
                                 if !native_skip_render {
                                     // Transparent material clears to alpha 0
                                     // (ARGB8888 carries it); shape if asked.
@@ -8181,11 +6970,7 @@ impl WaylandWindow {
                                     );
                                     cpu_frame_rendered = true;
                                 }
-                                // Dangle guard: render_frame normally consumes
-                                // the target, but its early returns (no layout
-                                // result, zero size) must not leave a pointer
-                                // into the pool armed across frames — the pool
-                                // dies on resize.
+                                // Clear `native_target` on all paths so it cannot dangle if the pool resizes.
                                 self.cpu_backend.native_target = None;
 
                                 if self.resources.linux().bb_debug {
@@ -8204,11 +6989,7 @@ impl WaylandWindow {
                                     );
                                 }
                                 if self.cpu_backend.rendered_native {
-                                    // #27: the frame was rasterised directly
-                                    // into `native_slot`. Present = damage
-                                    // bookkeeping only; the shared attach/
-                                    // commit below picks the slot up via
-                                    // `damage_rects`.
+                                    // Native slot already holds the rasterized frame; record damage rects for commit.
                                     let force_full = self.os_present_requested
                                         || !self.common.display_list_initialized;
                                     self.os_present_requested = false;
@@ -8231,10 +7012,7 @@ impl WaylandWindow {
                                             cpu_state.slots[slot].stale.clear();
                                             cpu_state.slots[slot].stale_overflow = false;
                                         } else if !cpu_state.slots[slot].valid {
-                                            // "The first render into a fresh
-                                            // pool is a full repaint" broke:
-                                            // an incremental frame landed on
-                                            // undefined pixels.
+                                            // Invariant check: a fresh pool slot received a partial update.
                                             log_error!(
                                                 LogCategory::Rendering,
                                                 "[native-bb] INCREMENTAL render into never-filled \
@@ -8242,8 +7020,7 @@ impl WaylandWindow {
                                                 slot
                                             );
                                         }
-                                        // The OTHER slot missed this frame's
-                                        // changes.
+                                        // Record rects missed by the sibling slot.
                                         let other = 1 - slot;
                                         for (x, y, w, h) in &rects {
                                             cpu_state.slots[other]
@@ -8259,25 +7036,9 @@ impl WaylandWindow {
                                                 (*x as i32, *y as i32, *w as i32, *h as i32)
                                             },
                                         ));
-                                        // #32: ARGB8888 pool — convert this
-                                        // frame's written pixels from the
-                                        // renderer's R,G,B,A to the pool's
-                                        // B,G,R,A in place, exactly once,
-                                        // before the shared attach/commit
-                                        // below picks the slot up.
-                                        //
-                                        // The swizzle set is computed WITHOUT
-                                        // force_full, independently of the
-                                        // present set: presenting extra
-                                        // damage is harmless over-coverage
-                                        // for the compositor, but an in-place
-                                        // byte swap of pixels nobody wrote
-                                        // TOGGLES them R<->B on every
-                                        // repetition. Swizzle exactly what
-                                        // this frame wrote (paint rects ∪
-                                        // shift-unswizzled clips), never the
-                                        // whole buffer on someone's expose
-                                        // request.
+                                        // ARGB8888 native slot: swizzle R<->B in place only for
+                                        // pixels written this frame (without `force_full` so unwritten
+                                        // retained pixels are not toggled).
                                         if cpu_state.needs_commit_swizzle() {
                                             let stride = cpu_state.stride.max(0) as usize;
                                             let h = cpu_state.height.max(0) as usize;
@@ -8298,10 +7059,7 @@ impl WaylandWindow {
                                                     native_expected_h,
                                                 )])
                                             } else {
-                                                // EXACT rects: the present set's
-                                                // 16-rect cap would widen a busy
-                                                // frame to the whole buffer and
-                                                // toggle every retained pixel.
+                                                // Use exact written rects (not the capped present set).
                                                 self.cpu_backend
                                                     .last_present_damage
                                                     .to_rects_physical(
@@ -8339,17 +7097,8 @@ impl WaylandWindow {
                                         }
                                     }
                                 } else
-                                // Blit the rendered pixmap into the Wayland shm
-                                // buffer — PARTIALLY: only the present-damage
-                                // rows are converted and copied, and the same
-                                // rects are queued for per-rect
-                                // wl_surface_damage at the commit below. The
-                                // old code re-swizzled the WHOLE frame per
-                                // present and posted full-surface damage, so
-                                // the compositor recomposited everything on
-                                // every hover/caret tick. FrameDamage::None →
-                                // copy nothing, damage nothing (the retained
-                                // single shm buffer already holds the frame).
+                                // Fallback CPU blit: copy and swizzle only damaged rows into a free
+                                // shm slot and queue per-rect damage (empty damage skips copy/damage).
                                 if let Some(ref pixmap) = self.cpu_backend.last_frame {
                                     let force_full = self.os_present_requested
                                         || !self.common.display_list_initialized;
@@ -8368,11 +7117,7 @@ impl WaylandWindow {
                                             dpi, clamp_w, clamp_h, force_full,
                                         );
                                     if let Some(rects) = rects {
-                                        // Double buffering: draw into a buffer
-                                        // the compositor does NOT hold. If both
-                                        // are held, skip this present and retry
-                                        // after the next frame callback /
-                                        // buffer release.
+                                        // Acquire a non-held buffer slot, or skip and retry on release.
                                         if let Some(slot) = cpu_state.acquire_slot() {
                                             // Copy set = new damage ∪ what this
                                             // slot missed while the other one
@@ -8403,17 +7148,11 @@ impl WaylandWindow {
                                             // the layout), never width * 4.
                                             let dst_stride = cpu_state.stride.max(0) as usize;
                                             let src_stride = (src_w as usize) * 4;
-                                            // #27: ABGR pool = renderer byte
-                                            // order → rows copy verbatim (this
-                                            // path is then only the configure-
-                                            // race fallback); ARGB needs the
-                                            // R↔B swizzle.
+                                            // ABGR pools copy rows verbatim; ARGB pools swizzle R<->B.
                                             let straight = cpu_state.is_native();
                                             let src = pixmap.data();
                                             let buf = cpu_state.slot_buffer_mut(slot);
-                                            // The one pitched damage-rect upload
-                                            // (RGBA -> ARGB8888 = B,G,R,A in LE
-                                            // memory unless the pool is ABGR).
+                                            // Upload damaged rects with row-pitch alignment.
                                             crate::desktop::shell2::headless::copy_rgba_rects_into(
                                                 buf,
                                                 dst_stride,
@@ -8424,13 +7163,7 @@ impl WaylandWindow {
                                                 &copy_rects,
                                                 !straight,
                                             );
-                                            // AZ_PRESENT_VERIFY=1: after the
-                                            // partial copy the slot must equal
-                                            // the pixmap EVERYWHERE (copied ∪
-                                            // retained). Any mismatch is slot
-                                            // staleness the catch-up missed —
-                                            // the definitive live diagnostic
-                                            // for "flapping" chrome (task #19).
+                                            // `AZ_PRESENT_VERIFY=1`: verify slot pixels match `pixmap` across the whole buffer.
                                             if self.resources.linux().present_verify {
                                                 let mut bad = 0usize;
                                                 let mut first: Option<(usize, usize)> = None;
@@ -8474,14 +7207,10 @@ impl WaylandWindow {
                                                     );
                                                 }
                                             }
-                                            // Stale bookkeeping: this slot is
-                                            // now current; the OTHER slot missed
-                                            // this frame's rects.
+                                            // Clear this slot's stale list and mark the sibling slot stale for these rects.
                                             cpu_state.slots[slot].stale.clear();
                                             cpu_state.slots[slot].stale_overflow = false;
-                                            // The copy set (rects ∪ stale, or
-                                            // full) always leaves a legacy slot
-                                            // complete (#27 validity model).
+                                            // Mark this slot valid now that catch-up + new damage are complete.
                                             cpu_state.slots[slot].valid = true;
                                             let other = 1 - slot;
                                             for (x, y, w, h) in &rects {
@@ -8493,25 +7222,15 @@ impl WaylandWindow {
                                                 cpu_state.slots[other].stale.clear();
                                                 cpu_state.slots[other].stale_overflow = true;
                                             }
-                                            // Damage = the NEW rects only, in
-                                            // BUFFER coordinates.
+                                            // Queue new damage rects in buffer coordinates.
                                             cpu_state.damage_rects.extend(rects.iter().map(
                                                 |(x, y, w, h)| {
                                                     (*x as i32, *y as i32, *w as i32, *h as i32)
                                                 },
                                             ));
                                         } else {
-                                            // Both buffers held by the
-                                            // compositor — retry next cycle.
-                                            // The retry's render_frame will
-                                            // diff as "unchanged", so force a
-                                            // full copy+present then or this
-                                            // frame would never reach screen.
-                                            // (The wake for that retry is the
-                                            // pre-park gate in
-                                            // wait_for_events: the release
-                                            // event itself can only flip the
-                                            // slot's busy flag.)
+                                            // Both slots held: defer via `needs_redraw` + `os_present_requested`
+                                            // so the next cycle forces a full copy/present.
                                             self.needs_redraw.raise();
                                             self.os_present_requested = true;
                                             present_skipped_buffers_held = true;
@@ -8548,9 +7267,7 @@ impl WaylandWindow {
                         }
                     }
 
-                    // Rendered to completion without a buffer-availability
-                    // skip: even if the damage diff came back empty (nothing
-                    // to attach below), this frame has DONE the work it saw.
+                    // Mark frame complete unless presentation was skipped due to all slots being held.
                     frame_visually_complete = rendered && !present_skipped_buffers_held;
                 }
 
@@ -8581,20 +7298,10 @@ impl WaylandWindow {
                         // The idle clock of the spare-buffer release.
                         cpu_state.last_attach = std::time::Instant::now();
                         surface_committed = true;
-                        // The GPU branch sets this after its first present;
-                        // the CPU branch NEVER did, so `force_full =
-                        // .. || !display_list_initialized` stayed true for
-                        // the window's whole life: every present claimed
-                        // FULL-buffer damage (compositor recomposited the
-                        // world per caret blink) and - far worse - the
-                        // in-place commit-swizzle used the same rect set,
-                        // TOGGLING every unwritten pixel R<->B per frame
-                        // (AzWriter's blue/brown flip, 2026-08-29).
+                        // Mark display list initialized after first CPU commit so later frames use incremental damage.
                         self.common.display_list_initialized = true;
                         if fractional {
-                            // Fractional path: buffer scale stays 1 (reset a
-                            // stale integer value if any); the viewport maps
-                            // the physical buffer to the LOGICAL surface size.
+                            // Fractional path keeps `buffer_scale = 1` and maps physical -> logical via viewport.
                             if surface_version >= 3 {
                                 (self.wayland.wl_surface_set_buffer_scale)(self.surface, 1);
                             }
@@ -8616,11 +7323,7 @@ impl WaylandWindow {
                             );
                         }
                     }
-                    // Per-rect present damage (queued above; BUFFER px). Empty
-                    // = frame unchanged → the compositor recomposites nothing.
-                    // damage_buffer (v4+) takes buffer px directly; older
-                    // surfaces get surface-local coords (buffer / scale,
-                    // rounded OUTWARD).
+                    // Submit per-rect buffer damage (`damage_buffer` on v4+, scaled surface coords otherwise).
                     let scale = cpu_state.scale.max(1);
                     for (dx, dy, dw, dh) in cpu_state.damage_rects.drain(..) {
                         if surface_version >= 4 {
@@ -8677,22 +7380,11 @@ impl WaylandWindow {
             }
         }
 
-        // 4. Set up frame callback for next frame (VSync).
-        //
-        // ONLY when the surface actually has content pending. Previously this ran
-        // unconditionally, so a frame that committed nothing still armed
-        // frame_callback_pending — and since the compositor had nothing to answer
-        // for, no `done` ever arrived and the gate at the top of this function
-        // blocked every subsequent frame.
+        // Skip arming `wl_surface.frame` when no buffer was committed
+        // so the latch cannot stall waiting for a `done` that will never arrive.
         if !surface_committed {
             if frame_visually_complete {
-                // The frame RENDERED and found nothing changed on screen: the
-                // requests it observed are satisfied — retire them (by epoch,
-                // so anything raised during the render survives), exactly as
-                // the committing path below does. Skipping this looked safe
-                // and was not: one visually-inert regeneration left
-                // `regeneration_pending` raised forever, and every subsequent
-                // frame took the full regenerate_layout() path.
+                // Frame rendered cleanly with empty damage: retire observed requests by epoch.
                 self.common
                     .clear_regeneration_unless_reraised(regen_epoch_seen);
                 self.needs_redraw.retire_unless_reraised(redraw_epoch_seen);
@@ -8715,36 +7407,16 @@ impl WaylandWindow {
         // The startup timeline (`AZ_STARTUP=1`): a buffer reached the compositor, the first present.
         self.common.app.startup().mark_first_present(|| String::from("wayland"));
 
-        // `AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER=1` exits 0 as soon as one frame has
-        // genuinely reached the compositor. Placed HERE, after the
-        // `surface_committed` guard, because that is the strongest evidence
-        // Wayland offers: a buffer was attached, damaged and committed. Anything
-        // earlier would report success for a frame that produced no buffer, which
-        // is the exact false green this variable exists to remove.
-        //
-        // Until now only windows and headless honoured it — despite a comment in
-        // headless/mod.rs claiming "windows, macos, x11 and wayland have honoured
-        // this for a while", which was simply untrue. That gap is why there is no
-        // non-interactive way to ask a real compositor "did it render?": the
-        // process just keeps running, and a harness can only time out, which is
-        // indistinguishable from a hang. (I hit exactly that while testing this
-        // backend by hand.) With this in place a CI job can run weston/sway
-        // headless and assert exit 0 — a real present-path test on the backend
-        // where most of the redraw bugs lived. See #56.
+        // `AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER=1`: request exit once a buffer has
+        // actually been attached, damaged, and committed.
         if self.common.app.settings().shell.exit_after_first_frame {
             log_info!(
                 LogCategory::Rendering,
                 "[Wayland] AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER: a buffer was committed to the \
                  compositor, requesting close",
             );
-            // Request the close, do NOT call `self.close()` here.
-            //
-            // Closing mid-frame tears the GL device down while WebRender still
-            // holds live resources, and webrender/core/src/device/gl.rs:1020
-            // asserts `thread::panicking() || self.refcount == 0` — so the direct
-            // call turned a successful render into SIGSEGV (verified: exit 139).
-            // The run loop already honours this flag at run.rs:1388 and closes at
-            // a point where teardown is safe.
+            // Request close via the flag rather than calling `self.close()` mid-frame,
+            // letting the run loop tear down GL/WebRender safely at loop level.
             self.snapshot_window_state_baseline("wayland.exit_after_frame_render");
             self.common
                 .update_window_state(event::WindowStateSource::App, |ws| {
@@ -8758,30 +7430,13 @@ impl WaylandWindow {
                 });
             return;
         }
-        // KNOWN-SUBOPTIMAL, deliberately left visible here rather than only in a
-        // tracker: this requests the frame callback AFTER the present and then
-        // commits a SECOND time to schedule it. On the GPU path eglSwapBuffers has
-        // already attached, damaged and committed, and Mesa's own guidance is that
-        // "sending a wl_surface.commit request at all outside of eglSwapBuffers
-        // will break frame throttling, and may result in discarded frames".
-        //
-        // The correct shape is to request wl_surface_frame BEFORE the present, so
-        // the present's own commit carries it and no second commit exists. That
-        // means threading the request through both the GPU and CPU branches, so it
-        // is a focused change rather than a line edit — see #42.
-        //
-        // It is not currently harmful in the way Mesa warns about, because
-        // configure_vsync now forces eglSwapInterval(0) (b94eeb146): Mesa arms no
-        // throttle callback of its own, so ours is the only one and there is
-        // nothing for the extra commit to desynchronise. It does cost one
-        // redundant content update per frame.
+        // Request `wl_surface.frame` and commit to schedule the VSync callback.
+        // Note: on the GPU path this issues a commit after `eglSwapBuffers`; safe
+        // because `eglSwapInterval(0)` disables Mesa's internal swap throttling, though
+        // moving `wl_surface_frame` before the swap would avoid the extra commit.
         unsafe {
             let frame_callback = (self.wayland.wl_surface_frame)(self.surface);
-            // The listener MUST outlive the proxy: wl_proxy_add_listener stores the
-            // POINTER, not a copy. A stack-local listener here was a use-after-free —
-            // when the compositor later sent `done`, libwayland dereferenced freed
-            // stack and jumped to a garbage fn pointer (SIGSEGV in ffi_call). Use a
-            // 'static listener, like every other listener in this file.
+            // Use a `'static` listener because `wl_proxy_add_listener` stores the pointer without copying.
             static FRAME_CALLBACK_LISTENER: defines::wl_callback_listener =
                 defines::wl_callback_listener {
                     done: frame_done_callback,
@@ -8800,38 +7455,17 @@ impl WaylandWindow {
             (self.wayland.wl_surface_commit)(self.surface);
         }
 
-        // Retire both requests HERE — the only point reached by a frame that
-        // actually committed a buffer — and retire only what THIS frame saw. A
-        // bare `= false` would erase a request raised while the frame was being
-        // produced: `regenerate_layout` above runs user lifecycle callbacks, and
-        // the CPU present retry raises the redraw request from inside this very
-        // function, a few dozen lines up.
+        // Retire only the request epochs seen at the start of this frame so mid-frame requests survive.
         self.common
             .clear_regeneration_unless_reraised(regen_epoch_seen);
         self.needs_redraw.retire_unless_reraised(redraw_epoch_seen);
 
-        // ARM THE THROTTLE FIRST, then re-arm the fade. The order matters and the
-        // old one recursed.
-        //
-        // On Wayland `request_redraw` is SYNCHRONOUS — it raises needs_redraw and
-        // calls generate_frame_if_needed() directly (unlike X11, where it only
-        // posts an Expose). With the fade re-arm running BEFORE
-        // frame_callback_pending was set, the nested call found needs_work true
-        // and the throttle still false, rendered a whole frame, reached this same
-        // point, and re-armed again — an unbounded recursion / frame storm for as
-        // long as a scrollbar was fading.
-        //
-        // Setting the latch first means the nested call hits the gate at the top
-        // of this function and returns immediately, leaving the fade to advance
-        // one frame per compositor callback, which is what it wanted.
+        // Arm `frame_callback_pending` before re-arming fade/animation redraws because
+        // `request_redraw` calls `generate_frame_if_needed()` synchronously on Wayland.
         self.frame_callback_pending = true;
         self.frame_callback_armed_at = Some(std::time::Instant::now());
 
-        // If any scrollbar is actively fading (0 < opacity < 1), or a layout
-        // animation is still in flight, schedule another frame so the animation
-        // runs to completion. Without this a DOM transition would advance only
-        // on frames something ELSE happened to request, which looks like a
-        // stutter rather than a slide.
+        // Schedule another frame while any scrollbar fade or layout animation remains active.
         let needs_anim_frame = self
             .common
             .layout_window
@@ -8860,12 +7494,8 @@ impl WaylandWindow {
         self.set_cursor_for(azul_core::window::PRIMARY_POINTER_SEAT, cursor_type);
     }
 
-    /// [`Self::set_cursor`] for ANY pointer seat (9b-ii-a-ii). A Wayland
-    /// pointer shows NO cursor over a surface until the client answers its
-    /// `enter` with `set_cursor`, so a second seat that never got one was
-    /// invisible in the window. Each seat uses its own pointer, its own enter
-    /// serial and its own cursor surface; the theme and the image lookup are
-    /// shared.
+    /// Set the cursor shape for `seat_id` using its own `wl_pointer`, enter
+    /// serial, and cursor surface (Wayland hides cursors until answered after `enter`).
     fn set_cursor_for(&mut self, seat_id: u64, cursor_type: azul_core::window::MouseCursorType) {
         // Only proceed if we have cursor functions loaded
         let cursor_theme_load = match self.wayland.wl_cursor_theme_load {
@@ -8885,9 +7515,7 @@ impl WaylandWindow {
             None => return,
         };
 
-        // Check if we have a pointer
-        // WHICH POINTER, WHICH SERIAL. The primary's live on `pointer_state`;
-        // a seat's come from the seat table and the serial of its last enter.
+        // Resolve the `wl_pointer` and last enter serial for the target seat.
         let (pointer, serial): (*mut defines::wl_pointer, u32) =
             if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
                 (self.pointer_state.pointer, self.pointer_state.serial)
@@ -8992,10 +7620,7 @@ impl WaylandWindow {
             return;
         }
 
-        // Create a dedicated surface for the cursor if we don't have one
-        // This surface is reused across cursor changes for efficiency
-        // The cursor surface: the primary's on `pointer_state`, a seat's in
-        // its own slot - both created on first use.
+        // Lazily create and reuse a dedicated cursor `wl_surface` for this seat.
         let cursor_surface = if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
             if self.pointer_state.cursor_surface.is_null() {
                 self.pointer_state.cursor_surface =
@@ -9053,27 +7678,15 @@ extern "C" fn frame_done_callback(
     window.frame_callback_pending = false;
     window.frame_callback_armed_at = None;
 
-    // The frame callback is one-shot: once the compositor delivers `done`, this
-    // wl_callback proxy is dead. Destroy it here — otherwise EVERY frame leaks one
-    // proxy. That is the "wl_callback@NNN still attached" flood seen on close (IDs
-    // climbing into the hundreds), which culminates in libwayland's
-    // "malloc(): mismatching next->prev_size" heap-corruption abort when the event
-    // queue is torn down with all those dangling proxies still attached.
+    // Destroy the one-shot `wl_callback` proxy once `done` arrives to avoid leaking proxies per frame.
     if !callback.is_null() {
         unsafe {
             (window.wayland.wl_proxy_destroy)(callback as _);
         }
     }
 
-    // If there are more changes pending, request another frame
-    // The relayout-only request counts as work owed too. It used to be absent
-    // from this gate, so a restyle queued by a timer callback (the only producer
-    // that raised it alone) sat here until some unrelated event happened to
-    // redraw the window. `request_relayout_only` now also raises the ordinary
-    // regeneration request, and this gate names it explicitly so the intent
-    // survives the next reader. Queued VirtualView re-renders (background
-    // tile-fetch writebacks) are work owed for the same reason — they are
-    // drained only inside generate_frame_if_needed.
+    // Flush another frame if regeneration, resize relayout, redraw, or
+    // queued VirtualView re-renders remain pending.
     let vview_pending = window
         .common
         .layout_window
@@ -9092,43 +7705,11 @@ extern "C" fn frame_done_callback(
 
 impl Drop for WaylandWindow {
     fn drop(&mut self) {
-        // FIRST, before any wl_proxy_destroy below.
-        //
-        // `Drop::drop`'s BODY runs before the struct's FIELDS drop, so
-        // `render_mode` — and everything hanging off it — used to be released
-        // *after* this body had already destroyed `self.surface` and called
-        // `wl_display_disconnect`. Both variants then touched freed objects:
-        //
-        //   * `RenderMode::Gpu` holds a `GlContext` whose Drop does eglDestroySurface /
-        //     eglDestroyContext / eglTerminate and then `wl_egl_window_destroy`. The EGLSurface and
-        //     the wl_egl_window both wrap `self.surface`, and eglTerminate wants the wl_display
-        //     still connected. Under nvidia this faulted inside libnvidia-egl-wayland.so.1 — the
-        //     reported teardown SIGSEGV.
-        //
-        //   * `RenderMode::Cpu` holds a `CpuFallbackState` whose Drop calls `wl_buffer_destroy` and
-        //     `wl_shm_pool_destroy` on proxies of a display that has already been disconnected.
-        //     Same defect, second code path, and it was never in the bug report because the crash
-        //     only reproduced on the GPU backend.
-        //
-        // Replacing (rather than `ManuallyDrop`/`Option::take` gymnastics)
-        // drops the old value at the end of this statement, while the surface
-        // and display are both still alive. `Cpu(None)` owns nothing, so the
-        // second drop at end of scope is a no-op.
-        //
-        // Do NOT try to solve this by walking `listener_proxies` here — that
-        // Vec overlaps proxies the blocks below already destroy, and doing
-        // both double-frees.
-        // Order matters twice over, so do it explicitly:
-        //
-        //   1. `common.gl_context_ptr`'s Drop is not bookkeeping — it runs `glDeleteProgram` for
-        //      the SVG, multicolor, FXAA and brush shaders
-        //      (`azul_core::gl::GlContextPtrInner::drop`). Those are real GL calls and need a live,
-        //      CURRENT context. It is a field of `self.common`, so it used to run after everything
-        //      below, dispatching through function pointers into a library eglTerminate had already
-        //      torn down — the crash landed in `?? ()` one frame under `delete_program`.
-        //   2. Only then may the EGL context itself go.
-        //   3. Its destruction unbinds whatever is current: the binding the
-        //      thread had comes back after it.
+        // Teardown order invariants:
+        // 1. Release WebRender/GL shaders (`release_gpu_in_own_context`) while this window's EGL context is current.
+        // 2. Replace `render_mode` before destroying `surface` or disconnecting `display` (struct fields drop after `Drop::drop`).
+        // 3. Restore the previous thread EGL binding afterward.
+        // Note: do not walk `listener_proxies` here; those proxies are destroyed explicitly below.
         let binding = self.egl_binding();
         self.release_gpu_in_own_context();
 
@@ -9153,34 +7734,16 @@ impl Drop for WaylandWindow {
         }
 
         unsafe {
-            // The clipboard offer the compositor last handed us. Every
-            // `wl_data_device.selection` releases its PREDECESSOR
-            // (`events::destroy_data_offer`), so at teardown exactly one is
-            // still held — the current one — and nothing else will ever
-            // release it. It is what shows up in libwayland's
-            // "queue destroyed while proxies still attached" report as
-            // `wl_data_offer@4278190080`.
-            //
-            // Safe to do here, unlike the proxies the warning above is about:
-            // offers are NEVER passed to `track_listener`, so they are not in
-            // `listener_proxies` and cannot be double-freed by it. Released
-            // FIRST, while the display is still connected.
+            // Destroy any held clipboard `wl_data_offer` before disconnecting
+            // (offers are not tracked in `listener_proxies`).
             if !self.clipboard_offer.is_null() {
                 events::destroy_data_offer_for_teardown(self, self.clipboard_offer);
                 self.clipboard_offer = std::ptr::null_mut();
             }
-            // A Wayland selection lives exactly as long as the client that
-            // owns its `wl_data_source`, and every window here is its own
-            // client connection — so closing the window the user copied from
-            // destroyed the app's OWN clipboard while the app was still
-            // running. Hand it to a surviving window before this connection
-            // goes; when there is none left, `hand_off_selection` says whether
-            // a clipboard manager can carry it past the process (Wayland has
-            // no ICCCM SAVE_TARGETS handoff to make).
+            // Hand off owned clipboard data to another open window before closing
+            // this connection (Wayland has no ICCCM SAVE_TARGETS).
             clipboard::hand_off_selection(self.surface as u64);
-            // Same for the primary-selection offer, for the same reason: each
-            // `selection` event releases its PREDECESSOR, so exactly one is
-            // still held at teardown and nothing else will ever release it.
+            // Destroy any held primary-selection offer while the display is still connected.
             if !self.primary_selection_offer.is_null() {
                 events::destroy_primary_offer(self, self.primary_selection_offer);
                 self.primary_selection_offer = std::ptr::null_mut();
@@ -9262,9 +7825,7 @@ impl Drop for WaylandWindow {
     }
 }
 
-// ── wp-viewporter marshal helpers (hand-rolled, like the xdg-decoration
-//    requests: transmute wl_proxy_marshal[_constructor] with the interface
-//    tables from defines.rs) ────────────────────────────────────────────────
+// wp-viewporter marshal helpers (transmute `wl_proxy_marshal[_constructor]` with interface tables from `defines.rs`).
 
 /// `wp_viewporter.get_viewport` (opcode 1, "no"): one wp_viewport per
 /// wl_surface. Returns None if the request failed.
@@ -9298,9 +7859,8 @@ unsafe fn wp_viewporter_get_viewport(
     }
 }
 
-/// `wp_viewport.set_destination(width, height)` (opcode 2, "ii"): the surface
-/// size in LOGICAL (surface-local) coordinates the buffer is scaled to.
-/// Double-buffered state, applied on the next wl_surface.commit.
+/// `wp_viewport.set_destination(width, height)` (opcode 2, "ii"): set the
+/// surface destination size in logical coordinates for the next commit.
 unsafe fn wp_viewport_set_destination(
     wayland: &Wayland,
     viewport: *mut defines::wp_viewport,
@@ -9326,17 +7886,10 @@ unsafe fn wp_viewport_destroy(wayland: &Wayland, viewport: *mut defines::wp_view
     (wayland.wl_proxy_destroy)(viewport as *mut _);
 }
 
-/// Which slot of a two-slot `wl_shm` pool the next paint may write into.
+/// Select which slot of a two-slot `wl_shm` pool the next paint may write into.
 ///
-/// `busy[i]` mirrors slot `i`'s `wl_buffer.release` flag. A buffer handed to
-/// the compositor by `wl_surface.attach` + `commit` is the COMPOSITOR's memory
-/// until that release comes back - writing into it before then is a torn
-/// frame at best and a write into a buffer being scanned out at worst. The
-/// current `active` slot is preferred (it already holds the previous frame);
-/// `None` means both slots are held and the caller must skip this paint and
-/// retry when a release lands.
-///
-/// Pure so the ownership law can be tested without a compositor.
+/// Prefers the current `active` slot when not `busy`; returns `None` if the
+/// compositor still holds both slots (awaiting `wl_buffer.release`).
 pub(crate) fn next_writable_slot(active: usize, busy: [bool; 2]) -> Option<usize> {
     // The one law lives in shm.rs (`plan_slot`, which also knows buffers an
     // idle window gave back); a pool that never releases one is this.
@@ -9346,19 +7899,9 @@ pub(crate) fn next_writable_slot(active: usize, busy: [bool; 2]) -> Option<usize
     }
 }
 
-/// Which slot a POPUP repaint (`WaylandPopup::render_if_ready`) writes into.
-///
-/// Split out of the popup paint path so the same law can be asserted there: a
-/// popup owns its own two-slot pool and its own `wl_buffer.release`
-/// bookkeeping, and a repaint (hover, a submenu opening, a scroll inside the
-/// menu) is a SECOND write into that pool.
+/// Select a writable shm slot for a popup repaint, enforcing the same compositor-ownership rule.
 pub(crate) fn popup_paint_slot(active: usize, busy: [bool; 2]) -> Option<usize> {
-    // A popup owns its own two-slot pool and its own `wl_buffer.release`
-    // bookkeeping, and it used to write the slot it wrote LAST time, every
-    // time - whether or not the compositor still held that buffer. A menu
-    // that repaints while its last frame is on screen tears, and the
-    // protocol says the bytes were not ours to touch. The law is the
-    // toplevel's, so it is literally the toplevel's.
+    // Delegate to `next_writable_slot` so popup repaints never overwrite a compositor-held buffer.
     next_writable_slot(active, busy)
 }
 
@@ -9398,14 +7941,8 @@ fn create_slot_buffer(
 }
 
 impl CpuFallbackState {
-    /// `physical_width`/`physical_height` are the BUFFER dimensions in device
-    /// pixels (callers compute them via `cpu_buffer_spec` — logical × integer
-    /// scale, or ceil(logical × fractional scale) with `scale` = 1 when
-    /// viewport scaling is active). Buffers were once allocated at LOGICAL
-    /// size while render_frame produced a physical-sized pixmap — on any
-    /// scale>=2 output the linear copy sheared the image into garbage.
-    /// `scale` is the integer value for `wl_surface.set_buffer_scale` (1 on
-    /// non-HiDPI and ALWAYS 1 on the fractional/viewport path).
+    /// Create a double-buffered shm pool at physical pixel size `(physical_width, physical_height)`
+    /// with `wl_surface.set_buffer_scale` value `scale` (`1` under fractional viewport scaling).
     fn new(
         wayland: &Rc<Wayland>,
         shm: *mut wl_shm,
@@ -9419,12 +7956,8 @@ impl CpuFallbackState {
         let scale = scale.max(1);
         let width = physical_width.max(1);
         let height = physical_height.max(1);
-        // TWO buffers in one pool, each on whole pages, inside a memfd sealed
-        // against shrinking (shm.rs): that is what lets a compositor wrap a
-        // buffer as a udmabuf and sample it in place (KWin 6.7+) instead of
-        // copying every frame on its main thread. Rows are padded to a
-        // 256-byte pitch (the LINEAR pitch every common GPU samples); the
-        // renderer draws straight into a slot through a pitch-wide pixmap.
+        // Allocate two page-aligned slots in one `F_SEAL_SHRINK` memfd with
+        // 256-byte row pitch so compositors can zero-copy import via udmabuf.
         let page = shm::page_size();
         let layout = shm::pool_layout(width, height, 2, page).ok_or_else(|| {
             WindowError::PlatformError(format!("shm pool for {width}x{height} exceeds 2 GiB"))
@@ -9451,12 +7984,10 @@ impl CpuFallbackState {
             return Err(WindowError::PlatformError("mmap failed".into()));
         }
 
-        // Create the pool BEFORE closing the fd - Wayland needs it open
+        // Create the pool before closing the fd; Wayland needs it open.
         let pool = unsafe { (wayland.wl_shm_create_pool)(shm, fd, size) };
-        // #27: prefer ABGR8888 (bytes R,G,B,A in LE memory = the CPU
-        // renderer's output order) — presents become straight row copies and
-        // the renderer can draw directly into a slot. ARGB8888 is the
-        // mandatory fallback and keeps the R↔B swizzle.
+        // Prefer `ABGR8888` (matches CPU renderer RGBA output order); fall back
+        // to `ARGB8888` (requires R<->B swizzle).
         let format = if SHM_ABGR8888_ADVERTISED.load(core::sync::atomic::Ordering::Relaxed)
             && native_backbuffer
         {
@@ -9547,11 +8078,8 @@ impl CpuFallbackState {
         })
     }
 
-    /// Pick a buffer the compositor is NOT holding (`shm::plan_slot`):
-    /// prefers the current `active` slot, then the other live one, and
-    /// re-creates a slot an idle window gave back only when no live one is
-    /// free. Returns None when both are held (caller skips the attach this
-    /// cycle and retries after the next frame callback/release).
+    /// Acquire a free shm slot via `shm::plan_slot` (re-creating an idle-released
+    /// slot if needed), or return `None` when both slots are compositor-held.
     fn acquire_slot(&mut self) -> Option<usize> {
         let slot = match shm::plan_slot(self.active, self.busy_flags(), self.released_flags()) {
             shm::SlotPlan::Use(slot) => slot,
@@ -9572,12 +8100,8 @@ impl CpuFallbackState {
         [self.slots[0].released, self.slots[1].released]
     }
 
-    /// Give `slot` back while the window is idle (WAYLAND8, "an idle window
-    /// holds ONE buffer"): destroy its `wl_buffer` (the compositor drops its
-    /// mapping / udmabuf import of it) and punch its pages out of the memfd,
-    /// which frees them for both processes. The slot's bytes are undefined
-    /// afterwards, so it must be caught up in full before it is drawn into
-    /// again. Never called for a held slot or for `active` (`shm::idle_spare`).
+    /// Release an idle spare slot by destroying its `wl_buffer` and punching
+    /// its memfd pages (`shm::idle_spare`); bytes are undefined until caught up.
     fn release_slot(&mut self, slot: usize) {
         let s = &mut self.slots[slot];
         if s.released || s.buffer.is_null() {
@@ -9587,10 +8111,7 @@ impl CpuFallbackState {
             (self.wayland.wl_buffer_destroy)(s.buffer);
             // The proxy is gone: no release event can fire into the flag.
             *s.busy = false;
-            // FALLOC_FL_PUNCH_HOLE | KEEP_SIZE on shmem frees the pages and
-            // zaps every mapping of them (ours and the compositor's); the
-            // file keeps its size, so F_SEAL_SHRINK allows it. Best effort:
-            // a failure only means the memory stays resident.
+            // Reclaim resident pages while keeping file size unchanged (compatible with `F_SEAL_SHRINK`).
             let _ = libc::fallocate(
                 self.fd,
                 libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE,
@@ -9610,10 +8131,8 @@ impl CpuFallbackState {
         );
     }
 
-    /// Re-create a slot given back while idle: a new `wl_buffer` over the
-    /// same pool range (its pages fault back in as zeroes). The slot is not
-    /// `valid` - `catch_up_slot` copies the other slot in full first, or the
-    /// frame repaints everything. False if the compositor refused the buffer.
+    /// Re-create a `wl_buffer` for an idle-released slot (marked `valid = false`
+    /// until caught up or full-repainted); returns `false` on allocation failure.
     fn recreate_slot(&mut self, slot: usize) -> bool {
         let buffer = create_slot_buffer(
             &self.wayland,
@@ -9638,10 +8157,8 @@ impl CpuFallbackState {
         true
     }
 
-    /// The idle hook (`wait_for_events`, before it parks): give the spare
-    /// buffer back once the window has presented nothing for
-    /// `shm::SPARE_IDLE_RELEASE`. Returns how long the loop may sleep before
-    /// it must ask again (None: no deadline from here).
+    /// Release the spare buffer slot once idle for `shm::SPARE_IDLE_RELEASE`,
+    /// returning the remaining duration until the next check if any.
     fn release_idle_spare(&mut self, now: std::time::Instant) -> Option<std::time::Duration> {
         let idle_for = now.saturating_duration_since(self.last_attach);
         match shm::idle_spare(self.active, self.busy_flags(), self.released_flags(), idle_for) {
@@ -9672,24 +8189,18 @@ impl CpuFallbackState {
         unsafe { std::slice::from_raw_parts_mut(self.data.add(off), buf_bytes) }
     }
 
-    /// Get a mutable slice of the ACTIVE buffer as ARGB8888 pixels.
+    /// Return a mutable pixel slice for the active buffer slot.
     fn pixel_buffer_mut(&mut self) -> &mut [u8] {
         self.slot_buffer_mut(self.active)
     }
 
-    /// #27: the pool's byte order matches the renderer's — the renderer may
-    /// draw directly into a slot, and copies (fallback frames) skip the
-    /// swizzle.
+    /// Return whether the pool uses `ABGR8888` (matching the CPU renderer's byte order).
     fn is_native(&self) -> bool {
         self.format == WL_SHM_FORMAT_ABGR8888
     }
 
-    /// #32: ARGB8888 pool with native rendering — the renderer still writes
-    /// R,G,B,A bytes directly into the slot; the commit converts ONLY this
-    /// frame's damage rects in place (R↔B). Engages where the compositor
-    /// never advertised ABGR8888 (KWin offers ABGR only at 10/16-bit
-    /// depths). Slot bytes are ALWAYS in pool format after a commit,
-    /// whichever path (native+swizzle or legacy copy) produced them.
+    /// Return whether native rendering writes into an `ARGB8888` pool,
+    /// requiring in-place R<->B swizzling of written damage rects at commit.
     fn needs_commit_swizzle(&self) -> bool {
         self.format == WL_SHM_FORMAT_ARGB8888 && self.native_backbuffer
     }
@@ -9705,12 +8216,9 @@ impl CpuFallbackState {
         unsafe { self.data.add(self.slots[slot].offset) }
     }
 
-    /// #27: bring `slot` up to the last-presented frame by copying the
-    /// regions it missed from the OTHER slot. The renderer's incremental
-    /// model requires its target to already hold the PREVIOUS frame — a slot
-    /// that sat out a present only holds frame N−2. Reading the other slot
-    /// while the compositor displays it is fine (only WRITES to an attached
-    /// buffer violate the protocol), and the slots never overlap.
+    /// Copy stale damage regions from the sibling slot into `slot` so
+    /// incremental rendering starts from the previous frame (reading an
+    /// attached slot is valid; only writes violate the protocol).
     fn catch_up_slot(&mut self, slot: usize) {
         let other = 1 - slot;
         if self.bb_debug {
@@ -9737,10 +8245,7 @@ impl CpuFallbackState {
                 self.slots[slot].stale.clear();
                 self.slots[slot].stale_overflow = false;
             }
-            // No valid source (fresh pool): leave the debt marker set. The
-            // first render after pool creation is a full repaint by
-            // construction; the present path marks the slot valid then (or
-            // trips the invalid-partial-present error if that law breaks).
+            // Fresh pool with no valid sibling: leave `valid = false` so the next render paints full-frame.
             return;
         }
         let stride = self.stride.max(0) as usize;
@@ -9817,7 +8322,7 @@ impl Drop for CpuFallbackState {
             if !self.data.is_null() {
                 libc::munmap(self.data as *mut _, self.pool_size);
             }
-            // Close fd AFTER destroying pool - Wayland protocol requires it to stay open
+            // Close fd after destroying pool; Wayland protocol requires it to stay open.
             if self.fd != -1 {
                 libc::close(self.fd);
             }
@@ -9832,12 +8337,7 @@ impl WaylandWindow {
         // Physical buffer size + integer buffer scale (fractional-aware);
         // computed before the render_mode borrow below.
         let (buf_w, buf_h, scale) = self.cpu_buffer_spec(width, height);
-        // A mouse drag delivers one configure PER FRAME, and each one lands
-        // here and rebuilds the whole shm pool: shm_open + ftruncate + mmap of
-        // ~w*h*4*2 bytes, plus the munmap/close of the old one. That is the
-        // cost this timing exists to expose — the E2E path takes it three
-        // times, a drag takes it hundreds of times (RSS map §29 counted 1 279
-        // pools in one interactive session).
+        // Time shm pool / GL surface reallocation across configure-driven resizes.
         let t0 = std::time::Instant::now();
         match &mut self.render_mode {
             RenderMode::Gpu(gl_context, _gl_functions) => {
@@ -9861,11 +8361,7 @@ impl WaylandWindow {
                             self.os_present_requested = true;
                         }
                         Err(e) => {
-                            // NOT log_error!: in a `debug-server` build that
-                            // macro only reaches the debug server's in-memory
-                            // queue, so a failed buffer rebuild — which leaves
-                            // the window with NO buffer at all — was invisible
-                            // on stderr. This one always prints.
+                            // Print unconditionally to stderr since `log_error!` may be buffered by `debug-server`.
                             eprintln!("[WL] CPU buffer resize FAILED: {e:?}");
                             log_error!(
                                 LogCategory::Rendering,
@@ -9886,10 +8382,7 @@ impl WaylandWindow {
         );
     }
 
-    /// Check timers and threads, trigger callbacks if needed.
-    /// This is called on every poll_event() to simulate timer ticks.
-    /// If any timer/thread callback requested a visual update, raise needs_redraw
-    /// and attempt to render immediately (if no frame callback is pending).
+    /// Run expired timers and background thread callbacks, requesting a redraw if visual state changed.
     fn check_timers_and_threads(&mut self) {
         use super::super::common::event::PlatformWindow;
         if self.process_timers_and_threads() {
@@ -9897,19 +8390,11 @@ impl WaylandWindow {
             self.generate_frame_if_needed();
         }
 
-        // A runtime light/dark switch. There is NO Wayland protocol for this —
-        // the xdg-desktop-portal `Settings.SettingChanged` signal is the
-        // mechanism — so the same watcher serves X11 and Wayland alike.
-        // `observed_system_theme` is a relaxed atomic load; the blocking D-Bus
-        // subscription that feeds it runs on a watcher thread, never on this
-        // one, and that thread writes an eventfd `wait_for_events` parks on so
-        // the signal reaches this read without waiting for an unrelated event.
+        // Adopt runtime light/dark theme changes signaled via `xdg-desktop-portal`
+        // (`Settings.SettingChanged` on a background thread waking an eventfd).
         if let Some(new_style) = super::system_style::adopt_observed_theme(&mut self.common) {
             let _ = self.process_window_events(0);
-            // The desktop's own icons are theme artwork: KDE ships breeze and
-            // breeze-dark as two directories, and the tint comes from the
-            // palette. Re-read them BEFORE the relayout that repaints with
-            // them, or the new palette is drawn around the old glyphs.
+            // Refresh theme-tinted system icons before relayout repaints with the new palette.
             super::system_icons::refresh_system_icons(
                 &self.resources.icon_provider,
                 &new_style,
@@ -9963,13 +8448,8 @@ impl WaylandWindow {
         max_scale
     }
 
-    /// Get the current display/monitor the window is on
-    ///
-    /// Uses the CLI-detected monitors from display::get_displays() and matches them
-    /// with the wl_output surfaces the window is currently on.
-    ///
-    /// Returns the first monitor if the window is on multiple monitors,
-    /// or the primary monitor if tracking hasn't been initialized yet.
+    /// Return the current `DisplayInfo` matching active `wl_output` surfaces
+    /// (first monitor if spanning multiple, or primary if uninitialized).
     pub fn get_current_monitor(&self) -> Option<crate::desktop::display::DisplayInfo> {
         let all_displays = crate::desktop::display::get_displays();
 
@@ -9998,11 +8478,7 @@ impl WaylandWindow {
             .or_else(|| all_displays.into_iter().find(|d| d.is_primary))
     }
 
-    /// Get the monitor ID the window is currently on
-    ///
-    /// This returns a stable MonitorId based on monitor properties (name, position, size).
-    /// The ID remains stable even if monitors are added/removed, as long as the physical
-    /// monitor configuration doesn't change.
+    /// Return a stable `MonitorId` for the window's current monitor based on name, position, and size.
     pub fn get_current_monitor_id(&self) -> azul_core::window::MonitorId {
         if self.current_outputs.is_empty() {
             return azul_core::window::MonitorId::PRIMARY;
@@ -10029,21 +8505,8 @@ impl WaylandWindow {
 // WaylandPopup Implementation
 
 impl WaylandPopup {
-    /// Create a new popup window using xdg_popup protocol
-    ///
-    /// This creates a popup surface that is properly managed by the Wayland compositor.
-    /// The popup will be positioned relative to the parent window using xdg_positioner.
-    ///
-    /// # Arguments
-    /// * `parent` - Parent WaylandWindow
-    /// * `placement` - The rule the popup is placed by, its anchor on the parent
-    ///   surface (logical coords)
-    /// * `popup_size` - Size of popup window (logical coords)
-    /// * `options` - Window creation options (for rendering setup)
-    ///
-    /// # Returns
-    /// * `Ok(WaylandPopup)` - Successfully created popup
-    /// * `Err(String)` - Error message
+    /// Create an `xdg_popup` positioned relative to `parent` via `xdg_positioner`
+    /// using `placement` and `popup_size` (logical coordinates).
     pub fn new(
         parent: &WaylandWindow,
         placement: &azul_layout::placement::FloatingPlacement,
@@ -10080,9 +8543,7 @@ impl WaylandPopup {
             pointer_seats: azul_core::window::PointerSeatVec::from_const_slice(&[]),
             keyboard_seats: azul_core::window::KeyboardSeatVec::from_const_slice(&[]),
         };
-        // A popup is a CHILD: share the PARENT's already-warmed manager, which
-        // is both the warmest option and the one whose embedded (icon) faces the
-        // popup is most likely to need. Falls back to the app-level manager.
+        // Share the parent's warmed font/image state when available; fall back to app-level managers.
         let mut layout_window = match parent.common.layout_window.as_ref() {
             Some(parent_lw) => {
                 LayoutWindow::from_font_manager(parent_lw.font_manager.clone_shared())
@@ -10123,19 +8584,10 @@ impl WaylandPopup {
         common.cpu_hit_tester = Some(azul_layout::headless::CpuHitTester::new());
         common.gl_context_ptr = None.into();
         common.regen = crate::desktop::shell2::common::event::RegenerationState::idle_initial();
-        // A menu this popup opens REPLACES it (one active popup per window,
-        // `open_menu_popup`), so the item picked there cannot run in this
-        // popup: it runs in the parent, whose subtree the popup shows - the
-        // popup posts to the parent's mailbox (`desktop::menu::MenuPicks`).
+        // Route picked menu items to the parent's `MenuPicks` mailbox because submenus replace this popup.
         common.menu_picks = parent.common.menu_picks.clone();
-        // A menu is SIZED TO ITS CONTENT, and a Wayland popup has to know its
-        // size before it exists: the positioner is created with it and the
-        // compositor places and constrains the popup against it. X11 maps
-        // its menu window at an estimate and resizes it once laid out; here
-        // the menu is laid out first, off-screen, and the measured size is
-        // what the positioner, the buffer and the layout all see. Before
-        // this every menu was a 200-by-n-items estimate and its real items,
-        // padding and shadow were clipped into that box.
+        // Measure content-sized popups off-screen first because `xdg_positioner`
+        // requires the final popup dimensions before mapping.
         let popup_size = if options.size_to_content {
             match measure_popup_content(&mut common, &parent.resources, popup_size) {
                 Some(measured) => measured,
@@ -10236,10 +8688,7 @@ impl WaylandPopup {
             );
         }
 
-        // 9. Grab pointer for exclusive input, with the serial of the input
-        //    that opened the popup (a keyboard-opened picker's is the KEY's;
-        //    the pointer's own may be an enter serial a strict compositor
-        //    rejects by dismissing the popup at once).
+        // 9. Grab exclusive input using the originating input serial (keyboard or pointer).
         let grab_serial = crate::desktop::shell2::common::transient::popup_grab_serial(
             parent.last_input_serial,
             parent.pointer_state.serial,
@@ -10345,16 +8794,8 @@ impl WaylandPopup {
         unsafe { (*self.listener_context).dismissed.get() }
     }
 
-    /// Dismiss the popup the way the compositor's `popup_done` does: only
-    /// SIGNAL it, so the parent drops it on its next loop iteration through the
-    /// one dismissal path (`drive_active_popup` -> `dismiss_active_popup`),
-    /// which posts `dismissed` to the parent's mailbox for a
-    /// `<transient-window>`. Used for a click outside that the compositor
-    /// cannot see as one (9b-ii-a-iii-a): the xdg_popup grab belongs to the
-    /// seat that opened the menu, so another seat's outside press reaches the
-    /// parent surface instead of ending the grab. Before the popup is
-    /// configured there is no listener context yet; closing it outright then
-    /// is the same drop, one branch earlier.
+    /// Signal popup dismissal so the parent drops it on the next loop iteration
+    /// (or close immediately if not yet configured), handling secondary-seat outside clicks.
     fn mark_dismissed(&mut self) {
         if self.listener_context.is_null() {
             self.is_open = false;
@@ -10363,16 +8804,7 @@ impl WaylandPopup {
         unsafe { (*self.listener_context).dismissed.set(true) }
     }
 
-    /// Render the menu DOM into the popup's shm buffer and present it.
-    ///
-    /// Must run AFTER the compositor has configured the popup (`is_configured`),
-    /// per xdg-shell (a buffer may only be attached once the surface is
-    /// configured). Renders once; a popup menu's content is static.
-    /// Mark the popup as needing another paint.
-    ///
-    /// Call this whenever anything the popup DRAWS changes — hover, selection,
-    /// a scroll inside it, a submenu opening. Without a caller this flag is just
-    /// a different kind of silence, so if you add popup state, add the call.
+    /// Mark the popup dirty so `render_if_ready` paints another frame after hover, scroll, or submenu updates.
     pub fn request_repaint(&mut self) {
         self.needs_repaint = true;
     }
@@ -10429,10 +8861,7 @@ impl WaylandPopup {
 
         // Lazily create the CPU shm buffer (sized in physical pixels).
         if matches!(self.render_mode, RenderMode::Cpu(None)) {
-            // Integer path: the popup renders at dpi_factor into a
-            // physical-sized pixmap; give the buffer the matching integer
-            // scale (rounded up to a multiple of it) so the compositor
-            // doesn't display it dpi× oversized (set_buffer_scale at attach).
+            // Integer path: set `buffer_scale` to match the physical-sized pixmap.
             let scale = if fractional {
                 1
             } else {
@@ -10507,10 +8936,7 @@ impl WaylandPopup {
                             self.cpu_backend.record_last_frame_on(lw);
                         }
                         if let Some(ref pixmap) = self.cpu_backend.last_frame {
-                            // #27: popups never arm the native target, but
-                            // their pool shares the global format choice — an
-                            // ABGR pool takes rows verbatim. Whole frame, row
-                            // by row at the slot's padded pitch (shm.rs).
+                            // Copy rows verbatim for ABGR pools or swizzle for ARGB, aligned to slot pitch.
                             let straight = cpu_state.is_native();
                             let dst_pitch = cpu_state.stride.max(0) as usize;
                             let (fw, fh) = (pixmap.width(), pixmap.height());
@@ -10589,12 +9015,7 @@ impl WaylandPopup {
         self.needs_repaint = false;
     }
 
-    /// Build the LayoutWindow (lazily) and run a layout pass for the menu DOM.
-    /// Returns `true` if a layout result for the root DOM is available.
-    /// Lay the popup out through the shared `PlatformWindow::regenerate_layout`
-    /// (lifecycle events, the transient-window mailbox poll, dismissal) when
-    /// nothing is laid out yet or a regeneration was requested. Returns whether
-    /// a root layout exists afterwards.
+    /// Lazily create `LayoutWindow` and run `PlatformWindow::regenerate_layout` when uninitialized or dirty.
     #[cfg(feature = "cpurender")]
     fn ensure_layout(&mut self) -> bool {
         use azul_core::dom::DomId;
@@ -10621,10 +9042,8 @@ impl WaylandPopup {
             .is_some_and(|lw| lw.layout_results.contains_key(&DomId::ROOT_ID))
     }
 
-    /// Apply a `process_window_events` result the way a toplevel does: an
-    /// incremental relayout right here, a regeneration request for the next
-    /// `drive_active_popup`, and a repaint. `ShouldRegenerateDomAllWindows`
-    /// (a callback mutated shared app state) also wakes every toplevel.
+    /// Apply a `ProcessEventResult` for the popup (incremental relayout, regeneration/repaint,
+    /// and waking all toplevels on `ShouldRegenerateDomAllWindows`).
     fn apply_event_result(&mut self, result: ProcessEventResult) {
         use crate::desktop::shell2::common::event::PlatformWindow as _;
         match result {
@@ -10687,12 +9106,7 @@ impl WaylandPopup {
         self.apply_event_result(r);
     }
 
-    /// A wheel or a trackpad pan over the popup.
-    ///
-    /// A menu is a LIST, and a list longer than the output has to scroll
-    /// itself. No backend gave a popup an axis entry point at all, so the
-    /// frame fell through to the parent (which now stops at an open popup
-    /// instead) and a long menu could not be scrolled on any platform.
+    /// Scroll the popup surface in response to pointer wheel or trackpad axis deltas.
     pub fn pointer_axis(&mut self, delta_x: f32, delta_y: f32, is_trackpad: bool) {
         use azul_core::task::Instant;
         use azul_layout::managers::scroll_state::{ScrollInputDevice, ScrollInputSource};
@@ -10804,10 +9218,7 @@ impl WaylandPopup {
         self.apply_event_result(r);
     }
 
-    /// A key event while the popup holds the keyboard (the grab). The parent
-    /// resolved the virtual keycode and the typed text through its xkb state;
-    /// the popup only applies them to ITS keyboard state and runs the pipeline,
-    /// so Escape / typing into a field / shortcuts inside the popup all work.
+    /// Apply a key event (with virtual keycode and text resolved by the parent) to the popup's keyboard pipeline.
     pub fn key_event(
         &mut self,
         key: u32,
@@ -10833,11 +9244,8 @@ impl WaylandPopup {
         self.apply_event_result(r);
     }
 
-    /// The keyboard LEFT this popup's surface (`wl_keyboard.leave` routed by
-    /// surface, P1-9): the user went to another app while it was open. The
-    /// popup sees its own focus loss, as on every other backend, so an
-    /// `outside`-dismissable one closes itself - the parent's drive loop
-    /// then services the close.
+    /// Handle `wl_keyboard.leave` routed to this popup surface so
+    /// outside-dismissable popups close on focus loss.
     pub fn keyboard_left(&mut self) {
         use crate::desktop::shell2::common::event::PlatformWindow as _;
         self.snapshot_window_state_baseline("wayland.popup.keyboard_leave");
@@ -10847,8 +9255,7 @@ impl WaylandPopup {
         self.apply_event_result(r);
     }
 
-    /// The popup asked to close (Escape, focus loss, the parent's mailbox, a
-    /// menu item's `close_requested`) — the parent's drive loop reads this.
+    /// Return whether the popup requested close (Escape, focus loss, parent mailbox, or menu item).
     pub fn close_requested(&self) -> bool {
         self.common.current_window_state().flags.close_requested
     }
@@ -11002,11 +9409,8 @@ impl PlatformWindow for WaylandPopup {
     }
 
     fn adopt_app_mode_in_other_windows(&mut self) {
-        // Every registered window is "another" one, the parent included -
-        // and the parent OWNS this popup, whose callback is on the stack: a
-        // pass run on it from here could reach back into this popup. So
-        // every window only takes the light / dark and a rebuild request, and
-        // runs it at its next frame.
+        // Only update theme mode and request rebuild on other windows (including
+        // the parent owning this popup) to avoid re-entering callbacks mid-pass.
         for wid in super::registry::get_all_window_ids() {
             if let Some(wptr) = unsafe { super::registry::get_window(wid) } {
                 if let super::LinuxWindow::Wayland(w) = unsafe { &mut *wptr } {
@@ -11024,11 +9428,7 @@ impl PlatformWindow for WaylandPopup {
         position: LogicalPosition,
         anchor: Option<azul_core::geom::LogicalRect>,
     ) {
-        // A context menu opened from inside a popup opens ON it, anchored at
-        // the pointer or item in this popup's own coordinates; the parent
-        // drains it and nests it on this popup's surface. The item picked in
-        // it runs in the parent: this popup's mailbox IS the parent's
-        // (`WaylandPopup::new`).
+        // Context menus inside a popup nest on this popup's surface and deliver picks to the parent mailbox.
         let options = self::menu::menu_options(
             self.common.menu_picks.clone(),
             menu,
@@ -11046,10 +9446,7 @@ impl PlatformWindow for WaylandPopup {
     fn sync_window_state(&mut self) {}
 
     fn window_follows_position_changes(&self) -> bool {
-        // `xdg_wm_base` is bound at v1: no `xdg_popup.reposition`, so a
-        // popup cannot be moved once mapped. The tear-off drag still works
-        // (the drop is computed arithmetically); the popup just does not
-        // travel with the pointer until it becomes a toplevel.
+        // `xdg_wm_base` is bound at v1 (no `xdg_popup.reposition`); tear-off drops compute final geometry directly.
         false
     }
 }
@@ -11085,11 +9482,7 @@ struct XdgPositionerRules {
     constraint_adjustment: u32,
 }
 
-/// `placement` as `xdg_positioner` takes it: per axis, the anchor end becomes
-/// the anchor edge, the direction the surface grows the gravity, and flip /
-/// slide / resize the matching constraint adjustment. The compositor then does
-/// on Wayland exactly what `azul_layout::placement::floating_frame` does
-/// everywhere else - where only it knows the screens.
+/// Translate `FloatingPlacement` into `xdg_positioner` anchor, gravity, and constraint-adjustment flags.
 fn xdg_positioner_rules(
     placement: &azul_layout::placement::FloatingPlacement,
 ) -> XdgPositionerRules {
@@ -11144,10 +9537,8 @@ fn xdg_positioner_rules(
     }
 }
 
-/// Configure `positioner` (live, not yet used for a popup) for a surface of
-/// `size` placed by `placement`, both in parent-surface logical coordinates.
-/// The protocol rejects an empty size or anchor rect, so a pointer's anchor is
-/// one pixel square.
+/// Configure `positioner` for `size` and `placement` in parent-surface logical
+/// coordinates (clamping zero-sized anchors to 1x1 as required by the protocol).
 #[allow(clippy::cast_possible_truncation)] // whole logical pixels
 fn configure_positioner(
     wayland: &Wayland,
@@ -11220,12 +9611,8 @@ extern "C" fn popup_xdg_surface_configure(
 // IME Position Management
 
 impl WaylandWindow {
-    /// Raise and focus this window with an xdg-activation token another party
-    /// minted - the `ActivationToken` a notification server sends with a
-    /// click. Without one a Wayland app cannot take focus for a notification
-    /// click at all (it carries no input serial). `false` when the
-    /// compositor has no `xdg_activation_v1` or the token is unusable; the
-    /// compositor may still decline, which it does not report.
+    /// Raise and focus this window using an `xdg_activation_v1` token (e.g., from
+    /// a notification click, which carries no input serial); returns `false` if unavailable.
     pub(crate) fn activate_with_token(&mut self, token: &str) -> bool {
         let Some(activation) = self.xdg_activation else {
             return false;
@@ -11350,21 +9737,14 @@ impl WaylandWindow {
                     Some(mc) => mc,
                     None => return,
                 };
-                // The session block's flat text and the caret's offsets in it:
-                // the IME's one reading (`LayoutWindow::ime_document`'s text,
-                // `byte_offset_of_cursor`) - in the carets' own numbering,
-                // affinity resolved. Summing the DOM text's runs up to the
-                // caret's run number put a list item's caret past its text
-                // and a `Trailing` caret a grapheme early.
+                // Read flat block text and affinity-resolved caret offsets directly from `ime_document`.
                 let block = mc.block;
                 let text_str = lw.block_content(block).flat_text();
                 let offset = |cursor: &azul_core::selection::TextCursor| -> usize {
                     lw.byte_offset_of_cursor(block, cursor).unwrap_or(0)
                 };
 
-                // text-input-v3: `cursor` is where the caret IS - a range's
-                // focus, its `end` - and `anchor` the selection's other end.
-                // A range used to go out as (start, end), anchor for cursor.
+                // text-input-v3: `cursor` is the selection focus (`end`), `anchor` is the opposite end.
                 let (cursor_byte, anchor_byte) = match mc.get_primary() {
                     Some(identified) => match &identified.selection {
                         azul_core::selection::Selection::Cursor(c) => {
@@ -11435,7 +9815,7 @@ impl WaylandWindow {
                 );
             }
             self.text_input_enabled = true;
-            // Send surrounding text BEFORE commit so IME gets context
+            // Send surrounding text before commit so IME gets context.
             self.send_surrounding_text();
             unsafe {
                 marshal(
@@ -11484,9 +9864,7 @@ impl WaylandWindow {
         }
     }
 
-    /// Show a tooltip at the given position (Wayland implementation using subsurface)
-    /// The seat a text-input object belongs to (9b-ii-a-i-d-ii-c); the primary
-    /// for the primary's (which is not in `seat_text_inputs`).
+    /// Return the seat id owning `text_input`, defaulting to the primary seat.
     pub(super) fn seat_of_text_input(&self, text_input: *mut defines::zwp_text_input_v3) -> u64 {
         self.seat_text_inputs
             .iter()
@@ -11496,9 +9874,7 @@ impl WaylandWindow {
             })
     }
 
-    /// Enable / disable every other seat's text input to match whether that
-    /// seat is editing (has a caret), as `sync_text_input_v3_focus_state`
-    /// does for the primary (9b-ii-a-i-d-ii-c).
+    /// Enable or disable each non-primary seat's `zwp_text_input_v3` to match whether it has an active caret.
     pub(super) fn sync_seat_text_inputs(&mut self) {
         let seats: Vec<u64> = self.seat_text_inputs.keys().copied().collect();
         for seat_id in seats {
@@ -11520,10 +9896,7 @@ impl WaylandWindow {
         }
     }
 
-    /// Tell seat `seat_id`'s input method where ITS caret is
-    /// (9b-ii-a-i-d-ii-c-ii), as `sync_ime_position_to_os` does for the
-    /// primary's - so a second seat's candidate window opens at the second
-    /// seat's caret. Only when the rectangle changed.
+    /// Send `seat_id`'s IME caret rectangle when changed so candidate popups track that seat's caret.
     fn sync_seat_ime_position(&mut self, seat_id: u64) {
         let Some(&text_input) = self.seat_text_inputs.get(&seat_id) else {
             return;
@@ -11661,8 +10034,7 @@ impl WaylandWindow {
         }
     }
 
-    /// A seat's `done`: its deletes, commit and preedit, all at ITS caret
-    /// (9b-ii-a-i-d-ii-c).
+    /// Apply a non-primary seat's `zwp_text_input_v3.done` (deletes, commit, preedit) at its caret.
     pub(super) fn apply_seat_text_input_done(
         &mut self,
         seat_id: u64,
@@ -11785,14 +10157,8 @@ impl WaylandWindow {
         }
     }
 
-    /// Set the window to always be on top (Wayland - not supported)
-    ///
-    /// Wayland does not provide a direct mechanism for applications to set themselves
-    /// as "always on top". This is a deliberate design decision to prevent applications
-    /// from interfering with the user's desktop environment.
-    ///
-    /// Workarounds using layer-shell (zwlr_layer_shell_v1) exist but require compositor
-    /// support and are typically reserved for system components (panels, notifications, etc.).
+    /// No-op on Wayland: regular toplevels cannot request always-on-top
+    /// (system overlays require compositor-specific `zwlr_layer_shell_v1`).
     fn set_is_top_level(&mut self, _is_top_level: bool) {
         // Wayland does not support always-on-top for regular application windows
         // This would require zwlr_layer_shell_v1 which is compositor-specific
@@ -11803,10 +10169,7 @@ impl WaylandWindow {
         );
     }
 
-    /// Prevent the system from sleeping (Wayland implementation using D-Bus)
-    ///
-    /// Uses org.freedesktop.portal.Inhibit D-Bus API (XDG Desktop Portal).
-    /// This is the standard way for Wayland applications to inhibit system sleep.
+    /// Inhibit or uninhibit system sleep via the `org.freedesktop.portal.Inhibit` D-Bus portal.
     fn set_prevent_system_sleep(&mut self, prevent: bool) {
         use std::ffi::CString;
 
@@ -12056,22 +10419,16 @@ impl WaylandWindow {
     }
 }
 
-/// Lay the popup's DOM out once at the parent's size and return its natural
-/// content size (rounded up like `menu::popup_size_px`), or `None` when the
-/// layout callback produced nothing measurable. The popup's window state is
-/// left pointing at the measured size only by the caller.
+/// Lay out a popup DOM once to compute its natural content size (rounded up like
+/// `menu::popup_size_px`), returning `None` if no measurable root box is produced.
 fn measure_popup_content(
     common: &mut event::CommonWindowState,
     resources: &super::AppResources,
     fallback: azul_core::geom::LogicalSize,
 ) -> Option<azul_core::geom::LogicalSize> {
     use azul_core::geom::LogicalSize;
-    // Measure the way X11's `apply_size_to_content` does: lay out at the
-    // ESTIMATED width, with room to grow downwards. A block-level menu
-    // container fills whatever width it is given, so a generous width is
-    // what it measures back (a 4096-wide "menu" the compositor clamped to
-    // the whole screen); at the estimate it measures the estimate, or more
-    // where an item overflows it. The height is the content's own extent.
+    // Measure at the estimated width with unbounded height so block menu containers
+    // report their intrinsic width/height instead of expanding to 4096 px.
     common.update_unsynced_state(|ws| {
         ws.size.dimensions = LogicalSize::new(fallback.width.max(1.0), 4096.0);
     });
@@ -12118,17 +10475,10 @@ fn measure_popup_content(
     Some(measured)
 }
 
-/// The `zxdg_toplevel_decoration_v1` mode a window asks for: `1` =
-/// client-side (the compositor draws nothing), `2` = server-side.
+/// Return the `zxdg_toplevel_decoration_v1` mode (`1` = client-side, `2` = server-side).
 ///
-/// A compositor's decoration is all or nothing: there is no "frame without a
-/// title" the way X11's Motif hints (`NoTitle` -> border only) or macOS's
-/// hidden title (`NoTitle` -> traffic lights over the app's own content) can
-/// express. So every mode in which the APP draws its own title row asks for
-/// client-side, and only `Normal` (and the auto-injected titlebar, which
-/// X11 also maps to full WM decorations) leaves the frame to the compositor.
-/// Asking for server-side under `NoTitle` put KWin's full title bar above
-/// the app's own: a double titlebar.
+/// Wayland compositors provide no border-only frame, so custom-titlebar modes (`NoTitle`,
+/// CSD, frameless) request client-side decorations (`1`) to avoid double titlebars.
 fn xdg_decoration_mode(
     has_decorations: bool,
     decorations: azul_core::window::WindowDecorations,
@@ -12142,9 +10492,7 @@ fn xdg_decoration_mode(
     }
 }
 
-/// Whether the compositor's decoration answer (`granted`: 1 = client-side,
-/// 2 = server-side) means it REFUSED to draw the server-side decorations this
-/// window asked for, so azul has to draw its own.
+/// Return whether `granted` (`1` = CSD, `2` = SSD) means the compositor refused a server-side decoration request.
 fn compositor_refused_server_side(
     has_decorations: bool,
     decorations: azul_core::window::WindowDecorations,
@@ -12185,10 +10533,7 @@ mod positioner_rule_tests {
         assert!(!opens_on_its_opener(&WindowCreateOptions::default()));
     }
 
-    /// The compositor is handed the rule every other backend places by: a
-    /// dropdown hangs below its control's left edge and may flip and slide, a
-    /// tooltip may also be cut to the screen's height, a submenu opens right of
-    /// its item, and a cover over the parent is never moved.
+    /// Verify `xdg_positioner_rules` mapping for dropdown, tooltip, submenu, and cover placements.
     #[test]
     fn the_compositor_is_handed_the_rule_every_other_backend_places_by() {
         let control = LogicalRect::new(
@@ -12244,11 +10589,7 @@ mod decoration_mode_tests {
         assert_eq!(xdg_decoration_mode(true, D::NoTitleAutoInject), 2);
     }
 
-    /// A client-side answer is a REFUSAL only when server-side was asked for.
-    /// A `NoTitle` window asks for client-side itself (it draws its own title
-    /// row); reading the confirmation as a refusal switched it to azul's full
-    /// CSD titlebar - a second title row above the app's - and did so at the
-    /// next DOM rebuild, which shifted every node and dropped focus.
+    /// Verify that a compositor granting `client_side` when requested (e.g., `NoTitle`) is not treated as a refusal.
     #[test]
     fn a_granted_client_side_request_is_not_a_refusal() {
         use super::compositor_refused_server_side as refused;
@@ -12267,10 +10608,7 @@ mod decoration_mode_tests {
     }
 }
 
-/// `AZ_BB_PROBE=x,y`: print the four bytes of one buffer pixel of a slot
-/// at a named stage of the native-backbuffer frame (after catch-up, after
-/// the render, after the commit swizzle). A pool-order (ARGB8888) slot holds
-/// B,G,R,A; the renderer writes R,G,B,A. Diagnostic only.
+/// Diagnostic helper (`AZ_BB_PROBE=x,y`) printing the four pixel bytes at `(x, y)` of a shm slot.
 fn bb_probe(spec: Option<&str>, stage: &str, slot: usize, buf: &[u8], stride: usize) {
     let Some(spec) = spec else {
         return;
@@ -12337,17 +10675,11 @@ extern "C" fn popup_done(data: *mut c_void, _xdg_popup: *mut defines::xdg_popup)
 
     unsafe {
         let ctx = &*(data as *const PopupListenerContext);
-        // Only SIGNAL dismissal. The parent WaylandWindow drops the popup on its
-        // next loop iteration, and WaylandPopup::close() owns proxy destruction —
-        // destroying the proxies here too would double-free them.
+        // Only signal dismissal; `WaylandPopup::close()` destroys the proxies on the next loop iteration.
         ctx.dismissed.set(true);
     }
 }
 
-/// Tests for [`trim_surrounding_text`] — the guard between the IME context
-/// and libwayland's hard per-message size cap. An oversized string here is a
-/// CONNECTION-FATAL protocol failure, not a cosmetic truncation, so these pin
-/// the budget, the UTF-8 boundary safety, and the offset rebasing.
 #[cfg(test)]
 mod display_error_event_tests {
     use super::find_display_error_event;
@@ -12415,28 +10747,20 @@ mod primary_selection_tests {
 
     use super::primary_paste_wanted;
 
-    /// Middle-click paste is the RELEASE, matching X11: the press is what
-    /// moved the caret to the click point, so pasting on it would insert at
-    /// wherever the caret happened to be before.
-    ///
-    /// NEGATIVE CONTROL: drop the `!is_down` term from `primary_paste_wanted`
-    /// — the press case then wants a paste and this fails.
+    /// Verify middle-click primary paste triggers on button release rather than press.
     #[test]
     fn middle_click_pastes_on_release_only() {
         assert!(primary_paste_wanted(MouseButton::Middle, false, true));
         assert!(!primary_paste_wanted(MouseButton::Middle, true, true));
     }
 
-    /// The read waits on the selection OWNER, another process. A middle click
-    /// with nothing editable focused must not pay for it — and
-    /// `record_text_input` would drop the text anyway.
+    /// Verify middle-click without an editable focus target skips primary-selection reads.
     #[test]
     fn a_middle_click_outside_an_editable_costs_nothing() {
         assert!(!primary_paste_wanted(MouseButton::Middle, false, false));
     }
 
-    /// Only the middle button. Left ends a selection (which CLAIMS the primary
-    /// selection) and right opens the context menu.
+    /// Verify left and right button releases never trigger primary paste.
     #[test]
     fn the_other_buttons_never_paste() {
         assert!(!primary_paste_wanted(MouseButton::Left, false, true));
@@ -12554,13 +10878,7 @@ mod wayland_input_state_tests {
         apply_key_state_change(state, map, key, vk, false);
     }
 
-    /// `VirtualKeyUp` is derived from `previous.is_some() && current.is_none()`,
-    /// so a release that leaves the code standing emits no KeyUp at all.
-    ///
-    /// NEGATIVE CONTROL: deleting the
-    /// `keyboard_state.current_virtual_keycode = OptionVirtualKeyCode::None;`
-    /// line from the release arm leaves `Some(Back)` and fails the second
-    /// assertion.
+    /// Verify key release clears `current_virtual_keycode` so `VirtualKeyUp` diffs emit.
     #[test]
     fn a_release_clears_the_current_keycode() {
         let mut state = KeyboardState::default();
@@ -12593,12 +10911,7 @@ mod wayland_input_state_tests {
         assert!(map.is_empty());
     }
 
-    /// The other half of the same defect: with the code never cleared, the
-    /// SECOND discrete press of the same key produces no `None → Some` delta
-    /// and therefore no KeyDown — "backspace only works every other tap".
-    ///
-    /// NEGATIVE CONTROL: same deletion as above — the intermediate `None`
-    /// assertion goes red.
+    /// Verify tapping the same key twice emits two `KeyDown` transitions via the `None` gap.
     #[test]
     fn tapping_one_key_twice_produces_two_separate_downs() {
         let mut state = KeyboardState::default();
@@ -12630,13 +10943,7 @@ mod wayland_input_state_tests {
         }
     }
 
-    /// A keysym the shared table does not know is NO key, never a wrong one.
-    /// The Wayland backend used to answer `VirtualKeyCode::Escape` for every
-    /// unmapped keysym, so typing `ö` dismissed menus.
-    ///
-    /// NEGATIVE CONTROL: `keyboard_state.current_virtual_keycode =
-    /// virtual_keycode.into();` changed to
-    /// `= Some(VirtualKeyCode::Escape).into();` fails the first assertion.
+    /// Verify unmapped keysyms leave `current_virtual_keycode` as `None` instead of fabricating `Escape`.
     #[test]
     fn an_unmapped_keysym_invents_no_key() {
         let mut state = KeyboardState::default();
@@ -12657,13 +10964,7 @@ mod wayland_input_state_tests {
         assert!(state.pressed_scancodes.as_ref().is_empty());
     }
 
-    /// `xkb_state_key_get_one_sym` reports the EFFECTIVE keysym, so German
-    /// AltGr+Q resolves to Key2 on the way down and Q on the way up when AltGr
-    /// is released first. The release must undo the PRESS.
-    ///
-    /// NEGATIVE CONTROL: reduce `pressed_key_vks.remove(&key).or(virtual_keycode)`
-    /// to `virtual_keycode` — Q is removed (it was never pressed) and Key2 stays
-    /// latched for the life of the window.
+    /// Verify key release removes the press-time virtual keycode even when modifier release changes the keysym.
     #[test]
     fn a_release_removes_the_code_the_press_recorded() {
         let mut state = KeyboardState::default();
@@ -12681,11 +10982,7 @@ mod wayland_input_state_tests {
         assert!(map.is_empty());
     }
 
-    /// Engine modifiers are DERIVED from `pressed_virtual_keycodes`, so a
-    /// modifier that is never removed rewrites every later click.
-    ///
-    /// NEGATIVE CONTROL: the same reduction to `virtual_keycode` — the release
-    /// resolves to no code, removes nothing, and `ctrl_down()` stays true.
+    /// Verify modifier releases with unmapped release keysyms still clear derived modifier state.
     #[test]
     fn a_release_that_resolves_to_nothing_still_lifts_the_modifier() {
         let mut state = KeyboardState::default();
@@ -12703,15 +11000,7 @@ mod wayland_input_state_tests {
         assert!(!state.ctrl_down());
     }
 
-    /// Pressing a second button must not clear the first. Broadcasting
-    /// `button == X` across all three flags turned "press Right while dragging
-    /// with Left" into a phantom LeftMouseUp, which dropped the drag and the
-    /// text selection with it.
-    ///
-    /// NEGATIVE CONTROL: `MouseButton::Right => mouse_state.right_down = down,`
-    /// changed to `MouseButton::Right => { mouse_state.right_down = down;
-    /// mouse_state.left_down = false; }` (the pre-fix broadcast) fails the
-    /// `left_down` assertion.
+    /// Verify updating one mouse button flag leaves other held buttons intact.
     #[test]
     fn a_press_writes_exactly_one_button_flag() {
         let mut mouse = MouseState::default();
@@ -12750,13 +11039,7 @@ mod wayland_input_state_tests {
         assert!(!mouse.right_down);
     }
 
-    /// One wheel detent must move the same distance it moves on X11 and Win32.
-    /// The raw `wl_pointer.axis` value for a detent is compositor-defined
-    /// (~10-15 px), which made Wayland scroll 25-33 % short of every other
-    /// backend; `axis_discrete` carries the compositor-independent detent count.
-    ///
-    /// NEGATIVE CONTROL: return `raw` from the discrete arm (i.e. delete the
-    /// `!is_trackpad && (discrete...)` branch) — the frame scrolls 12 px.
+    /// Verify discrete wheel detents scale by `WHEEL_TICK_PIXELS` (20 px) rather than compositor raw deltas.
     #[test]
     fn a_wheel_detent_is_worth_the_shared_tick_distance() {
         assert_eq!(
@@ -12770,12 +11053,7 @@ mod wayland_input_state_tests {
         assert_eq!(WHEEL_TICK_PIXELS, 20.0, "the cross-backend detent distance");
     }
 
-    /// A trackpad frame already carries pixel distances — multiplying its
-    /// (rounded) detent count by a tick would quantize smooth scrolling back
-    /// into jumps.
-    ///
-    /// NEGATIVE CONTROL: drop the `!is_trackpad &&` guard — the frame scrolls
-    /// 20 px instead of 7.5.
+    /// Verify trackpad frames pass raw pixel deltas through without discrete-detent scaling.
     #[test]
     fn a_trackpad_frame_keeps_its_pixel_deltas() {
         assert_eq!(
@@ -12784,8 +11062,7 @@ mod wayland_input_state_tests {
         );
     }
 
-    /// A compositor too old for `axis_discrete` sends no detent count; the raw
-    /// value is all there is.
+    /// Verify frames without an `axis_discrete` count fall back to the raw axis value.
     #[test]
     fn a_frame_without_a_detent_count_falls_back_to_the_raw_value() {
         assert_eq!(
@@ -12803,12 +11080,7 @@ mod wayland_input_state_tests {
         );
     }
 
-    /// Finger and continuous sources are position deltas; wheel is detents.
-    /// Misclassifying a wheel tick as a trackpad gesture stacked velocity
-    /// impulses into the scroll physics.
-    ///
-    /// NEGATIVE CONTROL: `source == WL_AXIS_SOURCE_FINGER` alone (dropping the
-    /// continuous arm) fails the CONTINUOUS assertion.
+    /// Verify only finger and continuous `wl_pointer.axis_source` values classify as trackpad input.
     #[test]
     fn only_finger_and_continuous_sources_are_trackpads() {
         assert!(!axis_source_is_trackpad(WL_AXIS_SOURCE_WHEEL));
@@ -12819,16 +11091,8 @@ mod wayland_input_state_tests {
 
 #[cfg(test)]
 mod popup_axis_tests {
-    //! An open menu popup owns the wheel over it.
-    //!
-    //! `handle_pointer_motion` and `handle_pointer_button` both stop at an
-    //! open popup and never touch the parent's hover or hit-test state. The
-    //! axis frame did not, so a wheel over an open menu fell through to the
-    //! parent, re-hit-tested at the parent's stale cursor position and
-    //! scrolled the page behind the menu.
-    //!
-    //! Neither flush can be called without a compositor, so the law is read
-    //! off the code, the way `clipboard.rs` reads its own.
+    //! Source-level checks ensuring pointer axis frames route to an open
+    //! menu popup after accumulator draining rather than scrolling the parent.
 
     /// The body of a free-standing `fn <name>` in this module's source, up to
     /// the first line that is de-indented back to its own `fn` level.
@@ -12898,12 +11162,10 @@ mod native_backbuffer_slot_ownership {
         assert_eq!(next_writable_slot(1, [false, false]), Some(1));
     }
 
-    /// THE LAW: a buffer is the compositor's from `wl_surface.attach` until
-    /// `wl_buffer.release`. A popup repaint that lands before the release must
-    /// take the OTHER slot.
+    /// Verify popup repaints select the alternate buffer slot while the active slot is compositor-held.
     #[test]
     fn a_popup_repaint_never_writes_a_slot_the_compositor_holds() {
-        // Frame 1: nothing is held.
+        // Frame 1: neither slot is held.
         let mut busy = [false, false];
         let first = popup_paint_slot(0, busy).expect("a free slot");
         // attach + commit hands it to the compositor.

@@ -1,5 +1,4 @@
-//! Keeping a window out of screen captures: when a shell tells the system, and the values the platforms
-//! take. No window, no system call.
+//! Unit tests for window capture-exclusion dispatch rules and platform flag values (no live window or OS calls).
 
 use azul_core::window::WindowFlags;
 
@@ -9,11 +8,9 @@ fn flags(excluded: bool) -> WindowFlags {
     WindowFlags { exclude_from_capture: excluded, ..WindowFlags::default() }
 }
 
-/// A window that does not ask is left as the system made it (nothing is told at its creation), and one that
-/// asks is told.
+/// Leaves default windows untouched at creation and applies exclusion only when requested.
 ///
-/// Mutation: a new window that is told `false` (a window the system made capturable is made so again); one
-/// that asks and is not told.
+/// Mutation: applying `false` on creation or skipping requested exclusion.
 #[test]
 fn a_new_window_that_does_not_ask_is_not_touched_and_one_that_asks_is_told() {
     assert_eq!(exclusion_to_apply(None, &flags(false)), None);
@@ -50,10 +47,9 @@ fn the_flag_is_off_by_default_and_part_of_the_flags_identity() {
     assert_ne!(flags(true), flags(false));
 }
 
-/// The values the platforms take: macOS `NSWindowSharingType` (`NSWindowSharingNone` 0, `NSWindowSharingReadOnly` 1,
-/// the system's default) and Windows `SetWindowDisplayAffinity` (`WDA_EXCLUDEFROMCAPTURE` 0x11, `WDA_NONE` 0).
+/// Verifies macOS `NSWindowSharingType` (`0` / `1`) and Windows `SetWindowDisplayAffinity` (`0x11` / `0`) mappings.
 ///
-/// Mutation: the two swapped; a window that is shown again given the affinity that excludes it.
+/// Mutation: swapped values or applying exclusion when showing.
 #[test]
 fn the_values_the_platforms_take_are_the_systems() {
     assert_eq!(macos_sharing_type(true), 0);

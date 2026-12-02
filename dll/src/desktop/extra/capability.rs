@@ -1,20 +1,10 @@
-//! PlatformCapability probes — "can I use this platform feature here, and which backend
-//! serves it?" (Phase 2, item c).
+//! Non-destructive platform capability probes (`PlatformCapability`, exposed as `AzCapability_*`).
 //!
-//! Every device subsystem (camera / microphone / audio / udp / sensors /
-//! gamepad / geolocation / keyring / biometric / video) can be *probed*
-//! up-front for a typed [`PlatformCapability`] instead of attempting an operation and
-//! getting an ambiguous `0` / null / `None`. The probes are **non-destructive
-//! and never panic** — a desktop with no motion sensor returns
-//! `available = false` with a reason, it does not crash (the contract the bug
-//! reports asked for). Exposed to C as `AzCapability_camera()` etc.
-//!
-//! `available` answers "is this feature usable on this target?" Where device
-//! presence is cheaply + safely checkable (e.g. `/dev/video*` on Linux) it is
-//! reflected; where it is only knowable by initialising hardware (which could be
-//! slow or, for gamepads, hit the gilrs/libudev issue C5) the probe reports the
-//! backend as present and notes in `reason` that the device is confirmed at
-//! open/poll. Pair with the actual open() for ground truth — the self-test does.
+//! Probes each subsystem (camera, microphone, audio, UDP, sensors, gamepad, geolocation,
+//! keyring, biometric, video) up front without panicking, returning `available = false` with a
+//! diagnostic reason on unsupported targets. Where hardware presence cannot be checked cheaply
+//! without initializing hardware (such as gamepads), `available` reports backend support and
+//! `reason` notes that hardware is confirmed at open or poll time.
 
 use azul_css::AzString;
 
@@ -33,18 +23,11 @@ pub struct PlatformCapability {
     pub reason: AzString,
 }
 
-/// [`PlatformCapability::scheduled_notifications`] on `os`
-/// (`std::env::consts::OS`), given what
-/// [`PlatformCapability::notifications`] answered there.
+/// Derives [`PlatformCapability::scheduled_notifications`] for `os` from its notification capability.
 ///
-/// The backends that keep a delivery time themselves are the ones
-/// `desktop::notifications`' `Backend::schedules_itself` names:
-/// UNUserNotificationCenter (macOS, iOS) and a WinRT toast (Windows - not the
-/// `Shell_NotifyIconW` balloon it falls back to). Everywhere else (the
-/// freedesktop server, the Flatpak portal, Android until its alarm receiver
-/// exists) the notification service holds the notification and posts it when
-/// due, which works only while the process runs. Without notifications there
-/// is no scheduling either, for the same reason.
+/// Only `UNUserNotificationCenter` (macOS, iOS) and WinRT toasts (Windows, excluding the
+/// `Shell_NotifyIconW` balloon fallback) persist delivery times across app exit; other backends
+/// deliver scheduled notifications only while the process stays running.
 fn scheduling_of(os: &str, notifications: PlatformCapability) -> PlatformCapability {
     if !notifications.available {
         return notifications;
@@ -345,21 +328,17 @@ impl PlatformCapability {
                 cap(false, "iio (sysfs)", "no iio motion-sensor device present")
             }
         } else if cfg!(target_os = "ios") {
-            // A phone has CoreMotion's accelerometer and gyroscope; an iOS Simulator has none (the self-test rows of a
-            // Simulator say UNAVAILABLE with this reason, not "no reading after 3 s").
+            // Physical iOS devices provide CoreMotion sensors; the iOS Simulator reports unavailable.
             #[cfg(target_os = "ios")]
             if !super::sensors::apple::has_motion_hardware() {
                 return cap(false, "CoreMotion", "no motion hardware (an iOS Simulator has none)");
             }
             cap(true, "CoreMotion", "")
         } else if cfg!(target_os = "android") {
-            // AzulSensors.java ships (one listener per kind, started while a node listens for SensorChanged): the
-            // probe said "helper pending" and false, and an app that gated its compass on it never started.
-            // Which KINDS a phone has is the sensor manager's answer: `get_sensor_reading` is None for the others.
+            // `AzulSensors.java` queries `SensorManager`; `get_sensor_reading` returns `None` for missing kinds.
             cap(true, "SensorManager (JNI)", "")
         } else if cfg!(target_os = "macos") {
-            // MWA-C-sensors: REAL probe (was hardcoded false, hiding working
-            // sensors on IMU-equipped hardware from AzCapability gates).
+            // Probe CoreMotion directly to detect IMU hardware on macOS.
             #[cfg(target_os = "macos")]
             {
                 if super::sensors::apple::has_motion_hardware() {
@@ -370,8 +349,7 @@ impl PlatformCapability {
             #[cfg(not(target_os = "macos"))]
             cap(false, "CoreMotion", "unreachable")
         } else if cfg!(target_os = "windows") {
-            // MWA-C-sensors: REAL probe via WinRT GetDefault (was hardcoded
-            // false).
+            // Probe WinRT sensor availability via GetDefault.
             #[cfg(target_os = "windows")]
             {
                 if super::sensors::windows::has_motion_hardware() {
@@ -403,9 +381,7 @@ impl PlatformCapability {
                 "a controller is detected when polled (none may be connected)",
             )
         } else if cfg!(target_os = "ios") {
-            // MWA-A1 honesty: the GCController backend is an empty stub —
-            // reporting supported=true made apps show gamepad UI that could
-            // never receive input. Flips back with the real backend.
+            // GCController backend is an unimplemented stub; report unavailable until implemented.
             cap(false, "GCController", "backend not implemented yet")
         } else if cfg!(target_os = "android") {
             // AzulGamepad.java + extra/gamepad/android.rs ship (InputDevice listener, buttons, sticks, triggers).
@@ -593,12 +569,8 @@ mod scheduling_tests {
         }
     }
 
-    /// CLOCK9: an alarm app must know whether a scheduled notification fires
-    /// while it is closed. UNUserNotificationCenter and a WinRT toast keep
-    /// the delivery time themselves; the freedesktop server, the portal,
-    /// Android (until its alarm receiver exists) and the Windows balloon
-    /// cannot - the process holds the notification and shows it when due,
-    /// only while it runs (desktop/notifications/mod.rs).
+    /// Verifies `scheduled_notifications` is true only for backends that persist delivery times
+    /// across process exit (`UNUserNotificationCenter` and WinRT toast), not process-local timers.
     #[test]
     fn scheduled_notifications_capability_says_whether_the_backend_can_schedule() {
         let can =
