@@ -1501,6 +1501,58 @@ impl PartialEq for DynamicSelectorContext {
     }
 }
 
+impl DynamicSelectorContext {
+    /// The names of the fields in which this context differs from `other`: what `==` folds into one bit.
+    ///
+    /// The startup timeline prints them for a rebuild that could not keep the cascade of the tree before it, because the
+    /// context it was cascaded under is not the one the new tree is: "the safe area moved" and "the theme moved" are
+    /// different costs, and the two look alike in a log that says only "the context".
+    #[must_use]
+    pub fn differs_in(&self, other: &Self) -> Vec<&'static str> {
+        let bits = |a: f32, b: f32| a.to_bits() != b.to_bits();
+        let checks: [(bool, &'static str); 27] = [
+            (self.os != other.os, "os"),
+            (self.os_version != other.os_version, "os_version"),
+            (self.desktop_env != other.desktop_env, "desktop_env"),
+            (self.de_version != other.de_version, "de_version"),
+            (self.mode != other.mode, "mode"),
+            (self.media_type != other.media_type, "media_type"),
+            (bits(self.viewport_width, other.viewport_width), "viewport_width"),
+            (bits(self.viewport_height, other.viewport_height), "viewport_height"),
+            (bits(self.container_width, other.container_width), "container_width"),
+            (bits(self.container_height, other.container_height), "container_height"),
+            (self.container_name != other.container_name, "container_name"),
+            (self.prefers_reduced_motion != other.prefers_reduced_motion, "prefers_reduced_motion"),
+            (self.prefers_high_contrast != other.prefers_high_contrast, "prefers_high_contrast"),
+            (self.orientation != other.orientation, "orientation"),
+            (self.pseudo_state != other.pseudo_state, "pseudo_state"),
+            (self.language != other.language, "language"),
+            (self.window_focused != other.window_focused, "window_focused"),
+            (bits(self.safe_area_top, other.safe_area_top), "safe_area_top"),
+            (bits(self.safe_area_right, other.safe_area_right), "safe_area_right"),
+            (bits(self.safe_area_bottom, other.safe_area_bottom), "safe_area_bottom"),
+            (bits(self.safe_area_left, other.safe_area_left), "safe_area_left"),
+            (bits(self.keyboard_inset_height, other.keyboard_inset_height), "keyboard_inset_height"),
+            (self.system_colors != other.system_colors, "system_colors"),
+            (self.theme_chain != other.theme_chain, "theme_chain"),
+            (
+                bits(self.titlebar_area_x, other.titlebar_area_x)
+                    || bits(self.titlebar_area_y, other.titlebar_area_y)
+                    || bits(self.titlebar_area_width, other.titlebar_area_width)
+                    || bits(self.titlebar_area_height, other.titlebar_area_height),
+                "titlebar_area",
+            ),
+            (self.system_metrics != other.system_metrics, "system_metrics"),
+            (self.preferences != other.preferences, "preferences"),
+        ];
+        checks
+            .iter()
+            .filter(|(differs, _)| *differs)
+            .map(|(_, name)| *name)
+            .collect()
+    }
+}
+
 impl Default for DynamicSelectorContext {
     fn default() -> Self {
         Self {
@@ -1743,6 +1795,27 @@ impl DynamicSelectorContext {
         } else {
             OrientationType::Portrait
         };
+        ctx
+    }
+
+    /// This context with the window's environment taken from `other`.
+    ///
+    /// The environment is what `env()` and the `system:` lengths read: the safe area, the keyboard's
+    /// inset, the title bar area and the desktop's metrics. A cascade in which no declaration reads
+    /// them cannot tell a context from the same one with another environment.
+    #[must_use]
+    pub fn with_environment_of(&self, other: &Self) -> Self {
+        let mut ctx = self.clone();
+        ctx.safe_area_top = other.safe_area_top;
+        ctx.safe_area_right = other.safe_area_right;
+        ctx.safe_area_bottom = other.safe_area_bottom;
+        ctx.safe_area_left = other.safe_area_left;
+        ctx.keyboard_inset_height = other.keyboard_inset_height;
+        ctx.titlebar_area_x = other.titlebar_area_x;
+        ctx.titlebar_area_y = other.titlebar_area_y;
+        ctx.titlebar_area_width = other.titlebar_area_width;
+        ctx.titlebar_area_height = other.titlebar_area_height;
+        ctx.system_metrics.clone_from(&other.system_metrics);
         ctx
     }
 
@@ -6373,3 +6446,7 @@ mod themed_pairs {
         assert!(!CssPropertyWithConditions::on_macos(colour(0)).is_light_half());
     }
 }
+
+#[cfg(test)]
+#[path = "dynamic_selector_context_difference_test.rs"]
+mod context_difference_tests;
