@@ -64,18 +64,16 @@ workspace() {
 }
 run workspace workspace
 
-# The three doc lints the 2026-12-02 docs rewrite of master is red on (WP-CLIPPY fixes them crate by crate): the gate of this work
-# allows them until master is green again, and the STRICT run is kept (clippy-strict.txt) so that what it flags can be checked
-# against the lines this branch wrote (scripts of the work package: none of them may be mine).
-docs_lints_allowed=(-A clippy::doc_markdown -A clippy::too_long_first_doc_paragraph -A clippy::missing_safety_doc)
+# The doc lints the 2026-12-02 docs rewrite of master is red on (WP-CLIPPY fixes them crate by crate). `-A clippy::doc_markdown` on the command line
+# does not work (each lib.rs sets `warn(clippy::pedantic, ..)` in source, which outranks it), so the lints are capped to warnings and sorted by
+# scripts/ci/clippy_filtered.py: a lint that is not allowed fails wherever it fires (what `-D warnings` does), an allowed lint fails only on a line
+# THIS branch changed (the diff against the fetched tip of master). The strict `-D warnings` is the gate again once WP-CLIPPY has landed.
 clippy() {
-  local strict code
-  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings 2>&1 | tee clippy-strict.txt
-  strict=${PIPESTATUS[0]}
-  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings "${docs_lints_allowed[@]}" 2>&1 | tee clippy.txt
-  code=${PIPESTATUS[0]}
-  echo "clippy: strict exit $strict, with the docs lints allowed exit $code"
-  return "$code"
+  git fetch -q origin master || true
+  python3 scripts/ci/clippy_filtered.py \
+    --allow doc_markdown,too_long_first_doc_paragraph,missing_safety_doc,missing_errors_doc --base FETCH_HEAD -- \
+    -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" 2>&1 | tee clippy.txt
+  return "${PIPESTATUS[0]}"
 }
 run clippy clippy
 
