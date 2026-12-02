@@ -1257,8 +1257,10 @@ pub fn get_ua_root_property_themed(
 }
 
 /// Resolves the UA default for `node` and `property_type` across all style readers
-/// (`apply_ua_css`, compact cache, and `get_property_slow`), checking per-element defaults,
-/// link defaults, editing-host defaults, and document-root defaults (`is_root` = index 0) in order.
+/// (`apply_ua_css`, compact cache, and `get_property_slow`).
+///
+/// Checks per-element defaults, link defaults, editing-host defaults, and document-root defaults
+/// (`is_root` = index 0) in order.
 #[must_use]
 pub fn get_ua_default(
     node: &NodeData,
@@ -1320,8 +1322,9 @@ pub fn get_ua_link_property(
     }
 }
 
-/// Returns inherited UA defaults for `contenteditable` editing hosts:
-/// `white-space: pre-wrap` (preserving and hanging trailing spaces for caret movement,
+/// Returns inherited UA defaults for `contenteditable` editing hosts.
+///
+/// These are `white-space: pre-wrap` (preserving and hanging trailing spaces for caret movement,
 /// CSS Text 3 section 4.1.2) and `overflow-wrap: break-word` (overridable by author CSS).
 #[must_use]
 pub fn get_ua_editing_host_property(

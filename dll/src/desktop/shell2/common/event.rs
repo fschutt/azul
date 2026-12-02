@@ -2344,6 +2344,86 @@ pub struct RegenerationState {
     /// Request generation of the most recent DOM rebuild ask, so frames only clear
     /// `rebuild_owed` when `rebuild_generation <= seen`.
     rebuild_generation: u64,
+    /// WHERE the first request since the last layout pass was made (the caller of
+    /// [`CommonWindowState::request_regeneration`]): the producer of the pass that serves it.
+    /// A pass nobody expected (a second full layout right after the first picture) names its
+    /// producer in the startup timeline (`layout_begin ... by=file:line`) instead of a bare
+    /// `RefreshDom`, which every one of the 60-odd producers carries. `None` for the request a
+    /// window is born with, and after a pass consumed what was asked.
+    requested_at: Option<&'static core::panic::Location<'static>>,
+    /// WHOSE answer asked for the rebuild, when it was a callback's `Update::RefreshDom` (the first
+    /// such answer since the last layout pass): the node and event of an event callback, a timer, a
+    /// thread's write-back, a resumed request. Shown next to `requested_at` (`via=...`): the line
+    /// that raised the request is the same few lines for every callback of the app and of every widget.
+    asked_by: Option<RefreshAsker>,
+}
+
+/// Whose callback answered `Update::RefreshDom` and so asked for a rebuild of the DOM
+/// ([`CommonWindowState::note_refresh_asker`]): what the startup timeline prints as `via=...` for a
+/// layout pass that a callback, and not the shell, asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshAsker {
+    /// A callback of `node`, run for `event`.
+    Event {
+        /// The event the callback ran for.
+        event: azul_core::events::EventType,
+        /// The node whose callback answered.
+        node: azul_core::dom::DomNodeId,
+    },
+    /// The timer with this id.
+    Timer(usize),
+    /// A thread's write-back (or a message of its worker): the thread, and the node whose lifecycle callback started it
+    /// (`managers::thread_owner`) when it has one.
+    ThreadWriteback {
+        /// The thread that answered.
+        thread: azul_core::task::ThreadId,
+        /// The node that owns it.
+        owner: Option<azul_core::dom::DomNodeId>,
+    },
+    /// The callback of a resumed request (a picker, a permission, a keyring answer).
+    ResumedRequest,
+}
+
+/// What the startup timeline prints as the reason of a layout pass: the reason the request carries,
+/// where it is known the place that made the request (`by=<file>:<line>`) and, when a callback's
+/// answer asked for it, whose (`via=<event> on <node>`). `RefreshDom` alone is the tag of most of
+/// the producers and does not say which one asked.
+#[must_use]
+pub fn layout_pass_reason(
+    reason: azul_core::callbacks::RelayoutReason,
+    requested_at: Option<&'static core::panic::Location<'static>>,
+    via: Option<&str>,
+) -> String {
+    let by = requested_at.map_or_else(String::new, |at| format!(" by={}:{}", at.file(), at.line()));
+    let via = via.map_or_else(String::new, |via| format!(" via={via}"));
+    format!("{reason:?}{by}{via}")
+}
+
+/// How the timeline names the callback that asked for a rebuild: the event and the node of an event
+/// callback (`PermissionChanged on node 1234 (a Camera .photo)`: the node as the DOM lint names it),
+/// the timer's id, the thread's write-back.
+#[must_use]
+pub fn describe_refresh_asker(layout_window: Option<&LayoutWindow>, asker: RefreshAsker) -> String {
+    let node_of = |node: azul_core::dom::DomNodeId| {
+        node.node
+            .into_crate_internal()
+            .and_then(|node_id| {
+                layout_window?
+                    .layout_results
+                    .get(&node.dom)
+                    .map(|result| azul_layout::dom_lint::describe_node(&result.styled_dom, node_id))
+            })
+            .unwrap_or_else(|| format!("{node:?}"))
+    };
+    match asker {
+        RefreshAsker::Event { event, node } => format!("{event:?} on {}", node_of(node)),
+        RefreshAsker::Timer(id) => format!("timer {id}"),
+        RefreshAsker::ThreadWriteback { thread, owner } => match owner {
+            Some(owner) => format!("a thread's write-back ({thread:?}, started by {})", node_of(owner)),
+            None => format!("a thread's write-back ({thread:?})"),
+        },
+        RefreshAsker::ResumedRequest => String::from("a resumed request"),
+    }
 }
 
 impl RegenerationState {
@@ -2358,6 +2438,8 @@ impl RegenerationState {
             resize_relayout: false,
             rebuild_owed: true,
             rebuild_generation: 0,
+            requested_at: None,
+            asked_by: None,
         }
     }
 
@@ -2372,6 +2454,8 @@ impl RegenerationState {
             resize_relayout: false,
             rebuild_owed: false,
             rebuild_generation: 0,
+            requested_at: None,
+            asked_by: None,
         }
     }
 }
@@ -2504,7 +2588,13 @@ impl CommonWindowState {
         }
     }
 
+    #[track_caller]
     pub fn request_regeneration(&mut self, reason: azul_core::callbacks::RelayoutReason) {
+        // The FIRST ask since the last pass is the producer of the pass that serves it; a later ask
+        // for the same pass is merged into it and does not move the blame.
+        if self.regen.requested_at.is_none() {
+            self.regen.requested_at = Some(core::panic::Location::caller());
+        }
         self.regen.request.raise();
         self.regen.rebuild_owed = true;
         self.regen.rebuild_generation = self.regen.request.epoch();
@@ -2528,10 +2618,38 @@ impl CommonWindowState {
         self.regen.reason
     }
 
+    /// Where the pending regeneration was first asked for (`file:line` of the caller of
+    /// [`Self::request_regeneration`]), without consuming it; `None` for the request a window is
+    /// born with and when nothing was asked since the last pass. The startup timeline prints it
+    /// with every layout pass, so a pass nobody expected names who asked for it.
+    #[must_use]
+    pub fn regeneration_requested_at(&self) -> Option<&'static core::panic::Location<'static>> {
+        self.regen.requested_at
+    }
+
+    /// A callback answered `Update::RefreshDom`: remember whose answer it was, for the layout pass
+    /// that serves it. The first answer since the last pass is the one kept, as for
+    /// [`Self::regeneration_requested_at`]; a pass consumes it.
+    pub fn note_refresh_asker(&mut self, asker: RefreshAsker) {
+        if self.regen.asked_by.is_none() {
+            self.regen.asked_by = Some(asker);
+        }
+    }
+
+    /// Whose callback answered the `RefreshDom` the pending regeneration serves, without consuming
+    /// it; `None` when the shell asked for it itself.
+    #[must_use]
+    pub const fn regeneration_asker(&self) -> Option<RefreshAsker> {
+        self.regen.asked_by
+    }
+
     /// Consume the reason for the `regenerate_layout()` call about to run, and
     /// reset it to the implicit `RefreshDom` so a later untagged regeneration
     /// does not inherit a stale `Resize`/`RouteChange`.
     pub fn take_relayout_reason(&mut self) -> azul_core::callbacks::RelayoutReason {
+        // The pass this serves has consumed what was asked: the next ask names its own producer.
+        self.regen.requested_at = None;
+        self.regen.asked_by = None;
         std::mem::replace(
             &mut self.regen.reason,
             azul_core::callbacks::RelayoutReason::RefreshDom,
@@ -3806,8 +3924,17 @@ pub trait PlatformWindow {
         // the reason the pending request carries is the one this pass consumes.
         let startup = self.get_app_shared().startup_handle();
         let layout_no = if startup.enabled() {
-            let reason = format!("{:?}", self.get_common_mut().regeneration_reason());
-            startup.layout_begin(&reason)
+            let (reason, requested_at, asker) = {
+                let common = self.get_common_mut();
+                (
+                    common.regeneration_reason(),
+                    common.regeneration_requested_at(),
+                    common.regeneration_asker(),
+                )
+            };
+            let via =
+                asker.map(|asker| describe_refresh_asker(self.get_layout_window(), asker));
+            startup.layout_begin(&layout_pass_reason(reason, requested_at, via.as_deref()))
         } else {
             0
         };
@@ -3852,9 +3979,13 @@ pub trait PlatformWindow {
                 startup.layout_end(layout_no, passes, "");
                 return Ok(result);
             }
-            // The startup timeline (`AZ_STARTUP=1`) says why this layout runs again.
+            // The startup timeline (`AZ_STARTUP=1`) says why this layout runs again, and whose callback asked.
+            let asker = self.get_common_mut().regeneration_asker();
+            let via = asker.map_or_else(String::new, |asker| {
+                format!(" via={}", describe_refresh_asker(self.get_layout_window(), asker))
+            });
             startup.mark_with("layout_extra_pass", || {
-                format!("#{layout_no} lifecycle_refresh={lifecycle_wants_pass} docks_changed={docks_changed}")
+                format!("#{layout_no} lifecycle_refresh={lifecycle_wants_pass} docks_changed={docks_changed}{via}")
             });
             result = self.regenerate_layout_once()?;
             passes += 1;
@@ -3936,12 +4067,14 @@ pub trait PlatformWindow {
     fn resize_platform_surface(&mut self, _width: i32, _height: i32) {}
 
     /// Requests a DOM rebuild before the next frame with `reason` via [`CommonWindowState::request_regeneration`].
+    #[track_caller]
     fn request_regeneration(&mut self, reason: azul_core::callbacks::RelayoutReason) {
         self.get_common_mut().request_regeneration(reason);
     }
 
     /// Synchronously rebuilds the DOM now for `reason`, retiring only the epoch captured before
     /// layout so mid-flight lifecycle refreshes remain pending.
+    #[track_caller]
     fn regenerate_now(
         &mut self,
         reason: azul_core::callbacks::RelayoutReason,
@@ -8265,6 +8398,8 @@ pub trait PlatformWindow {
         let mut propagation_stopped_node: Option<(DomId, NodeId)> = None;
         let mut immediately_stopped = false;
         let mut current_event: Option<usize> = None;
+        // The first callback of this dispatch that answered a refresh: the window's next layout pass names it.
+        let mut first_refresher: Option<RefreshAsker> = None;
 
         for planned in planned_callbacks {
             if current_event != Some(planned.event_index) {
@@ -8306,6 +8441,12 @@ pub trait PlatformWindow {
             );
 
             all_updates.push(update);
+            if first_refresher.is_none() && update != Update::DoNothing {
+                first_refresher = Some(RefreshAsker::Event {
+                    event: planned.event_type,
+                    node: hit_node,
+                });
+            }
 
             // Check propagation control in the changes
             let mut should_stop_immediate = false;
@@ -8374,6 +8515,9 @@ pub trait PlatformWindow {
 
         // Drop borrows before calling apply_user_change on self
         drop(borrows);
+        if let Some(asker) = first_refresher {
+            self.get_common_mut().note_refresh_asker(asker);
+        }
 
         // Apply all accumulated user changes, tracking max ProcessEventResult
         let mut changes_result = ProcessEventResult::DoNothing;
@@ -9104,7 +9248,8 @@ pub trait PlatformWindow {
         if !unmount_invocations.is_empty() {
             let borrows = self.prepare_callback_invocation();
             let mut all_changes: Vec<azul_layout::callbacks::CallbackChange> = Vec::new();
-            for (callback_data, _event) in &unmount_invocations {
+            let mut unmount_asker: Option<RefreshAsker> = None;
+            for (callback_data, event) in &unmount_invocations {
                 let mut callback =
                     azul_layout::callbacks::Callback::from_core(callback_data.callback.clone());
                 let (changes, update) = borrows.layout_window.invoke_single_callback(
@@ -9120,10 +9265,17 @@ pub trait PlatformWindow {
                 );
                 if !matches!(update, azul_core::callbacks::Update::DoNothing) {
                     any_refresh = true;
+                    unmount_asker.get_or_insert(RefreshAsker::Event {
+                        event: event.event_type,
+                        node: event.target,
+                    });
                 }
                 all_changes.extend(changes);
             }
             drop(borrows);
+            if let Some(asker) = unmount_asker {
+                self.get_common_mut().note_refresh_asker(asker);
+            }
             for change in &all_changes {
                 let _ = self.apply_user_change(change);
             }
@@ -11568,6 +11720,8 @@ pub trait PlatformWindow {
                 Update::RefreshDom | Update::RefreshDomAllWindows => {
                     needs_redraw = true;
                     needs_layout_regeneration = true;
+                    self.get_common_mut()
+                        .note_refresh_asker(RefreshAsker::ResumedRequest);
                 }
                 _ => {}
             }
@@ -11818,6 +11972,8 @@ pub trait PlatformWindow {
 
             // Mark frame for redraw if callback requested it
             if update == Update::RefreshDom || update == Update::RefreshDomAllWindows {
+                self.get_common_mut()
+                    .note_refresh_asker(RefreshAsker::Timer(timer_id.id));
                 self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
             }
 
@@ -11981,6 +12137,8 @@ pub trait PlatformWindow {
             azul_core::callbacks::Update::RefreshDom
                 | azul_core::callbacks::Update::RefreshDomAllWindows
         ) {
+            self.get_common_mut()
+                .note_refresh_asker(RefreshAsker::ResumedRequest);
             self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
             self.request_regeneration_all_windows();
         }
@@ -12013,7 +12171,7 @@ pub trait PlatformWindow {
 
         // Call run_all_threads on the layout_window
         let mut app_data = app_data_arc.borrow_mut();
-        let (changes, update) = borrows.layout_window.run_all_threads(
+        let (changes, update, asker) = borrows.layout_window.run_all_threads_naming_the_asker(
             &mut app_data,
             &borrows.window_handle,
             borrows.gl_context_ptr,
@@ -12026,6 +12184,15 @@ pub trait PlatformWindow {
 
         drop(app_data);
         drop(borrows);
+
+        // The thread whose answer asks for a layout pass, and the node that started it: named in the startup timeline.
+        if let Some(thread) = asker {
+            let owner = self
+                .get_layout_window()
+                .and_then(|lw| lw.thread_owners.owner(&thread));
+            self.get_common_mut()
+                .note_refresh_asker(RefreshAsker::ThreadWriteback { thread, owner });
+        }
 
         let mut changes_result = ProcessEventResult::DoNothing;
         for change in &changes {
