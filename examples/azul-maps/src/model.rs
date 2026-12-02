@@ -22,6 +22,18 @@ pub const HOME: (f64, f64, f32) = (37.7749, -122.4194, 2.0);
 pub const MIN_ZOOM: f32 = 0.0;
 pub const MAX_ZOOM: f32 = 19.0;
 
+/// The most dropped pins the map keeps (a tap drops one, so the list and its file only grow; the map draws every pin). The oldest go first.
+pub const MAX_PINS: usize = 1000;
+
+/// Keeps the newest [`MAX_PINS`] of `pins` (the oldest stand first, as in the file): how many were dropped from the front.
+pub fn cap_pins(pins: &mut Vec<(f64, f64)>) -> usize {
+    let extra = pins.len().saturating_sub(MAX_PINS);
+    if extra > 0 {
+        pins.drain(..extra);
+    }
+    extra
+}
+
 /// The pins as the pins file keeps them.
 #[must_use]
 pub fn pins_to_json(pins: &[(f64, f64)]) -> String {
@@ -671,3 +683,7 @@ mod tests {
 #[cfg(test)]
 #[path = "model_shift_test.rs"]
 mod model_shift_test;
+
+#[cfg(test)]
+#[path = "pins_cap_test.rs"]
+mod pins_cap_test;

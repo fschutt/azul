@@ -49,7 +49,7 @@
 //! worker, `AZMAPS_ROUTE <mode> <km>
 //! <minutes> <compute_ms>` when its route comes back from the route worker,
 //! `AZMAPS_PANEL open|closed` (the desktop panel folded or shown), `AZMAPS_CHIP <n> <words>`, `AZMAPS_SHARE <link>`,
-//! `AZMAPS_STYLE <key>` (the layers' menu), `AZMAPS_LIMIT search <max>` (a text longer than the search takes was refused). With `--stats` (`args.rs`): `AZMAPS_LAYOUT
+//! `AZMAPS_STYLE <key>` (the layers' menu), `AZMAPS_LIMIT search|pins <max>` (a text longer than the search takes was refused; the oldest dropped pins were cut). With `--stats` (`args.rs`): `AZMAPS_LAYOUT
 //! <n> <us>` for every window rebuild (how long `layout` took), `AZMAPS_PAN
 //! map <us>` for every step of a pan (how long AzMaps took for it), and the map widget's `AZ_MAP_TILES` /
 //! `AZ_MAP_RENDER` / `AZ_MAP_TILE` counters.
@@ -725,6 +725,21 @@ impl MapState {
         self.selected = card.pin;
         self.flow.show_place(card);
         self.sheet = SheetDetent::Peek;
+    }
+
+    /// Keeps the newest [`model::MAX_PINS`] pins (the oldest go, and the card or the selection that pointed at one follows the indexes),
+    /// with a notice and a diagnostic line when it had to cut.
+    fn cap_pins(&mut self) {
+        let extra = model::cap_pins(&mut self.pins);
+        if extra == 0 {
+            return;
+        }
+        for _ in 0..extra {
+            self.flow.pin_removed(Some(0));
+        }
+        self.selected = self.selected.and_then(|i| i.checked_sub(extra));
+        println!("AZMAPS_LIMIT pins {}", model::MAX_PINS);
+        self.toast = (t_args("azmaps-pins-capped", &[("max", Arg::from(model::MAX_PINS as i64))]), TOAST_TICKS);
     }
 
     /// The search's text and results go, and the place with its pin: the search field's clear key.
@@ -1745,6 +1760,7 @@ extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
                                 // Indexes moved: no card stays open on another place.
                                 s.selected = None;
                                 s.flow.pin_removed(None);
+                                s.cap_pins();
                                 println!("AZMAPS_PINS_LOADED {}", s.pins.len());
                             }
                             Err(why) => {
@@ -1813,6 +1829,7 @@ extern "C" fn on_pin_tap(mut data: RefAny, mut info: CallbackInfo, coord: MapLat
             return;
         }
         s.pins.push((coord.lat_deg, coord.lon_deg));
+        s.cap_pins();
         dropped = true;
         if s.flow.panel == Panel::Browse {
             let last = s.pins.len() - 1;
