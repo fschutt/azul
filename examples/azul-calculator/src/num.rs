@@ -165,7 +165,7 @@ impl Num {
 
     #[must_use]
     pub fn is_negative(&self) -> bool {
-        self.0 < BigDecimal::from(0i64)
+        self.0 < 0i64
     }
 
     #[must_use]
@@ -318,7 +318,7 @@ impl Num {
         }
         let mut acc = BigDecimal::from(1i64);
         for i in 2..=n {
-            acc = acc * BigDecimal::from(i);
+            acc *= BigDecimal::from(i);
         }
         Num(acc).checked()
     }
@@ -414,7 +414,7 @@ pub fn group_thousands(int_part: &str) -> String {
     let len = int_part.len();
     let mut out = String::with_capacity(len + len / 3);
     for (i, c) in int_part.chars().enumerate() {
-        if i > 0 && (len - i) % 3 == 0 {
+        if i > 0 && (len - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
