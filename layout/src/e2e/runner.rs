@@ -5101,6 +5101,33 @@ pub(crate) fn run_e2e_test_with_app(
     .0
 }
 
+/// The app state of a scenario run without an app: a JSON document (`{}` to
+/// start). It has the serialize and deserialize hooks an app registers, so
+/// `get_app_state`, `set_app_state` and the app-state undo ops work on it, and
+/// `set_app_state` rebuilds the DOM from scratch the way an app's state change
+/// does.
+struct ScenarioState(azul_core::json::Json);
+
+extern "C" fn serialize_scenario_state(mut state: RefAny) -> azul_core::json::Json {
+    state
+        .downcast_ref::<ScenarioState>()
+        .map_or_else(azul_core::json::Json::null, |s| s.0.clone())
+}
+
+extern "C" fn deserialize_scenario_state(
+    json: azul_core::json::Json,
+) -> crate::json::ResultRefAnyString {
+    crate::json::ResultRefAnyString::Ok(RefAny::new(ScenarioState(json)))
+}
+
+fn scenario_state() -> RefAny {
+    let empty = azul_core::json::Json::object(azul_core::json::JsonKeyValueVec::from_vec(Vec::new()));
+    let mut state = RefAny::new(ScenarioState(empty));
+    state.set_serialize_fn(serialize_scenario_state as usize);
+    state.set_deserialize_fn(deserialize_scenario_state as usize);
+    state
+}
+
 fn run_e2e_test_inner(
     test: &E2eTest,
     initial_dom: Option<StyledDom>,
@@ -5221,7 +5248,7 @@ fn run_e2e_tests_in_one_window(
             runner.layout_window.set_app_node_identity(config);
             data
         }
-        None => RefAny::new(()),
+        None => scenario_state(),
     };
     // The app's debug server starts with the builtin library (the palette's
     // HTML elements); the in-crate runner must see the same map.
@@ -8676,5 +8703,44 @@ mod audit_a11_tests {
             0,
             "a resize copied the layout tree: something holds the old result across the pass"
         );
+    }
+}
+
+#[cfg(test)]
+mod scenario_state_tests {
+    use super::*;
+
+    /// A scenario run without an app still has an app state: `set_app_state`
+    /// replaces it, `get_app_state` and `assert_app_state` read it back, and the
+    /// change rebuilds the mounted DOM from scratch, as an app's state change
+    /// does. It used to fail with "the app's RefAny has no deserialize fn".
+    #[test]
+    fn set_app_state_replaces_the_state_and_rebuilds_the_dom() {
+        let test: E2eTest = serde_json::from_value(serde_json::json!({
+            "name": "scenario_state",
+            "config": { "continue_on_failure": true },
+            "setup": { "window_width": 200, "window_height": 100, "dpi": 96 },
+            "steps": [
+                { "op": "mount", "html": ["<p id=\"a\">x</p>"] },
+                { "op": "wait_frame" },
+                { "op": "reset_frame_counters" },
+                { "op": "set_app_state", "state": { "n": 7, "name": "z" } },
+                { "op": "wait_frame" },
+                { "op": "assert_work_bounded", "exact_dom_regens": 1 },
+                { "op": "assert_exists", "selector": "#a" },
+                { "op": "assert_app_state", "path": "n", "expected": 7 },
+                { "op": "get_app_state" },
+                { "op": "assert_response", "contains": "\"name\":\"z\"" }
+            ]
+        }))
+        .expect("scenario json");
+        let result = run_e2e_test(&test);
+        let failed: Vec<_> = result
+            .steps
+            .iter()
+            .filter(|s| s.status != "pass")
+            .map(|s| (s.step_index, s.error.clone()))
+            .collect();
+        assert!(failed.is_empty(), "{failed:#?}");
     }
 }

@@ -188,6 +188,9 @@ pub struct GenE2eOptions {
     /// instead of spawning the `claude` CLI.
     pub claude_api_key: Option<String>,
     pub dry_run: bool,
+    /// Print the prompt the first outstanding line would be sent with, and
+    /// send nothing.
+    pub show_prompt: bool,
     pub redo: bool,
     pub limit: Option<usize>,
     pub filter: Option<String>,
@@ -220,6 +223,7 @@ impl std::fmt::Debug for GenE2eOptions {
                 &self.claude_api_key.as_ref().map(|_| "<redacted>"),
             )
             .field("dry_run", &self.dry_run)
+            .field("show_prompt", &self.show_prompt)
             .field("redo", &self.redo)
             .field("limit", &self.limit)
             .field("filter", &self.filter)
@@ -243,6 +247,7 @@ impl GenE2eOptions {
             effort: EFFORT.to_string(),
             claude_api_key: None,
             dry_run: false,
+            show_prompt: false,
             redo: false,
             limit: None,
             filter: None,
@@ -278,6 +283,10 @@ impl GenE2eOptions {
                 "--limit" => opts.limit = Some(next(args, &mut i, "--limit")?.parse()?),
                 "--filter" => opts.filter = Some(next(args, &mut i, "--filter")?.to_string()),
                 "--dry-run" => opts.dry_run = true,
+                "--show-prompt" => {
+                    opts.show_prompt = true;
+                    opts.dry_run = true;
+                }
                 "--redo" => opts.redo = true,
                 "--prune" => opts.prune = true,
                 "--review-batch" => {
@@ -329,7 +338,7 @@ impl GenE2eOptions {
 /// One usage string, shared by the parse error and `main`'s help.
 pub const USAGE: &str = "usage: azul-doc gen-e2e <txt-file> <out-dir> [--jobs N] [--model M] \
                          [--effort E] [--claude-api-key <key>] [--limit N] [--filter <tag>] \
-                         [--dry-run] [--redo] [--prune] [--review-batch N \
+                         [--dry-run] [--show-prompt] [--redo] [--prune] [--review-batch N \
                          [--review-model M] [--review-effort E]]";
 
 fn next<'a>(args: &[&'a str], i: &mut usize, flag: &str) -> Result<&'a str> {
@@ -869,6 +878,11 @@ fn snake(camel: &str) -> String {
 /// The longest an op's doc is in the prompt's schema section, in characters.
 const OP_DOC_MAX_CHARS: usize = 300;
 
+/// The longest an assertion's row is in the prompt. A row is everything the
+/// model is told about the assertion (params, shapes, defaults), so it gets
+/// more room than an op's doc.
+const ASSERTION_DOC_MAX_CHARS: usize = 700;
+
 /// The doc of one `DebugEvent` variant as the prompt shows it: the `///` lines
 /// up to the first blank one, joined into a single line, at most
 /// [`OP_DOC_MAX_CHARS`] characters ([`cap_doc`]).
@@ -1082,12 +1096,13 @@ pub fn parse_schema(project_root: &Path) -> Result<Schema> {
         if asserts.iter().any(|a| a.name == op) {
             continue;
         }
-        let params = eval_fn_params(&src, &format!("eval_{op}"));
-        asserts.push(OpDef {
-            name: op,
-            params,
-            doc: None,
-        });
+        let Some((params, doc)) = assertion_row(&op) else {
+            bail!(
+                "gen-e2e: `{op}` has no row in `azul_layout::e2e::ASSERTIONS`, so the prompt \
+                 cannot say what it takes; add one"
+            );
+        };
+        asserts.push(OpDef { name: op, params, doc: Some(doc) });
     }
     if asserts.is_empty() {
         bail!("gen-e2e: no assert_* ops found in full.rs — the dispatch shape changed");
@@ -1173,24 +1188,14 @@ pub fn parse_schema(project_root: &Path) -> Result<Schema> {
         },
         doc: None,
     })
-    .collect();
-
-    // Blind-spot alarm. `schema_doc` renders "(no params)" for anything this
-    // scanner came up empty on, and the prompt says params not listed do not
-    // exist — so an assertion whose eval fn CLEARLY reads params but reported
-    // none is a scanner gap that silently un-narrows a whole assertion class
-    // (this is exactly how `assert_manager_invariants` lost `managers`/`cross`).
-    // Shout instead of shipping the lie.
-    for a in &asserts {
-        if scanner_missed_params(&src, a) {
-            eprintln!(
-                "!! [gen-e2e] `{}` reads `params` in full.rs but the schema scan extracted none — \
-                 the prompt will advertise it as `(no params)` and the model cannot narrow it. \
-                 Extend gene2e.rs::eval_fn_params.",
-                a.name
-            );
+    .map(|mut o| {
+        if let Some((params, doc)) = assertion_row(&o.name) {
+            o.params = params;
+            o.doc = Some(doc);
         }
-    }
+        o
+    })
+    .collect();
 
     Ok(Schema {
         ops,
@@ -1199,47 +1204,6 @@ pub fn parse_schema(project_root: &Path) -> Result<Schema> {
         extra,
         handled,
     })
-}
-
-/// The blind-spot alarm's test: the scan extracted no params for assertion
-/// `a`, yet its eval fn reads `params` for more than its guard.
-///
-/// Only the fn's BODY counts (its signature always names `params`), and the
-/// `reject_unknown_params(.., params, &[..])` guard does not: when the scan
-/// found nothing, the guard's list is empty (`reject_guard_keys` reads it), and
-/// an empty guard is the fn declaring that it takes no params - so the empty
-/// scan is right (`assert_no_unmocked_requests`).
-fn scanner_missed_params(src: &str, a: &OpDef) -> bool {
-    if !a.params.is_empty() {
-        return false;
-    }
-    let Some(body) = top_level_fn_body(src, &format!("eval_{}", a.name)) else {
-        return false;
-    };
-    let Some(open) = body.find('{') else {
-        return false;
-    };
-    let mut rest = &body[open + 1..];
-    let mut outside_guards = String::new();
-    while let Some(p) = rest.find("reject_unknown_params(") {
-        outside_guards.push_str(&rest[..p]);
-        // The guard's `params` argument sits before its `&[..]` allow-list.
-        let guard = &rest[p..];
-        rest = &guard[guard.find(']').map_or(guard.len(), |e| e + 1)..];
-    }
-    outside_guards.push_str(rest);
-    outside_guards.contains("params")
-}
-
-/// The body of the top-level `fn <name>(…)` in `src`, or `None`.
-///
-/// "Top-level" = declared at column 0; the body ends at the first line that is
-/// exactly `}` at column 0.
-fn top_level_fn_body<'a>(src: &'a str, fn_name: &str) -> Option<&'a str> {
-    let start = src.find(&format!("\nfn {fn_name}("))?;
-    let body = &src[start + 1..];
-    let end = body.find("\n}\n").map_or(body.len(), |e| e + 2);
-    Some(&body[..end])
 }
 
 /// Every `<recv>.get("…")` key in `body`, in source order, deduplicated.
@@ -1255,244 +1219,6 @@ fn literal_get_keys(body: &str) -> Vec<String> {
         }
     }
     out
-}
-
-/// Param keys an eval fn reads INDIRECTLY, through a local reader closure.
-///
-/// `eval_assert_manager_invariants` is the motivating case:
-///
-/// ```ignore
-/// let list = |key: &str, default: &[&str]| { match params.get(key) { … } };
-/// let managers = list("managers", KNOWN_MANAGERS);
-/// let cross    = list("cross",    KNOWN_CROSS);
-/// ```
-///
-/// There is no `params.get("…")` literal anywhere in that function, so the
-/// literal scan returns NOTHING and the prompt advertises the assertion as
-/// `(no params)` — the model then cannot narrow it to a manager or an
-/// invariant and emits the broadest possible form, every time.
-///
-/// So: find each `let <ident> = |<first>: …` closure whose body reads
-/// `params.get(<first>)`, then harvest the string literal each `<ident>("…"`
-/// call site passes.
-fn closure_relayed_keys(body: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for (i, _) in body.match_indices("let ") {
-        let after = &body[i + 4..];
-        let Some(eq) = after.find(" = |") else {
-            continue;
-        };
-        let name = after[..eq].trim();
-        if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
-            continue;
-        }
-        // First closure parameter name: `|key: &str, …|` → `key`.
-        let params_start = eq + 4;
-        let Some(bar) = after[params_start..].find('|') else {
-            continue;
-        };
-        let arg = after[params_start..params_start + bar]
-            .split(',')
-            .next()
-            .unwrap_or("")
-            .split(':')
-            .next()
-            .unwrap_or("")
-            .trim();
-        if arg.is_empty() {
-            continue;
-        }
-        // Does the closure actually relay that argument into `params.get()`?
-        if !after[params_start + bar..].contains(&format!("params.get({arg})")) {
-            continue;
-        }
-        // Harvest the literal first argument of every call to it.
-        let call = format!("{name}(\"");
-        let mut rest = body;
-        while let Some(p) = rest.find(&call) {
-            rest = &rest[p + call.len()..];
-            if let Some(k) = rest.split('"').next() {
-                if !out.iter().any(|n| n == k) {
-                    out.push(k.to_string());
-                }
-            }
-        }
-    }
-    out
-}
-
-/// The allow-list an eval fn declares by calling
-/// `reject_unknown_params("assert_x", params, &["a", "b"])` (`full.rs`).
-///
-/// That list IS the assertion's param surface — the guard fails the assertion on
-/// anything else — but several of those keys are read through a HELPER rather
-/// than in the eval fn's own body (`damage_of` reads `which` / `frame`), so the
-/// `params.get("…")` scan never saw them and the prompt advertised a narrower
-/// set than the engine accepts. Reading the guard is exact by construction:
-/// accepted-at-runtime and advertised-to-the-model are the same list.
-fn reject_guard_keys(body: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut rest = body;
-    while let Some(p) = rest.find("reject_unknown_params(") {
-        rest = &rest[p + "reject_unknown_params(".len()..];
-        let Some(open) = rest.find("&[") else { break };
-        let Some(close) = rest[open..].find(']') else {
-            break;
-        };
-        let list = &rest[open..open + close];
-        for key in list.split('"').skip(1).step_by(2) {
-            if !out.iter().any(|n| n == key) {
-                out.push(key.to_string());
-            }
-        }
-        rest = &rest[open + close..];
-    }
-    out
-}
-
-/// Param keys that are not fixed names at all: the eval fn walks
-/// `params.as_object()` and looks each key up in a map built by a `collect_*`
-/// helper (`eval_assert_resource_counts` × `collect_resource_counts`). The
-/// assertion's real param surface is that map's KEY SET, which lives in the
-/// helper's `insert("…"` calls.
-fn collected_map_keys(src: &str, body: &str) -> Vec<String> {
-    if !body.contains("params.as_object()") {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for (i, _) in body.match_indices("collect_") {
-        let suffix: String = body[i + 8..]
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect();
-        let name = format!("collect_{suffix}");
-        let Some(helper) = top_level_fn_body(src, &name) else {
-            continue;
-        };
-        let mut rest = helper;
-        while let Some(p) = rest.find(".insert(\n") {
-            // `out.insert(\n    "key".to_string(),` — the literal is on the
-            // next line.
-            rest = &rest[p + 9..];
-            let Some(q) = rest.find('"') else { break };
-            if let Some(k) = rest[q + 1..].split('"').next() {
-                if !out.iter().any(|n: &String| n == k) {
-                    out.push(k.to_string());
-                }
-            }
-        }
-        let mut rest = helper;
-        while let Some(p) = rest.find(".insert(\"") {
-            rest = &rest[p + 9..];
-            if let Some(k) = rest.split('"').next() {
-                if !out.iter().any(|n: &String| n == k) {
-                    out.push(k.to_string());
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Param keys an eval fn hands to a HELPER together with `params`, where the helper's allow-list
-/// is a named `static`/`const` string array.
-///
-/// `eval_assert_no_sound` is `match_sound_records("assert_no_sound", params, callback_info, &[])`:
-/// its own body names no key at all, and the helper reads them through `SOUND_FILTERS`. For each
-/// call `helper(.., params, ..)` to a top-level fn of `src`, take the string literals of every
-/// `static NAME: &[&str] = &[..]` / `const` array the helper's body names.
-fn helper_static_keys(src: &str, body: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut seen_helpers: Vec<String> = Vec::new();
-    for (i, _) in body.match_indices('(') {
-        let name: String = body[..i]
-            .chars()
-            .rev()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        if name.is_empty() || name == "reject_unknown_params" || seen_helpers.contains(&name) {
-            continue;
-        }
-        // The call's argument list must pass `params` through.
-        let args_end = body[i..].find(')').map_or(body.len(), |e| i + e);
-        if !body[i..args_end].contains("params") {
-            continue;
-        }
-        let Some(helper) = top_level_fn_body(src, &name) else {
-            continue;
-        };
-        // Only a helper that itself guards its params: its allow-list is the param surface.
-        if !helper.contains("reject_unknown_params(") {
-            continue;
-        }
-        seen_helpers.push(name);
-        for word in helper.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
-            let is_const_name = word.len() > 2
-                && word.chars().all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit())
-                && word.chars().any(|c| c.is_ascii_uppercase());
-            if !is_const_name {
-                continue;
-            }
-            for decl in [format!("static {word}: &[&str] = &["), format!("const {word}: &[&str] = &[")] {
-                let Some(p) = src.find(&decl) else { continue };
-                let list = &src[p + decl.len()..];
-                let list = &list[..list.find(']').unwrap_or(list.len())];
-                for key in list.split('"').skip(1).step_by(2) {
-                    if !out.iter().any(|n| n == key) {
-                        out.push(key.to_string());
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Every param key `fn <name>(…)` reads — directly, through a local reader
-/// closure, or as a dynamic key looked up in a `collect_*` map.
-///
-/// A key this misses is a key the generator NEVER SEES: `schema_doc` renders
-/// the extracted list verbatim into the prompt, and "Params NOT listed here do
-/// not exist — do not invent any" is right underneath it. So an under-reported
-/// assertion cannot be narrowed at all.
-fn eval_fn_params(src: &str, fn_name: &str) -> Vec<(String, bool)> {
-    let Some(body) = top_level_fn_body(src, fn_name) else {
-        return Vec::new();
-    };
-
-    let mut keys = literal_get_keys(body);
-    for k in closure_relayed_keys(body) {
-        if !keys.contains(&k) {
-            keys.push(k);
-        }
-    }
-    for k in collected_map_keys(src, body) {
-        if !keys.contains(&k) {
-            keys.push(k);
-        }
-    }
-    for k in reject_guard_keys(body) {
-        if !keys.contains(&k) {
-            keys.push(k);
-        }
-    }
-    for k in helper_static_keys(src, body) {
-        if !keys.contains(&k) {
-            keys.push(k);
-        }
-    }
-
-    keys.into_iter()
-        .map(|k| {
-            // every assertion param is read with `if let Some(..)` = optional,
-            // except `vs`/`selector`/`expected`, which the eval fns hard-require.
-            let required = matches!(k.as_str(), "selector" | "expected" | "reference");
-            (k, required)
-        })
-        .collect()
 }
 
 /// Param keys read by a block the E2E STEP LOOP handles itself, i.e.
@@ -1536,6 +1262,22 @@ fn step_loop_op_params(src: &str, op: &str) -> Vec<(String, bool)> {
 // ===========================================================================
 
 /// `(no params)`, or `a, b?, c?` — required first-class, optional with `?`.
+/// An assertion's params (`?` = optional) and what it checks, from the table
+/// the engine keeps next to the evaluators.
+fn assertion_row(op: &str) -> Option<(Vec<(String, bool)>, String)> {
+    let (_, params, doc) = azul_layout::e2e::ASSERTIONS.iter().find(|(n, _, _)| *n == op)?;
+    let params = params
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| match p.strip_suffix('?') {
+            Some(name) => (name.to_string(), false),
+            None => (p.to_string(), true),
+        })
+        .collect();
+    Some((params, (*doc).to_string()))
+}
+
 fn render_params(params: &[(String, bool)]) -> String {
     if params.is_empty() {
         return "(no params)".to_string();
@@ -1571,7 +1313,10 @@ fn schema_doc(schema: &Schema) -> String {
         .iter()
         .filter(|e| classify(&e.name) == OpClass::Allowed)
     {
-        s.push_str(&format!("- {} : {}\n", e.name, render_params(&e.params)));
+        match &e.doc {
+            Some(d) => s.push_str(&format!("- {} : {}   // {}\n", e.name, render_params(&e.params), d)),
+            None => s.push_str(&format!("- {} : {}\n", e.name, render_params(&e.params))),
+        }
     }
     s.push_str(CALLBACK_API_INTRO);
     for op in schema
@@ -1587,7 +1332,10 @@ fn schema_doc(schema: &Schema) -> String {
         .iter()
         .filter(|a| classify(&a.name) == OpClass::Allowed)
     {
-        s.push_str(&format!("- {} : {}\n", a.name, render_params(&a.params)));
+        match &a.doc {
+            Some(d) => s.push_str(&format!("- {} : {}   // {}\n", a.name, render_params(&a.params), d)),
+            None => s.push_str(&format!("- {} : {}\n", a.name, render_params(&a.params))),
+        }
     }
     s.push_str(
         "\n`?` = optional. Params NOT listed here do not exist — do not invent any.\nThe op list \
@@ -3320,6 +3068,17 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
         }
     }
 
+    if opts.show_prompt {
+        let Some(w) = p.todo.first() else {
+            bail!("gen-e2e: --show-prompt: no outstanding line to show the prompt for");
+        };
+        let example = fs::read_to_string(project_root.join(EXAMPLE_JSON))
+            .with_context(|| format!("gen-e2e: cannot read {EXAMPLE_JSON}"))?;
+        let line = with_callback_api_docs(&schema, &w.line);
+        let (sys, user) = build_prompt_cached_parts(&schema_doc(&schema), &example, &line);
+        println!("{sys}\n\n===== per-line part =====\n\n{user}");
+        return Ok(());
+    }
     if opts.dry_run {
         let mut by_tag: BTreeMap<&str, usize> = BTreeMap::new();
         for w in &p.todo {
@@ -6176,35 +5935,6 @@ mod tests {
         assert_eq!(classify("brand_new_op"), OpClass::Unclassified);
     }
 
-    /// An eval fn whose `reject_unknown_params(.., &[])` guard allows NO
-    /// params takes none: the empty scan is right, and the blind-spot alarm
-    /// must not call it a scanner gap (`assert_no_unmocked_requests` did, on
-    /// every run). A fn that reads a param the scanners cannot see still
-    /// raises it.
-    #[test]
-    fn an_assertion_whose_guard_allows_no_params_is_not_a_scanner_gap() {
-        let src = fs::read_to_string(root().join(FULL_RS)).unwrap();
-        let s = parse_schema(&root()).unwrap();
-        let none = s
-            .asserts
-            .iter()
-            .find(|a| a.name == "assert_no_unmocked_requests")
-            .expect("assert_no_unmocked_requests is in the assertion dispatch");
-        assert!(none.params.is_empty(), "{:?}", none.params);
-        assert!(!scanner_missed_params(&src, none));
-
-        // A key read through an unscanned path is still a gap.
-        let hidden = "\nfn eval_assert_hidden(params: &serde_json::Value) -> AssertionResult {\n    \
-                      if let Some(bad) = reject_unknown_params(\"assert_hidden\", params, &[]) {\n        \
-                      return bad;\n    }\n    let k = key_of();\n    read(params, k)\n}\n";
-        let def = OpDef {
-            name: "assert_hidden".to_string(),
-            params: Vec::new(),
-            doc: None,
-        };
-        assert!(scanner_missed_params(hidden, &def));
-    }
-
     // -----------------------------------------------------------------------
     // Zombie ops: declared in DebugEvent, no match arm -> silently `ok`
     // -----------------------------------------------------------------------
@@ -7069,7 +6799,12 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
 
         for l in doc.lines().filter(|l| l.starts_with("- ")) {
             if let Some((_, d)) = l.split_once("   // ") {
-                assert!(d.chars().count() <= OP_DOC_MAX_CHARS, "over the cap: {l}");
+                let cap = if l.starts_with("- assert_") {
+                    ASSERTION_DOC_MAX_CHARS
+                } else {
+                    OP_DOC_MAX_CHARS
+                };
+                assert!(d.chars().count() <= cap, "over the cap: {l}");
             }
         }
     }

@@ -7807,7 +7807,7 @@ impl AssertionResult {
 /// | `assert_state_machines_idle` | `damage?`                            |
 /// | `assert_manager_invariants`  | `managers?`, `cross?`                |
 /// | `assert_only_managers_changed` | `vs`, `changed`, `min_populated?`  |
-/// | `assert_composition` | `expect`, `fixpoint?`, `damage?`             |
+/// | `assert_composition` | `expect` (array of stage names, in the order they are entered), `fixpoint?`, `damage?` |
 /// | `assert_damage_sound`| `vs`, `which?`, `max_overpaint_ratio?`, `forbid_full?`, `pixel_identity?` |
 /// | `assert_notification`| `id?`, `title?`, `body?`, `action?`, `payload?`, `withdrawn?`, `count?`, `scheduled?`, `deliver_at?` |
 /// | `assert_shared`      | `count?`, `title?`, `file?`, `files?`, `mime?`, `text?`, `open_with?` |
@@ -8873,6 +8873,10 @@ pub const RESPONSE_CHECKS: &[&str] = &[
 /// The path starts inside the response's `value` (a command's answer is
 /// then `result.<field>`), or at the response itself when it has none.
 #[cfg(feature = "std")]
+/// What `assert_response`'s `type` names when it checks a JSON value rather
+/// than the kind of response.
+const JSON_TYPE_WORDS: &[&str] = &["null", "bool", "number", "string", "array", "object"];
+
 fn eval_response_path(response: &serde_json::Value, params: &serde_json::Value) -> AssertionResult {
     let path = params.get("path").and_then(|v| v.as_str()).unwrap_or_default();
     let root = response.get("value").unwrap_or(response);
@@ -9101,6 +9105,13 @@ fn eval_assert_scroll(
     params: &serde_json::Value,
     callback_info: &azul_layout::callbacks::CallbackInfo,
 ) -> AssertionResult {
+    if let Some(bad) = reject_unknown_params(
+        "assert_scroll",
+        params,
+        &["selector", "x", "y", "tolerance"],
+    ) {
+        return bad;
+    }
     // At least one AXIS is required. With neither, this resolved the selector,
     // confirmed the node had *some* scroll state, and returned pass — so it
     // passed for any offset, including one produced by a completely broken
@@ -9111,13 +9122,6 @@ fn eval_assert_scroll(
              assertion never compares a position"
                 .to_string(),
         );
-    }
-    if let Some(bad) = reject_unknown_params(
-        "assert_scroll",
-        params,
-        &["selector", "x", "y", "tolerance"],
-    ) {
-        return bad;
     }
     let selector = match params.get("selector").and_then(|v| v.as_str()) {
         Some(s) if !s.is_empty() => s,
@@ -9376,6 +9380,147 @@ fn window_logical_area(callback_info: &azul_layout::callbacks::CallbackInfo) -> 
     let size = callback_info.get_current_window_state().size.dimensions;
     (size.width * size.height).max(1.0)
 }
+
+/// Every assertion a scenario can use: its name, its params (`?` = optional,
+/// exactly the keys the evaluator accepts) and what it checks, with the shape
+/// of every param that is not a plain string or number. `gen-e2e` shows this
+/// table to the model that writes the tests, so a row is the whole contract a
+/// test writer gets; the `assertion_table_matches_what_each_evaluator_accepts`
+/// test holds the param lists to the evaluators.
+pub const ASSERTIONS: &[(&str, &str, &str)] = &[
+    ("assert_text", "selector, expected",
+     "the text content of the first node matching `selector` equals the string `expected`"),
+    ("assert_exists", "selector", "at least one node matches `selector`"),
+    ("assert_not_exists", "selector", "no node matches `selector`"),
+    ("assert_node_count", "selector, expected",
+     "exactly `expected` (a number) nodes match `selector`"),
+    ("assert_layout", "selector, property, expected, tolerance?",
+     "the laid-out `property` (`x`, `y`, `width` or `height`, logical px) of the first node \
+      matching `selector` is `expected` (number), within `tolerance` (default 0.5)"),
+    ("assert_css", "selector, property, expected",
+     "the computed value of the CSS `property` on the first node matching `selector` is the \
+      string `expected`"),
+    ("assert_window_state", "property, expected, tolerance?",
+     "a property of the live window: `focused` (bool), `dpi`, `hidpi_factor`, `width`, \
+      `height` (logical px), `physical_width`, `physical_height`, `position_x`, `position_y`; \
+      numbers within `tolerance` (default 0.5)"),
+    ("assert_dom", "node_count?, min_node_count?, root_type?, root_children?, contains?, not_contains?",
+     "the DOM `get_dom` answers with: `node_count` exact, `min_node_count` lower bound, \
+      `root_type` the root's tag (e.g. `body`), `root_children` the root's child count, \
+      `contains` / `not_contains` a substring of its serialized HTML. Give at least one"),
+    ("assert_app_state", "path, expected",
+     "the field at dot path `path` (e.g. `user.name`) of the serialized app state equals \
+      `expected` (any JSON value)"),
+    ("assert_scroll", "selector, x?, y?, tolerance?",
+     "the scroll offset of the scrollable node `selector` is `x` / `y` (logical px), within \
+      `tolerance` (default 1.0)"),
+    ("assert_screenshot", "reference, threshold?, max_diff_ratio?, save_actual?",
+     "the frame matches the reference PNG at `reference` (`threshold`: per-channel tolerance, \
+      default 2; `max_diff_ratio`: fraction of pixels allowed to differ, default 0)"),
+    ("assert_damage", "kind?, min_rects?, max_rects?, max_area_ratio?, which?, frame?",
+     "the paint damage: `kind` is exactly `none`, `rects` or `full`; `min_rects` / \
+      `max_rects` bound the rect count; `max_area_ratio` bounds damaged area / window area. \
+      Give at least one of those four. `which`: `paint` (default, what was re-rasterised) or \
+      `present` (what changed on screen). `frame`: `accumulated` (default, every frame since \
+      the last `reset_frame_counters`) or `last` (the latest frame only)"),
+    ("assert_changed", "vs, min_damage_rects?, threshold?, which?, frame?",
+     "liveness: the damage is non-empty (at least `min_damage_rects`, default 1) AND the \
+      pixels differ from the `snapshot_frame` named `vs` (`threshold`: per-channel tolerance, \
+      default 2)"),
+    ("assert_damage_covers_changes", "vs, threshold?, slack_px?, which?, frame?",
+     "no under-paint: every pixel that differs from the `snapshot_frame` named `vs` lies \
+      inside the damage rects (`slack_px` inflates them, default 1). A full repaint passes \
+      trivially; `assert_damage_sound` does not"),
+    ("assert_damage_incremental", "max_area_ratio?, which?, frame?",
+     "the repaint is a patch, not a full redraw: damaged area / window area <= \
+      `max_area_ratio` (default 0.5)"),
+    ("assert_damage_sound", "vs, threshold?, slack_px?, max_overpaint_ratio?, forbid_full?, which?, pixel_identity?",
+     "damage is right in both directions against the `snapshot_frame` named `vs`: it covers \
+      every changed pixel, present covers paint, damaged area <= `max_overpaint_ratio` x the \
+      bounding box of the changed pixels; `forbid_full: true` rejects a full repaint, \
+      `pixel_identity: true` also compares the damage-driven frame with a full repaint"),
+    ("assert_idle_stable", "vs?, threshold?, max_frames?",
+     "with no input the latest frame produced no damage (and, with `vs`, its pixels equal \
+      that `snapshot_frame`); `max_frames`: frames since `reset_frame_counters` the window \
+      may take to settle"),
+    ("assert_idle_frames", "frames?, step_ms?, vs?, threshold?",
+     "the window stays idle for `frames` frames in one step: each turn advances the clock \
+      `step_ms` ms and requires no damage and the same picture as a full repaint (and as the \
+      `snapshot_frame` `vs`, when given)"),
+    ("assert_work_bounded", "allow_depth_cap?, min_relayouts?, max_relayouts?, exact_relayouts?, min_dom_regens?, max_dom_regens?, exact_dom_regens?, min_layout_passes?, max_layout_passes?, exact_layout_passes?, min_virtual_view_size_passes?, max_virtual_view_size_passes?, exact_virtual_view_size_passes?",
+     "bounds the work counters since the last `reset_frame_counters`: `layout_passes` (how \
+      often layout ran: the one for a `set_node_*` mutation), `relayouts` (event-pass depth; \
+      0 = no state change was processed, NOT no layout), `dom_regens` (full DOM rebuilds), \
+      `virtual_view_size_passes`. Each takes `min_`, `max_` and `exact_`; a `max_` alone \
+      passes on an engine that did nothing, so pair it with a `min_` or use `exact_`"),
+    ("assert_resource_counts", "vs?, fonts?, font_hash_map?, font_id_map?, font_families_map?, images?, image_key_map?, parsed_fonts?, font_hash_to_families?, font_chain_cache?",
+     "leak check against the `snapshot_resources` named `vs`: each counter named gets a mode, \
+      `\"eq\"` (back to the baseline), `\"le\"` (did not grow), `\"ge\"`, `\"gt\"` (it \
+      really was acquired), `\"lt\"`, or an exact number, e.g. \
+      `{\"vs\": \"base\", \"images\": \"eq\", \"parsed_fonts\": \"le\"}`"),
+    ("assert_memory_growth", "vs, max_bytes",
+     "resident memory grew by at most `max_bytes` since the `snapshot_resources` named `vs`"),
+    ("assert_state_machines_idle", "damage?",
+     "every state machine noticed the interaction ended: no active drag, gesture, scroll \
+      animation, scrollbar fade, dirty display list, orphan caret blink or pending focus \
+      request, and (unless `damage: false`) no damage on the latest frame"),
+    ("assert_manager_invariants", "managers?, cross?, min_checked?",
+     "the managers' state is consistent. `managers`: array of manager names (default all: \
+      scroll, hover, focus, gesture, selection, text_edit, virtual_view, undo_redo, gpu_state, \
+      text_input, permission, media_player, webview). `cross`: array of cross-manager \
+      invariant ids (default X2, X3, X5, X6, X9, X10, which always hold); X1 (after \
+      `scroll_into_view` the target is inside its container), X4 (both views of a live drag \
+      agree), X7 (focus cleared, no cursor scroll owed), X8 (selection autoscroll moves the \
+      selection's own container) need that interaction to have happened. `min_checked`: at \
+      least that many managers held state"),
+    ("assert_only_managers_changed", "vs, changed, min_populated?",
+     "against the `snapshot_managers` named `vs`, exactly the managers in the array \
+      `changed` moved (`[]`: none did), e.g. `{\"vs\": \"before\", \"changed\": [\"focus\"]}`; \
+      `min_populated`: at least that many managers hold state now"),
+    ("assert_composition", "expect, fixpoint?, damage?",
+     "the stages in the array `expect` were each entered since the last \
+      `reset_frame_counters`, in that order, and then everything settled (unless \
+      `fixpoint: false`; `damage: true` also requires no damage). Stages: drag_active, \
+      selection_grew, scroll_started, scroll_animating, damage_patch, damage_full, focus_set, \
+      editing_active, hover_active. e.g. `{\"expect\": [\"focus_set\", \"editing_active\"]}`"),
+    ("assert_stderr", "contains?, not_contains?, clear?",
+     "the framework's diagnostics so far contain / do not contain a substring (give one); \
+      `clear: true` empties them after checking"),
+    ("assert_saved_file", "name?, name_ends_with?, mime?, min_len?, contains?",
+     "the newest file the app exported under the mock store with that `name` (or \
+      `name_ends_with`) has that `mime`, at least `min_len` bytes, and text `contains`"),
+    ("assert_no_unmocked_requests", "",
+     "every request the app made since the last `mock` reset had a canned answer"),
+    ("assert_unmocked_request", "request",
+     "a request with no canned answer was recorded; `request` is a substring of it, e.g. \
+      `FileDialog::open_file`"),
+    ("assert_notification", "id?, title?, body?, action?, payload?, withdrawn?, count?, scheduled?, deliver_at?",
+     "a notification the app posted (headless recording): `id` / `title` / `body` exact pick \
+      the latest match; `action` a button id on it; `payload` its exact payload; `withdrawn` \
+      and `scheduled` bools; `deliver_at` ms since 1970; `count` the exact number of posts \
+      with that `id`"),
+    ("assert_sound", "sound?, class?, route?, suppressed_by?, played?, since?, count?",
+     "the app requested a system sound matching every filter (with `count`, exactly that \
+      many): `sound` a system sound name (`TabChange`, `Error`, ...), `class` `input` or \
+      `event`, `route` the exact route text, `suppressed_by` the reason it did not play \
+      (`coalesced`, `min-interval`, `repeat-limit`, `app-muted`, `no-system-route`), \
+      `played` bool, `since` a sequence number (the first request is 1). Headless runs play \
+      nothing but record every request"),
+    ("assert_no_sound", "sound?, class?, route?, suppressed_by?, played?, since?",
+     "no requested sound matches the filters of `assert_sound` (none at all, without filters)"),
+    ("assert_global_hotkeys", "expect, count?",
+     "the app's global hotkeys: `expect` is an array of `{accelerator, status?, owner?}`, \
+      `status` one of active, pending, not_registered, failed, taken, denied, unsupported, \
+      unavailable, key_not_mappable, invalid, platform; `owner` one of window, other_window, \
+      app, nobody. `count`: the exact number of accelerators listed"),
+    ("assert_response", "path?, type?, contains?, not_contains?, equals?, not_equals?, at_least?, at_most?, len?",
+     "checks the answer of the previous step. Without `path`: `type` is the response kind \
+      (`dom`, `selection_state`, ...) or a JSON type, `contains` / `not_contains` a \
+      substring of the whole answer. With `path` (`result.x`, `result[0]`): the value there \
+      `equals` / `not_equals` a JSON value, is `at_least` / `at_most` a number, has `len` \
+      items or chars, has JSON `type` (null, bool, number, string, array, object), or \
+      `contains` a substring"),
+];
 
 /// Which damage a damage op reads (`which`): the rects re-rasterised (`paint`,
 /// the default) or what changed on screen (`present`).
@@ -14448,7 +14593,7 @@ struct CompositionTrace {
 /// Every stage name `assert_composition` understands. An `expect` entry outside
 /// this list is a hard failure, so a typo can never silently pass.
 #[cfg(feature = "std")]
-const COMPOSITION_STAGES: &[&str] = &[
+pub const COMPOSITION_STAGES: &[&str] = &[
     "drag_active",
     "selection_grew",
     "scroll_started",
@@ -15733,6 +15878,16 @@ fn resume_e2e_continuation_inner(
                         "null".to_string(),
                     ),
                     Some(resp) if step.params.get("path").is_some() => {
+                        eval_response_path(resp, &step.params)
+                    }
+                    // A JSON type word is never a response kind, so `type: "object"`
+                    // with no path checks the response value itself, the same as
+                    // an empty path.
+                    Some(resp)
+                        if step.params.get("type").and_then(|v| v.as_str()).is_some_and(
+                            |t| JSON_TYPE_WORDS.contains(&t),
+                        ) =>
+                    {
                         eval_response_path(resp, &step.params)
                     }
                     Some(resp) => {

@@ -71,6 +71,11 @@ pub use report::{load_e2e_tests, render_report, E2eVerdict};
 #[cfg(test)]
 mod builder_tests;
 
+// The assertion table the test writers read, held to what each evaluator
+// accepts.
+#[cfg(test)]
+mod assertion_table_tests;
+
 // AzBuilder projects: a folder on disk (tree, read / write / rename / delete
 // confined to the root, save / load of the document, components and
 // stylesheets, zip export / import), driven through the real dispatcher.

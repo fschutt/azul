@@ -126,3 +126,19 @@ fn every_op_documents_its_json_and_every_method_without_one_says_why() {
         assert!(!src.contains(&format!("\"op\": \"{name}\"")), "{name} is both an op and not one");
     }
 }
+
+#[test]
+fn a_json_type_word_without_a_path_checks_the_response_value() {
+    let result = run(json!([
+        { "op": "mount", "html": [EDITOR] },
+        { "op": "wait_frame" },
+        { "op": "get_selection_state" },
+        { "op": "assert_response", "type": "object" },
+        { "op": "assert_response", "type": "selection_state" },
+        { "op": "assert_response", "type": "array" },
+    ]));
+    let failed = failures(&result);
+    assert_eq!(failed.len(), 1, "only the wrong JSON type fails: {failed:#?}");
+    assert_eq!(failed[0].0, 5);
+    assert!(failed[0].1.contains("wrong JSON type"), "{}", failed[0].1);
+}
