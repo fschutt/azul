@@ -5,19 +5,19 @@
 //! keeps the last [`KEPT`] copies (the share sheet copies a file for its receiver, and a copy that was sent is no longer needed here).
 //!
 //! The books come the other way through the open handler (`CallbackInfo::set_open_handler`): the system gives the app a working copy of a file another app
-//! opened with it or shared to it. The reader reads the whole file, so [`MAX_BOOK_BYTES`] is the most it takes from one (a diagnostic says it when a file is
-//! left out; the 3 MiB of the limits' rows are well under it).
+//! opened with it or shared to it. The kit reads the request ([`azul_appkit::share::arrived_files`]) and caps a file's size
+//! ([`azul_appkit::share::open_refusal_at`] with [`azul_appkit::docs::MAX_OPEN_BYTES`]: the reader reads the whole file into memory); what is left here is what
+//! the library takes from it ([`books_of`]).
 
 use std::path::{Path, PathBuf};
+
+use azul_appkit::share::Arrived;
 
 /// The folder under the data root where a copy waits for the share sheet.
 pub const FOLDER: &str = "exports";
 
 /// The copies kept in it: the oldest beyond this many are removed when a new one is written.
 pub const KEPT: usize = 12;
-
-/// The most (bytes) the reader takes from one file another app hands it: it reads the whole file into memory.
-pub const MAX_BOOK_BYTES: u64 = 100 * 1024 * 1024;
 
 /// The extension of a name is at most this long, letters and digits.
 const EXTENSION_MAX: usize = 8;
@@ -44,10 +44,21 @@ pub fn file_name(name: &str) -> String {
     }
 }
 
-/// Whether a file of `len` bytes is more than the reader takes.
+/// What the library takes from the files an open request brought (`arrived`: [`azul_appkit::share::arrived_files`]): the paths of those that arrived, in order,
+/// and the sentence of the first that did not (a file that failed is not imported; the rest still are).
 #[must_use]
-pub const fn too_large(len: u64) -> bool {
-    len > MAX_BOOK_BYTES
+pub fn books_of(arrived: Vec<Arrived>) -> (Vec<PathBuf>, Option<String>) {
+    let mut paths = Vec::new();
+    let mut first_failure = None;
+    for file in arrived {
+        match file {
+            Arrived::File { path, .. } => paths.push(path),
+            Arrived::Failed { sentence } => {
+                first_failure.get_or_insert(sentence);
+            }
+        }
+    }
+    (paths, first_failure)
 }
 
 /// Whether a copy goes to the share sheet (a window of a phone, where the system can show one) or to the save dialog (every other window: a desktop

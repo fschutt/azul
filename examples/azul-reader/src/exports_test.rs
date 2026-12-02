@@ -1,4 +1,4 @@
-//! What the exports folder does: names that stay in it, the newest copies kept, the size a file may have.
+//! What the exports folder does: names that stay in it, the newest copies kept, and what the library takes from an open request.
 
 use std::time::{Duration, SystemTime};
 
@@ -28,15 +28,6 @@ fn a_name_with_no_extension_or_a_strange_one_is_all_stem() {
     // a long extension is part of the stem, and the stem is cut at 80 characters
     let long = file_name(&format!("{}.pdf", "x".repeat(300)));
     assert!(long.chars().count() <= 80 + ".pdf".len(), "{}", long.chars().count());
-}
-
-#[test]
-fn a_book_over_the_limit_is_too_large_one_at_it_is_not() {
-    assert!(!too_large(0));
-    assert!(!too_large(3 * 1024 * 1024), "the 3 MiB of the limits' rows");
-    assert!(!too_large(MAX_BOOK_BYTES));
-    assert!(too_large(MAX_BOOK_BYTES + 1));
-    assert!(too_large(u64::MAX));
 }
 
 #[test]
@@ -94,4 +85,35 @@ fn the_oldest_copies_beyond_the_ones_kept_are_removed() {
 fn pruning_a_folder_that_is_not_there_does_nothing() {
     let root = TempDir::new("azreader-exports");
     prune(&root.path().join("no-such-folder"), 1);
+}
+
+fn arrived(path: &str) -> Arrived {
+    Arrived::File { name: "a book".into(), path: PathBuf::from(path) }
+}
+
+fn failed(sentence: &str) -> Arrived {
+    Arrived::Failed { sentence: sentence.into() }
+}
+
+#[test]
+fn the_files_of_an_open_request_that_arrived_go_to_the_library_in_order() {
+    let (paths, failure) = books_of(vec![arrived("/app/open/one.epub"), arrived("/app/open/two.txt")]);
+    assert_eq!(paths, vec![PathBuf::from("/app/open/one.epub"), PathBuf::from("/app/open/two.txt")]);
+    assert_eq!(failure, None);
+}
+
+#[test]
+fn a_file_that_did_not_arrive_is_not_imported_and_the_first_sentence_is_kept() {
+    let (paths, failure) = books_of(vec![
+        failed("one.epub could not be opened: the copy was cut short"),
+        arrived("/app/open/good.epub"),
+        failed("never.epub could not be opened: a second reason"),
+    ]);
+    assert_eq!(paths, vec![PathBuf::from("/app/open/good.epub")], "the good one still goes in");
+    assert_eq!(failure.as_deref(), Some("one.epub could not be opened: the copy was cut short"));
+}
+
+#[test]
+fn an_empty_request_has_nothing_for_the_library() {
+    assert_eq!(books_of(Vec::new()), (Vec::new(), None));
 }

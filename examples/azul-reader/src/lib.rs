@@ -55,7 +55,6 @@ use azul::{
         CallbackInfo, LayoutCallbackInfo, RefAny, TimerCallbackInfo, TimerCallbackReturn, Update,
     },
     css::{DarkLightMode, EventFilter, SettingState},
-    dialog::OpenedKind,
     dom::{Dom, VirtualKeyCode},
     font::FontCacheSnapshot,
     shells::{ShellThemeAccent, ShellThemeScope},
@@ -67,7 +66,8 @@ use azul_appkit::{
     about::AboutInfo,
     args::{AppArgs, AppSpec, LanguagePref},
     phone::phone_window,
-    l10n::{begin_layout, t_args, Arg},
+    l10n::begin_layout,
+    share,
     shortcuts::Shortcut,
     ui as kit,
 };
@@ -305,18 +305,9 @@ extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     let st = &mut *guard;
-    let mut paths = Vec::new();
-    for item in request.items.as_ref() {
-        if !matches!(item.kind, OpenedKind::File) {
-            continue;
-        }
-        if let Some(why) = item.error.clone().into_option() {
-            st.notice = t_args("azreader-not-opened", &[("why", Arg::from(why.as_str().to_string()))]);
-            continue;
-        }
-        if let Some(path) = item.path.clone().into_option() {
-            paths.push(std::path::PathBuf::from(path.as_str()));
-        }
+    let (paths, failure) = exports::books_of(share::arrived_files(&request));
+    if let Some(sentence) = failure {
+        st.notice = sentence;
     }
     commands::import_files(st, &mut info, &app, paths);
     Update::RefreshDom
