@@ -60,7 +60,7 @@ fn layout_and_measure(html: &str, node_index: usize) -> LogicalSize {
     let styled_dom = Dom::from_xml_string(html);
 
     let fc_cache = build_font_cache();
-    let font_manager = FontManager::new(fc_cache).expect("font manager");
+    let mut font_manager = FontManager::new(fc_cache).expect("font manager");
 
     let mut layout_cache = empty_cache();
     let mut text_cache = TextLayoutCache::new();

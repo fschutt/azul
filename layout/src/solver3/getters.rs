@@ -13764,12 +13764,15 @@ mod memory_font_tier_tests {
             &fonts.settings,
         );
         let chain = resolved.chains.values().next().expect("the stack's chain");
+        // The first face of the chain is the metric twin's, whatever the group that holds it is called.
         let first = chain
             .css_fallbacks
             .iter()
-            .find(|g| !g.fonts.is_empty())
-            .map(|g| g.css_name.as_str());
-        assert_eq!(first, Some("Liberation Sans"), "{:?}", chain.css_fallbacks);
+            .flat_map(|g| g.fonts.first())
+            .next()
+            .and_then(|face| installed.get_metadata_by_id(&face.id))
+            .and_then(|pattern| pattern.family);
+        assert_eq!(first.as_deref(), Some("Liberation Sans"), "{:?}", chain.css_fallbacks);
     }
 }
 
