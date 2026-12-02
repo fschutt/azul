@@ -254,7 +254,7 @@ impl DetailsPane {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flora) => crate::widgets::themes::flora::details_pane(self),
             Some(UiTheme::Flat) => crate::widgets::themes::flat::details_pane(self),
             None => crate::widgets::themes::theme_blocks::follow_app_theme(
@@ -262,7 +262,7 @@ impl DetailsPane {
                 crate::widgets::themes::flat::details_pane,
                 crate::widgets::themes::flora::details_pane,
             ),
-        }
+        })
     }
 }
 

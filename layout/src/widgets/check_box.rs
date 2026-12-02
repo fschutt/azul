@@ -350,7 +350,7 @@ impl CheckBox {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks};
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flat) => flat::check_box(self),
             Some(UiTheme::Flora) => flora::check_box(self),
             // No theme: follow the app theme - both looks in one DOM, each
@@ -358,7 +358,7 @@ impl CheckBox {
             None => {
                 theme_blocks::follow_app_theme(self, flat::check_box, flora::check_box)
             }
-        }
+        })
     }
 }
 
