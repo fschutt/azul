@@ -579,6 +579,13 @@ pub fn regenerate_layout(
     let _ = layout_window.resolve_form_controls_keeping_flat(&mut user_dom);
     drop(span_form_controls);
 
+    // 1.36. POPUPS OF A WINDOW WITH ONE SURFACE. A phone cannot open another window: the engine
+    // shows every popup and dialog inside this one, over the page, and gives them what the OS would
+    // have given a window of its own (`azul_layout::transient_overlay`). Before the fingerprint, so
+    // the retained-layout fast paths below see the DOM the window will show; a window that opens
+    // real windows is untouched.
+    let _ = layout_window.present_root_overlays(&mut user_dom, current_window_state);
+
     // 1.4. Pre-cascade DOM fingerprint check (two tiers: structure and style).
     // Matching on both tiers lets us skip `create_from_dom`, icon resolution, CSD injection,
     // and equivalence checks; disabled during E2E mount overrides or node-count mismatches (e.g. CSD).
@@ -688,10 +695,15 @@ pub fn regenerate_layout(
 
         // Transient dock/undock changes require re-grafting the retained layout.
         let docks_changed = layout_window.transient_docks_changed();
+        // The same for the overlays of a one-surface window (a popup or dialog shown over the page):
+        // one opened, closed or moved since the root was laid out, so it has to be laid out again - not
+        // cold (that is a dock change), only for the overlay to be shown or placed.
+        let overlays_changed = layout_window.transient_overlays_changed();
         if !window_size_changed_precheck
             && !safe_area_moved_precheck
             && !states_changed
             && !docks_changed
+            && !overlays_changed
             && !theme_changed_precheck
             && !overlay_retires
         {
@@ -2201,143 +2213,25 @@ fn layout_rect_to_logical(r: azul_css::props::basic::LayoutRect) -> azul_core::g
 
 /// Collects open `<transient-window>` nodes, measures their subtrees, and records the diff on
 /// `pending_transient_diff` (split out of `regenerate_layout` to separate root/popup borrows).
+/// The pass is the engine's ([`LayoutWindow::reconcile_transients`]), the same for every shell and for the
+/// overlays a one-surface window shows instead of windows; the shell supplies the screens around the window.
 pub(crate) fn reconcile_transient_windows(
     layout_window: &mut LayoutWindow,
     current_window_state: &FullWindowState,
 ) {
-    use azul_core::dom::DomId;
-    use azul_layout::transient::collect_open_transient_windows;
-
-    // Whether a popup held the keyboard when this pass's display list was
-    // built: the list rings the invoker only if none did.
-    let keyboard_owned_before = layout_window.transient_keyboard_owner().is_some();
-
-    // 1. What does the parent layout say is open, and where is each anchor?
-    let wanted = {
-        let Some(root) = layout_window.layout_results.get(&DomId::ROOT_ID) else {
-            return;
-        };
-        let styled = &root.styled_dom;
-        // Read anchor rects from the root DOM before laying out popups.
-        let forced: Vec<_> = layout_window.transient_windows.forced_open_nodes().to_vec();
-        // A window the user docked onto a drop zone anchors to the zone.
-        let overrides = layout_window.transient_windows.anchor_overrides();
-        // Use viewport-relative anchor rects so scroll offsets are accounted for.
-        let rects: Vec<_> = collect_open_transient_windows(styled, &forced, &overrides, |node| {
-            layout_window.get_node_rect_in_viewport(azul_core::dom::DomNodeId {
-                dom: DomId::ROOT_ID,
-                node: azul_core::styled_dom::NodeHierarchyItemId::from_crate_internal(Some(node)),
-            })
-        });
-        rects
-    };
-    // `anchor="viewport"` overlays cover the entire current window viewport.
-    let viewport = current_window_state.size.dimensions;
-    let wanted: Vec<_> = wanted
-        .into_iter()
-        .map(|p| p.cover_viewport(viewport))
-        .collect();
-
-    // 2. Reconcile, measuring each popup's content on demand (on scratch caches — the popup window
-    //    lays the content out itself).
-    let diff = {
-        // `reconcile` wants a closure that reads layout_window while the
-        // manager is borrowed mutably — split the borrow by taking the
-        // manager out, reconciling, and putting it back.
-        let mut manager = core::mem::take(&mut layout_window.transient_windows);
-        // Where focus is as popups open: owed back on close, whichever way
-        // they opened (see `remember_focus_for_opened` below).
-        let focus_at_open = layout_window
-            .focus_manager
-            .get_focused_node()
-            .copied()
-            .map(|n| (n, layout_window.focus_manager.focus_is_visible));
-        // The screens around this window in its logical px, read once a pass and
-        // only when a popup is measured; each popup gets the room of the screen
-        // its anchor is on.
-        let window = layout_window.screen_mapping;
-        let mut screens = None;
-        let diff = manager.reconcile(&wanted, |content_dom, placement| {
-            let screens =
-                screens.get_or_insert_with(|| super::transient::screens_seen_from(window));
-            let room = super::transient::popup_room(
-                current_window_state.size.dimensions,
-                screens,
-                placement.anchor_rect,
-            );
-            // A window with a title bar has that much less room for its content.
-            let titled = layout_window
-                .layout_results
-                .get(&DomId::ROOT_ID)
-                .is_some_and(|r| {
-                    super::transient::transient_has_titlebar(
-                        &r.styled_dom,
-                        placement.node,
-                        placement.anchor,
-                    )
-                });
-            let room = super::transient::content_room(room, titled);
-            let measured = layout_window.layout_transient_content(
-                placement.node,
-                content_dom,
-                placement.size,
-                current_window_state,
-                room,
-            )?;
-            // Top/bottom popups (e.g. dropdowns and date pickers) are at least as wide as their
-            // anchor unless constrained by screen space; left/right side panels keep measured width.
-            let widened = if matches!(
-                placement.anchor,
-                azul_core::transient::TransientAnchor::Bottom
-                    | azul_core::transient::TransientAnchor::Top
-            ) {
-                azul_core::geom::LogicalSize::new(
-                    measured
-                        .width
-                        .max(placement.anchor_rect.size.width)
-                        .min(room.width.max(measured.width)),
-                    measured.height,
-                )
-            } else {
-                measured
-            };
-            Some(widened)
-        });
-        // Preserve opener focus for popups opened declaratively via the `open` attribute.
-        manager.remember_focus_for_opened(&diff, focus_at_open);
-        layout_window.transient_windows = manager;
-        diff
-    };
-
-    // The app's `torn` attribute tore a window off / docked it: the node
-    // hears about it like it hears about a drag.
-    for (node, torn, bounds) in &diff.torn_changes {
-        let now = std::time::Instant::now().into();
-        layout_window
-            .pending_lifecycle_events
-            .push(azul_core::diff::create_tearoff_event(
-                *node,
-                DomId::ROOT_ID,
-                &now,
-                *torn,
-                *bounds,
-            ));
-    }
-    if !diff.opened.is_empty() || !diff.closed.is_empty() || !diff.moved.is_empty() {
+    let window = layout_window.screen_mapping;
+    layout_window.reconcile_transients(current_window_state, &mut || {
+        super::transient::screens_seen_from(window)
+    });
+    let pending = &layout_window.pending_transient_diff;
+    if !pending.is_empty() {
         log_debug!(
             LogCategory::Layout,
-            "[transient] opened={} moved={} closed={}",
-            diff.opened.len(),
-            diff.moved.len(),
-            diff.closed.len()
+            "[transient] pending: opened={} moved={} closed={}",
+            pending.opened.len(),
+            pending.moved.len(),
+            pending.closed.len()
         );
-    }
-    // Merge diffs across passes so unconsumed open/close pairs cancel and avoid flicker.
-    layout_window.pending_transient_diff.merge(diff);
-
-    // Rebuild the focus ring if popup keyboard ownership changed during this reconcile.
-    if layout_window.transient_keyboard_owner().is_some() != keyboard_owned_before {
-        layout_window.refresh_focus_ring();
     }
 }
 

@@ -84,6 +84,16 @@ mod export_tests;
 #[cfg(test)]
 mod mode_ops_tests;
 
+// The system's accessibility settings (`get_system_accessibility` / `set_system_accessibility`):
+// the text size and the other options as steps of a scenario, through the real dispatcher.
+#[cfg(test)]
+mod accessibility_ops_tests;
+
+// The language the system reports (`get_system_language` / `set_system_language`): "the person changed the
+// phone's language" as a step of a scenario, through the real dispatcher.
+#[cfg(test)]
+mod system_language_ops_tests;
+
 // The display preset a window simulates (`set_display_preset`) and what the window has of
 // cutouts, bars and insets (`get_display_features`), through the real dispatcher.
 #[cfg(test)]
@@ -112,6 +122,15 @@ mod tab_strip_ops_tests;
 // The tab strip's chevron and the ops that flip and read the window's tab content flag.
 #[cfg(test)]
 mod tab_content_toggle_ops_tests;
+
+// `list_popups`: the open popups, dialogs and popovers of the window, the same question on every host.
+#[cfg(test)]
+mod popup_ops_tests;
+
+// A callback that writes a layout property on the override channel is laid out by the pass the write asks for, on every
+// write: the touch ops (no hover to ride on) and the mouse, through the real dispatcher.
+#[cfg(test)]
+mod override_dirt_tests;
 
 // A click by text lands where the text is DRAWN in a scrolled page (the label inside a button has no
 // hit-test area; its laid-out box is in content coordinates).

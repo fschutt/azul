@@ -134,6 +134,8 @@ mod a_drag_selection_owns_the_scroll_of_its_field;
 mod a_hundred_and_twenty_nested_blocks_lay_out_on_a_two_megabyte_thread;
 #[path = "a_numeric_font_weight_draws_the_variable_font_at_exactly_that_weight.rs"]
 mod a_numeric_font_weight_draws_the_variable_font_at_exactly_that_weight;
+#[path = "a_padded_flex_panel_in_a_scrolling_root_is_measured_whole.rs"]
+mod a_padded_flex_panel_in_a_scrolling_root_is_measured_whole;
 #[path = "a_press_on_an_overflowing_field_selects.rs"]
 mod a_press_on_an_overflowing_field_selects;
 #[path = "a_scroll_box_scrolls_to_its_end_padding.rs"]
@@ -1153,6 +1155,10 @@ mod a_label_names_the_control_it_is_for;
 mod a_screen_reader_reaches_the_controls_of_an_open_popover;
 #[path = "a_popover_fits_the_room_it_has.rs"]
 mod a_popover_fits_the_room_it_has;
+#[path = "a_window_with_one_surface_shows_its_popups_inside_itself.rs"]
+mod a_window_with_one_surface_shows_its_popups_inside_itself;
+#[path = "a_menu_of_a_window_with_one_surface_opens_inside_it.rs"]
+mod a_menu_of_a_window_with_one_surface_opens_inside_it;
 #[path = "a_rebuild_whose_view_shows_the_same_keeps_its_child.rs"]
 mod a_rebuild_whose_view_shows_the_same_keeps_its_child;
 #[path = "a_frame_does_not_hand_freed_memory_back_to_the_system.rs"]

@@ -777,6 +777,16 @@ const DIFFICULT_TYPE_MODULES: &[(&str, &str)] = &[
     // Spelled in full: "Export" alone would capture every export type of the API.
     ("FolderPickResult", "dialog"),
     ("ExportResult", "dialog"),
+    // What the user set in the system's accessibility and display settings (`SystemStyle::preferences`,
+    // `CallbackInfo::get_accessibility_preferences`) and the `@media` conditions that read it: one feature,
+    // one module, beside `SystemStyle` that carries it. The keywords split it ("Accessibility" files two of
+    // the types with the accessibility tree's vocabulary in dom, "Setting", "Contrast" and "Text" the rest
+    // elsewhere); `AccessibilitySettings`, the older mirror struct, keeps its place in dom.
+    ("AccessibilityPreferences", "css"),
+    ("AccessibilityCondition", "css"),
+    ("SettingState", "css"),
+    ("ContrastPreference", "css"),
+    ("TextSizeCategory", "css"),
 ];
 
 /// Module for a known-difficult type name, if it is one.
@@ -2028,6 +2038,22 @@ mod tests {
         assert_eq!(difficult_type_module("EchoCanceller"), Some("audio"));
         assert_eq!(difficult_type_module("MediaType"), None);
         assert_ne!(determine_module("MediaType").0, "audio");
+    }
+
+    /// The user's accessibility preferences live in one module, beside the style that carries them, and the
+    /// older `AccessibilitySettings` is not captured by their names.
+    #[test]
+    fn the_accessibility_preferences_live_beside_the_system_style() {
+        for name in [
+            "AccessibilityPreferences",
+            "AccessibilityCondition",
+            "SettingState",
+            "ContrastPreference",
+            "TextSizeCategory",
+        ] {
+            assert_eq!(difficult_type_module(name), Some("css"), "{name}");
+        }
+        assert_eq!(difficult_type_module("AccessibilitySettings"), None);
     }
 
     /// The sample belongs with the pen types it carries, not in "dom".
