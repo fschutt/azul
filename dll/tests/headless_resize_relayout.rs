@@ -1,6 +1,10 @@
 //! Verifies that window resizes re-invoke `layout()` and that
 //! `LayoutCallbackInfo::relayout_reason()` reports `Initial` first, then `Resize` after
 //! `simulate_resize()`, and `RefreshDom` on subsequent untagged relayouts.
+//!
+//! And the RESIZE POLICY the shells run for a resize the platform reports (`CommonWindowState::
+//! resize_needs_full_regeneration`): a layout callback that read the window's exact size is called again for every size that
+//! differs; one that only asked a threshold question (`window_width_less_than`) is called again when an answer flips.
 
 use std::{cell::RefCell, sync::Arc};
 
@@ -152,4 +156,78 @@ fn untagged_relayout_after_resize_reports_refresh_dom() {
         obs[2].width, 320.0,
         "size still reflects the previous resize"
     );
+}
+
+// ---- the resize policy for what a layout callback read of the size --------------------------------------------------------------
+
+/// A layout callback that computes with the window's exact size (a drawer's width in px, the height of a sheet).
+extern "C" fn reads_the_exact_size(_data: RefAny, info: LayoutCallbackInfo) -> Dom {
+    let _ = (info.get_window_width(), info.get_window_height());
+    Dom::create_div()
+}
+
+/// A layout callback that only decides between two layouts: a phone's window and a desktop's.
+extern "C" fn decides_between_two_layouts(_data: RefAny, info: LayoutCallbackInfo) -> Dom {
+    let _ = info.window_width_less_than(600.0) || info.window_height_less_than(500.0);
+    Dom::create_div()
+}
+
+fn window_running(cb: extern "C" fn(RefAny, LayoutCallbackInfo) -> Dom, size: azul_core::geom::LogicalSize) -> HeadlessWindow {
+    let fc_cache = Arc::new(FcFontCache::default());
+    let app_data = Arc::new(RefCell::new(RefAny::new(RecordingState::default())));
+    let icon_provider = SharedIconProvider::from_handle(IconProviderHandle::default());
+
+    let mut options = WindowCreateOptions::default();
+    options.window_state.size.dimensions = size;
+    options.window_state.layout_callback = LayoutCallback::create(cb);
+
+    HeadlessWindow::new(
+        options,
+        app_data,
+        azul::desktop::shell2::common::event::SharedUndoManager::new(),
+        AppConfig::default(),
+        icon_provider,
+        fc_cache,
+        None,
+    )
+    .expect("HeadlessWindow construction must succeed")
+}
+
+#[test]
+fn a_layout_that_read_the_exact_size_is_called_again_for_every_other_size() {
+    use azul_core::geom::LogicalSize;
+    let desktop = LogicalSize { width: 1280.0, height: 800.0 };
+    let mut window = window_running(reads_the_exact_size, desktop);
+    window.regenerate_layout().expect("initial regenerate_layout");
+
+    // 1280 x 800 -> 914 x 411: both landscape, and no breakpoint of the DOM lies between them. The engine re-flowed the DOM it had
+    // and never called layout() again: an app that sizes things in px from the window (a sheet, a drawer) kept the desktop's.
+    for (width, height) in [(914.0, 411.0), (1279.0, 800.0), (1280.0, 799.0), (1100.0, 700.0)] {
+        assert!(
+            window.common.resize_needs_full_regeneration(desktop, LogicalSize { width, height }),
+            "{width} x {height}: the callback computed with 1280 x 800"
+        );
+    }
+    assert!(
+        !window.common.resize_needs_full_regeneration(desktop, desktop),
+        "the size it read: nothing to rebuild"
+    );
+}
+
+#[test]
+fn a_layout_that_only_decides_between_two_layouts_is_re_flowed_inside_each_of_them() {
+    use azul_core::geom::LogicalSize;
+    let desktop = LogicalSize { width: 1280.0, height: 800.0 };
+    let mut window = window_running(decides_between_two_layouts, desktop);
+    window.regenerate_layout().expect("initial regenerate_layout");
+
+    assert!(
+        !window.common.resize_needs_full_regeneration(desktop, LogicalSize { width: 1100.0, height: 700.0 }),
+        "a smaller desktop window: the DOM it has is re-flowed, no rebuild for each step of a drag"
+    );
+    assert!(
+        window.common.resize_needs_full_regeneration(desktop, LogicalSize { width: 914.0, height: 411.0 }),
+        "short: a phone on its side - the answer flipped, though the orientation did not"
+    );
+    assert!(window.common.resize_needs_full_regeneration(desktop, LogicalSize { width: 411.0, height: 914.0 }), "narrow");
 }

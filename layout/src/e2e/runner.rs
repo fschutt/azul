@@ -606,6 +606,16 @@ impl Runner {
                 ProcessEventResult::ShouldIncrementalRelayout
             });
         }
+        // The ROOT stands on the insets it was last laid out for: the simulated device (`display_preset`) or a
+        // window that starts or stops drawing under the bars (`extend_into_safe_area`) moves them with no change of
+        // size, and the layout pass that puts the root where they leave it is owed - what the shells ask for when
+        // the system's insets arrive (port of the check the DLL's `ModifyWindowState` arm makes).
+        if self
+            .layout_window
+            .safe_area_moved_since_layout(&self.window_state)
+        {
+            result = result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
+        }
 
         self.layout_window.sync_frame_report();
         self.layout_window.frame_report.terminal_result = result as u8;

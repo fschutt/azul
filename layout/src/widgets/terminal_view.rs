@@ -2335,7 +2335,11 @@ use azul_css::{
     system::SystemFontType,
 };
 
-use crate::widgets::{cell_grid::cursor_in, data_table::ScrollBar, themes::decl};
+use crate::widgets::{
+    cell_grid::{cursor_in, PinTextScale},
+    data_table::ScrollBar,
+    themes::decl,
+};
 
 /// The view's class (the outer node also carries the app's id).
 pub(crate) const TERMINAL_CLASS_NAME: &str = "__azul-terminal-view";
@@ -2370,6 +2374,16 @@ pub(crate) enum Drag {
         button: TerminalMouseButton,
         last: TerminalPoint,
     },
+    /// A finger has landed and not lifted yet: no selection follows it (its pan scrolls the history through the
+    /// wheel's path, the shell cancels it as a click) and its lift is a tap, which brings the soft keyboard up.
+    Tap,
+}
+
+/// Whether the lift that ends `drag` is a finger's tap: the soft keyboard comes up for it (the engine raises it
+/// by itself only for an editable node, and the terminal's text is not one).
+#[must_use]
+pub(crate) const fn lift_raises_keyboard(drag: Drag) -> bool {
+    matches!(drag, Drag::Tap)
 }
 
 /// What the outer node's handlers and the `VirtualView`'s render share:
@@ -2534,7 +2548,9 @@ fn boxed_text(props: Vec<CssPropertyWithConditions>, text: AzString) -> Dom {
 /// The face's advance, measured on [`PROBE_TEXT`] (`None` where the
 /// render cannot measure).
 fn measured_advance(info: &VirtualViewCallbackInfo, m: &Metrics) -> Option<f32> {
-    let probe = boxed_text(text_props(m), AzString::from_const_str(PROBE_TEXT));
+    // measured under the same cap as the rows it stands for: a cell is as wide as the text that is drawn in it
+    let probe = boxed_text(text_props(m), AzString::from_const_str(PROBE_TEXT))
+        .pin_text_scale();
     let size = info.measure_dom_shrink_to_fit(probe, LogicalSize::new(100_000.0, 1_000.0));
     #[allow(clippy::cast_precision_loss)] // 40
     let advance = size.width / PROBE_TEXT.len() as f32;
@@ -2788,6 +2804,8 @@ pub(crate) fn build_screen(
             AzString::from_const_str(SCREEN_CLASS_NAME)
         )]))
         .with_css_props(CssPropertyWithConditionsVec::from_vec(root))
+        // the screen is a DOM of its own (the `VirtualView`'s): the cap is declared where it is built
+        .pin_text_scale()
         .with_children(kids.into())
 }
 
@@ -2983,7 +3001,9 @@ impl TerminalView {
         Dom::create_div()
             .with_ids_and_classes(IdOrClassVec::from_vec(classes))
             .with_css("position: absolute; top: 0; left: 0; right: 0; bottom: 0; overflow: hidden;")
+            // after the ground: `with_css_props` REPLACES the node's inline rules, the cap would go with them
             .with_css_props(CssPropertyWithConditionsVec::from_vec(ground))
+            .pin_text_scale()
             .with_tab_index(TabIndex::Auto)
             .with_accessibility_info(AccessibilityInfo::named(name, AccessibilityRole::Document))
             .with_dataset(OptionRefAny::Some(shared.clone()))
@@ -3325,6 +3345,13 @@ extern "C" fn on_terminal_mouse_down(mut data: RefAny, mut info: CallbackInfo) -
         let to = scroll_for_thumb(&bar, y - grab - bar.track.1, s.screen.history);
         return scroll_to(&mut data, &s, info, whole(to), None);
     }
+    // A finger (touch points at the press: the shells map the first finger to the mouse's left button): it
+    // selects nothing and reports nothing, its lift is the tap.
+    if info.get_current_window_state().touch_state.num_touches > 0 {
+        set_word_click(&mut data, None);
+        set_drag(&mut data, Drag::Tap);
+        return Update::DoNothing;
+    }
     let (point, right_half) = s.cell(x, y);
     if s.screen.modes.mouse != TerminalMouseMode::Off && !modifiers.shift {
         set_word_click(&mut data, None);
@@ -3388,7 +3415,7 @@ extern "C" fn on_terminal_mouse_move(mut data: RefAny, info: CallbackInfo) -> Up
         return Update::DoNothing;
     };
     match s.drag {
-        Drag::None => Update::DoNothing,
+        Drag::None | Drag::Tap => Update::DoNothing,
         Drag::Thumb { grab } => {
             let Some(bar) = s.bar else {
                 return Update::DoNothing;
@@ -3438,13 +3465,16 @@ extern "C" fn on_terminal_mouse_move(mut data: RefAny, info: CallbackInfo) -> Up
 
 /// A release: a selection gesture ends (a press without a move clears the
 /// selection), a held button is reported released.
-extern "C" fn on_terminal_mouse_up(mut data: RefAny, info: CallbackInfo) -> Update {
+extern "C" fn on_terminal_mouse_up(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some(s) = snap(&mut data) else {
         return Update::DoNothing;
     };
     set_drag(&mut data, Drag::None);
+    if lift_raises_keyboard(s.drag) {
+        info.request_soft_keyboard(true);
+    }
     match s.drag {
-        Drag::None | Drag::Thumb { .. } => Update::DoNothing,
+        Drag::None | Drag::Thumb { .. } | Drag::Tap => Update::DoNothing,
         Drag::Select { last, moved } => {
             let kind = if moved {
                 TerminalViewEventKind::SelectEnd
@@ -3667,6 +3697,21 @@ mod build_tests {
     }
 
     #[test]
+    fn only_a_fingers_lift_brings_the_keyboard_up() {
+        // A mouse's gestures end as they always did; a finger's tap is the one lift that asks for the keyboard.
+        let point = TerminalPoint::default();
+        for drag in [
+            Drag::None,
+            Drag::Select { last: point, moved: true },
+            Drag::Thumb { grab: 3.0 },
+            Drag::Report { button: TerminalMouseButton::Left, last: point },
+        ] {
+            assert!(!lift_raises_keyboard(drag), "{drag:?}");
+        }
+        assert!(lift_raises_keyboard(Drag::Tap));
+    }
+
+    #[test]
     fn the_view_is_one_tab_stop_hosting_a_virtual_view() {
         let dom = fixtures::sample().dom();
         assert_eq!(dom.root.get_tab_index(), Some(TabIndex::Auto));
@@ -3734,6 +3779,24 @@ mod build_tests {
         assert_eq!(a, b);
         assert_ne!(a_texts, b_texts);
         assert_eq!(b_texts[2], "3 directories, 12 files");
+    }
+
+    /// The cells are boxes of a fixed px size and the rows a fixed px tall: text the user's text size made twice as tall would overlap
+    /// the rows around it and leave the grid the cursor, the selection and the pointer are computed on. The cap
+    /// (`--azul-text-scale-max: 1`) is on the host node and on the screen's root (the `VirtualView`'s DOM is one of its own).
+    #[test]
+    fn the_view_pins_the_system_text_size_because_its_cells_are_px_boxes() {
+        use azul_css::css::CssDeclaration;
+        let pins = |style: &azul_css::css::Css| {
+            style.rules.as_ref().iter().any(|rule| {
+                rule.declarations.as_ref().iter().any(|d| {
+                    matches!(d, CssDeclaration::CustomProperty(c)
+                        if c.name.as_str() == "azul-text-scale-max" && c.value.as_str() == "1")
+                })
+            })
+        };
+        assert!(pins(&fixtures::sample().dom().root.style), "the host node");
+        assert!(pins(&screen_dom().root.style), "the root of the screen");
     }
 
     #[test]
