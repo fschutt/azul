@@ -14,6 +14,10 @@
 //!   (the status slot's link pie), nothing announced, no endpoint bound.
 //! - `azmeet_sheet` `{"for": "file" | "room" | "none"}`: the phone's action sheet (File's items, or the
 //!   open room's).
+//! - `azmeet_panel` `{"panel": "chat" | "people" | "statistics" | "closed"}`: what the Preview shows in
+//!   a call (the View tab's buttons, which sit under the sidebar's own "People" for a text search).
+//! - `azmeet_tab` `{"index": 0..3}`: shows a tab of the ribbon (File, Home, Call, View): the tab
+//!   strip's words are icons on a phone, and a scenario names a tab by its place, not by its looks.
 
 use super::*;
 
@@ -23,13 +27,20 @@ pub const OP_LOAD_SAMPLE: &str = "azmeet_load_sample";
 pub const OP_OPEN_ROOM: &str = "azmeet_open_room";
 pub const OP_DEMO_CALL: &str = "azmeet_demo_call";
 pub const OP_SHEET: &str = "azmeet_sheet";
+pub const OP_TAB: &str = "azmeet_tab";
+pub const OP_PANEL: &str = "azmeet_panel";
+
+/// How many tabs the ribbon has: File, Home, Call, View.
+pub(crate) const TAB_COUNT: u64 = 4;
 
 /// The ops and what `list_app_ops` says of them.
-static OPS: [(&str, &str); 4] = [
+static OPS: [(&str, &str); 6] = [
     (OP_LOAD_SAMPLE, "put three sample rooms (a meeting and two chat rooms, with people and messages) into the rooms of this device"),
     (OP_OPEN_ROOM, "open a sample room's view: {\"room\": \"release-night|design|support|none\"}"),
     (OP_DEMO_CALL, "show the call screen of a sample room with its people as participants: {\"room\": \"release-night\"}"),
     (OP_SHEET, "open the phone's action sheet: {\"for\": \"file|room|none\"}"),
+    (OP_TAB, "show a tab of the ribbon: {\"index\": 0|1|2|3} (File, Home, Call, View)"),
+    (OP_PANEL, "what the Preview shows in a call: {\"panel\": \"chat|people|statistics|closed\"}"),
 ];
 
 /// A sample room: its id (the op's name for it), code, kind, the people besides this device (device
@@ -107,6 +118,17 @@ fn answer(json: &serde_json::Value) -> CustomE2eOpResult {
 
 fn failed(why: &str) -> CustomE2eOpResult {
     answer(&serde_json::json!({ "success": false, "error": why }))
+}
+
+/// The panel an op names.
+fn panel_of(name: &str) -> Option<SidePanel> {
+    match name {
+        "chat" => Some(SidePanel::Chat),
+        "people" => Some(SidePanel::People),
+        "statistics" => Some(SidePanel::Statistics),
+        "closed" => Some(SidePanel::Closed),
+        _ => None,
+    }
 }
 
 /// The sample room an op names.
@@ -248,6 +270,20 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
                 None => failed("no room is open"),
             },
             _ => failed("a sheet is for file, room or none"),
+        },
+        OP_PANEL => match panel_of(&text("panel")) {
+            Some(panel) => {
+                set_panel(&mut s, panel);
+                answer(&serde_json::json!({ "success": true }))
+            }
+            None => failed("a panel is chat, people, statistics or closed"),
+        },
+        OP_TAB => match args.get("index").and_then(serde_json::Value::as_u64) {
+            Some(index) if index < TAB_COUNT => {
+                s.ribbon_tab = index as usize;
+                answer(&serde_json::json!({ "success": true, "index": index }))
+            }
+            _ => failed("a tab is 0 (File), 1 (Home), 2 (Call) or 3 (View)"),
         },
         _ => {
             return CustomE2eOpResult {

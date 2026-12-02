@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# The scenario files of AzCalendar and AzMeet (AzChat) and their pictures, on a GitHub runner (the bindings must be
+# generated first):
+#
+#   scripts/remote.sh run <sha> ubuntu-22.04 'bash scripts/ci/wp_a_frame.sh' --codegen \
+#       --artifacts $'target/pictures/wp-a/*/*.png\ntarget/pictures/wp-a/*.txt'
+#
+# One app only (the other is skipped):  bash scripts/ci/wp_a_frame.sh AzCalendar
+#
+# A libazul with the debug server, the E2E scripting and the test hooks (`build-dll,test-hooks`), the apps over it, then
+# every scenario file through the engine's own executor (AZ_E2E=<file>: the app runs the file and exits):
+#   - examples/<app>/e2e/*_desktop.json: the desktop's 1280 x 800 window (the sidebar, the ribbon with words, the docked Preview);
+#   - examples/<app>/e2e/*_phone.json: the phone's file. On a phone it runs as it is; here the file gets the display of a
+#     Pixel 8 (`resize` 411 x 915, `set_display_preset pixel8`) and the app is told it is a phone (AZCAL_FORM / AZMEET_FORM=phone:
+#     a desktop is no touch platform, which the form factor "auto" asks for) - a host copy of the same steps, not another file.
+# Each run has a data folder of its own (a first start: no events, no rooms), no meeting server (a port nothing listens on) and the
+# headless backend (an in-memory keyring). The pictures of a run land in target/pictures/wp-a/<app>-<file>/, its output in
+# target/pictures/wp-a/<app>-<file>.txt.
+set +e
+only="${1:-}"
+out=target/pictures/wp-a
+mkdir -p "$out"
+cargo build -p azul-dll --features "${AZ_DLL_FEATURES:-build-dll,test-hooks}" 2>&1 | tail -3
+link=$(mktemp -d)
+cp target/debug/libazul.so "$link/"
+export AZ_LINK_PATH="$link"
+cargo build -p AzCalendar -p AzMeet 2>&1 | grep -E "^(error|warning: unused)|-->|Finished" | head -80
+# the binaries find the library in the folder the build was pointed at
+export LD_LIBRARY_PATH="$link${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+status=0
+
+# The file a phone scenario is run from on the host: the phone's steps behind the display of a Pixel 8, on any platform.
+host_copy() { # <phone scenario> <copy to write>
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+tests = json.load(open(sys.argv[1]))
+if isinstance(tests, dict):
+    tests = [tests]
+for test in tests:
+    test["only_on"] = ["linux", "macos", "windows"]
+    test["steps"] = [{"op": "resize", "width": 411, "height": 915}, {"op": "set_display_preset", "preset": "pixel8"}] + test["steps"]
+json.dump(tests, open(sys.argv[2], "w"), indent=1)
+PY
+}
+
+# One scenario file of one app: <app> <scenario file> <form: desktop | phone>
+run_file() {
+  local app="$1" path="$2" form="$3"
+  local stem label bin data file
+  stem=$(basename "$path" .json)
+  label="$app-$stem"
+  bin="$PWD/target/debug/$app"
+  data=$(mktemp -d)
+  file="$PWD/$path"
+  if [ "$form" = phone ]; then
+    file="$data/$stem.host.json"
+    host_copy "$PWD/$path" "$file"
+  fi
+  mkdir -p "$out/$label"
+  # a battery for the status slot: the headless run reads it at every query
+  echo "battery 72 discharging" > "$data/battery"
+  if [ "$app" = AzCalendar ]; then
+    AZ_E2E="$file" AZ_E2E_SHOT_DIR="$PWD/$out/$label" AZ_BACKEND=headless AZ_LOG=off AZ_BATTERY_STATE_FILE="$data/battery" \
+      AZLIN_DATA="$data/azlin" AZLIN_CONFIG=off AZCAL_FORM="$form" \
+      timeout 600 "$bin" --data "$data/calendar" --worker http://127.0.0.1:9 --mode light --language en > "$out/$label.txt" 2>&1
+  else
+    AZ_E2E="$file" AZ_E2E_SHOT_DIR="$PWD/$out/$label" AZ_BACKEND=headless AZ_LOG=off AZ_BATTERY_STATE_FILE="$data/battery" \
+      AZLIN_DATA="$data/azlin" AZLIN_CONFIG=off AZMEET_FORM="$form" \
+      timeout 600 "$bin" --data-dir "$data/meet" --name Ada --worker http://127.0.0.1:9 --relay off --mode light --language en > "$out/$label.txt" 2>&1
+  fi
+  local code=$?
+  echo "=== scenario $label ($form) exit $code"
+  grep -E "^test |^---- |test result|step [0-9]+: |^\[e2e\] picture" "$out/$label.txt" | head -160
+  [ "$code" = 0 ] || status=1
+}
+
+for app in AzCalendar AzMeet; do
+  [ -z "$only" ] || [ "$only" = "$app" ] || continue
+  case "$app" in
+    AzCalendar) dir=examples/azul-calendar/e2e ;;
+    AzMeet) dir=examples/azul-meet/e2e ;;
+  esac
+  for path in "$dir"/*_desktop.json; do
+    [ -f "$path" ] && run_file "$app" "$path" desktop
+  done
+  for path in "$dir"/*_phone.json; do
+    [ -f "$path" ] && run_file "$app" "$path" phone
+  done
+done
+
+ls -la "$out"
+exit "$status"

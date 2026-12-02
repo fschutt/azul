@@ -1,0 +1,717 @@
+[
+ {
+  "name": "azmeet_phone_first_look_the_rail_the_tab_row_and_the_start_page",
+  "description": "AzMeet on a phone (411 dp wide): the tab row is the full width with icon squares, the 18 px rail stands under it (New chat room and New meeting at its foot, the link strength in the status slot), the start page is the main view, there is no Preview and no camera or microphone is opened.",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-app-frame-phone"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-app-frame-rail"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-sidebar-rail"
+   },
+   {
+    "op": "assert_layout",
+    "selector": ".__azul-native-sidebar-rail",
+    "property": "width",
+    "expected": 18,
+    "tolerance": 0.6
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-preview-bottom"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-preview-right"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_new"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_new_chat_room"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-sidebar-status"
+   },
+   {
+    "op": "print",
+    "text": "picture: first look: the rail, the tab row, the start page"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azmeet_phone_the_drawer_holds_the_rooms_and_choosing_one_closes_it",
+  "description": "The toggle opens the sidebar as a drawer that pushes the view aside: the rooms with the meeting's unread count; choosing a room closes the drawer and shows the room, its facts in the bottom pane.",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": ".__azul-native-sidebar-toggle"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-sidebar-expanded"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-app-frame-catcher"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Meeting 4k7-29q"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Chat room xq4-8kd"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Chat room m2n-77x"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-sidebar-badge"
+   },
+   {
+    "op": "print",
+    "text": "picture: the drawer: the rooms, the meeting with 2 unread"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "text": "Chat room xq4-8kd"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-sidebar-rail"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-app-frame-catcher"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "New icons are in the folder."
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-preview-bottom"
+   },
+   {
+    "op": "print",
+    "text": "picture: the room opened from the drawer: the conversation, the facts in the bottom pane"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azmeet_phone_a_room_is_the_conversation_and_its_facts_are_the_bottom_pane",
+  "description": "The meeting is open: the conversation fills the view, the room's facts are the bottom pane (Copy link; participants and security behind (?)), the rail keeps the open room and the unread ones with Join call at its foot.",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_open_room",
+    "room": "release-night"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Is the gate green?"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-preview-bottom"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-preview-right"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-preview-help"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-sidebar-quick-button"
+   },
+   {
+    "op": "print",
+    "text": "picture: the meeting: the conversation, the bottom pane, Join call in the rail"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azmeet_phone_sheets_a_rooms_and_files",
+  "description": "A long press on a room's row opens its sheet (Open, Join call, Copy link, Leave room in red); File's `...` opens File's (Settings, Direct call, Connection settings); the scrim closes them.",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_sheet",
+    "for": "room"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-action-sheet"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-action-sheet-danger"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Join call"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Leave room"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "print",
+    "text": "picture: a room's sheet"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": ".__azul-native-action-sheet-scrim"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-action-sheet"
+   },
+   {
+    "op": "azmeet_sheet",
+    "for": "file"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-action-sheet"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Connection settings"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "print",
+    "text": "picture: File's sheet"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": ".__azul-native-action-sheet-scrim"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-action-sheet"
+   }
+  ]
+ },
+ {
+  "name": "azmeet_phone_the_call_is_the_view_and_its_chat_the_bottom_pane",
+  "description": "A call (the people are the sample's, no camera or microphone is opened): the tiles are the view, the call's chat the bottom pane, the microphone at the rail's foot nearest the thumb; the Call and View tabs are icons.",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_demo_call",
+    "room": "release-night"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-preview-bottom"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-sidebar-quick-button"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Anna"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "print",
+    "text": "picture: the call on a phone"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azmeet_tab",
+    "index": 2
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: the Call tab on a phone: icons"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azmeet_tab",
+    "index": 3
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_panel",
+    "panel": "people"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: the View tab, the bottom pane showing the people"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azmeet_phone_dark_and_the_system_text_sizes",
+  "description": "The room in the dark mode, then at the system text sizes 1.3 and 2.0: the rail and the tab row keep their size, the text grows, nothing is cut off the screen.",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "dark"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_open_room",
+    "room": "release-night"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: dark: the room"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "set_system_accessibility",
+    "text_scale": 1.3
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-sidebar-rail"
+   },
+   {
+    "op": "assert_layout",
+    "selector": ".__azul-native-sidebar-rail",
+    "property": "width",
+    "expected": 18,
+    "tolerance": 0.6
+   },
+   {
+    "op": "print",
+    "text": "picture: the room at the text size 1.3"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "set_system_accessibility",
+    "text_scale": 2.0
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-sidebar-rail"
+   },
+   {
+    "op": "assert_layout",
+    "selector": ".__azul-native-sidebar-rail",
+    "property": "width",
+    "expected": 18,
+    "tolerance": 0.6
+   },
+   {
+    "op": "print",
+    "text": "picture: the room at the text size 2.0"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "set_system_accessibility",
+    "reset": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   }
+  ]
+ }
+]

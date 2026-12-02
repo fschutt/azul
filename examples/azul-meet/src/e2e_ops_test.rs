@@ -85,3 +85,20 @@ fn the_demo_call_is_the_call_screen_with_the_people_as_participants_and_a_direct
     assert_eq!((view.link_strength.percent, view.link_strength.tone), (100, nav::Tone::Good));
     assert_eq!(view.selected_room.as_deref(), Some("release-night"));
 }
+
+#[test]
+fn a_tab_is_named_by_its_place_and_the_ribbon_has_as_many_as_the_op_takes() {
+    // File, Home, Call and View: the op's limit is the ribbon's tab count
+    assert_eq!(TAB_COUNT, 4);
+    assert!(OPS.iter().any(|(name, _)| *name == OP_TAB));
+}
+
+#[test]
+fn a_panel_is_named_by_its_word_and_nothing_else_is_a_panel() {
+    assert_eq!(panel_of("chat"), Some(SidePanel::Chat));
+    assert_eq!(panel_of("people"), Some(SidePanel::People));
+    assert_eq!(panel_of("statistics"), Some(SidePanel::Statistics));
+    assert_eq!(panel_of("closed"), Some(SidePanel::Closed));
+    assert_eq!(panel_of("Chat"), None);
+    assert_eq!(panel_of(""), None);
+}
