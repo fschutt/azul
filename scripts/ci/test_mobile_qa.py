@@ -1222,12 +1222,14 @@ class MapsScriptTests(unittest.TestCase):
         self.assertIn("a double tap on the map drops a pin and opens its place", self.TEXT)
         self.assertNotIn("AZMAPS_VIEW before the double tap", self.TEXT)
 
-    def test_the_popover_checks_wait_for_wp_p_and_do_not_fail_the_step(self):
+    def test_the_popover_checks_stay_informational_until_wp_e2_answers_and_do_not_fail_the_step(self):
         text = self.TEXT
         for check in ("the layers key opens something (the picture changes)", "a style pick in the popover changes the map (AZMAPS_STYLE, and the picture)"):
             at = text.index(check)
             self.assertIn("required=False", text[at:at + 400], check)
-        self.assertIn("the popover of a phone is WP-P's", text)
+        # 2 Dec 2026 (main): WP-P's inline popups are on master since 964f022e73, so a layers key that opens nothing is an open question for WP-E2, not a missing popover
+        self.assertIn("an open question for WP-E2: WP-P's inline popups are on master", text)
+        self.assertNotIn("the popover of a phone is WP-P's", text)
 
     def test_the_keyboard_step_takes_the_apps_own_field_when_there_is_no_field_named_textinput(self):
         self.assertIn("def first_field_name", self.TEXT)
