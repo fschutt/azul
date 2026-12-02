@@ -1,6 +1,5 @@
-//! The audio side of the built-in recognizer, pure: a resampler from whatever rate the microphone
-//! delivers to the 16 kHz the model takes, and an end-pointer that finds the one utterance in a
-//! stream (where speech starts, where it ends, a little before and after). std only.
+//! Pure-Rust audio frontend for the built-in speech recognizer (std only): streaming
+//! resampler to 16 kHz and utterance end-pointer.
 
 // The items are `pub` for the tests and for the parts of the module that are re-exported.
 #![allow(unreachable_pub)]
@@ -33,11 +32,11 @@ pub struct Resampler {
 /// Steps of the kernel table per input sample.
 const KERNEL_PHASES: usize = 128;
 
-/// Zero crossings of the sinc on each side of the centre: more is sharper and dearer.
+/// Sinc zero crossings per side of center; higher values sharpen the filter at greater cost.
 const ZERO_CROSSINGS: f64 = 14.0;
 
 impl Resampler {
-    /// A resampler for input at `rate` Hz (a rate of 0 is taken as the model's: nothing to do).
+    /// Creates a resampler for `rate` Hz input (`0` or `MODEL_RATE` passes through unchanged).
     #[must_use]
     pub fn new(rate: u32) -> Self {
         if rate == 0 || rate == MODEL_RATE {
@@ -71,7 +70,7 @@ impl Resampler {
         resampler
     }
 
-    /// The kernel at `offset` input samples from its centre, exactly.
+    /// Kernel value at `offset` input samples from center.
     fn kernel(&self, offset: f64) -> f64 {
         let x = offset * 2.0 * self.cutoff;
         let sinc = if x.abs() < 1e-9 {
@@ -101,8 +100,7 @@ impl Resampler {
         f64::from(self.table[low]) * (1.0 - fraction) + f64::from(self.table[low + 1]) * fraction
     }
 
-    /// What `input` (more of the stream) adds to the output. A call may return nothing while the
-    /// kernel still waits for later samples.
+    /// Resamples `input` into 16 kHz output; may return an empty `Vec` while buffering samples for the kernel.
     pub fn process(&mut self, input: &[f32]) -> Vec<f32> {
         if self.passthrough {
             return input.to_vec();
@@ -319,9 +317,7 @@ impl Endpointer {
         let rms = Self::rms(frame);
         let mut threshold = (self.noise_floor() * self.vad.ratio).max(self.vad.min_rms);
         if self.speaking && self.speech_frames > 0 {
-            // Once it is going, a stretch of the room that is louder than the room's usual
-            // (a click, the loudspeaker's tail) must not hold the end off: a frame counts as the
-            // speech going on only when it is a good part of how loud the speech was.
+            // Require sustained speech energy once active so transient clicks or loudspeaker tails do not extend the utterance.
             let mean = (self.speech_sum / f64::from(self.speech_frames)) as f32;
             threshold = threshold.max(self.vad.continue_ratio * mean);
         }
@@ -396,10 +392,8 @@ impl Endpointer {
         self.last_voiced_end.saturating_sub(self.speech_from) * 1000 / u64::from(MODEL_RATE)
     }
 
-    /// Begins the next utterance of the same stream after [`Self::take`] or [`Self::finish`]: what
-    /// was pushed since the end is not lost (what has not been looked at yet is looked at by the
-    /// next push, and the last of what has is the pre-roll of the next utterance), the noise floor
-    /// and the position in the stream go on.
+    /// Begins the next utterance after [`Self::take`] or [`Self::finish`], keeping buffered
+    /// post-end samples (and pre-roll), noise floor, and stream position.
     pub fn next_utterance(&mut self) {
         let keep = (self.vad.preroll_ms as usize * MODEL_RATE as usize / 1000)
             + (Self::ms_to_frames(self.vad.onset_ms) as usize + 1) * FRAME;

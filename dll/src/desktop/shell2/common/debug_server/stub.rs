@@ -42,11 +42,11 @@ pub use LogCategory::*;
 
 /// Opaque request type so signatures referencing `spmc::Receiver<DebugRequest>`
 /// (e.g. `run_headless`) still type-check in the lean build. No requests are
-/// ever produced — the receiver is always `None`.
+/// ever produced -- the receiver is always `None`.
 #[derive(Debug, Clone, Copy)]
 pub struct DebugRequest;
 
-/// Always `false` in the lean build — the debug server is compiled out.
+/// Always `false` in the lean build -- the debug server is compiled out.
 #[inline(always)]
 pub fn is_debug_enabled() -> bool {
     false
@@ -59,16 +59,11 @@ pub fn scripted_run_owns_the_clock() -> bool {
     false
 }
 
-/// Whether the `log_*!` macros may reach a sink in the lean build. Unlike the
-/// full server (which gates on `is_debug_enabled()` to feed its queue), the lean
-/// build forwards messages to the `log` facade, so this is ON unless `AZ_LOG=off`:
-/// it only says a sink exists. WHAT passes is the level, which a run that asked
-/// for nothing keeps at Error (`azul_core::log_filter::configured_level`, one
-/// reading for the gate and the facade alike) - so an app never "just exits with
-/// no error", and an ordinary run does not print the Debug firehose either (it
-/// printed 3.4 million lines in two minutes of an editor until 2026-11-20).
-/// `AZ_LOG=off` returns false here (and the macro bodies stay dead), so logging
-/// can be fully silenced.
+/// Returns whether `log_*!` macros reach a `log` sink in the lean build (`true` unless
+/// `AZ_LOG` is `0`/`off`/`false`/`none`/`no`/`disable`/`disabled`).
+///
+/// Level filtering is handled by `azul_core::log_filter::configured_level` (defaulting to
+/// `Error` when unset so fatal errors surface without emitting debug logs).
 #[cfg(feature = "std")]
 pub fn log_active() -> bool {
     use std::sync::OnceLock;
@@ -86,7 +81,7 @@ pub fn log_active() -> bool {
     })
 }
 
-/// no_std lean builds have no env / logger — logging is unavailable.
+/// no_std lean builds have no env / logger -- logging is unavailable.
 #[cfg(not(feature = "std"))]
 #[inline(always)]
 pub fn log_active() -> bool {

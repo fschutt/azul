@@ -1,16 +1,8 @@
-//! Wayland screen read for the eyedropper: the desktop portal's
-//! `org.freedesktop.portal.Screenshot.Screenshot` call.
+//! Wayland screen capture for the eyedropper via `org.freedesktop.portal.Screenshot.Screenshot`.
 //!
-//! A Wayland client cannot read the screen: the compositor shows nothing
-//! but the client's own surfaces. The portal is the sanctioned way - the
-//! compositor (GNOME, KDE, sway + xdg-desktop-portal-wlr, ...) shows ITS
-//! permission dialog ("Allow <app> to take a screenshot?"), and on consent
-//! hands back a PNG file. That dialog is the opt-in the eyedropper wants on
-//! a platform without free screen access; a refusal cancels the pick.
-//!
-//! The call blocks the calling thread for the user's answer (bounded - see
-//! [`PORTAL_DIALOG_TIMEOUT`]); the dialog is the compositor's, so the
-//! blocked event loop is not what the user is looking at.
+//! Because Wayland clients cannot read other surfaces directly, the desktop portal displays the
+//! compositor's permission prompt and returns a PNG file on consent (or cancels on refusal).
+//! Blocks the calling thread up to [`PORTAL_DIALOG_TIMEOUT`] while the compositor drives the prompt.
 
 use std::{collections::HashMap, time::Duration};
 
@@ -68,9 +60,7 @@ fn portal_screenshot_png() -> Option<Vec<u8>> {
     )
     .ok()?;
 
-    // Request/Response: predict the Request object path from our unique
-    // name + handle token, subscribe BEFORE calling (the answer can be
-    // immediate), then wait for it.
+    // Subscribe to `Request::Response` before calling Screenshot so immediate replies are not missed.
     let unique = conn.unique_name().map(|n| n.to_string())?;
     let sender_token = unique.trim_start_matches(':').replace('.', "_");
     let token = format!(

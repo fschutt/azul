@@ -635,7 +635,8 @@ jobs:
           cmdline-tools-version: 12266719
           packages: platform-tools
       - name: Install SDK build-tools + platform
-        run: sdkmanager "build-tools;34.0.0" "platforms;android-34"
+        # scripts/ci/sdk_install.sh: three tries, and a package that did not arrive stops the job here (sdkmanager prints "Archive is not a ZIP archive" for a damaged download and goes on)
+        run: bash scripts/ci/sdk_install.sh "platform-tools" "build-tools;34.0.0" "platforms;android-34"
       - uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
         id: ndk
         with:

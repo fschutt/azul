@@ -1,12 +1,8 @@
-//! The one rule for the characters of text that comes into azul.
+//! Single entry-point normalization (`normalize_input_text`) for all incoming text.
 //!
-//! A document's markup (before a loader tokenizes it, and what its character references
-//! decode to), the text a node is built or replaced with, the text attributes a person reads,
-//! typed, composed, pasted and accessibility-set text, and font family names all pass
-//! [`normalize_input_text`]. So what reads text after them (shaping, line breaking, a PDF's
-//! `ToUnicode` map, the accessibility tree, the markup writer) never meets these characters
-//! and need not guard against them. Each special case is a row of [`INPUT_CHAR_RULES`] that
-//! cites the standard it follows; a character no row names is kept.
+//! Markup, DOM text, edits, clipboard/IME text, accessibility text, and font family names are
+//! normalized against [`INPUT_CHAR_RULES`] before reaching shaping, line breaking, PDF `ToUnicode`,
+//! accessibility, or markup output. Unlisted characters are preserved unchanged.
 
 use alloc::{borrow::Cow, string::String};
 use core::cmp::Ordering;
@@ -41,36 +37,25 @@ const fn row(first: char, last: char, action: InputCharAction) -> InputCharRule 
     }
 }
 
-/// U+FFFD REPLACEMENT CHARACTER, which stands for a character that cannot be kept.
+/// U+FFFD replacement character used for disallowed code points.
 static REPLACEMENT: InputCharAction = InputCharAction::Replace('\u{FFFD}');
 
-/// The characters the rule changes, sorted and disjoint; every other character stays.
+/// Sorted, disjoint character normalization rules; unlisted characters remain unchanged.
 ///
-/// Kept on purpose, as both HTML and XML 1.0 keep them: tab and line feed, DEL and the C1
-/// controls, and the noncharacters U+FDD0 to U+FDEF and the last two of each plane above the
-/// first (U+1FFFE, U+1FFFF ... U+10FFFF), which XML counts as characters and Unicode allows
-/// in interchange (Corrigendum #9).
+/// Preserves tab, LF, DEL, C1 controls, and XML/Unicode-valid noncharacters (`U+FDD0..=U+FDEF`
+/// and `U+1FFFE..=U+10FFFF` plane endings).
 pub static INPUT_CHAR_RULES: &[InputCharRule] = &[
-    // NULL: HTML's tokenizer reads it as U+FFFD wherever its tree construction does not
-    // ignore it (13.2.5, "unexpected-null-character"); XML 1.0 has no NULL (2.2, `Char`),
-    // and a C string ends at one.
+    // U+0000 -> U+FFFD per HTML 13.2.5 ("unexpected-null-character") and XML 1.0 Char rules.
     row('\u{0}', '\u{0}', REPLACEMENT),
-    // The C0 controls but tab, line feed, form feed and carriage return: HTML keeps them as a
-    // parse error (13.2.3.5, "control-character-in-input-stream"), but they are no XML 1.0
-    // `Char`, so no XML loader reads them and no XML writer can write them. U+FFFD keeps them
-    // visible, as CSS Text 3 asks a control character to be painted, instead of dropping them.
+    // Disallowed C0 controls -> U+FFFD so they render visibly (CSS Text 3) without invalid XML Chars.
     row('\u{1}', '\u{8}', REPLACEMENT),
     row('\u{B}', '\u{B}', REPLACEMENT),
-    // FORM FEED: white space to HTML, no XML `Char`: the space both read alike.
+    // U+000C (form feed) -> ASCII space for HTML/XML interoperability.
     row('\u{C}', '\u{C}', InputCharAction::Replace(' ')),
-    // CARRIAGE RETURN: CR LF and a lone CR are one line feed (HTML 13.2.3.5, "normalize
-    // newlines"; XML 1.0 2.11, "End-of-Line Handling").
+    // U+000D (CR) -> LF per HTML 13.2.3.5 and XML 1.0 2.11.
     row('\r', '\r', InputCharAction::LineBreak),
     row('\u{E}', '\u{1F}', REPLACEMENT),
-    // U+FFFE and U+FFFF: noncharacters HTML keeps as a parse error (13.2.3.5,
-    // "noncharacter-in-input-stream") but XML 1.0 has no `Char` for. In UTF-16 the first
-    // reads as a byte-swapped byte order mark and the second as the end-of-text sentinel of
-    // text iterators.
+    // U+FFFE/U+FFFF -> U+FFFD (HTML parse error; invalid XML 1.0 Char and UTF-16 BOM/sentinel).
     row('\u{FFFE}', '\u{FFFF}', REPLACEMENT),
 ];
 
@@ -88,10 +73,7 @@ const fn lead_byte(code: u32) -> usize {
     lead as usize
 }
 
-/// Which bytes start a character one of `rules` names.
-///
-/// The scan's filter, made from the rows: a text without such a byte is passed without a
-/// single lookup.
+/// Lookup table of UTF-8 lead bytes covered by `rules` for fast-path ASCII/non-matching scans.
 const fn lead_bytes_of(rules: &[InputCharRule]) -> [bool; 256] {
     let mut leads = [false; 256];
     let mut i = 0;

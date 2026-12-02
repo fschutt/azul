@@ -1,12 +1,8 @@
-//! The pure part of the Bonjour lookup (`bonjour.rs`, iOS): what the system's `dns_sd` hands to a
-//! callback, parsed and assembled without a system call, so every target tests it. Nothing in here
-//! trusts its input: it is what a neighbour on the local network announced, as the system relayed it.
+//! Pure wire-format parsing and assembly for iOS Bonjour (`dns_sd`) callbacks.
 //!
-//! A peer that announced itself through `iroh-mdns-address-lookup` is, on the link,
-//! `<id>._irohv1._udp.local.` with one SRV record per UDP port (target `<id>-<port>.local.`), address
-//! records on those targets, and a PTR record under `_irohv1._udp.local.` (swarm-discovery 0.6.5 and
-//! newer: the PTR record and a TTL are what Bonjour browsing needs). `<id>` is the endpoint id as
-//! base32 (RFC 4648, lower case, no padding): 52 characters.
+//! All inputs come from untrusted local-network mDNS announcements (`<id>._irohv1._udp.local.`,
+//! SRV records per UDP port targeting `<id>-<port>.local.`, address records, and PTR records),
+//! where `<id>` is the 52-character unpadded lowercase RFC 4648 base32 endpoint ID.
 
 use std::{
     collections::BTreeMap,
@@ -68,10 +64,7 @@ pub(super) struct Srv {
     pub(super) target: String,
 }
 
-/// An SRV record's data (RFC 2782): priority, weight, port (each 16 bits, big endian), then the
-/// target name. `dns_sd` delivers names uncompressed; a compression pointer, a label over 63
-/// bytes, a name over 255, a name that does not end, bytes after the name, or a name that is not
-/// plain host-name characters is `None`, never a panic.
+/// Parses an uncompressed RFC 2782 SRV record (`priority`, `weight`, `port`, target hostname); returns `None` on malformed or non-hostname data.
 pub(super) fn parse_srv(rdata: &[u8]) -> Option<Srv> {
     if rdata.len() < 7 {
         return None;
@@ -158,11 +151,7 @@ pub(super) fn describe_error(code: i32) -> String {
     }
 }
 
-/// The value of the attribute `key` in the data of a TXT record (RFC 6763, section 6): strings of
-/// at most 255 bytes, each behind a length byte, `key=value` (a string without `=` is an attribute
-/// without a value, and has none). Keys are case-insensitive, the first one of a key counts, a
-/// value may hold `=` or be empty. `None` when the key is absent, has no value, or the value is not
-/// UTF-8, and when the data runs out in the middle of a string: never a panic.
+/// Looks up the first case-insensitive `key=value` UTF-8 attribute in an RFC 6763 TXT record; returns `None` if missing, valueless, invalid UTF-8, or truncated.
 pub(super) fn txt_value(rdata: &[u8], key: &str) -> Option<String> {
     let mut at = 0usize;
     while at < rdata.len() {
@@ -180,10 +169,7 @@ pub(super) fn txt_value(rdata: &[u8], key: &str) -> Option<String> {
     None
 }
 
-/// The key a host name is filed under while a lookup collects the SRV targets and the addresses of
-/// their hosts: lower case with one trailing dot. DNS names are case-insensitive, and the system may
-/// hand a name back in another case or without its root dot than the SRV record carried it in; two
-/// spellings of one host must find each other.
+/// Normalizes a hostname lookup key to lowercase with a single trailing dot for case-insensitive matching.
 pub(super) fn host_key(name: &str) -> String {
     let mut key = name.to_ascii_lowercase();
     if !key.ends_with('.') {
@@ -192,9 +178,7 @@ pub(super) fn host_key(name: &str) -> String {
     key
 }
 
-/// The socket addresses of one peer: for every SRV target its port with the addresses found for
-/// that target, in the order of the target names, each address once, only those a dial can use
-/// ([`usable_peer_addr`]), at most [`MAX_ADDRESSES_PER_PEER`].
+/// Collects up to [`MAX_ADDRESSES_PER_PEER`] unique usable socket addresses across SRV targets in target order.
 pub(super) fn assemble(
     ports: &BTreeMap<String, u16>,
     hosts: &BTreeMap<String, Vec<IpAddr>>,

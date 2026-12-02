@@ -905,14 +905,7 @@ impl LayoutWindow {
     }
 }
 
-/// How long this window's frames take, for the app itself: what
-/// `CallbackInfo::get_frame_timings` answers ([`LayoutWindow::frame_timings`]).
-///
-/// An app that adapts its own work to the frame rate (a map that draws fewer
-/// tiles while frames are slow, a list that renders fewer rows) had no clock
-/// for it: the per-phase spans of `AZ_PROFILE` are for a profiler, not for the
-/// app. Microseconds of the monotonic clock; `0` where there is nothing to
-/// report yet.
+/// Monotonic-clock frame timings (in microseconds, `0` when unmeasured) returned by `CallbackInfo::get_frame_timings` (`LayoutWindow::frame_timings`) for runtime work adaptation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(C)]
 pub struct FrameTimings {
@@ -922,11 +915,7 @@ pub struct FrameTimings {
     /// rate while frames follow each other (an animation, a drag); long after
     /// an idle stretch. `0` before the second frame.
     pub frame_interval_us: u64,
-    /// The work of the last presented frame, from the start of its first
-    /// layout pass to its presentation: layout, display list, painting and
-    /// the hand-off to the renderer (not the callbacks that asked for it).
-    /// `0` for a frame that needed no layout pass (a scroll, a repaint of
-    /// the same display list).
+    /// Duration in microseconds from the start of the first layout pass to presentation (layout, display list, painting, and renderer hand-off, excluding callbacks); `0` when no layout pass ran.
     pub frame_work_us: u64,
     /// The last layout pass alone: style, layout and display list.
     pub layout_us: u64,
@@ -976,8 +965,7 @@ pub struct FrameTimings {
     pub gpu_frame_build_us: u64,
     /// GPU path, last frame: Time drawing the frame: texture uploads and draw calls (UI thread).
     pub gpu_render_us: u64,
-    /// GPU path, last frame: Picture cache tiles whose content the renderer drew again (a tile
-    /// that is only moved or scaled by the compositor is not one; whole process, like the glyphs).
+    /// Process-wide count of GPU picture-cache tiles whose content was re-rasterized last frame (excludes compositor-only moves and scales).
     pub gpu_tiles_drawn: u64,
 }
 
@@ -1877,6 +1865,8 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         recorded_size_queries: _,
         // A six-bit mask, keyed by nothing.
         recorded_style_dependencies: _,
+        // One flag.
+        system_style_notice: _,
         // Two flags, one language, and the app's language list - bounded by
         // the app's configuration, not by the document.
         depends_on_locale: _,
@@ -1980,6 +1970,8 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         hover_manager: _,
         virtual_view_manager: _,
         transient_windows: _,
+        // At most `MAX_OPEN_MENUS` menus, each one `Menu` the app built.
+        menu_overlays: _,
         laid_out_dock_generation: _,
         inline_tear: _,
         pointer_capture: _,
@@ -2423,6 +2415,9 @@ pub struct LayoutWindow {
     /// which is read conservatively - see
     /// `SystemStyleDependencies::dom_depends_on_change`.
     pub recorded_style_dependencies: azul_core::callbacks::SystemStyleDependencies,
+    /// The system's style changed since the last event pass: the dispatcher turns it into ONE
+    /// `SystemStyleChange` event, and clears it.
+    pub system_style_notice: crate::event_determination::SystemStyleNotice,
     /// This window's place in its App's global-hotkey manager: the shared
     /// handle and the window's sequence number. `regenerate_layout` hands
     /// every `layout()` pass's declarations (`LayoutCallbackInfo::
@@ -2798,6 +2793,9 @@ pub struct LayoutWindow {
     /// and under which `DomId` each one's content is laid out. See
     /// `crate::transient`.
     pub transient_windows: crate::transient::TransientWindowManager,
+    /// The menus this window shows inside itself when it has one surface (a phone): every
+    /// `Menu` an app opened, until it is picked from or closed. See `crate::menu_overlay`.
+    pub menu_overlays: crate::menu_overlay::MenuOverlays,
     /// The node that captured the pointer (`CallbackInfo::capture_pointer`):
     /// while set, mouse moves and the release are delivered to THIS node no
     /// matter what is under the cursor — W3C `setPointerCapture`. A slider
@@ -4628,6 +4626,7 @@ impl LayoutWindow {
             frame_report: FrameReport::default(),
             recorded_size_queries: (Vec::new(), false),
             recorded_style_dependencies: azul_core::callbacks::SystemStyleDependencies::empty(),
+            system_style_notice: crate::event_determination::SystemStyleNotice::default(),
             global_hotkeys: crate::managers::global_hotkey::WindowHotkeys::new(
                 app_services.hotkeys.clone(),
             ),
@@ -4751,6 +4750,7 @@ impl LayoutWindow {
             laid_out_dock_generation: 0,
             inline_tear: None,
             transient_windows: crate::transient::TransientWindowManager::new(),
+            menu_overlays: crate::menu_overlay::MenuOverlays::new(),
             pointer_capture: None,
             pending_transient_diff: crate::transient::TransientDiff::default(),
             gpu_state_manager: GpuStateManager::new(
@@ -5997,28 +5997,11 @@ impl LayoutWindow {
         })
     }
 
-    /// Where a `VirtualView`'s materialized content sits inside its box:
-    /// `materialized_window_origin - current_scroll_offset`, both in virtual
-    /// space.
+    /// Returns the origin of `dom_id`'s 0-relative geometry in window space.
     ///
-    /// THE one definition of `VirtualView` placement — the display-list builder,
-    /// the scroll-only rebuild and the fallback path all call this, so they
-    /// cannot drift. Note what it does NOT read: the virtual document size.
-    /// That is what lets background pagination refine the estimate (growing or
-    /// shrinking the scrollbar) without moving a single pixel of content.
+    /// Resolves host `VirtualView` bounds, content offsets, scroll offsets, and ancestor transforms
+    /// via `headless::nested_dom_window_origin`, without depending on estimated virtual document size.
     #[must_use]
-    /// Where a dom's 0-relative geometry actually sits in WINDOW space.
-    ///
-    /// A `VirtualView`'s child dom builds its display list at origin zero; the
-    /// rasteriser composites it at the host `VirtualView` ITEM's
-    /// `bounds.origin + content_offset` under the host's scroll/reference
-    /// frames. This reads THAT record (`headless::nested_dom_window_origin`,
-    /// the same placement resolution the hit-tester uses) instead of
-    /// re-deriving from `calculated_positions` — the old walk knew nothing of
-    /// ancestor scroll frames or transforms in the host, so an IME candidate
-    /// window inside a scrolled/transformed host drifted off the caret while
-    /// clicks (placement-translated) still landed. One derivation, three
-    /// consumers: raster, hit-test, and this.
     pub fn window_space_offset_of_dom(&self, dom_id: DomId) -> LogicalPosition {
         let resolve_scroll = |d: DomId, n: NodeId| self.scroll_manager.get_current_offset(d, n);
         let resolve_transform = |d: DomId, n: NodeId| self.painted_transform_of(d, n);
@@ -8888,6 +8871,8 @@ impl LayoutWindow {
         source_node: NodeId,
     ) -> Option<crate::transient::OpenTransientWindow> {
         let closed = self.transient_windows.dismiss(source_node)?;
+        // A popup that showed a menu: the menu is over.
+        self.forget_menu_overlay_at(source_node);
         self.layout_results.remove(&closed.content_dom);
         self.pending_transient_diff
             .merge(crate::transient::TransientDiff {
@@ -8920,6 +8905,15 @@ impl LayoutWindow {
     #[must_use]
     pub const fn transient_docks_changed(&self) -> bool {
         self.transient_windows.dock_generation() != self.laid_out_dock_generation
+    }
+
+    /// Have the overlays - transient windows shown over the page on a one-surface window - changed
+    /// since the root was last laid out: one opened, closed or moved? The layout fast path
+    /// (identical DOM -> keep the retained layout) must not skip a pass that has to show or place
+    /// one. Not a dock change: that lays the root out cold, an overlay only has to be laid out.
+    #[must_use]
+    pub fn transient_overlays_changed(&self) -> bool {
+        self.transient_windows.overlays_changed()
     }
 
     /// The inline-docked `<transient-window>` that `node` (a pressed drag
@@ -9536,7 +9530,7 @@ impl LayoutWindow {
             .iter()
             .rev()
             .find(|w| {
-                !w.is_inline()
+                !w.has_no_surface()
                     && w.torn.is_none()
                     && root.is_none_or(|s| {
                         crate::transient::transient_takes_focus(s, w.source_node)
@@ -9556,7 +9550,7 @@ impl LayoutWindow {
             .iter()
             .rev()
             .find(|w| {
-                !w.is_inline()
+                !w.has_no_surface()
                     && w.torn.is_none()
                     && !crate::transient::transient_takes_focus(root, w.source_node)
             })
@@ -9616,6 +9610,11 @@ impl LayoutWindow {
         let parent = self.layout_results.get(&DomId::ROOT_ID)?;
         let mut dom =
             azul_core::transient::extract_subtree_as_dom(&parent.styled_dom, source_node)?;
+        // On a one-surface window the node is shown over the page, `position: fixed`; measured as
+        // the root of a window of its own it is the content, in flow.
+        dom.root.upsert_inline_css_property(CssProperty::const_position(
+            azul_css::props::layout::LayoutPosition::Static,
+        ));
         azul_core::transient::fit_root_to(&mut dom, room);
         let mut styled = StyledDom::create_from_dom(dom);
         styled.dom_id = content_dom;
@@ -9731,6 +9730,23 @@ impl LayoutWindow {
         let mut insets = preset.safe_area(window_state.size.dimensions);
         insets.keyboard = self.safe_area_insets.keyboard;
         insets
+    }
+
+    /// How this window presents the windows an app and its widgets ask for
+    /// ([`crate::transient::WindowPresentation`]): one surface when the shell reported it
+    /// ([`crate::transient::TransientWindowManager::set_shell_presentation`]) or when
+    /// `WindowFlags::display_preset` puts the window on a phone - every preset is one. THE one
+    /// place the engine asks whether a window can open another; no widget looks at the platform.
+    #[must_use]
+    pub const fn effective_presentation(
+        &self,
+        window_state: &FullWindowState,
+    ) -> crate::transient::WindowPresentation {
+        if window_state.flags.display_preset.is_simulated() {
+            crate::transient::WindowPresentation::OneSurface
+        } else {
+            self.transient_windows.shell_presentation()
+        }
     }
 
     /// The shell's report of the display's cutouts, corners, bars and fingerprint sensor, in
@@ -10886,7 +10902,20 @@ impl LayoutWindow {
                 self.layout_cache.display_list_patch_counters = patch_counters;
             }
             self.laid_out_dock_generation = self.transient_windows.dock_generation();
-            self.transient_windows.layout_docks()
+            let mut docks = self.transient_windows.layout_docks();
+            // An overlay's box is in the window's coordinates, the solver's insets are the
+            // viewport's: the safe area takes the status bar and the cutout off the window.
+            docks.viewport_origin = viewport.origin;
+            // The overlays that opened, moved or closed since the pass before are built fresh;
+            // the rest of the tree is kept. An overlay is shown, not docked: it is no reason to
+            // lay the root out cold (above), only for the overlay itself to be laid out.
+            css_dirty_for_this_pass.extend(
+                self.transient_windows
+                    .take_overlay_dirt()
+                    .into_iter()
+                    .map(|node| (node, azul_css::props::property::RelayoutScope::Full)),
+            );
+            docks
         } else {
             crate::transient::TransientDocks::default()
         };
@@ -13215,7 +13244,7 @@ impl LayoutWindow {
         &mut self,
         dom_id: DomId,
         node_id: NodeId,
-        props: Vec<azul_css::props::property::CssProperty>,
+        props: Vec<CssProperty>,
         override_only: bool,
     ) -> crate::overlay::ContentChangeResult {
         use crate::overlay::{ContentChangeResult, ContentDirtyTier};
@@ -13351,7 +13380,7 @@ impl LayoutWindow {
                     let before = cache
                         .get_property(nd, &node_id, &state.styled_node_state, &ty)
                         .cloned()
-                        .unwrap_or_else(|| azul_css::props::property::CssProperty::auto(ty));
+                        .unwrap_or_else(|| CssProperty::auto(ty));
                     (before != *prop).then(|| azul_core::styled_dom::ChangedCssProperty {
                         previous_state: state.styled_node_state,
                         previous_prop: before,
@@ -13409,7 +13438,7 @@ impl LayoutWindow {
                     &azul_css::props::property::CssPropertyType::Animation,
                 )
                 .and_then(|p| match p {
-                    azul_css::props::property::CssProperty::Animation(v) => {
+                    CssProperty::Animation(v) => {
                         v.get_property().cloned()
                     }
                     _ => None,
@@ -13424,7 +13453,7 @@ impl LayoutWindow {
                         let from = cache
                             .get_property(nd, &node_id, &state.styled_node_state, &ty)
                             .cloned()
-                            .unwrap_or_else(|| azul_css::props::property::CssProperty::auto(ty));
+                            .unwrap_or_else(|| CssProperty::auto(ty));
                         if from == *prop {
                             return None;
                         }
@@ -13515,12 +13544,15 @@ impl LayoutWindow {
         // transitions IT captures. One batch, one rebuild of the cascade's
         // tables. The returned restyle result is deliberately unused — the
         // tier below already schedules the rebuild.
-        let writes: Vec<(NodeId, azul_css::props::property::CssProperty)> = props
+        let writes: Vec<(NodeId, CssProperty)> = props
             .iter()
             .map(|prop| (node_id, prop.clone()))
             .chain(seeded.iter().map(|tr| (tr.node, tr.from.clone())))
             .collect();
-        drop(layout_result.styled_dom.restyle_user_properties(&writes));
+        // What the write changed, node by node (measured against the cascade before it): an override
+        // is no part of the node's data, so this diff is the ONLY thing that says which boxes the
+        // layout pass owes (see where it is staged below).
+        let restyled = layout_result.styled_dom.restyle_user_properties(&writes);
         // A style the app wrote (not a value the list binds: that path returned above): the
         // DOM is another one (`DomGenerations`).
         self.dom_generations.bump(dom_id);
@@ -13537,6 +13569,25 @@ impl LayoutWindow {
         // (a per-frame animated colour would re-layout the world).
         let props_vec: azul_css::props::property::CssPropertyVec = props.into();
         let needs_relayout = crate::callbacks::css_properties_need_relayout(&props_vec);
+
+        // THE LAYOUT PASS READS NODE DATA AND INTERACTION STATES, NEVER OVERRIDES. A write on the override
+        // channel changes neither (it leaves the inline style alone, which is its point), so the pass the
+        // `Relayout` tier asks the host for - the reconcile of the retained tree - finds every node as it
+        // was and keeps its box, unless something ELSE staged the node as css dirt for that pass: a
+        // `:hover` / `:active` / `:focus` restyle of it, or the tick of a tween. A write of `height` from a
+        // callback was laid out only when the pointer happened to change the node's state in the same
+        // pass (the mouse flow), and not by a touch that moves inside it (the e2e runner's touch ops).
+        // The diff of the write IS the dirt: stage it as every restyle does (`stage_css_dirty`) - for a
+        // write that is laid out only, because the list is drained by layout passes alone.
+        if override_only && needs_relayout {
+            self.stage_css_dirty(
+                dom_id,
+                &azul_core::styled_dom::RestyleResult {
+                    changed_nodes: restyled,
+                    ..Default::default()
+                },
+            );
+        }
 
         if !override_only {
             if needs_relayout && dom_id == DomId::ROOT_ID {
@@ -13627,7 +13678,7 @@ impl LayoutWindow {
         &mut self,
         dom_id: DomId,
         node_id: NodeId,
-        props: &[azul_css::props::property::CssProperty],
+        props: &[CssProperty],
     ) -> bool {
         use azul_css::props::property::CssProperty;
 
@@ -17278,13 +17329,28 @@ impl LayoutWindow {
     }
 
     /// The system-animation configuration this window runs with: the one it
-    /// was given (the app's, or a test's), else the defaults.
+    /// was given (the app's, or a test's), else the defaults - and, while the user
+    /// has asked the system for reduced motion, the same with every glide off: the
+    /// caret, the selection and the focus ring jump (a duration of 0), and the view
+    /// follows the caret without a spring. The app's interpolators are kept.
     #[must_use]
-    pub fn effective_system_animations(&self) -> &azul_core::resources::SystemAnimations {
-        self.system_animations_override.as_ref().unwrap_or_else(|| {
+    pub fn effective_system_animations(&self) -> std::borrow::Cow<'_, azul_core::resources::SystemAnimations> {
+        let configured = self.system_animations_override.as_ref().unwrap_or_else(|| {
             self.system_animations_default
                 .get_or_init(azul_core::resources::SystemAnimations::default)
-        })
+        });
+        let reduced = self.system_style.as_deref().is_some_and(|style| {
+            style.preferences.reduces_motion() || bool::from(style.prefers_reduced_motion)
+        });
+        if !reduced {
+            return std::borrow::Cow::Borrowed(configured);
+        }
+        let mut calm = configured.clone();
+        calm.caret_tween_duration_ms = 0;
+        calm.selection_tween_duration_ms = 0;
+        calm.focus_ring_duration_ms = 0;
+        calm.caret_scroll_glide = false;
+        std::borrow::Cow::Owned(calm)
     }
 
     /// Caret / selection tween post-pass over a freshly built display list.
@@ -17365,7 +17431,7 @@ impl LayoutWindow {
 
         use crate::managers::text_edit::{CaretTweenTrack, SelectionTweenTrack};
 
-        let cfg = self.effective_system_animations().clone();
+        let cfg = self.effective_system_animations().into_owned();
         let caret_ms = cfg.caret_tween_duration_ms;
         let sel_ms = cfg.selection_tween_duration_ms;
         let ring_ms = cfg.focus_ring_duration_ms;
@@ -20458,45 +20524,11 @@ impl LayoutWindow {
         (delay, duration)
     }
 
-    /// Synchronize scrollbar opacity values with the GPU value cache.
+    /// Synchronizes scrollbar transforms and fade opacity into the GPU value cache for CPU rendering.
     ///
-    /// This method updates GPU opacity keys for all scrollbars based on scroll activity
-    /// tracked by the `ScrollManager`. It enables smooth scrollbar fading without
-    /// requiring display list regeneration. Static method that takes individual
-    /// components instead of `&mut self` to avoid borrow conflicts.
-    ///
-    /// # Arguments
-    ///
-    /// * `dom_id` - The DOM to synchronize scrollbar opacity for
-    /// * `layout_tree` - The layout tree containing scrollbar information
-    /// * `now` - Current timestamp for calculating fade progress
-    /// * `fade_delay` - Delay before scrollbar starts fading (e.g., 500ms)
-    /// * `fade_duration` - Duration of the fade animation (e.g., 200ms)
-    ///
-    /// # Returns
-    ///
-    /// A vector of GPU scrollbar opacity change events
+    /// Returns `true` if any cached thumb transform or fade opacity value changed this frame,
+    /// allowing callers to detect when fade animations have settled.
     #[allow(clippy::too_many_lines)] // large but cohesive: single-purpose layout/render/parse routine (one branch per case)
-    /// MWA-C-gpu_state: per-frame scrollbar GPU-cache refresh for the CPU
-    /// render path. The `WebRender` transaction builders run
-    /// `update_scrollbar_transforms` + `synchronize_scrollbar_opacity` every
-    /// frame, but the CPU branches only ticked the scroll manager — overlay
-    /// scrollbar thumb transforms and fade opacity in the cache refreshed
-    /// only on full relayout, and `scrollbar_fade_active` could keep
-    /// requesting redraws that changed nothing. Call before
-    /// `CpuBackend::render_frame`. Uses the manager's own
-    /// `fade_delay`/`fade_duration` (the WR paths still pass literals — see
-    /// FOLLOW-UPS note).
-    ///
-    /// Returns `true` if the refresh MOVED the cache — a thumb transform or a
-    /// fade opacity actually changed value this frame. That is a strictly
-    /// stronger signal than [`GpuStateManager::scrollbar_fade_active`], which
-    /// only says "a fade is mid-flight RIGHT NOW": the frame that lands the
-    /// fade on its final value (opacity 1.0 -> 0.0) clears `scrollbar_fade_active`
-    /// and still repaints, so a loop that stops on the flag alone stops one
-    /// frame BEFORE the window is quiescent. Callers that need "keep presenting
-    /// until nothing moves" — the E2E host, which has to reach a fixpoint
-    /// before an idleness assertion reads the frame — want this.
     #[cfg(feature = "std")]
     pub fn refresh_scrollbar_gpu_cache_for_cpu_frame(&mut self) -> bool {
         let system_callbacks = ExternalSystemCallbacks::rust_internal();
@@ -20901,7 +20933,7 @@ impl LayoutWindow {
                         &azul_css::props::property::CssPropertyType::Animation,
                     )
                     .and_then(|p| match p {
-                        azul_css::props::property::CssProperty::Animation(v) => {
+                        CssProperty::Animation(v) => {
                             v.get_property().cloned()
                         }
                         _ => None,
@@ -20959,9 +20991,9 @@ impl LayoutWindow {
                         // Endpoints with their `system:` colours resolved,
                         // each against its own cascade's theme: the frames
                         // interpolate colours, never keyword tokens.
-                        let value = |v: Option<&azul_css::props::property::CssProperty>| {
+                        let value = |v: Option<&CssProperty>| {
                             v.map_or_else(
-                                || azul_css::props::property::CssProperty::auto(ty),
+                                || CssProperty::auto(ty),
                                 Clone::clone,
                             )
                         };
@@ -21100,7 +21132,7 @@ impl LayoutWindow {
         // its target. The override rides the same user-override channel that
         // `migrate_user_overrides_from` just migrated, and the per-tick driver
         // in `tick_animations` walks it to `to` and then removes it.
-        let holds: Vec<(NodeId, azul_css::props::property::CssProperty)> = captured_transitions
+        let holds: Vec<(NodeId, CssProperty)> = captured_transitions
             .iter()
             .map(|tr| (tr.node, tr.from.clone()))
             .collect();
@@ -21162,7 +21194,7 @@ impl LayoutWindow {
                             &st.styled_node_state,
                             &azul_css::props::property::CssPropertyType::AnimationOut,
                         )?;
-                        let azul_css::props::property::CssProperty::AnimationOut(v) = prop else {
+                        let CssProperty::AnimationOut(v) = prop else {
                             return None;
                         };
                         // A LIST of animations: the first entry whose name
@@ -21644,7 +21676,7 @@ impl LayoutWindow {
                 t.keeps_target = false;
             }
         }
-        let holds: Vec<(NodeId, azul_css::props::property::CssProperty)> = captured_transitions
+        let holds: Vec<(NodeId, CssProperty)> = captured_transitions
             .iter()
             .map(|tr| (tr.node, tr.from.clone()))
             .collect();
@@ -21747,9 +21779,9 @@ impl LayoutWindow {
                 let Some(anim) = declared_animation_for(&old_anims, ty) else {
                     continue;
                 };
-                let value = |v: Option<&azul_css::props::property::CssProperty>| {
+                let value = |v: Option<&CssProperty>| {
                     v.map_or_else(
-                        || azul_css::props::property::CssProperty::auto(ty),
+                        || CssProperty::auto(ty),
                         Clone::clone,
                     )
                 };
@@ -21795,7 +21827,7 @@ impl LayoutWindow {
             &st.styled_node_state,
             &azul_css::props::property::CssPropertyType::AnimationIn,
         )?;
-        let azul_css::props::property::CssProperty::AnimationIn(v) = prop else {
+        let CssProperty::AnimationIn(v) = prop else {
             return None;
         };
         let rect = self
@@ -22848,7 +22880,7 @@ impl LayoutWindow {
                         snap_length_to_device_pixels(&mut shown, hidpi_factor);
                     }
                     let over = if tr.t >= 1.0 && !tr.keeps_target {
-                        azul_css::props::property::CssProperty::initial(tr.prop_type)
+                        CssProperty::initial(tr.prop_type)
                     } else {
                         shown.clone()
                     };
@@ -22902,7 +22934,7 @@ impl LayoutWindow {
                                 .refresh_opacity_value_of(&result.styled_dom, tr.node)
                                 .is_some()
                             {
-                                if let azul_css::props::property::CssProperty::Opacity(v) = &shown {
+                                if let CssProperty::Opacity(v) = &shown {
                                     if let Some(o) = v.get_property() {
                                         patch_compact_opacity(
                                             &mut result.styled_dom,
@@ -26192,16 +26224,16 @@ impl LayoutWindow {
                 if (wants.0.is_some() || wants.1.is_some())
                     && z.applied_sizes.get(&node) != Some(&wants)
                 {
-                    let mut props: Vec<azul_css::props::property::CssProperty> = Vec::new();
+                    let mut props: Vec<CssProperty> = Vec::new();
                     if let Some(w) = sample.width {
-                        props.push(azul_css::props::property::CssProperty::width(
+                        props.push(CssProperty::width(
                             azul_css::props::layout::LayoutWidth::Px(
                                 azul_css::props::basic::pixel::PixelValue::px(w),
                             ),
                         ));
                     }
                     if let Some(h) = sample.height {
-                        props.push(azul_css::props::property::CssProperty::height(
+                        props.push(CssProperty::height(
                             azul_css::props::layout::LayoutHeight::Px(
                                 azul_css::props::basic::pixel::PixelValue::px(h),
                             ),
@@ -26461,6 +26493,36 @@ impl LayoutWindow {
         current_window_state: &FullWindowState,
         renderer_resources: &RendererResources,
     ) -> (Vec<crate::callbacks::CallbackChange>, Update) {
+        let (changes, update, _) = self.run_all_threads_naming_the_asker(
+            data,
+            current_window_handle,
+            gl_context,
+            system_style,
+            system_callbacks,
+            previous_window_state,
+            current_window_state,
+            renderer_resources,
+        );
+        (changes, update)
+    }
+
+    /// [`Self::run_all_threads`], and which thread was the first to answer something other than `DoNothing` (a write-back
+    /// that returned `RefreshDom`, a worker that sent an update): the startup timeline names the thread's owner as the
+    /// producer of the layout pass that answer asks for.
+    #[cfg(feature = "std")]
+    // The same boundary as `run_all_threads`: every dll backend hands the style over as an `Arc`.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn run_all_threads_naming_the_asker(
+        &mut self,
+        data: &mut RefAny,
+        current_window_handle: &RawWindowHandle,
+        gl_context: &OptionGlContextPtr,
+        system_style: Arc<azul_css::system::SystemStyle>,
+        system_callbacks: &ExternalSystemCallbacks,
+        previous_window_state: &Option<FullWindowState>,
+        current_window_state: &FullWindowState,
+        renderer_resources: &RendererResources,
+    ) -> (Vec<crate::callbacks::CallbackChange>, Update, Option<ThreadId>) {
         use std::collections::BTreeSet;
 
         use crate::{
@@ -26474,6 +26536,7 @@ impl LayoutWindow {
 
         let mut update = Update::DoNothing;
         let mut all_changes = Vec::new();
+        let mut asker: Option<ThreadId> = None;
 
         let current_scroll_states = self.get_nested_scroll_states(DomId::ROOT_ID);
 
@@ -26577,6 +26640,9 @@ impl LayoutWindow {
                     callback,
                 } = match msg {
                     ThreadReceiveMsg::Update(update_screen) => {
+                        if update_screen != Update::DoNothing {
+                            asker.get_or_insert(thread_id);
+                        }
                         update.max_self(update_screen);
                         continue;
                     }
@@ -26618,6 +26684,9 @@ impl LayoutWindow {
                     callback_info,
                 );
                 drop(cb_span);
+                if callback_update != Update::DoNothing {
+                    asker.get_or_insert(thread_id);
+                }
                 update.max_self(callback_update);
 
                 let collected_changes = callback_changes
@@ -26629,7 +26698,7 @@ impl LayoutWindow {
             }
         }
 
-        (all_changes, update)
+        (all_changes, update, asker)
     }
 
     /// Deliver a batch of completed resumable-API requests (see
@@ -26924,6 +26993,20 @@ impl LayoutWindow {
                 None => &system_style.language.id,
             };
             self.icu_localizer = IcuLocalizerHandle::from_system_language(language);
+        }
+        // A style that differs from the one the window had (not the first one it takes, and not
+        // the same style handed in again by every layout pass) is an event of its own.
+        let changed = self.system_style.as_ref().is_some_and(|held| {
+            !Arc::ptr_eq(held, &system_style) && **held != *system_style
+        });
+        if changed {
+            // What was solved under the old style (the text sizes of a text scale, a palette, a
+            // weight) is not what the new one lays out: the incremental caches hold a solved tree
+            // that the DOM's own hashes cannot tell is stale, since the user's settings are applied
+            // where a node's style is READ, not in the cascade. (The shells drop them too, at their
+            // funnel; this is the one place every caller of the style passes.)
+            self.layout_cache.reset_incremental();
+            self.system_style_notice.raise();
         }
         self.system_style = Some(system_style);
     }
@@ -27275,6 +27358,16 @@ impl LayoutWindow {
         };
         #[cfg(not(feature = "widgets"))]
         let _ = form_scope;
+        // A window with ONE surface shows its popups and dialogs inside itself: they get what the
+        // OS would have given a window of its own (`transient_overlay`). The shell ran this before
+        // it fingerprinted the DOM; the pass is idempotent, a DOM made another way meets it here.
+        // The menus the app opened belong to the window's own document, not to a view hosted in it.
+        #[cfg(feature = "widgets")]
+        let _ = if form_scope == FORM_SCOPE_ROOT && inherited_from_host.is_empty() {
+            self.present_root_overlays(&mut dom, window_state)
+        } else {
+            self.present_transient_windows(&mut dom, window_state)
+        };
         // A `<webview>` this window cannot show (its shell has no web view
         // backend) shows WHY in its box - a paragraph laid out as its content
         // (`managers::webview::insert_unavailable_fallback`), from the very
@@ -28553,10 +28646,10 @@ impl LayoutWindow {
                         .open_windows()
                         .iter()
                         .find(|w| w.source_node == n);
-                    // An inline-docked window is laid out here, so
+                    // An inline-docked window or an overlay is laid out here, so
                     // `rendered_nodes` already answered for its content.
                     if let Some(window) = owned {
-                        return !window.is_inline();
+                        return !window.has_no_surface();
                     }
                     if !cfg.open {
                         return false;
@@ -29157,22 +29250,10 @@ impl LayoutWindow {
         affected_nodes
     }
 
-    /// Apply the recorded text changeset to the text cache
+    /// Drains and applies all queued text changesets in FIFO order after user callbacks finish.
     ///
-    /// This is called AFTER user callbacks, if preventDefault was not set.
-    /// This is where we actually compute the new text and update the cache.
-    ///
-    /// Also updates the cursor position to reflect the edit.
-    ///
-    /// Returns the nodes that need to be marked dirty for re-layout,
-    /// and whether a full re-layout is needed (text size changed).
+    /// Updates cursor positions and returns dirty nodes along with whether a full relayout is needed.
     #[allow(clippy::too_many_lines)] // large but cohesive: single-purpose layout/render/parse routine (one branch per case)
-    /// Apply EVERY edit the input manager has queued, oldest first.
-    ///
-    /// `record_input` used to overwrite a single slot, so two keystrokes
-    /// arriving before one pass lost the first. It is a queue now — but a
-    /// queue drained one entry at a time and then cleared loses exactly the
-    /// same characters, so this drains it to empty and accumulates the result.
     pub fn apply_text_changeset(&mut self) -> TextChangesetResult {
         let mut dirty_nodes: Vec<DomNodeId> = Vec::new();
         let mut needs_relayout = false;
@@ -35320,6 +35401,8 @@ impl LayoutWindow {
             recorded_size_queries: _,
             // A six-bit mask, keyed by nothing.
             recorded_style_dependencies: _,
+            // One flag.
+            system_style_notice: _,
             // Keyed by ACCELERATOR (and the window's sequence number), never
             // by NodeId: a global hotkey belongs to the window, not a node.
             global_hotkeys: _,
@@ -35538,6 +35621,9 @@ impl LayoutWindow {
             image_churn: _,
             // Keyed by DomId, which a regenerated tree keeps; no NodeIds.
             content_changed_doms: _,
+            // The menus a window shows: keyed by their own ids, which the id attribute of their
+            // popup node carries into every new build; no NodeIds of the arena it replaces.
+            menu_overlays: _,
         } = self;
 
         // Only a NOTIFIED edit can be rejected: an un-notified one cannot
@@ -39839,8 +39925,8 @@ pub struct CssTransition {
     /// NEW-tree node id (remapped if a further rebuild happens mid-flight).
     pub node: NodeId,
     pub prop_type: azul_css::props::property::CssPropertyType,
-    pub from: azul_css::props::property::CssProperty,
-    pub to: azul_css::props::property::CssProperty,
+    pub from: CssProperty,
+    pub to: CssProperty,
     /// 0..=1 progress on the one engine clock.
     pub t: f32,
     pub duration_s: f32,
@@ -39880,8 +39966,8 @@ impl CssTransition {
     fn declared(
         node: NodeId,
         prop_type: azul_css::props::property::CssPropertyType,
-        from: azul_css::props::property::CssProperty,
-        to: azul_css::props::property::CssProperty,
+        from: CssProperty,
+        to: CssProperty,
         anim: &azul_css::props::basic::animation::StyleAnimation,
         keeps_target: bool,
     ) -> Self {
@@ -40101,7 +40187,7 @@ fn overrides_of(
     index: usize,
 ) -> &[(
     azul_css::props::property::CssPropertyType,
-    azul_css::props::property::CssProperty,
+    CssProperty,
 )] {
     cache
         .user_overridden_properties
@@ -40416,8 +40502,8 @@ fn changed_styles<'c>(
     usize,
     Vec<(
         azul_css::props::property::CssPropertyType,
-        Option<&'c azul_css::props::property::CssProperty>,
-        Option<&'c azul_css::props::property::CssProperty>,
+        Option<&'c CssProperty>,
+        Option<&'c CssProperty>,
     )>,
 ) {
     let types = types_to_compare(
@@ -40793,10 +40879,10 @@ fn declared_animation_for(
 /// accordion closing is. Browsers start such a transition at the used size
 /// too (`interpolate-size: allow-keywords`).
 fn size_transition_start(
-    from: &azul_css::props::property::CssProperty,
-    to: &azul_css::props::property::CssProperty,
+    from: &CssProperty,
+    to: &CssProperty,
     laid_out: Option<LogicalSize>,
-) -> Option<azul_css::props::property::CssProperty> {
+) -> Option<CssProperty> {
     use azul_css::{
         css::CssPropertyValue,
         props::{
@@ -40833,10 +40919,10 @@ fn size_transition_start(
 /// colour drew that colour a second time over the fade of the property that
 /// does paint it (a hover from one colour to another).
 fn background_transition_start(
-    from: &azul_css::props::property::CssProperty,
-    to: &azul_css::props::property::CssProperty,
+    from: &CssProperty,
+    to: &CssProperty,
     painted: azul_css::props::basic::color::ColorU,
-) -> Option<azul_css::props::property::CssProperty> {
+) -> Option<CssProperty> {
     use azul_css::props::{
         basic::color::ColorU, property::CssProperty, style::StyleBackgroundContent as B,
     };
@@ -40875,7 +40961,7 @@ fn background_transition_start(
 /// their `min-` / `max-` bounds given in px. Anything else (another unit, a
 /// keyword, another property) is left as it is.
 fn snap_length_to_device_pixels(
-    prop: &mut azul_css::props::property::CssProperty,
+    prop: &mut CssProperty,
     hidpi_factor: f32,
 ) {
     use azul_css::{
@@ -40907,7 +40993,7 @@ fn snap_length_to_device_pixels(
 }
 
 fn transition_patch_color(
-    prop: &azul_css::props::property::CssProperty,
+    prop: &CssProperty,
 ) -> Option<(
     azul_css::props::basic::color::ColorU,
     solver3::display_list::PaintColorSlot,
@@ -40953,7 +41039,7 @@ fn transition_patch_color(
 /// (the list holds resolved ones). A single solid colour is
 /// [`transition_patch_color`]'s and never gets here.
 fn transition_patch_layers(
-    prop: &azul_css::props::property::CssProperty,
+    prop: &CssProperty,
 ) -> Option<Vec<azul_css::props::style::StyleBackgroundContent>> {
     use azul_css::props::{property::CssProperty, style::StyleBackgroundContent as B};
     let CssProperty::BackgroundContent(v) = prop else {
@@ -41573,16 +41659,11 @@ pub fn compile_keyframes_track(
     track
 }
 
-/// Resolve a `-azul-animation-in/-out` name: stylesheet `@keyframes` first
-/// (author wins), then the builtin table. `None` = unknown name; the caller
-/// falls back to the default slide and logs.
+/// Resolves an `-azul-animation-in` or `-azul-animation-out` name into an animation track.
+///
+/// Looks up stylesheet `@keyframes` definitions (last definition wins) or per-node animation callbacks;
+/// returns `None` if no matching track is found.
 #[must_use]
-/// Resolve a `-azul-animation-in`/`-out` name into a track. There are NO
-/// engine builtins (USER ruling 2026-08-17): the WEB mechanism — stylesheet
-/// `@keyframes`, LAST definition of a name winning — is the only default
-/// name source, and beyond it a name can only mean a function the COMPONENT
-/// attached to its own node (`NodeData::add_animation_callback`). A name
-/// resolving nowhere animates nothing.
 pub fn resolve_named_track(
     anim: &azul_css::props::basic::animation::StyleAnimation,
     retained_css: &Css,

@@ -1,12 +1,8 @@
-//! The loop's frame work by lifecycle state. No device.
+//! Host-side unit tests for Android lifecycle state transitions and memory-trim handling.
 
 use super::*;
 
-/// The launch: `Start` and `Resume` arrive before `InitWindow`, with the first regeneration already
-/// queued by the window's creation. Nothing is laid out until the surface and its size are known.
-///
-/// Mutation: a loop that regenerates whenever a regeneration is pending (what the shell did: the
-/// app's layout callback ran at 640 x 480 and 96 dpi before the surface existed).
+/// Defers layout until `InitWindow` provides a surface and valid dimensions.
 #[test]
 fn nothing_is_laid_out_before_the_surface_exists() {
     assert_eq!(frame_work(false, true, false), FrameWork::Nothing);
@@ -22,18 +18,13 @@ fn a_queued_regeneration_runs_once_the_surface_exists_and_wins_over_a_repaint() 
     assert_eq!(frame_work(true, false, false), FrameWork::Nothing);
 }
 
-/// In the background (the surface is gone) a repaint request waits too: there is nothing to paint to.
+/// Defers repaint requests while backgrounded without a window surface.
 #[test]
 fn a_repaint_waits_in_the_background() {
     assert_eq!(frame_work(false, false, true), FrameWork::Nothing);
 }
 
-/// `onTrimMemory` levels: nothing for a mere moderate warning, caches from running-low on, the allocator as
-/// well once the UI is hidden (20) and in the background levels (40, 60, 80). `am send-trim-memory
-/// RUNNING_CRITICAL` is 15.
-///
-/// Mutation: every level releases everything (a moderate warning flushing the glyph cache of a busy app); no
-/// level at all (the shell ignored `onTrimMemory`: only `onLowMemory` reached native code).
+/// Releases caches starting at `RUNNING_LOW` (10/15) and also purges the allocator at `UI_HIDDEN` (20+).
 #[test]
 fn trim_memory_levels_release_by_how_bad_it_is() {
     assert_eq!(trim_plan(5), TrimPlan { release_caches: false, purge_allocator: false });
@@ -46,10 +37,7 @@ fn trim_memory_levels_release_by_how_bad_it_is() {
     assert_eq!(trim_plan(-1), TrimPlan { release_caches: false, purge_allocator: false });
 }
 
-/// The app is told it is paused ONCE, whichever of `Pause` and a lost surface comes first, and told it is back only after a pause.
-///
-/// Mutation: `on_resume` answering `Resumed` at the launch's first `Resume` (an app that saves on Paused and reloads on Resumed
-/// reloaded its fresh document over itself).
+/// Emits `Paused` at most once across `Pause`/`TerminateWindow` and emits `Resumed` only after a pause.
 #[test]
 fn the_app_hears_paused_once_and_resumed_only_after_a_pause() {
     let mut phase = AppPhase::default();
@@ -64,8 +52,7 @@ fn the_app_hears_paused_once_and_resumed_only_after_a_pause() {
     assert_eq!(phase.on_pause(), None);
 }
 
-/// A low memory is told at every trim from the running-low level on, not below it; the last word is said once, and an app that was
-/// never told it paused hears it first.
+/// Emits `LowMemory` from `RUNNING_LOW` onward and ensures `WillTerminate` emits once (after `Paused`).
 #[test]
 fn memory_and_the_last_word() {
     let mut phase = AppPhase::default();

@@ -1,23 +1,10 @@
-//! `TextChanged` — the post-commit text event — through the shell pipeline,
-//! from the paths the EVENT PASS never sees.
+//! Headless tests for `TextChanged` notifications outside standard event passes (timers and
+//! direct `apply_user_change(CreateTextInput)` calls).
 //!
-//! X11 and Wayland type through `text_input_manager.record_input` inside the
-//! event pass, so a drain at that pass's tail would cover them. Everything
-//! else commits text somewhere else: the headless shell and macOS deliver
-//! typed characters as a direct `apply_user_change(CreateTextInput)` outside
-//! any pass, the E2E harness's `text_input` op and any app timer commit from
-//! the TIMER pass, thread writebacks likewise. The law is that notifications
-//! are drained wherever a pass ends (exactly like
-//! `arm_animation_drivers_if_needed`), so this test drives those shapes
-//! through `HeadlessWindow` — the real `PlatformWindow` pipeline — and
-//! asserts what a live word count needs:
-//!
-//! 1. `TextChanged` reaches the focused host's Focus callback from the timer pass, AFTER the
-//!    commit, with the new text visible through `get_unsynced_text_edits`.
-//! 2. A callback that acks (`mark_text_revision_synced`) and returns `Update::DoNothing` — the
-//!    live-label shape, no re-render — is safe: the committed text survives the next relayout and
-//!    is NOT re-committed (no second `TextChanged`, revision stable). Only the app's own re-render
-//!    retires it, at which point the app's model is the truth.
+//! Drives `HeadlessWindow` to verify:
+//! 1. `TextChanged` reaches the focused host callback post-commit with `get_unsynced_text_edits`.
+//! 2. `mark_text_revision_synced` + `Update::DoNothing` preserves committed overlay text across
+//!    relayouts without re-firing `TextChanged`, retiring it only on app re-render.
 
 use std::{
     cell::RefCell,
@@ -59,18 +46,14 @@ struct Seen {
     edits: Vec<(String, u64)>,
     /// How often `TextChanged` reached the callback.
     fired: u32,
-    /// Per edit: the child-index path from the callback's node (the focused
-    /// host) to the edit's node — what an app uses to find the block an
-    /// edit belongs to. `None` = the engine handed out a node the app
-    /// cannot map (the host itself, or something outside it).
+    /// Child-index path from the focused host to each edited node (`None` if unmappable).
     paths: Vec<Option<Vec<u32>>>,
 }
 
 #[derive(Clone, Default)]
 struct Shared(Arc<Mutex<Seen>>);
 
-/// The live word-count shape: read the edits, remember them, ack, and do NOT
-/// re-render — the label is patched in place elsewhere.
+/// Records unsynced edits and acknowledges the newest revision without triggering a re-render.
 extern "C" fn on_text_changed(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let shared = match data.downcast_ref::<Shared>() {
         Some(s) => s.clone(),
@@ -99,8 +82,7 @@ extern "C" fn on_text_changed(mut data: RefAny, mut info: CallbackInfo) -> Updat
     Update::DoNothing
 }
 
-/// An app timer committing text — the E2E harness's `text_input` op is this
-/// exact shape.
+/// App timer committing text (mirroring the E2E harness `text_input` operation).
 extern "C" fn type_world(_data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
     info.callback_info.create_text_input(" world".into());
     TimerCallbackReturn {
@@ -109,10 +91,8 @@ extern "C" fn type_world(_data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
     }
 }
 
-/// body > div.mw-doc[contenteditable] > p > "hello"; the host carries the
-/// `TextChanged` callback. The model never changes: a re-render always says
-/// "hello" again, which is what lets the last test tell overlay text from
-/// model text.
+/// Builds `body > div.mw-doc[contenteditable] > p > "hello"` with `TextChanged` on the host;
+/// model state stays static so re-renders revert unpersisted overlay text.
 extern "C" fn layout_cb(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     let app = data.clone();
     let mut host = Dom::create_div()
@@ -347,9 +327,7 @@ fn an_ack_without_a_re_render_survives_the_next_relayout_and_is_not_re_committed
         "premise: one commit, one event"
     );
 
-    // A relayout of the SAME generation (a resize, a scroll-driven relayout,
-    // a VirtualView materialization) re-LANDS the overlay text; it must not
-    // re-commit it, and the acked text must not be retired by it either.
+    // Same-generation relayouts re-land overlay text without re-committing or retiring acked edits.
     let _ = window.relayout_only();
     window.common.drain_virtual_view_updates();
     assert_eq!(
@@ -396,12 +374,8 @@ fn an_ack_without_a_re_render_survives_the_next_relayout_and_is_not_re_committed
 
 #[test]
 fn backspace_reports_an_edit_the_app_can_map_to_its_block() {
-    // Typing and deleting are two commit paths (`apply_text_changeset` vs
-    // `delete_selection`); both must key the edit to the caret's IFC owner —
-    // the `<p>` — so the app can map it to a block by child-index path.
-    // Deletions used to be keyed to the focused HOST: the path from the host
-    // to itself is `[]`, which no block can claim, and a word count fed by
-    // `TextChanged` froze on every Backspace.
+    // Both typing (`apply_text_changeset`) and deletion (`delete_selection`) must key edits to the
+    // caret's IFC owner (`<p>`) so child-index paths resolve relative to the host.
     let shared = Shared::default();
     let mut window = make_window(shared.clone());
     window.regenerate_layout().expect("initial layout");
@@ -416,8 +390,7 @@ fn backspace_reports_an_edit_the_app_can_map_to_its_block() {
     let _ = window.process_timers_and_threads();
     assert_eq!(paragraph_text(&window, paragraph), "hello world");
 
-    // Backspace runs INSIDE the event pass; its drain fires TextChanged
-    // before the pass returns.
+    // Backspace runs inside the event pass, draining `TextChanged` before returning.
     press_key(&mut window, VirtualKeyCode::Back);
     assert_eq!(paragraph_text(&window, paragraph), "hello worl");
 

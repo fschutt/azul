@@ -247,12 +247,8 @@ pub(crate) fn lower_css_property(p: &crate::props::property::CssProperty) -> Exp
     }
 }
 
-/// The api.json module of EVERY api.json class, sorted by name
-/// (binary-searchable): the lowering produces the CSS closure, and a
-/// component's constructor (`Button::create`, `azul_core`'s
-/// `ComponentCodegen::Call`) may name any class. Printers whose bindings
-/// are split into modules (Rust `azul::css`, `azul::widgets`, ...) import
-/// from it.
+/// Sorted `(class_name, module_name)` lookup table for all `api.json` classes,
+/// used by split-module printers when emitting imports.
 pub(crate) static API_MODULES: &[(&str, &str)] = &[
     ("AboutDialog", "widgets"),
     ("AccessibilityAction", "dom"),
@@ -5168,6 +5164,42 @@ impl Lower for crate::dynamic_selector::DynamicSelector {
             Self::PseudoState(v) => Expr::variant("DynamicSelector", EnumShape::Tagged, "PseudoState", vec![v.lower()]),
             Self::Language(v) => Expr::variant("DynamicSelector", EnumShape::Tagged, "Language", vec![v.lower()]),
             Self::Mode(v) => Expr::variant("DynamicSelector", EnumShape::Tagged, "Mode", vec![v.lower()]),
+            Self::Accessibility(v) => Expr::variant("DynamicSelector", EnumShape::Tagged, "Accessibility", vec![v.lower()]),
+        }
+    }
+}
+
+impl Lower for crate::accessibility::ContrastPreference {
+    fn lower(&self) -> Expr {
+        let variant = match self {
+            Self::Unknown => "Unknown",
+            Self::NoPreference => "NoPreference",
+            Self::More => "More",
+            Self::Less => "Less",
+        };
+        Expr::unit("ContrastPreference", EnumShape::CLike, variant)
+    }
+}
+
+impl Lower for crate::accessibility::AccessibilityCondition {
+    fn lower(&self) -> Expr {
+        let tagged = |variant: &str, arg: Expr| {
+            Expr::variant("AccessibilityCondition", EnumShape::Tagged, variant, vec![arg])
+        };
+        match self {
+            Self::TextScaleAtLeast(v) => tagged("TextScaleAtLeast", v.lower()),
+            Self::TextScaleAtMost(v) => tagged("TextScaleAtMost", v.lower()),
+            Self::BoldText(v) => tagged("BoldText", v.lower()),
+            Self::Contrast(v) => tagged("Contrast", v.lower()),
+            Self::ForcedColors(v) => tagged("ForcedColors", v.lower()),
+            Self::ReducedTransparency(v) => tagged("ReducedTransparency", v.lower()),
+            Self::InvertedColors(v) => tagged("InvertedColors", v.lower()),
+            Self::DifferentiateWithoutColor(v) => tagged("DifferentiateWithoutColor", v.lower()),
+            Self::ButtonShapes(v) => tagged("ButtonShapes", v.lower()),
+            Self::OnOffLabels(v) => tagged("OnOffLabels", v.lower()),
+            Self::ScreenReader(v) => tagged("ScreenReader", v.lower()),
+            Self::CrossFade(v) => tagged("CrossFade", v.lower()),
+            Self::KeyboardNavigation(v) => tagged("KeyboardNavigation", v.lower()),
         }
     }
 }

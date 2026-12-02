@@ -1,20 +1,11 @@
-//! Regression repro for the `CssPropertyCachePtr` codegen double-drop (issue #15).
+//! Regression repro for the `CssPropertyCachePtr` double-drop (issue #15).
 //!
-//! `drop_in_place::<AzStyledDom>` runs the wrapper's `Drop` (-> `AzStyledDom_delete`
-//! -> `drop_in_place` of the *real* `StyledDom`, which frees the `CssPropertyCache`
-//! `Box`) AND THEN the compiler-generated drop-glue drops the wrapper's own
-//! `css_property_cache: AzCssPropertyCachePtr` field, whose `Drop` re-runs
-//! `_delete` -> `drop_in_place::<CssPropertyCachePtr>` on the SAME bytes.
+//! Dropping `AzStyledDom` runs `AzStyledDom_delete` (freeing the inner `CssPropertyCache` box)
+//! before compiler drop glue drops `css_property_cache: AzCssPropertyCachePtr` on the same memory.
+//! `ManuallyDrop` and `run_destructor` gating in `core/src/prop_cache.rs` prevent a double free;
+//! looping 200,000 times verifies the allocator does not abort.
 //!
-//! Before the `ManuallyDrop` + `run_destructor`-gating fix in
-//! `core/src/prop_cache.rs`, that freed the owned `Box<CssPropertyCache>` twice ->
-//! double free. Looping many times means a double-free corrupts the allocator and
-//! aborts (`free(): double free detected` / SIGSEGV) almost immediately; a clean
-//! run to completion proves the fix holds. This mirrors the already-fixed
-//! `GlContextPtr` (resize) and `InstantPtr` (timer) crashes of the same class.
-//!
-//! Run:
-//!     cargo run --release -p azul-dll --example css_double_drop --features link-static
+//! Run: `cargo run --release -p azul-dll --example css_double_drop --features link-static`
 
 use azul::prelude::StyledDom;
 

@@ -1,12 +1,8 @@
-//! The font cache through a REAL registry (a directory with a variable font in it, a scan, a manifest on disk): what a
-//! start does at each of the three outcomes, and that a start which finds nothing new writes nothing.
+//! Tests font cache persistence against an on-disk registry containing a variable font.
 //!
-//! The case this exists for: the first layout of an app makes static INSTANCES of its variable fonts (macOS's
-//! `SFNS.ttf` asks for several), and an instance is a face of the registry that is in no manifest. A start that
-//! counted the registry's faces at the end of the scan against the faces its hit loaded found "something new" on every
-//! start (the macOS timeline of 2026-11-28: `fonts:cache_written Written, 797 faces` after `hit, 791 faces`, nine
-//! starts of nine) and wrote the manifest and the key file again each time. The count that decides is the number of
-//! DISK faces.
+//! Verifies that unchanged restarts avoid rewriting the manifest or key file even after
+//! static instances of variable fonts or in-memory faces are registered; cache invalidation
+//! compares only the number of on-disk faces.
 
 #![cfg(all(not(miri), not(feature = "web")))]
 
@@ -44,7 +40,7 @@ fn font_dir(dir: &Path) -> PathBuf {
     fonts
 }
 
-/// A registry that scans `fonts` only and writes nothing of its own (the app's registry is made the same way).
+/// Registry configured to scan only `fonts` without automatic cache writes.
 fn registry_over(fonts: &Path) -> Arc<FcFontRegistry> {
     let registry = FcFontRegistry::new_with_config(FcScanConfig {
         font_dirs: vec![fonts.to_path_buf()],
@@ -143,7 +139,7 @@ fn a_start_that_finds_nothing_new_writes_nothing_even_after_the_layout_made_inst
         "premise: the registry holds a face that is not on disk"
     );
 
-    // The end of the scan: nothing is written, not a byte and not a modification time.
+    // Unchanged scan leaves both files untouched (same bytes and mtime).
     age(&manifest);
     age(&key_file_path(&manifest));
     let before = (state_of(&manifest), state_of(&key_file_path(&manifest)));

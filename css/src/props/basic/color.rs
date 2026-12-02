@@ -19,10 +19,7 @@ use crate::{
 #[cfg(feature = "parser")]
 use crate::props::basic::direction::parse_direction;
 
-/// Round-saturating `f32` → `u8` for colour channels. Rust's `as u8` already
-/// saturates a float (NaN→0, negatives→0, >255→255, otherwise truncates toward
-/// zero), so this is behaviour-preserving; it just names the intent and isolates
-/// the one unavoidable float→int cast (there is no infallible `f32`→`u8` in std).
+/// Saturating `f32` -> `u8` cast for color channels (`as u8` clamps NaN/negative to 0 and >255 to 255).
 #[inline]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 const fn channel_to_u8(v: f32) -> u8 {
@@ -33,9 +30,13 @@ const fn channel_to_u8(v: f32) -> u8 {
 #[derive(Debug, Copy, Clone, PartialEq, Ord, PartialOrd, Eq, Hash)]
 #[repr(C)]
 pub struct ColorU {
+    /// Red channel (`0..=255`).
     pub r: u8,
+    /// Green channel (`0..=255`).
     pub g: u8,
+    /// Blue channel (`0..=255`).
     pub b: u8,
+    /// Alpha opacity channel (`0` = transparent, `255` = opaque).
     pub a: u8,
 }
 
@@ -64,7 +65,7 @@ impl fmt::Display for ColorU {
     }
 }
 
-// Colour math keeps explicit `a*b + c` rather than `mul_add`: the latter is a
+// Color math keeps explicit `a*b + c` rather than `mul_add`: the latter is a
 // software `fmaf` (slower) without target `+fma` and changes results bit-for-bit.
 #[allow(clippy::suboptimal_flops)]
 impl ColorU {
@@ -337,179 +338,223 @@ impl ColorU {
         a: Self::ALPHA_OPAQUE,
     };
 
+    /// Returns CSS red RGBA `(255, 0, 0, 255)`.
     // Constructor functions for C API (become AzColorU_red(), AzColorU_cyan(), etc.)
     #[must_use]
     pub const fn red() -> Self {
         Self::RED
     }
+    /// Returns CSS green RGBA `(0, 128, 0, 255)`.
     #[must_use]
     pub const fn green() -> Self {
         Self::GREEN
     }
+    /// Returns CSS blue RGBA `(0, 0, 255, 255)`.
     #[must_use]
     pub const fn blue() -> Self {
         Self::BLUE
     }
+    /// Returns Pure white RGBA `(255, 255, 255, 255)`.
     #[must_use]
     pub const fn white() -> Self {
         Self::WHITE
     }
+    /// Returns Pure black RGBA `(0, 0, 0, 255)`.
     #[must_use]
     pub const fn black() -> Self {
         Self::BLACK
     }
+    /// Returns Fully transparent RGBA `(0, 0, 0, 0)`.
     #[must_use]
     pub const fn transparent() -> Self {
         Self::TRANSPARENT
     }
+    /// Returns CSS yellow RGBA `(255, 255, 0, 255)`.
     #[must_use]
     pub const fn yellow() -> Self {
         Self::YELLOW
     }
+    /// Returns CSS cyan / aqua RGBA `(0, 255, 255, 255)`.
     #[must_use]
     pub const fn cyan() -> Self {
         Self::CYAN
     }
+    /// Returns CSS magenta / fuchsia RGBA `(255, 0, 255, 255)`.
     #[must_use]
     pub const fn magenta() -> Self {
         Self::MAGENTA
     }
+    /// Returns CSS orange RGBA `(255, 165, 0, 255)`.
     #[must_use]
     pub const fn orange() -> Self {
         Self::ORANGE
     }
+    /// Returns CSS pink RGBA `(255, 192, 203, 255)`.
     #[must_use]
     pub const fn pink() -> Self {
         Self::PINK
     }
+    /// Returns CSS purple RGBA `(128, 0, 128, 255)`.
     #[must_use]
     pub const fn purple() -> Self {
         Self::PURPLE
     }
+    /// Returns CSS brown RGBA `(165, 42, 42, 255)`.
     #[must_use]
     pub const fn brown() -> Self {
         Self::BROWN
     }
+    /// Returns CSS medium gray RGBA `(128, 128, 128, 255)`.
     #[must_use]
     pub const fn gray() -> Self {
         Self::GRAY
     }
+    /// Returns CSS light gray RGBA `(211, 211, 211, 255)`.
     #[must_use]
     pub const fn light_gray() -> Self {
         Self::LIGHT_GRAY
     }
+    /// Returns CSS dark gray RGBA `(169, 169, 169, 255)`.
     #[must_use]
     pub const fn dark_gray() -> Self {
         Self::DARK_GRAY
     }
+    /// Returns CSS navy blue RGBA `(0, 0, 128, 255)`.
     #[must_use]
     pub const fn navy() -> Self {
         Self::NAVY
     }
+    /// Returns CSS teal RGBA `(0, 128, 128, 255)`.
     #[must_use]
     pub const fn teal() -> Self {
         Self::TEAL
     }
+    /// Returns CSS olive green RGBA `(128, 128, 0, 255)`.
     #[must_use]
     pub const fn olive() -> Self {
         Self::OLIVE
     }
+    /// Returns CSS maroon RGBA `(128, 0, 0, 255)`.
     #[must_use]
     pub const fn maroon() -> Self {
         Self::MAROON
     }
+    /// Returns CSS bright lime RGBA `(0, 255, 0, 255)`.
     #[must_use]
     pub const fn lime() -> Self {
         Self::LIME
     }
+    /// Returns CSS aqua RGBA `(0, 255, 255, 255)`.
     #[must_use]
     pub const fn aqua() -> Self {
         Self::AQUA
     }
+    /// Returns CSS silver RGBA `(192, 192, 192, 255)`.
     #[must_use]
     pub const fn silver() -> Self {
         Self::SILVER
     }
+    /// Returns CSS fuchsia RGBA `(255, 0, 255, 255)`.
     #[must_use]
     pub const fn fuchsia() -> Self {
         Self::FUCHSIA
     }
+    /// Returns CSS indigo RGBA `(75, 0, 130, 255)`.
     #[must_use]
     pub const fn indigo() -> Self {
         Self::INDIGO
     }
+    /// Returns CSS gold RGBA `(255, 215, 0, 255)`.
     #[must_use]
     pub const fn gold() -> Self {
         Self::GOLD
     }
+    /// Returns CSS coral RGBA `(255, 127, 80, 255)`.
     #[must_use]
     pub const fn coral() -> Self {
         Self::CORAL
     }
+    /// Returns CSS salmon RGBA `(250, 128, 114, 255)`.
     #[must_use]
     pub const fn salmon() -> Self {
         Self::SALMON
     }
+    /// Returns CSS turquoise RGBA `(64, 224, 208, 255)`.
     #[must_use]
     pub const fn turquoise() -> Self {
         Self::TURQUOISE
     }
+    /// Returns CSS violet RGBA `(238, 130, 238, 255)`.
     #[must_use]
     pub const fn violet() -> Self {
         Self::VIOLET
     }
+    /// Returns CSS crimson RGBA `(220, 20, 60, 255)`.
     #[must_use]
     pub const fn crimson() -> Self {
         Self::CRIMSON
     }
+    /// Returns CSS chocolate RGBA `(210, 105, 30, 255)`.
     #[must_use]
     pub const fn chocolate() -> Self {
         Self::CHOCOLATE
     }
+    /// Returns CSS sky blue RGBA `(135, 206, 235, 255)`.
     #[must_use]
     pub const fn sky_blue() -> Self {
         Self::SKY_BLUE
     }
+    /// Returns CSS forest green RGBA `(34, 139, 34, 255)`.
     #[must_use]
     pub const fn forest_green() -> Self {
         Self::FOREST_GREEN
     }
+    /// Returns CSS sea green RGBA `(46, 139, 87, 255)`.
     #[must_use]
     pub const fn sea_green() -> Self {
         Self::SEA_GREEN
     }
+    /// Returns CSS slate gray RGBA `(112, 128, 144, 255)`.
     #[must_use]
     pub const fn slate_gray() -> Self {
         Self::SLATE_GRAY
     }
+    /// Returns CSS midnight blue RGBA `(25, 25, 112, 255)`.
     #[must_use]
     pub const fn midnight_blue() -> Self {
         Self::MIDNIGHT_BLUE
     }
+    /// Returns CSS dark red RGBA `(139, 0, 0, 255)`.
     #[must_use]
     pub const fn dark_red() -> Self {
         Self::DARK_RED
     }
+    /// Returns CSS dark green RGBA `(0, 100, 0, 255)`.
     #[must_use]
     pub const fn dark_green() -> Self {
         Self::DARK_GREEN
     }
+    /// Returns CSS dark blue RGBA `(0, 0, 139, 255)`.
     #[must_use]
     pub const fn dark_blue() -> Self {
         Self::DARK_BLUE
     }
+    /// Returns CSS light blue RGBA `(173, 216, 230, 255)`.
     #[must_use]
     pub const fn light_blue() -> Self {
         Self::LIGHT_BLUE
     }
+    /// Returns CSS light green RGBA `(144, 238, 144, 255)`.
     #[must_use]
     pub const fn light_green() -> Self {
         Self::LIGHT_GREEN
     }
+    /// Returns CSS light yellow RGBA `(255, 255, 224, 255)`.
     #[must_use]
     pub const fn light_yellow() -> Self {
         Self::LIGHT_YELLOW
     }
+    /// Returns CSS light pink RGBA `(255, 182, 193, 255)`.
     #[must_use]
     pub const fn light_pink() -> Self {
         Self::LIGHT_PINK
@@ -558,12 +603,9 @@ impl ColorU {
         }
     }
 
-    /// `self` on its way to `other` at `t` the way CSS mixes two colours of
-    /// different alpha (CSS Color 4 s12.3): in premultiplied space, each
-    /// colour weighed by its own alpha. A colour fading in from `transparent`
-    /// keeps its hue all the way instead of passing through a darker grey (a
-    /// plain mix of the channels drags it toward transparent's black). Two
-    /// colours of one alpha mix exactly as [`Self::interpolate`] mixes them.
+    /// Mixes `self` toward `other` at `t` in premultiplied alpha space (CSS Color 4 s12.3),
+    /// weighting each color by its alpha so fading from `transparent` keeps its hue instead of
+    /// darkening through gray. Equal-alpha colors match [`Self::interpolate`].
     #[must_use]
     pub fn interpolate_premultiplied(self, other: Self, t: f32) -> Self {
         if self.a == other.a {
@@ -572,8 +614,7 @@ impl ColorU {
         let (a0, a1) = (f32::from(self.a), f32::from(other.a));
         let a = a0 + (a1 - a0) * t;
         if a.is_nan() || a <= 0.0 {
-            // Nothing is shown (or `t` is not a number): the end that has
-            // no alpha.
+            // Transparent or NaN result: pick the closer endpoint.
             return if t < 0.5 { self } else { other };
         }
         let channel = |c0: u8, c1: u8| {
@@ -613,7 +654,7 @@ impl ColorU {
     }
 
     /// Create a hover variant (slightly lighter for dark colors, darker for light colors).
-    /// This is useful for button hover states.
+    /// Useful for button hover states.
     #[must_use]
     pub fn hover_variant(&self) -> Self {
         let luminance = self.relative_luminance();
@@ -625,7 +666,7 @@ impl ColorU {
     }
 
     /// Create an active/pressed variant (darker than hover).
-    /// This is useful for button active states.
+    /// Useful for button active states.
     #[must_use]
     pub fn active_variant(&self) -> Self {
         let luminance = self.relative_luminance();
@@ -636,11 +677,9 @@ impl ColorU {
         }
     }
 
-    /// Calculate approximate luminance (0.0 = black, 1.0 = white).
+    /// Calculates approximate luminance in `0.0..=1.0` (`0.0` = black, `1.0` = white).
     ///
-    /// **Note:** This applies BT.709 coefficients directly to gamma-encoded sRGB
-    /// values without linearizing first, so it is only an approximation.
-    /// For accurate results (e.g. WCAG contrast checks), use [`relative_luminance()`].
+    /// - Applies BT.709 coefficients directly to gamma-encoded sRGB channels without linearizing; use `relative_luminance()` for WCAG contrast calculations.
     #[must_use]
     pub fn luminance(&self) -> f32 {
         let r = f32::from(self.r) / 255.0;
@@ -655,10 +694,7 @@ impl ColorU {
         self.best_contrast_text()
     }
 
-    // ============================================================
-    // WCAG Accessibility and Contrast Helpers
-    // Based on W3C WCAG 2.1 guidelines and Chromium research
-    // ============================================================
+    // WCAG Accessibility and Contrast Helpers (W3C WCAG 2.1 / Chromium)
 
     /// Converts a single sRGB channel to linear RGB.
     /// Used for accurate luminance and contrast calculations.
@@ -681,14 +717,8 @@ impl ColorU {
         0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 
-    /// Calculate the contrast ratio between this color and another.
-    /// Returns a value between 1.0 (no contrast) and 21.0 (max contrast).
-    ///
-    /// WCAG 2.1 requirements:
-    /// - AA normal text: >= 4.5:1
-    /// - AA large text: >= 3.0:1
-    /// - AAA normal text: >= 7.0:1
-    /// - AAA large text: >= 4.5:1
+    /// Computes the WCAG 2.1 contrast ratio between this color and `other` (ranging from `1.0` to `21.0`).
+    /// WCAG thresholds: 4.5:1 (AA normal), 3.0:1 (AA large), 7.0:1 (AAA normal), and 4.5:1 (AAA large).
     #[must_use]
     pub fn contrast_ratio(&self, other: &Self) -> f32 {
         let l1 = self.relative_luminance();
@@ -711,13 +741,13 @@ impl ColorU {
         self.contrast_ratio(other) >= 3.0
     }
 
-    /// Check if the contrast ratio meets WCAG AAA requirements for normal text (>= 7.0:1).
+    /// Returns `true` if the contrast ratio against `other` meets WCAG AAA requirements for normal text (`>= 7.0:1`).
     #[must_use]
     pub fn meets_wcag_aaa(&self, other: &Self) -> bool {
         self.contrast_ratio(other) >= 7.0
     }
 
-    /// Check if the contrast ratio meets WCAG AAA requirements for large text (>= 4.5:1).
+    /// Returns `true` if the contrast ratio against `other` meets WCAG AAA requirements for large text (`>= 4.5:1`).
     #[must_use]
     pub fn meets_wcag_aaa_large(&self, other: &Self) -> bool {
         self.contrast_ratio(other) >= 4.5
@@ -730,17 +760,13 @@ impl ColorU {
         self.relative_luminance() > 0.5
     }
 
-    /// Returns true if this color is considered "dark" (relative luminance <= 0.5).
+    /// Returns true if this color is considered 'dark' (luminance <= 0.5).
     #[must_use]
     pub fn is_dark(&self) -> bool {
         self.relative_luminance() <= 0.5
     }
 
-    /// Suggest the best text color (black or white) for this background,
-    /// ensuring WCAG AA compliance for normal text.
-    ///
-    /// If neither black nor white meets AA requirements (unlikely),
-    /// returns the one with higher contrast.
+    /// Returns black or white depending on which achieves higher contrast against this background (preferring WCAG AA compliance for normal text).
     #[must_use]
     pub fn best_contrast_text(&self) -> Self {
         let white_contrast = self.contrast_ratio(&Self::WHITE);
@@ -753,11 +779,7 @@ impl ColorU {
         }
     }
 
-    /// Adjust the color to ensure it meets the minimum contrast ratio against a background.
-    /// Lightens or darkens the color as needed.
-    ///
-    /// Returns the original color if it already meets the requirement,
-    /// otherwise returns an adjusted color that meets the minimum contrast.
+    /// Adjusts this color by lightening or darkening until it reaches `min_ratio` against `background`, returning the original color if it already qualifies.
     #[must_use]
     pub fn ensure_contrast(&self, background: &Self, min_ratio: f32) -> Self {
         let current_ratio = self.contrast_ratio(background);
@@ -793,16 +815,7 @@ impl ColorU {
         result
     }
 
-    /// Calculate the APCA (Accessible Perceptual Contrast Algorithm) contrast.
-    /// This is a newer algorithm that may replace WCAG contrast in future standards.
-    /// Returns a value between -108 (white on black) and 106 (black on white).
-    ///
-    /// **Note:** This is an approximation — it reuses the WCAG piecewise sRGB
-    /// linearization and BT.709 luminance coefficients rather than the APCA-specific
-    /// TRC exponents and coefficients from the full 0.0.98G specification.
-    ///
-    /// The sign indicates polarity (negative = light text on dark bg).
-    /// For most purposes, use the absolute value.
+    /// Computes the APCA perceptual contrast against `background`, returning roughly `-108` (white on black) to `106` (black on white).
     #[must_use]
     pub fn apca_contrast(&self, background: &Self) -> f32 {
         // APCA 0.0.98G constants
@@ -854,13 +867,13 @@ impl ColorU {
         }
     }
 
-    /// Check if the APCA contrast meets the recommended minimum for body text (|Lc| >= 60).
+    /// Returns `true` if the APCA contrast against `background` meets the body-text threshold (`|Lc| >= 60`).
     #[must_use]
     pub fn meets_apca_body(&self, background: &Self) -> bool {
         libm::fabsf(self.apca_contrast(background)) >= 60.0
     }
 
-    /// Check if the APCA contrast meets the minimum for large text (|Lc| >= 45).
+    /// Returns `true` if the APCA contrast against `background` meets the large-text threshold (`|Lc| >= 45`).
     #[must_use]
     pub fn meets_apca_large(&self, background: &Self) -> bool {
         libm::fabsf(self.apca_contrast(background)) >= 45.0
@@ -915,25 +928,22 @@ impl ColorU {
     }
 
     /// Format the color as an 8-digit lowercase hex string (e.g. `#ff0000ff`).
-    /// [`Self::to_hex`] writes the shortest exact form.
+    /// `to_hex` writes the shortest exact form.
     #[must_use]
     pub fn to_hash(&self) -> String {
         format!("#{:02x}{:02x}{:02x}{:02x}", self.r, self.g, self.b, self.a)
     }
 
-    /// The colour as a CSS VALUE, what the property printers write:
-    /// [`Self::to_hash`], or the `system:<name>` keyword when the colour is a
-    /// [`SystemColorRef`] token ([`SystemColorRef::to_color_token`]) - the
-    /// token itself is a transparent placeholder, so its hex would print a
-    /// colour that does not read back as the one the style names.
+    /// Formats the color as a CSS value: [`Self::to_hash`], or `system:<name>` when
+    /// it holds a [`SystemColorRef`] token ([`SystemColorRef::to_color_token`]).
     #[must_use]
     pub(crate) fn to_css_value(self) -> String {
         SystemColorRef::from_color_token(self)
             .map_or_else(|| self.to_hash(), |system| String::from(system.as_css_str()))
     }
 
-    /// The colour as CSS writes it, lower case: `#rrggbb`, or `#rrggbbaa`
-    /// when it is not fully opaque. [`Self::parse_hex`] reads it back.
+    /// The color as CSS writes it, lower case: `#rrggbb`, or `#rrggbbaa`
+    /// when it is not fully opaque. `parse_hex` reads it back.
     #[must_use]
     pub fn to_hex(&self) -> String {
         if self.a == Self::ALPHA_OPAQUE {
@@ -943,9 +953,7 @@ impl ColorU {
         }
     }
 
-    /// Reads a hex colour: `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` - the
-    /// `#` optional, any case, surrounding whitespace ignored; a missing
-    /// alpha is opaque. `None` for any other text.
+    /// Parses a hex color string (`#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa`, with optional `#`), returning `None` if invalid.
     #[must_use]
     #[allow(clippy::many_single_char_names)] // r, g, b, a: the channels
     pub fn parse_hex(text: &str) -> Option<Self> {
@@ -978,19 +986,14 @@ impl ColorU {
         Some(Self { r, g, b, a })
     }
 
-    /// Reads any CSS colour value - a keyword (`red`), a hex colour
-    /// (`#f53`), `rgb(..)`, `hsl(..)`, ... `None` when the text is no
-    /// colour; api.json's `ColorU::from_str` answers black instead, so a
-    /// caller cannot tell `"black"` from a typo.
+    /// Parses any CSS color value (keyword, hex, `rgb(...)`, `hsl(...)`, etc.), returning `None` if the input is invalid.
     #[cfg(feature = "parser")]
     #[must_use]
     pub fn parse_css(text: &str) -> Option<Self> {
         parse_css_color(text).ok()
     }
 
-    // ============================================================
     // Elementary OS color palette (with shade parameter 100-900)
-    // ============================================================
 
     /// Strawberry color palette (shade: 100, 300, 500, 700, 900)
     #[must_use]
@@ -1136,9 +1139,7 @@ impl ColorU {
         }
     }
 
-    // ============================================================
     // Apple System Colors (light and dark variants)
-    // ============================================================
 
     /// Apple Red (light mode)
     #[must_use]
@@ -1271,20 +1272,19 @@ impl ColorU {
         Self::rgb(152, 152, 157)
     }
 
-    // ============================================================
     // Bootstrap-style semantic button colors
-    // These provide consistent button styling across platforms
-    // ============================================================
 
     /// Primary button color (blue) - used for main actions
     #[must_use]
     pub const fn bootstrap_primary() -> Self {
         Self::rgb(13, 110, 253)
     }
+    /// Primary button hover color
     #[must_use]
     pub const fn bootstrap_primary_hover() -> Self {
         Self::rgb(11, 94, 215)
     }
+    /// Primary button active/pressed color
     #[must_use]
     pub const fn bootstrap_primary_active() -> Self {
         Self::rgb(10, 88, 202)
@@ -1295,10 +1295,12 @@ impl ColorU {
     pub const fn bootstrap_secondary() -> Self {
         Self::rgb(108, 117, 125)
     }
+    /// Returns the Bootstrap `secondary` semantic color in `hover` interaction state.
     #[must_use]
     pub const fn bootstrap_secondary_hover() -> Self {
         Self::rgb(92, 99, 106)
     }
+    /// Returns the Bootstrap `secondary` semantic color in `active` interaction state.
     #[must_use]
     pub const fn bootstrap_secondary_active() -> Self {
         Self::rgb(86, 94, 100)
@@ -1309,10 +1311,12 @@ impl ColorU {
     pub const fn bootstrap_success() -> Self {
         Self::rgb(25, 135, 84)
     }
+    /// Returns the Bootstrap `success` semantic color in `hover` interaction state.
     #[must_use]
     pub const fn bootstrap_success_hover() -> Self {
         Self::rgb(21, 115, 71)
     }
+    /// Returns the Bootstrap `success` semantic color in `active` interaction state.
     #[must_use]
     pub const fn bootstrap_success_active() -> Self {
         Self::rgb(20, 108, 67)
@@ -1323,24 +1327,28 @@ impl ColorU {
     pub const fn bootstrap_danger() -> Self {
         Self::rgb(220, 53, 69)
     }
+    /// Returns the Bootstrap `danger` semantic color in `hover` interaction state.
     #[must_use]
     pub const fn bootstrap_danger_hover() -> Self {
         Self::rgb(187, 45, 59)
     }
+    /// Returns the Bootstrap `danger` semantic color in `active` interaction state.
     #[must_use]
     pub const fn bootstrap_danger_active() -> Self {
         Self::rgb(176, 42, 55)
     }
 
-    /// Warning button color (yellow) - used for warnings, uses BLACK text
+    /// Returns the warning yellow button background color (designed for dark text).
     #[must_use]
     pub const fn bootstrap_warning() -> Self {
         Self::rgb(255, 193, 7)
     }
+    /// Returns the Bootstrap `warning` semantic color in `hover` interaction state.
     #[must_use]
     pub const fn bootstrap_warning_hover() -> Self {
         Self::rgb(255, 202, 44)
     }
+    /// Returns the Bootstrap `warning` semantic color in `active` interaction state.
     #[must_use]
     pub const fn bootstrap_warning_active() -> Self {
         Self::rgb(255, 205, 57)
@@ -1351,10 +1359,12 @@ impl ColorU {
     pub const fn bootstrap_info() -> Self {
         Self::rgb(13, 202, 240)
     }
+    /// Returns the Bootstrap `info` semantic color in `hover` interaction state.
     #[must_use]
     pub const fn bootstrap_info_hover() -> Self {
         Self::rgb(49, 210, 242)
     }
+    /// Returns the Bootstrap `info` semantic color in `active` interaction state.
     #[must_use]
     pub const fn bootstrap_info_active() -> Self {
         Self::rgb(61, 213, 243)
@@ -1365,10 +1375,12 @@ impl ColorU {
     pub const fn bootstrap_light() -> Self {
         Self::rgb(248, 249, 250)
     }
+    /// Returns the Bootstrap `light` semantic color in `hover` interaction state.
     #[must_use]
     pub const fn bootstrap_light_hover() -> Self {
         Self::rgb(233, 236, 239)
     }
+    /// Returns the Bootstrap `light` semantic color in `active` interaction state.
     #[must_use]
     pub const fn bootstrap_light_active() -> Self {
         Self::rgb(218, 222, 226)
@@ -1379,10 +1391,12 @@ impl ColorU {
     pub const fn bootstrap_dark() -> Self {
         Self::rgb(33, 37, 41)
     }
+    /// Returns the Bootstrap `dark` semantic color in `hover` interaction state.
     #[must_use]
     pub const fn bootstrap_dark_hover() -> Self {
         Self::rgb(66, 70, 73)
     }
+    /// Returns the Bootstrap `dark` semantic color in `active` interaction state.
     #[must_use]
     pub const fn bootstrap_dark_active() -> Self {
         Self::rgb(78, 81, 84)
@@ -1393,6 +1407,7 @@ impl ColorU {
     pub const fn bootstrap_link() -> Self {
         Self::rgb(13, 110, 253)
     }
+    /// Returns the Bootstrap `link` semantic color in `hover` interaction state.
     #[must_use]
     pub const fn bootstrap_link_hover() -> Self {
         Self::rgb(10, 88, 202)
@@ -1472,10 +1487,7 @@ impl From<ColorF> for ColorU {
     }
 }
 
-/// A color reference that can be either a concrete color or a system color.
-/// System colors are lazily evaluated at runtime based on the user's system theme.
-///
-/// CSS syntax: `system:accent`, `system:text`, `system:background`, etc.
+/// Color value that resolves either to an explicit RGBA color or a lazy runtime `SystemColorRef` (CSS syntax: `system:accent`, `system:text`, `system:background`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum ColorOrSystem {
@@ -1542,17 +1554,10 @@ impl ColorOrSystem {
     }
 }
 
-/// Reference to a specific system color.
-/// These are resolved at runtime based on the user's system preferences.
+/// Reference to a semantic `SystemColors` slot resolved at runtime from the active OS theme.
 ///
-/// Every variant names one slot of [`crate::system::SystemColors`]; the CSS
-/// spelling is `system:` plus the slot's name in kebab-case
-/// (`window_background` -> `system:window-background`).
-///
-/// A reference always resolves to SOME colour: a slot the platform did not
-/// fill answers the reference's own per-theme default
-/// ([`SystemColorRef::fallback`]), so `system:` colours stay coherent with
-/// the theme even on a desktop whose detection reported nothing.
+/// - Written in CSS as `system:` followed by the slot's kebab-case name (for example `window_background` -> `system:window-background`).
+/// - Unpopulated platform slots fall back to per-theme defaults via `SystemColorRef::fallback`, keeping `system:` colors coherent even without desktop theme detection.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum SystemColorRef {
@@ -1574,8 +1579,7 @@ pub enum SystemColorRef {
     SelectionBackground,
     /// Text color when selected
     SelectionText,
-    // --- APPENDED 2026-09-26 (discriminants 9..): one keyword per remaining
-    // `SystemColors` slot, so the existing discriminants stay put. ---
+    // Discriminants 9..: remaining `SystemColors` slots (preserving existing discriminants).
     /// Less prominent text: captions, field labels (`system:secondary-text`)
     SecondaryText,
     /// Least prominent text (`system:tertiary-text`)
@@ -1587,7 +1591,7 @@ pub enum SystemColorRef {
     /// Selected content while the window is not focused
     /// (`system:selection-background-inactive`)
     SelectionBackgroundInactive,
-    /// Text on [`Self::SelectionBackgroundInactive`] (`system:selection-text-inactive`)
+    /// Text on `SelectionBackgroundInactive` (`system:selection-text-inactive`)
     SelectionTextInactive,
     /// Hyperlinks (`system:link`)
     Link,
@@ -1606,46 +1610,35 @@ pub enum SystemColorRef {
     ControlBackground,
     /// The prompt in an empty field (`system:placeholder-text`)
     PlaceholderText,
-    /// Selected TEXT, as opposed to a selected row or item
+    /// Selected text, as opposed to a selected row or item
     /// (`system:text-selection-background`)
     TextSelectionBackground,
-    // --- APPENDED 2026-10-10 (discriminant 24) ---
-    /// The ink of a monochrome (symbolic) icon: a toolbar's, a list's, a
-    /// sidebar's glyph (`system:icon`). The desktop's secondary label colour
-    /// where the platform names no icon ink; flora's `--fl-icon` under flora.
+    // Discriminant 24.
+    /// Monochrome symbolic icon ink for toolbars, lists, and sidebars (`system:icon`); falls back to secondary label color when unprovided by the platform, or `--fl-icon` under the flora theme.
     Icon,
     // --- appended (discriminants 25..30), so the ones before keep theirs ---
     /// Something went wrong or cannot be undone: an error line, a destructive
     /// command, a failed sync (`system:danger`). Reads as ink on the window
-    /// and on a field, and works as a fill under [`Self::DangerText`].
+    /// and on a field, and works as a fill under `DangerText`.
     Danger,
-    /// The ink on a [`Self::Danger`] fill (`system:danger-text`).
+    /// The ink on a `Danger` fill (`system:danger-text`).
     DangerText,
     /// Something needs care: a caution note, a quota running out
-    /// (`system:warning`). Ink and fill, like [`Self::Danger`].
+    /// (`system:warning`). Ink and fill, like `Danger`.
     Warning,
-    /// The ink on a [`Self::Warning`] fill (`system:warning-text`).
+    /// The ink on a `Warning` fill (`system:warning-text`).
     WarningText,
     /// Something finished well: a saved file, a passed check
-    /// (`system:success`). Ink and fill, like [`Self::Danger`].
+    /// (`system:success`). Ink and fill, like `Danger`.
     Success,
-    /// The ink on a [`Self::Success`] fill (`system:success-text`).
+    /// The ink on a `Success` fill (`system:success-text`).
     SuccessText,
 }
 
-/// The ink `system:accent-text` paints on `accent`: the platform's own
-/// (`ink`) when it reads, else black or white, whichever reads better.
+/// Returns readable ink for `system:accent-text` on `accent`.
 ///
-/// The accent is the USER's free choice (any hue, any lightness: macOS
-/// Graphite is a neutral grey, yellow and green are light), while the ink a
-/// platform reports for it is fixed - `AppKit`'s
-/// `alternateSelectedControlTextColor` is white whatever the accent. So the
-/// pair could fail: white on Graphite read 3.4:1, on yellow 1.4:1 (the
-/// `AzWidgets` mode bar's selected "Dark" segment, white text on a light-grey
-/// face). "Reads" is WCAG 2.1 AA: 4.5:1 on a NEUTRAL accent (chroma under
-/// 0.25: no hue to carry the text), 3:1 - the large-text / UI-component bar -
-/// on a coloured one, where white stays on the blues, reds and purples it
-/// reads on.
+/// Keeps `ink` if it meets WCAG 2.1 AA contrast (`4.5:1` for neutral accents with chroma < 0.25,
+/// `3:1` for colored accents), otherwise chooses black or white if that improves contrast.
 #[must_use]
 pub fn readable_accent_ink(accent: ColorU, ink: ColorU) -> ColorU {
     let max = accent.r.max(accent.g).max(accent.b);
@@ -1664,9 +1657,9 @@ pub fn readable_accent_ink(accent: ColorU, ink: ColorU) -> ColorU {
     }
 }
 
-/// Red channel of a system-colour token (`'S'`), see [`SystemColorRef::to_color_token`].
+/// Red channel of a system-color token (`'S'`), see [`SystemColorRef::to_color_token`].
 const SYSTEM_COLOR_TOKEN_R: u8 = 0x53;
-/// Green channel of a system-colour token (`'Y'`), see [`SystemColorRef::to_color_token`].
+/// Green channel of a system-color token (`'Y'`), see [`SystemColorRef::to_color_token`].
 const SYSTEM_COLOR_TOKEN_G: u8 = 0x59;
 
 impl SystemColorRef {
@@ -1750,19 +1743,12 @@ impl SystemColorRef {
         self.get(colors).into_option().unwrap_or(fallback)
     }
 
-    /// Resolve against `colors`, falling back to this reference's own default
-    /// for the theme (`dark`) when the platform left the slot empty.
+    /// Resolves this reference against `colors` (from `DynamicSelectorContext::system_colors`),
+    /// falling back to the theme's default when unset (`dark`).
     ///
-    /// THE resolution the engine paints with: the cascade's context carries
-    /// the palette of the theme it evaluates (`DynamicSelectorContext::
-    /// system_colors`), and this is how a `system:` keyword turns into the
-    /// colour that theme wants.
-    ///
-    /// `system:accent-text` and the `-text` inks of danger, warning and
-    /// success are resolved as PAIRS: each is the ink that sits on its
-    /// colour, so it must read on it ([`readable_accent_ink`]) whatever the
-    /// palette filled in. `system:icon` left empty is the palette's own
-    /// secondary label colour: no desktop names an icon ink.
+    /// Text-on-fill pairs (`system:accent-text`, `danger-text`, `warning-text`, `success-text`)
+    /// are contrast-checked against their fill via [`readable_accent_ink`]; unset `system:icon`
+    /// falls back to `SecondaryText`.
     #[must_use]
     pub fn resolve_for_theme(&self, colors: &crate::system::SystemColors, dark: bool) -> ColorU {
         let own = self.get(colors).into_option().unwrap_or_else(|| {
@@ -1777,18 +1763,10 @@ impl SystemColorRef {
         })
     }
 
-    /// The colour this reference stands for when no platform palette says
-    /// otherwise, for a light (`dark == false`) or a dark window.
-    ///
-    /// The ONLY hard-coded colours of the `system:` machinery, and
-    /// deliberately platform-neutral: what a desktop really uses is read by
-    /// its probe (`SystemStyle` discovery in the shell). These exist so a
-    /// palette with holes - a desktop that reports three colours, a test
-    /// with none - still reads as one coherent theme: label colours are
-    /// translucent black / white, surfaces are neutral greys.
+    /// Platform-neutral fallback color for light (`dark == false`) or dark windows when a
+    /// system palette omits a slot (actual desktop colors come from `SystemStyle` probing).
     #[must_use]
-    // A palette table, one row per role and mode: roles that share a colour
-    // today stay separate rows, so changing one does not drag the other along.
+    // Keep one row per role/mode even when colors match so changing one role does not affect others.
     #[allow(clippy::match_same_arms)]
     pub const fn fallback(&self, dark: bool) -> ColorU {
         const fn c(r: u8, g: u8, b: u8, a: u8) -> ColorU {
@@ -1833,9 +1811,7 @@ impl SystemColorRef {
             (Self::ControlBackground, true) => c(30, 30, 30, 255),
             (Self::TextSelectionBackground, false) => c(179, 215, 255, 255),
             (Self::TextSelectionBackground, true) => c(63, 99, 139, 255),
-            // The semantic colours are deep enough by day and light enough
-            // at night to read as text on the window and on a field (4.5:1),
-            // and their inks read on them as fills.
+            // Semantic colors meet 4.5:1 contrast on window/field backgrounds and under their text inks.
             (Self::Danger, false) => c(196, 43, 28, 255),
             (Self::Danger, true) => c(255, 153, 164, 255),
             (Self::Warning, false) => c(138, 90, 0, 255),
@@ -1849,9 +1825,8 @@ impl SystemColorRef {
         }
     }
 
-    /// The colour this reference is the ink ON, for the keywords that name
-    /// an ink for a fill (`accent-text` on `accent`, `danger-text` on
-    /// `danger`, ...); `None` for every other keyword.
+    /// The fill color this reference pairs with (`accent-text` on `accent`, `danger-text` on
+    /// `danger`, etc.), or `None` for non-ink keywords.
     #[must_use]
     pub const fn ink_of(&self) -> Option<Self> {
         match self {
@@ -1901,9 +1876,8 @@ impl SystemColorRef {
         }
     }
 
-    /// The reference a `system:` keyword names, given the part AFTER
-    /// `system:` (`"window-background"`). Case-sensitive, like the rest of
-    /// the `system:` syntax.
+    /// The reference named by the suffix after `system:` (e.g. `"window-background"`),
+    /// matched case-sensitively.
     #[must_use]
     pub fn from_css_name(name: &str) -> Option<Self> {
         Self::ALL
@@ -1912,25 +1886,7 @@ impl SystemColorRef {
             .find(|r| r.as_css_str().strip_prefix("system:") == Some(name))
     }
 
-    /// This reference packed into a [`ColorU`], for the colour properties
-    /// whose value type holds a bare `ColorU`: `color`, `border-*-color`,
-    /// `caret-color`, the `-azul-selection-*` colours, `scrollbar-color`,
-    /// `box-shadow` / `text-shadow` / `drop-shadow()`, `flood()` and
-    /// `column-rule-color`.
-    ///
-    /// Those value types are `repr(C)` types around `ColorU` that the
-    /// whole engine and the C API read, so they cannot hold a
-    /// `SystemColorRef`. A `system:` keyword therefore travels through the
-    /// cascade (and inheritance) as this reserved colour and is resolved
-    /// where the COMPUTED colour is read - the layout getters resolve every
-    /// colour-valued property through
-    /// [`crate::dynamic_selector::ResolveSystemColors`] against the
-    /// cascade's own context, so the keyword follows the theme the cascade
-    /// evaluated.
-    ///
-    /// The token is fully transparent: a reader that never resolves it
-    /// paints nothing rather than a wrong colour, and no VISIBLE colour a
-    /// stylesheet can name is ever mistaken for a keyword.
+    /// Returns a placeholder color token resolved at render time to this system color by the active theme.
     #[must_use]
     pub const fn to_color_token(self) -> ColorU {
         ColorU {
@@ -1941,8 +1897,8 @@ impl SystemColorRef {
         }
     }
 
-    /// The reference a colour token stands for, or `None` for an ordinary
-    /// colour. The inverse of [`Self::to_color_token`].
+    /// The reference a color token represents, or `None` for an ordinary color.
+    /// Inverse of [`Self::to_color_token`].
     #[must_use]
     pub const fn from_color_token(color: ColorU) -> Option<Self> {
         if color.a != 0 || color.r != SYSTEM_COLOR_TOKEN_R || color.g != SYSTEM_COLOR_TOKEN_G {
@@ -1990,16 +1946,12 @@ impl SystemColorRef {
     }
 }
 
-/// `currentColor` packed into a [`ColorU`]: the element's own cascaded `color`,
-/// for a colour value the ENGINE writes that has to follow it.
+/// `currentColor` packed into a [`ColorU`] token for engine-emitted colors that track
+/// the element's cascaded `color`.
 ///
-/// An icon's `flood()`, for one, paints monochrome artwork in the text colour.
-/// Same reserved space as [`SystemColorRef::to_color_token`] (`'S' 'Y'`,
-/// alpha 0) with an index no `SystemColorRef` uses, so
-/// [`crate::dynamic_selector::resolve_system_color_token`] passes it through
-/// unchanged and a reader that never resolves it paints nothing (it is fully
-/// transparent). The display list resolves it per node, where the node's
-/// `color` is known.
+/// Shares the `'S' 'Y'` alpha-0 token space with [`SystemColorRef::to_color_token`] using an
+/// unused index so [`crate::dynamic_selector::resolve_system_color_token`] passes it through
+/// unchanged (transparent if unresolved) until display-list resolution substitutes the node's `color`.
 pub static CURRENT_COLOR_TOKEN: ColorU = ColorU {
     r: SYSTEM_COLOR_TOKEN_R,
     g: SYSTEM_COLOR_TOKEN_G,
@@ -2016,17 +1968,25 @@ pub const fn is_current_color_token(color: ColorU) -> bool {
         && color.a == CURRENT_COLOR_TOKEN.a
 }
 
-// --- PARSER ---
+// Parser
 
+/// Channel component of a CSS color (RGB channels, HSL channels, or alpha).
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub enum CssColorComponent {
+    /// Red RGB color channel (`0..=255`).
     Red,
+    /// Green RGB color channel (`0..=255`).
     Green,
+    /// Blue RGB color channel (`0..=255`).
     Blue,
+    /// HSL hue angle channel (`0..360` degrees).
     Hue,
+    /// HSL saturation percentage channel (`0%..=100%`).
     Saturation,
+    /// HSL lightness percentage channel (`0%..=100%`).
     Lightness,
+    /// Color opacity/alpha channel (`0.0..=1.0` or `0..=255`).
     Alpha,
 }
 
@@ -2089,21 +2049,35 @@ impl_from!(
     CssColorParseError::DirectionParseError
 );
 
+/// Owned parse error returned when parsing a CSS `css color` value fails.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
 pub enum CssColorParseErrorOwned {
+    /// Parse error `invalid color` while parsing `css color`.
     InvalidColor(AzString),
+    /// Parse error `invalid function name` while parsing `css color`.
     InvalidFunctionName(AzString),
+    /// Parse error `invalid color component` while parsing `css color`.
     InvalidColorComponent(u8),
+    /// Parse error `int value parse err` while parsing `css color`.
     IntValueParseErr(ParseIntError),
+    /// Parse error `float value parse err` while parsing `css color`.
     FloatValueParseErr(ParseFloatError),
+    /// Parse error `float value out of range` while parsing `css color`.
     FloatValueOutOfRange(f32),
+    /// Parse error `missing color component` while parsing `css color`.
     MissingColorComponent(CssColorComponent),
+    /// Parse error `extra arguments` while parsing `css color`.
     ExtraArguments(AzString),
+    /// Parse error `unclosed color` while parsing `css color`.
     UnclosedColor(AzString),
+    /// Parse error `empty input` while parsing `css color`.
     EmptyInput,
+    /// Parse error `direction parse error` while parsing `css color`.
     DirectionParseError(CssDirectionParseErrorOwned),
+    /// Parse error `unsupported direction` while parsing `css color`.
     UnsupportedDirection(AzString),
+    /// Parse error `invalid percentage` while parsing `css color`.
     InvalidPercentage(PercentageParseError),
 }
 
@@ -2231,13 +2205,10 @@ pub fn parse_color_or_system(input: &str) -> Result<ColorOrSystem, CssColorParse
     parse_css_color(input).map(ColorOrSystem::Color)
 }
 
-/// [`parse_color_or_system`] for a property whose value holds a bare [`ColorU`]
-/// (`color`, `border-*-color`, `caret-color`, the shadows, ...).
+/// [`parse_color_or_system`] for properties holding a bare [`ColorU`] (`color`,
+/// `border-*-color`, `caret-color`, shadows, etc.).
 ///
-/// A `system:` keyword comes back as its token (see
-/// [`SystemColorRef::to_color_token`]), which the layout getters resolve
-/// against the theme the cascade evaluated. EVERY colour parser of such a
-/// property goes through here.
+/// Encodes `system:` keywords via [`SystemColorRef::to_color_token`] for theme resolution.
 #[cfg(feature = "parser")]
 /// # Errors
 ///
@@ -2372,7 +2343,7 @@ fn parse_color_hsl(input: &str, parse_alpha: bool) -> Result<ColorU, CssColorPar
 }
 
 #[cfg(feature = "parser")]
-#[allow(clippy::many_single_char_names)] // domain-standard h/s/l/r/g/b colour component names
+#[allow(clippy::many_single_char_names)] // domain-standard h/s/l/r/g/b color component names
 fn parse_color_hsl_components<'a>(
     components: &mut dyn Iterator<Item = &'a str>,
 ) -> Result<ColorU, CssColorParseError<'a>> {
@@ -2417,7 +2388,7 @@ fn parse_color_hsl_components<'a>(
 
     #[inline]
     #[allow(clippy::suboptimal_flops)] // explicit FP; mul_add slower without +fma
-    #[allow(clippy::many_single_char_names)] // domain-standard colour/coordinate component names
+    #[allow(clippy::many_single_char_names)] // domain-standard color/coordinate component names
     fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
         let s = s / 100.0;
         let l = l / 100.0;
@@ -2815,9 +2786,8 @@ mod tests {
         assert_eq!(resolved_concrete, ColorU::RED);
     }
 
-    /// `parse_css` reads any CSS colour and says when the text is none:
-    /// `from_str` (api.json) answers BLACK for a typo, so an app cannot
-    /// tell `"black"` from `"blck"` (DEDUP_OFFICE D11 / A6).
+    /// `parse_css` parses CSS colors and returns `None` on invalid input (unlike `from_str`,
+    /// which falls back to black).
     #[test]
     fn parse_css_reports_a_text_that_is_no_colour() {
         assert_eq!(ColorU::parse_css("red"), Some(ColorU::RED));
@@ -2829,11 +2799,8 @@ mod tests {
         assert_eq!(ColorU::parse_css("#ff573"), None);
     }
 
-    /// `system:danger`, `system:warning` and `system:success` colour an error,
-    /// a caution and a finished state; each `-text` keyword is the ink that
-    /// sits on that colour as a fill. A palette that names none of them still
-    /// answers readable colours: the colour as ink on the window and on a
-    /// field, and the `-text` ink on the colour, in both modes.
+    /// `system:danger`, `system:warning`, and `system:success` colors and their `-text` inks
+    /// must remain readable in both light and dark modes even with an empty platform palette.
     #[test]
     fn the_danger_warning_and_success_keywords_read_in_both_modes() {
         let empty = crate::system::SystemColors::default();
@@ -2952,9 +2919,7 @@ mod autotest_generated {
         },
     ];
 
-    // =====================================================================
-    // numeric: channel_to_u8 (private) — the one float→int cast in the file
-    // =====================================================================
+    // numeric: channel_to_u8 (private) -- single float -> int cast in file
 
     #[test]
     fn channel_to_u8_zero_and_negative_zero() {
@@ -3001,9 +2966,7 @@ mod autotest_generated {
         assert_eq!(channel_to_u8(-1e-45), 0);
     }
 
-    // =====================================================================
     // constructors: rgba / rgb / new / new_rgb / with_alpha / with_alpha_f32
-    // =====================================================================
 
     #[test]
     fn rgba_fields_match_args_at_min_and_max() {
@@ -3066,15 +3029,11 @@ mod autotest_generated {
 
     #[test]
     fn with_alpha_f32_truncates_rather_than_rounds() {
-        // 0.5 * 255.0 == 127.5, and `as u8` truncates => 127.
-        // NOTE: the `rgba(..., 0.5)` parser rounds the same value to 128
-        // (`parse_alpha_component` calls `.round()` first). See report.
+        // 0.5 * 255.0 == 127.5 truncates via `as u8` to 127 (whereas `rgba()` rounds to 128).
         assert_eq!(ColorU::rgb(0, 0, 0).with_alpha_f32(0.5).a, 127);
     }
 
-    // =====================================================================
     // numeric: interpolate / lighten / darken / mix
-    // =====================================================================
 
     #[test]
     fn interpolate_endpoints_are_exact() {
@@ -3125,12 +3084,12 @@ mod autotest_generated {
 
     #[test]
     fn interpolate_infinite_t_zeroes_equal_channels() {
-        // Where a channel is EQUAL in both colors the delta is 0.0, and
+        // Where a channel is equal in both colors the delta is 0.0, and
         // `0.0 * inf == NaN` => that channel collapses to 0 instead of
         // staying put. Both endpoints here are alpha=255, so alpha => 0.
         let c = ColorU::BLACK.interpolate(&ColorU::WHITE, f32::INFINITY);
         assert_eq!(c, ColorU::rgba(255, 255, 255, 0));
-        // Interpolating a color with ITSELF at t=inf wipes it out entirely.
+        // Interpolating a color with itself at t=inf zeroes all channels.
         assert_eq!(
             ColorU::RED.interpolate(&ColorU::RED, f32::INFINITY),
             ColorU::rgba(0, 0, 0, 0)
@@ -3226,9 +3185,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
     // numeric: srgb_to_linear (private)
-    // =====================================================================
 
     #[test]
     fn srgb_to_linear_endpoints_and_monotonicity() {
@@ -3263,9 +3220,7 @@ mod autotest_generated {
         assert_eq!(ColorU::srgb_to_linear(-0.0), -0.0);
     }
 
-    // =====================================================================
     // getters: luminance / relative_luminance / is_light / is_dark
-    // =====================================================================
 
     #[test]
     fn luminance_endpoints_and_range() {
@@ -3340,15 +3295,13 @@ mod autotest_generated {
         assert!(!ColorU::WHITE.is_dark());
         assert!(ColorU::BLACK.is_dark());
         assert!(!ColorU::BLACK.is_light());
-        // Default (BLACK) is dark.
+        // Default (black) is dark.
         assert!(ColorU::default().is_dark());
         // Mid gray is "dark" under WCAG relative luminance (~0.216, not 0.5).
         assert!(ColorU::rgb(128, 128, 128).is_dark());
     }
 
-    // =====================================================================
     // contrast: contrast_ratio / meets_wcag_* / best_contrast_text
-    // =====================================================================
 
     #[test]
     fn contrast_ratio_is_symmetric() {
@@ -3462,13 +3415,11 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
-    // numeric: ensure_contrast (binary search — must terminate + saturate)
-    // =====================================================================
+    // numeric: ensure_contrast (binary search -- must terminate + saturate)
 
     #[test]
     fn ensure_contrast_returns_self_when_already_compliant() {
-        // 21:1 already, nothing to do.
+        // Already at 21:1 contrast.
         assert_eq!(
             ColorU::BLACK.ensure_contrast(&ColorU::WHITE, 4.5),
             ColorU::BLACK
@@ -3520,9 +3471,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // APCA
-    // =====================================================================
 
     #[test]
     fn apca_contrast_sign_encodes_polarity() {
@@ -3564,10 +3513,8 @@ mod autotest_generated {
         assert!(!ColorU::RED.meets_apca_large(&ColorU::RED));
     }
 
-    // =====================================================================
     // getters / predicates: hover_variant, active_variant, invert,
     //                       to_grayscale, has_alpha, to_hash
-    // =====================================================================
 
     #[test]
     fn hover_and_active_variants_preserve_alpha_and_never_panic() {
@@ -3664,9 +3611,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // serializer: Display for ColorU / ColorF
-    // =====================================================================
 
     #[test]
     fn coloru_display_is_well_formed() {
@@ -3715,9 +3660,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
     // round-trip: ColorU <-> ColorF, to_hash -> parse, Display -> parse
-    // =====================================================================
 
     #[test]
     fn coloru_to_colorf_and_back_is_lossless_for_all_256_channel_values() {
@@ -3828,9 +3771,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // ColorOrSystem / SystemColorRef
-    // =====================================================================
 
     #[test]
     fn color_or_system_constructors_and_fallbacks() {
@@ -3890,9 +3831,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
     // palettes: shade is a `usize`, so every value must land somewhere
-    // =====================================================================
 
     #[test]
     fn palette_shades_are_total_over_usize_and_always_opaque() {
@@ -3953,9 +3892,7 @@ mod autotest_generated {
         assert_eq!(ColorU::dark(usize::MAX), ColorU::BLACK);
     }
 
-    // =====================================================================
     // named / themed constructors: every one must be a valid opaque color
-    // =====================================================================
 
     #[test]
     fn named_constructors_match_their_constants() {
@@ -4136,9 +4073,7 @@ mod autotest_generated {
         assert_ne!(ColorU::bootstrap_dark_active(), ColorU::bootstrap_dark());
     }
 
-    // =====================================================================
-    // parser: parse_css_color — malformed / huge / boundary / unicode
-    // =====================================================================
+    // parser: parse_css_color -- malformed / huge / boundary / unicode
 
     #[cfg(feature = "parser")]
     #[test]
@@ -4321,9 +4256,8 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn parse_css_color_accepts_trailing_junk_after_a_function_call() {
-        // KNOWN DEVIATION (pinned, not endorsed): parse_parentheses slices between
-        // the FIRST '(' and the LAST ')', so anything after the closing paren is
-        // silently dropped instead of being rejected as an error. See report.
+        // Pin current behavior: `parse_parentheses` slices between the first '('
+        // and last ')', ignoring trailing characters after the closing parenthesis.
         assert_eq!(
             parse_css_color("rgb(1,2,3)garbage").unwrap(),
             ColorU::rgb(1, 2, 3)
@@ -4399,11 +4333,8 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn parse_css_color_unitless_hsl_components_are_scaled_wrong() {
-        // KNOWN DEVIATION (pinned, not endorsed): `parse_percentage_value` turns a
-        // unitless value into `value * 100` percent, and `percent_from_str` then
-        // re-normalizes it, so a unitless component is a 0..1 FRACTION rather than
-        // the CSS Color 4 "number of percent". `hsl(0 100 50)` — plain red in every
-        // browser — comes out CYAN here. Pinned so a fix shows up as a diff.
+        // Pin current behavior: unitless HSL components are scaled as 0..1 fractions
+        // rather than percentages, so `hsl(0 100 50)` yields cyan instead of red.
         assert_eq!(
             parse_css_color("hsl(0,100,50)").unwrap(),
             ColorU::rgb(0, 255, 255)
@@ -4415,9 +4346,7 @@ mod autotest_generated {
         assert_eq!(parse_css_color("hsl(0,100,50%)").unwrap(), ColorU::RED);
     }
 
-    // =====================================================================
     // parser: private helpers
-    // =====================================================================
 
     #[cfg(feature = "parser")]
     #[test]
@@ -4432,8 +4361,8 @@ mod autotest_generated {
         for bad in ["", "f", "ff", "fffff", "fffffff", "fffffffff", "   ", "zzz"] {
             assert!(parse_color_no_hash(bad).is_err(), "{bad:?} accepted");
         }
-        // `input.len()` is a BYTE length, so a 3-byte multi-byte string reaches
-        // the byte-reading branch and must error, not slice through a char.
+        // `input.len()` is a byte length, so a 3-byte multibyte string reaches
+        // the byte-reading branch and must error without slicing mid-char.
         assert!(parse_color_no_hash("\u{e9}1").is_err());
         assert!(parse_color_no_hash("\u{1F600}").is_err());
     }
@@ -4504,10 +4433,8 @@ mod autotest_generated {
     fn parse_color_hsl_components_boundaries() {
         let mut red = ["0", "100%", "50%"].into_iter();
         assert_eq!(parse_color_hsl_components(&mut red).unwrap(), ColorU::RED);
-        // KNOWN DEVIATION (pinned, not endorsed): a unitless component is read as
-        // a 0.0..=1.0 FRACTION, not as a number of percent, so CSS Color 4's
-        // `hsl(0 100 50)` saturation/lightness are scaled 100x too far. Only the
-        // fraction spelling currently round-trips to red. See report.
+        // Pin current behavior: unitless HSL components are scaled as 0..1 fractions
+        // rather than percentages (`hsl(0 100 50)` saturates out of range).
         let mut fractions = ["0", "1", "0.5"].into_iter();
         assert_eq!(
             parse_color_hsl_components(&mut fractions).unwrap(),
@@ -4584,9 +4511,7 @@ mod autotest_generated {
         assert!(parse_color_builtin(&"z".repeat(100_000)).is_err());
     }
 
-    // =====================================================================
     // parser: parse_color_or_system
-    // =====================================================================
 
     #[cfg(feature = "parser")]
     #[test]
@@ -4597,8 +4522,8 @@ mod autotest_generated {
             "system: ",
             "system::text",
             "system:text-",
-            "system:TEXT", // the variant table is case-SENSITIVE
-            "SYSTEM:text", // the prefix is case-SENSITIVE
+            "system:TEXT", // the variant table is case-sensitive
+            "SYSTEM:text", // the prefix is case-sensitive
             "system:text;junk",
             "system:\u{1F600}",
         ] {
@@ -4642,9 +4567,7 @@ mod autotest_generated {
         assert!(parse_color_or_system(&nested).is_err());
     }
 
-    // =====================================================================
     // error types: to_contained / to_shared round-trip
-    // =====================================================================
 
     #[cfg(feature = "parser")]
     #[test]
@@ -4714,10 +4637,8 @@ mod autotest_generated {
         );
     }
 
-    /// `to_hex` writes the shortest exact CSS form - 6 digits when opaque,
-    /// 8 when not - and `parse_hex` reads every hex form back; the eight
-    /// private copies in widgets and apps did one or the other
-    /// (DEDUP_OFFICE D11, DEDUP_WIDGETS_API F32).
+    /// `to_hex` outputs 6 digits when opaque or 8 when translucent; `parse_hex` reads all hex
+    /// forms back.
     #[test]
     fn to_hex_and_parse_hex_round_trip() {
         let opaque = ColorU::new_rgb(0xff, 0x57, 0x33);

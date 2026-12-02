@@ -1,32 +1,10 @@
-//! The libazul that SHIPS holds none of the doors a test run needs (ARCH28 RF38, REVIEW K15,
-//! X-AR5b-22).
+//! Feature-closure gate ensuring shipped `azul-dll` (`dist`) excludes test/debug features
+//! (`debug-server`, `e2e-scripting`, `e2e-test`, `test-hooks`, `web-e2e-runner`, or dependency
+//! `e2e-server*` / `test-hooks`).
 //!
-//! `dist` is the feature set that ships: `build-dll` minus
-//!
-//! - `debug-server`: an HTTP port and a debugger inside a customer's process,
-//! - `e2e-scripting`: `AZ_E2E=script.json` drives the UI from an environment variable,
-//! - `test-hooks`: the keyring, sign-in and `Url::open` stand-ins of a test run
-//!   (and `e2e-test`, the `AZ_E2E_TEST` scenario runner).
-//!
-//! This reads the `[features]` table of `dll/Cargo.toml` and follows the CLOSURE of every
-//! feature, so a door that comes back through an implication (`dist` -> `x` -> `debug-server`,
-//! or a dependency's `e2e-server-http` named in a list) is caught, not only one written in the
-//! list itself. It has no dependency on purpose: the table is parsed by hand (a TOML or JSON
-//! crate would change the lock file for a test), and the first test pins that the parse found
-//! what it must, so a parser that silently finds nothing cannot pass.
-//!
-//! The other halves of RF38 live where the code is:
-//!
-//! - the SOURCE gate (the switches are read in `azul_core::run_mode` and nowhere else, and every
-//!   consumer asks it) is `azul-srcgate`'s `tests/keyring_gate.rs`;
-//! - the BEHAVIOURAL half (the variables really set in a process, no feature: the hooks are
-//!   none; with the feature: read once) is `azul-core`'s `tests/run_mode_release.rs` and
-//!   `tests/run_mode_hooks.rs`, and each consumer's own tests under the hooks `NONE` and
-//!   `HEADLESS` (`Url::open`, the sign-in, the biometric prompt, the sensors, the speech, the
-//!   keyring facts, the request mocks);
-//! - what this file adds to its closure gate: the features FORWARD - the dll's `test-hooks`
-//!   switches on core's (which reads the variables) and layout's, or a libazul built for the E2E
-//!   runs would carry the keyring marker and no hook at all.
+//! Parses `[features]` from `Cargo.toml` directly to avoid adding TOML test dependencies to the
+//! lockfile, and verifies `test-hooks` forwards through `azul-layout` and `azul-core` (see also
+//! `azul-srcgate/tests/keyring_gate.rs` and `azul-core/tests/run_mode_*.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -197,7 +175,7 @@ fn the_parse_finds_the_feature_table_it_is_about_to_judge() {
     assert!(!sample.contains_key("z"), "only [features] is read");
 }
 
-/// REVIEW K15, X-AR5b-22: nothing the shipped libazul switches on is a door.
+/// Verify the feature closure of `dist` enables no debug or test-hook doors.
 #[test]
 fn the_feature_closure_of_dist_holds_no_debug_server_no_e2e_scripting_and_no_test_hooks() {
     let table = dll_features();
@@ -209,10 +187,8 @@ fn the_feature_closure_of_dist_holds_no_debug_server_no_e2e_scripting_and_no_tes
     assert!(doors.is_empty(), "`dist` switches on {doors:?}");
 }
 
-/// X-DELTA-AZDRIVE-KEYS-10: cargo features ADD UP. A `--features dist` that did not say
-/// `--no-default-features` carries every default along, so a door in `default` is a door in the
-/// libazul that ships: `debug-server` and `web-e2e-runner` were defaults, and the gate above looked
-/// at `dist` alone. No default is a door, nor leads to one.
+/// Verify `default` enables no debug or test-hook features (since `--features dist` without
+/// `--no-default-features` includes `default`).
 #[test]
 fn the_feature_closure_of_the_defaults_holds_no_door() {
     let table = dll_features();
@@ -299,9 +275,8 @@ fn the_gate_sees_a_door_named_in_the_list_or_reached_through_another_feature() {
     assert!(doors_in(&clean, "dist").is_empty());
 }
 
-/// The features forward: the dll's `test-hooks` is what the E2E libazul is built with, so it must
-/// switch on core's (which reads the variables) and layout's (which forwards to core's, for a
-/// layout built on its own). Without it the hooks stay `NONE` in the build that needs them.
+/// Verify `dll`'s `test-hooks` forwards to `azul-core` and `azul-layout` so E2E builds enable
+/// test-hook env reading end to end.
 #[test]
 fn the_dlls_test_hooks_switch_on_the_hooks_of_core_and_layout() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -334,7 +309,7 @@ fn the_dlls_test_hooks_switch_on_the_hooks_of_core_and_layout() {
     );
 }
 
-// ==== the recipes that SHIP build `dist` (X-DELTA-AZDRIVE-KEYS-10) ====
+// Shipping build recipes must use `dist`.
 
 /// The shell commands of a file: lines joined at a trailing `\`, comment lines dropped.
 fn commands(text: &str) -> Vec<String> {
@@ -410,9 +385,8 @@ fn repo_file(path: &str) -> String {
 /// Debug builds that are published as such, by what names them in the command.
 const DEBUG_ARTIFACTS: [&str; 1] = ["target/azuldbg"];
 
-/// Every release job of the workflow builds the libazul that ships with `dist`, and so does the
-/// AUR package, the base image and the cache image: `build-dll` ships the HTTP debugger and the
-/// `AZ_E2E=script.json` engine to the customer's machine.
+/// Verify release workflow jobs, AUR `PKGBUILD`, and Dockerfiles build `dist` rather than
+/// `build-dll` (which includes `debug-server` and `e2e-scripting`).
 #[test]
 fn the_recipes_that_ship_libazul_build_dist_and_never_build_dll() {
     let table = dll_features();
@@ -488,14 +462,10 @@ fn the_recipe_scanner_sees_build_dll_a_door_by_name_and_a_missing_dist() {
     );
 }
 
-// ---- the HTTP client is a named part of the gate, not a side effect of the updater ----
+// HTTP client is an explicit part of the gate, not a side effect of updater.
 
-/// azul-layout's `http` (ureq, rustls with the pure-Rust provider: no ring, no C) is in every build
-/// that has azul-layout, on a phone too: map tiles, `http_get`, the telemetry upload and an app's
-/// own requests need HTTPS there. It used to be there only because the `azul-layout` dependency
-/// names `updater` and `updater` implies `http`; the shared gate (`_internal_deps`, which
-/// `link-static` - the mobile gate of rust.yml - and `build-dll` and so `dist` all contain) now
-/// names it, so the phone keeps it when the updater is ever not named.
+/// Verify `_internal_deps` (included in `link-static`, `build-dll`, and `dist`) explicitly
+/// enables `azul-layout?/http` so mobile and desktop builds keep HTTPS independent of `updater`.
 #[test]
 fn the_shared_gate_names_the_http_client_for_the_desktop_and_the_mobile_sets() {
     let table = dll_features();
@@ -512,11 +482,10 @@ fn the_shared_gate_names_the_http_client_for_the_desktop_and_the_mobile_sets() {
     }
 }
 
-// ---- what the shipped libazul holds because its documents promise it ----
+// Shipped features required by public API behavior.
 
-/// `hyphens: auto` on a German text, and `IcuDate::now()`: the first needs the dictionaries of every
-/// language (azul-layout's `text_layout_hyphenation_all`, which the dll could not forward at all, so
-/// no libazul that shipped hyphenated anything but English), the second azul-layout's `icu_chrono`.
+/// Verify `dist` enables full hyphenation dictionaries (`text_layout_hyphenation_all`) and
+/// `icu_chrono` (`IcuDate::now()`), and `icu` enables `icu_chrono`.
 #[test]
 fn the_feature_closure_of_dist_holds_the_hyphenation_of_every_language_and_the_clock() {
     let table = dll_features();
@@ -538,7 +507,7 @@ fn the_feature_closure_of_dist_holds_the_hyphenation_of_every_language_and_the_c
     assert!(icu_entries.contains("azul-layout/icu_chrono"));
 }
 
-// ---- the named features: a build asks for them, and each reaches the crate feature it names ----
+// Optional features forward to their backing crate features and stay disabled in shipped builds.
 
 /// `[features]` of the manifest of the crate in `dir` (a folder next to the dll's).
 fn manifest_features(dir: &str) -> BTreeMap<String, Vec<String>> {
@@ -551,11 +520,9 @@ fn manifest_features(dir: &str) -> BTreeMap<String, Vec<String>> {
     parse_features(&text)
 }
 
-/// What a user asks for by name, and what no shipped set turns on: the image formats QOI, farbfeld,
-/// DDS and OpenEXR, a cookie jar in the HTTP client, Deflate64 in ZIP, zlib-rs for PNG, iroh's port
-/// mapper and the full-text index of the Db API. Each dll feature reaches the feature of the crate
-/// that does the work (a feature that names nothing would build and do nothing), and no default and
-/// no shipped set contains one of them.
+/// Verify optional format/feature flags (`qoi`, `ff`, `dds`, `exr`, `http-cookies`,
+/// `zip-deflate64`, `png-zlib-rs`, `iroh-portmapper`, `db-fts`) forward to their backing
+/// crate features and remain disabled in `default` and shipped sets.
 #[test]
 fn the_named_features_reach_the_crate_features_they_name_and_no_shipped_set_has_them() {
     let dll = dll_features();

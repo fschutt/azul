@@ -1,9 +1,8 @@
-//! Cross-platform microphone capture via `cpal` (CoreAudio on macOS, WASAPI
-//! on Windows). cpal owns the platform audio ABI and delivers samples through a
-//! callback; we bridge that to the seam's pull API - the callback appends to a
-//! shared buffer and `mic_read` drains it. Linux uses the dlopen ALSA backend
-//! instead (cpal's ALSA backend would build-time-link `libasound`, breaking the
-//! cross-compile); Android uses AAudio.
+//! Cross-platform microphone capture via `cpal` (CoreAudio on macOS, WASAPI on Windows).
+//!
+//! Bridges cpal's push callback to the pull API via a shared buffer drained by `mic_read`.
+//! Linux uses the `dlopen` ALSA backend instead to avoid build-time linking `libasound`;
+//! Android uses AAudio.
 
 use std::{
     sync::{Arc, Mutex},
@@ -25,8 +24,7 @@ struct CpalMic {
 }
 
 fn err_cb(e: cpal::StreamError) {
-    // The entire async stream-error channel used to be a no-op — a device
-    // unplug mid-capture just froze the samples with no line anywhere.
+    // Log stream errors (e.g., mid-capture device unplug) instead of dropping them silently.
     crate::plog_warn!(
         "[audio] cpal input stream error: {} — capture may have stopped",
         e

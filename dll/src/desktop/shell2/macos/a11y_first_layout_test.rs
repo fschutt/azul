@@ -1,7 +1,5 @@
-//! The first layout of a macOS window builds no accessibility tree: the tree is built on demand (inside the
-//! adapter's `update_if_active`, while an assistive technology is active), so the mode is set BEFORE the initial
-//! layout, not in `init_accessibility` after it (the startup timeline of 2026-11-26 counted 8.6 ms of the first
-//! frame for a tree nobody asked for). A window cannot be made in a unit test, so the source says it.
+//! Source-text invariant test ensuring macOS sets `a11y_manager.on_demand = true` before initial
+//! layout (saving ~8.6 ms on first frame when no assistive tech is active).
 
 const SOURCE: &str = include_str!("mod.rs");
 

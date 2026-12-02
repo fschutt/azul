@@ -1,4 +1,4 @@
-//! The system's own numbers of the displays, put on the monitors: pure, no display.
+//! Unit tests for assigning native display IDs to monitors.
 
 use azul_core::window::{Monitor, MonitorId};
 
@@ -18,10 +18,9 @@ fn the_nth_number_goes_to_the_nth_monitor() {
     assert_eq!(numbered.iter().map(|m| m.monitor_id.index).collect::<Vec<_>>(), vec![0, 1, 2]);
 }
 
-/// A monitor the system gave no number keeps 0, whether the list is empty (a system without numbers) or shorter
-/// than the monitors, and a list longer than the monitors is not an error.
+/// Monitors without a matching system number keep 0; extra numbers beyond the monitor count are ignored.
 ///
-/// Mutation: a missing number that is taken from another monitor.
+/// Mutation: a missing number taken from another monitor.
 #[test]
 fn a_monitor_without_a_number_keeps_zero() {
     assert_eq!(number_monitors(monitors(2), &[]).iter().map(|m| m.native_id).collect::<Vec<_>>(), vec![0, 0]);

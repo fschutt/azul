@@ -1,49 +1,13 @@
-//! Eventloop / HeadlessWindow-simulator surface.
+//! Eventloop and headless window simulator C-ABI surface (`AzStartup_*`).
 //!
-//! Defines the `AzStartup_*` C-ABI functions that get lifted via the
-//! M5-M7 remill pipeline into `azul-mini.wasm` at server startup.
-//! The lifted module is what JS calls to drive the browser-side
-//! event loop. See `scripts/M8_ARCHITECTURE_2026_05_19.md` and the
-//! M8.4b reset captured in `memory/m8_4_lift_runtime_gap_2026_05_16.md`.
-//!
-//! # Model (M8.4b reset, per user correction)
-//!
-//! `AzStartup_init` creates the global App in WASM (RefAny +
-//! current StyledDom + layout-callback fn-ptr). Native equivalent:
-//! `AzApp::new(app_data, app_config)`. Returns the App pointer.
-//!
-//! `AzStartup_dispatchEvent(state, kind, evt_bytes, evt_len,
-//! out_len_ptr) -> patches_ptr` does *everything* per event,
-//! synchronously:
-//!   1. Decodes the event bytes.
-//!   2. Hit-tests in WASM against the App's StyledDom.
-//!   3. Identifies the user-callback fn-ptr stored on the matching node.
-//!   4. Calls back to JS via the imported `__az_resolve_callback` to translate that fn-ptr to a
-//!      `WebAssembly.Table` index.
-//!   5. `call_indirect(idx, refany_lo, refany_hi, info_ptr)` → gets the user's `Update` result.
-//!   6. If `Update::RefreshDom`: invokes layout callback + diffs against the old StyledDom + emits
-//!      TLV patches.
-//!   7. Writes the patch byte-stream length to `*out_len_ptr` and returns the patch buffer's wasm
-//!      address.
-//!
-//! JS owns the addr→table mapping (it pre-instantiated all per-cb
-//! WASMs at bootstrap and put each in its table slot). WASM owns
-//! the App state + the dispatch+diff logic.
-//!
-//! # Why no statics
-//!
-//! Rust source-level statics generate AArch64 `adrp+add+ldr` for
-//! reads, which remill lifts to address arithmetic based on
-//! lift_addr — those wasm offsets don't correspond to wasm-ld's
-//! data-section placement of the static. Heap-allocated state
-//! sidesteps this: addresses flow from `__rust_alloc`'s return
-//! value, and as long as that's a valid wasm32 offset (M8.4c
-//! provides a bump-allocator body in helper IR), every subsequent
-//! deref stays valid.
-//!
-//! That's why `AzStartup_init` returns the state pointer instead of
-//! storing it in a `static EVENTLOOP_PTR`. JS threads the pointer
-//! back through every subsequent call.
+//! Lifted into `azul-mini.wasm` for browser-side event execution:
+//! - [`AzStartup_init`] heap-allocates [`EventloopState`] via `__rust_alloc` and returns
+//!   its wasm offset (JS passes this pointer back into all subsequent calls; heap state
+//!   avoids `adrp+add+ldr` static addressing mismatches in lifted AArch64 IR).
+//! - [`AzStartup_dispatchEvent`] decodes event bytes, hit-tests the hydrated DOM,
+//!   resolves node callbacks to `WebAssembly.Table` indices via `__az_resolve_callback`,
+//!   invokes them via `call_indirect`, and on `Update::RefreshDom` runs layout/diff and
+//!   returns TLV patches via `*out_len_ptr`.
 
 use std::{
     alloc::{alloc, dealloc, Layout},
@@ -59,18 +23,14 @@ use azul_core::{
 };
 use azul_css::{css::Css, AzString};
 
-/// WEB-LIFT FIX : the embedded fallback font, exposed at MODULE level so the
-/// transpiler can force-mirror its FULL byte range into the wasm. The lift otherwise only
-/// mirrors statically-accessed pages (`collect_synth_data_pages`), and this 226 KiB const is
-/// read by DYNAMIC index — so only its ~first 28 bytes get mirrored and every table read past
-/// the header returns 0 (proven: font_bytes[124]/[93596] read 0 in the wasm). Both the
-/// real load (`with_memory_fonts(... .to_vec())`) and any direct parse see the truncated const.
+/// Embedded 226 KiB fallback font exposed at module level so the transpiler can force-mirror
+/// its entire byte range into wasm (static page collection alone only mirrors the header when
+/// bytes are indexed dynamically).
 pub(crate) const AZ_WEB_FALLBACK_FONT_BYTES: &[u8] =
     include_bytes!("../../../examples/assets/fonts/SourceSerifPro-Regular.ttf");
 
-/// Native `(address, len)` of [`AZ_WEB_FALLBACK_FONT_BYTES`] in THIS process. The transpiler
-/// runs in-process (web-transpiler-static) and calls this to add the font's pages to the
-/// mirror set so the full TTF lands in wasm linear memory at the matching synth offset.
+/// Native `(address, len)` of [`AZ_WEB_FALLBACK_FONT_BYTES`] in this process, used by the
+/// in-process transpiler to mirror all font pages into wasm linear memory.
 pub(crate) fn az_web_fallback_font_native() -> (usize, usize) {
     (
         AZ_WEB_FALLBACK_FONT_BYTES.as_ptr() as usize,
@@ -78,14 +38,9 @@ pub(crate) fn az_web_fallback_font_native() -> (usize, usize) {
     )
 }
 
-// WEB-FONT-VIA-JS : the embedded font const can't be reliably mirrored into the
-// lifted wasm — it's read by dynamic index so only its header lands, and force-mirroring it
-// lands at a synth base that differs from where the lifted code reads (a deep lift-internals
-// mismatch). The robust fix (how a real web app loads fonts): the JS harness allocates a wasm
-// buffer (AzStartup_alloc), writes the TTF bytes into wasm linear memory, and registers it via
-// AzStartup_setFallbackFont. Those bytes are RUNTIME data in wasm memory — no const, no mirror,
-// no embedded-data synth mapping. WEB_FONT_PTR/LEN are plain scalar statics (reliable across
-// the lift). `web_fallback_font_bytes()` returns the JS buffer if set, else the const.
+// Runtime fallback font buffer registered from JS via `AzStartup_alloc` + `AzStartup_setFallbackFont`
+// (plain scalar statics survive lifting reliably, avoiding partial const-page mirroring).
+// `web_fallback_font_bytes()` prefers this JS buffer over the embedded const.
 static mut WEB_FONT_PTR: usize = 0;
 static mut WEB_FONT_LEN: usize = 0;
 
@@ -97,9 +52,8 @@ pub unsafe extern "C" fn AzStartup_setFallbackFont(ptr: u32, len: u32) {
     WEB_FONT_LEN = len as usize;
 }
 
-/// Bytes the web layout should use for the universal fallback font: the JS-provided buffer if
-/// one was registered via [`AzStartup_setFallbackFont`], otherwise the embedded const (correct
-/// natively; only partially mirrored on the lifted web path).
+/// Returns the JS-registered fallback font bytes if set via [`AzStartup_setFallbackFont`],
+/// otherwise the embedded fallback font slice.
 fn web_fallback_font_bytes() -> &'static [u8] {
     unsafe {
         if WEB_FONT_PTR != 0 && WEB_FONT_LEN != 0 {
@@ -110,10 +64,7 @@ fn web_fallback_font_bytes() -> &'static [u8] {
     }
 }
 
-// =====================================================================
-// Event-format spec (Q5 decision: fixed 256-byte buffer per dispatch).
-// JS-side packing must match. See M8.6 listener.js for the encoder.
-// =====================================================================
+// Event-buffer layout (fixed 256-byte buffer per dispatch; must match listener.js).
 
 /// Fixed event-buffer size. 256 bytes leaves headroom for IME
 /// composition + future touch events beyond hello-world's mouse/key
@@ -155,9 +106,7 @@ pub mod event_offset {
     pub const MODIFIERS: u32 = 16;
 }
 
-// =====================================================================
-// AzUpdate values (mirror dll_api_internal.rs's enum).
-// =====================================================================
+// AzUpdate status values (mirrors dll_api_internal.rs).
 
 pub const UPDATE_DO_NOTHING: u32 = 0;
 pub const UPDATE_REFRESH_DOM: u32 = 1;
@@ -167,177 +116,99 @@ pub const UPDATE_REFRESH_DOM_ALL_WINDOWS: u32 = 2;
 /// [`AzStartup_init`] as a heap pointer that JS threads back through
 /// every subsequent call.
 pub struct EventloopState {
-    /// User's app data, materialised by the user-registered JSON
-    /// deserializer during [`AzStartup_init`] (M8.7). `None` if no
-    /// deserializer was registered + the raw-RefAny-bytes fallback
-    /// also failed.
+    /// Materialized app data from the registered JSON deserializer during [`AzStartup_init`],
+    /// or `None` if deserialization was unavailable or failed.
     pub app_data: Option<RefAny>,
-    /// Wasm offset of the hydrated AzRefAny aggregate (M8.7c-3 /
-    /// M9-3). JS calls [`AzStartup_setRefAny`] after `AzStartup_hydrate`
-    /// to plug it in here so [`AzStartup_initLayoutCache`] can find
-    /// the right refany without a separate JS round-trip.
+    /// Wasm offset of the hydrated `AzRefAny` set via [`AzStartup_setRefAny`] after
+    /// `AzStartup_hydrate` so [`AzStartup_initLayoutCache`] can access it directly.
     pub refany_ptr: u32,
     /// User-supplied `<Type>_fromJson` fn-pointer set via
     /// [`AzStartup_registerStateDeserializer`]. Zero = unset.
     pub state_deserializer: u64,
-    /// Bookkeeping for callback dispatch: cached node→callback-fn-ptr
-    /// associations harvested from the StyledDom on first
-    /// hit-test. Populated lazily; cleared on RefreshDom (M8.5c).
+    /// Cached node-to-callback fn-pointer map harvested from `StyledDom` on first
+    /// hit-test and cleared on `RefreshDom`.
     pub cb_fn_cache: BTreeMap<u32, u64>,
 
-    // M9-3 fields ─────────────────────────────────────────────────
-    /// WebAssembly.Table index of the lifted layout cb's wrapper
-    /// `callback` export. JS sets this once via
-    /// [`AzStartup_setLayoutCbTableIdx`] after instantiating
-    /// `/az/layout/*.wasm`. [`AzStartup_initLayoutCache`] uses it
-    /// to dispatch via `__az_call_indirect_layout4`.
+    // Layout-callback state
+    /// `WebAssembly.Table` index of the lifted layout callback export, set via
+    /// [`AzStartup_setLayoutCbTableIdx`] and invoked by [`AzStartup_initLayoutCache`].
     pub layout_cb_table_idx: u32,
-    /// Wasm offset of the destination buffer holding the most-recent
-    /// AzDom returned by the layout cb. The X8-hidden-return wrapper
-    /// (M9-1) writes the returned struct here. `0` until init.
-    ///
-    /// Phase 3a uses a single bump-allocated 256-byte slot; Phase 5
-    /// will add a second slot for diff-against-previous to support
-    /// re-layout-on-RefreshDom.
+    /// Wasm offset of the buffer holding the latest `AzDom` returned by the layout
+    /// callback (via hidden-pointer return); `0` until initialized.
     pub current_dom_ptr: u32,
-    /// Status code returned by the most recent layout-cb invocation
-    /// (the wrapper's `i32` return — `0 = ok`). Surfaced for JS
-    /// debugging so probe scripts can distinguish "cb returned
-    /// non-zero status" from "init didn't run yet".
+    /// Status code returned by the latest layout-callback invocation (`0` = ok)
+    /// for distinguishing callback errors from uninitialized state.
     pub last_layout_status: u32,
 
-    // M9-4 fields ─────────────────────────────────────────────────
-    /// Most recently registered cb node_idx — the stub
-    /// [`AzStartup_hitTest`] returns this for any (x, y) input.
-    /// JS calls [`AzStartup_registerCbNode`] for each per-cb wasm
-    /// it instantiates, which keeps this field pointing at the
-    /// "last wired" cb. For hello-world's single button that's
-    /// `3` (the `data-az-cb="3"` value). Real bbox-based hit-test
-    /// arrives with M9-3b's LayoutWindow embed.
+    // Hit-test and callback-kind registration
+    /// Most recently registered callback `node_idx` via [`AzStartup_registerCbNode`];
+    /// used as fallback by [`AzStartup_hitTest`] before layout rects exist.
     pub last_registered_cb_node_idx: u32,
-    /// (per-EventFilter dispatch): event KIND each cb node is
-    /// registered for, indexed by node_idx (the loader derives the kind from
-    /// the emitted `data-az-ev` attribute via AzStartup_registerCbNodeKind).
-    /// 0xFF = no registration → dispatchEvent keeps the legacy
-    /// invoke-on-any-kind behavior for that node.
+    /// Registered event kind per `node_idx` (set via `AzStartup_registerCbNodeKind`
+    /// from `data-az-ev`); `0xFF` = unregistered (fires on any event kind).
     pub cb_node_kinds: [u8; 64],
 
-    // M9-6 fields ─────────────────────────────────────────────────
-    /// Wasm offset of the user-data model that the hydrated RefAny
-    /// wraps. JS sets this once at hydrate time via
-    /// [`AzStartup_setModelPtr`]. [`AzStartup_dispatchEvent`] reads
-    /// the new counter value from here on RefreshDom so it can
-    /// encode a SetText patch into the returned buffer.
+    // Display patch buffer
+    /// Wasm offset of the user-data model wrapped by the hydrated `RefAny`
+    /// (set via [`AzStartup_setModelPtr`]), read on `RefreshDom` to encode `SetText` patches.
     pub model_ptr: u32,
-    /// node_idx of the text-bearing display node — hello-world's
-    /// counter sits at `az_1`. JS sets this once at bootstrap via
-    /// [`AzStartup_setDisplayNode`]. M9-3b replaces this with a
-    /// wasm-resident StyledDom walk to find text-bearing nodes
-    /// automatically.
+    /// Target `node_idx` for text updates (set via [`AzStartup_setDisplayNode`]).
     pub display_text_node_idx: u32,
-    /// Reserved scratch buffer for [`AzStartup_dispatchEvent`] to
-    /// encode patches into. Allocated lazily (32 bytes max for one
-    /// SetText). The pointer is stable across dispatches; JS reads
-    /// the returned `(patch_ptr, patch_len)` and applies before the
-    /// next dispatch overwrites the buffer.
+    /// Lazily allocated 32-byte patch scratch buffer for [`AzStartup_dispatchEvent`];
+    /// pointer remains valid until the next dispatch.
     pub patch_buf_ptr: u32,
 
-    // M11 Sprint 1 fields ─────────────────────────────────────────
-    /// `1` once [`AzStartup_hydrateStyledDom`] has confirmed the
-    /// AzDom blob at [`Self::current_dom_ptr`] is reachable +
-    /// well-formed. JS calls hydrate immediately after
-    /// `AzStartup_initLayoutCache` succeeds. Sprints 2/3 will read
-    /// this flag and treat the blob as the authoritative wasm-side
-    /// DOM representation for hit-test + diff.
-    ///
-    /// **Why a marker field instead of `Option<StyledDom>`**: the
-    /// canonical `StyledDom` value requires running the cascade
-    /// (`StyledDom::create` → ~5000 LOC of selector matching, UA CSS
-    /// application, computed-value inheritance). That code's
-    /// transitive deps don't survive the web-lift today (the cascade
-    /// is the highest-risk part of the backend to lift). For Sprint 1 we
-    /// substitute a marker — the AzDom blob is the source of truth;
-    /// Sprint 3's diff loop walks it directly without needing
-    /// cascade-derived fields. Future work can promote this to a
-    /// real StyledDom once the cascade lift is unblocked.
+    // Hydration state
+    /// `1` once [`AzStartup_hydrateStyledDom`] has validated [`Self::current_dom_ptr`]
+    /// for hit-test and diff (used as a marker while full cascade lifting is staged).
     pub current_dom_hydrated: u32,
-    /// Node count of the AzDom tree at [`Self::current_dom_ptr`],
-    /// computed during [`AzStartup_hydrateStyledDom`] via an
-    /// iterative DFS over the tree. Surfaces for JS-side debugging
-    /// + Sprint 3's diff arena sizing. `0` until hydrate runs.
+    /// Node count of [`Self::current_dom_ptr`] computed by [`AzStartup_hydrateStyledDom`];
+    /// `0` until hydrated.
     pub current_dom_node_count: u32,
-    /// Wasm offset of the previous AzDom blob, captured before each
-    /// RefreshDom-triggered relayout in Sprint 3. `0` until the
-    /// first RefreshDom. Used by `reconcile_dom_with_changes` to
-    /// produce the patch stream.
+    /// Wasm offset of the previous `AzDom` captured before `RefreshDom` relayout
+    /// for `reconcile_dom_with_changes`; `0` initially.
     pub prev_dom_ptr: u32,
-    /// Wasm offset of the heap-allocated `StyledDom` produced by
-    /// [`AzStartup_hydrateStyledDom`]. `0` until hydrate runs.
-    /// See S1.B + memory note `m11-complex-struct-box-new-lift`
-    /// for the current limitation on reading internals back.
+    /// Wasm offset of the heap-allocated `StyledDom` from [`AzStartup_hydrateStyledDom`];
+    /// `0` until hydrated.
     pub current_dom_styled_ptr: u32,
 
-    // M11 Sprint 1.C / Sprint 2 fields ─────────────────────────────
+    // Positioned-rect cache
     /// `1` once `AzStartup_solveLayout` has populated
     /// [`Self::positioned_rects_ptr`]. JS reads this to know hit-
     /// test has authoritative coordinates.
     pub layout_solved: u32,
-    /// Wasm offset of the per-node positioned-rect cache. Each
-    /// entry is 4 × u32 (`x, y, w, h`) in CSS pixels.
+    /// Wasm offset of the per-node positioned-rect cache (`4 x u32` per entry:
+    /// `x, y, w, h` in CSS pixels).
     pub positioned_rects_ptr: u32,
     /// Number of (16-byte) entries currently cached at
     /// [`Self::positioned_rects_ptr`]. Equals the AzDom node count
     /// after the most recent layout pass.
     pub positioned_rects_len: u32,
 
-    // M11 Sprint 5 fields ──────────────────────────────────────────
-    /// Per-state auto-virtualize threshold (Default
-    /// [`AZ_AUTO_VIRTUALIZE_THRESHOLD`]). `0` disables. JS can
-    /// override via `AzStartup_setAutoVirtualizeThreshold`.
+    // VirtualView configuration
+    /// Per-state auto-virtualize threshold (defaults to [`AZ_AUTO_VIRTUALIZE_THRESHOLD`],
+    /// `0` disables); configurable via `AzStartup_setAutoVirtualizeThreshold`.
     pub auto_virtualize_threshold: u32,
-    /// WebAssembly.Table slot of the registered
-    /// `VirtualViewCallback` wasm, or `0` if none. Sprint 5+ uses
-    /// this to invoke the cb on layout + scroll-edge events.
+    /// `WebAssembly.Table` slot of the registered `VirtualViewCallback` wasm, or `0` if none.
     pub virtual_view_provider_table_idx: u32,
 
-    // S1 input-event fields ──────────────────────────
-    /// node_idx of the currently focused node (`u32::MAX` = none).
-    /// Updated by FOCUSIN/FOCUSOUT dispatches; KEYDOWN/KEYUP route
-    /// here when set, else broadcast to kind-registered nodes.
+    // Input-event state
+    /// Currently focused `node_idx` (`u32::MAX` = none), updated on `FocusIn`/`FocusOut`;
+    /// `KeyDown`/`KeyUp` route here when set, else broadcast to kind-registered nodes.
     pub focused_node_idx: u32,
-    /// Most recent viewport dimensions from a RESIZE dispatch
-    /// (CSS pixels). 0 until the first resize. Later slices expose
-    /// these through CallbackInfo's window state.
+    /// Latest viewport size in CSS pixels from `Resize` dispatches (`0` until first resize).
     pub viewport_w: u32,
     pub viewport_h: u32,
 }
 
-// =====================================================================
-// Imports satisfied by JS at instantiation time (see M8.6 listener.js).
-// =====================================================================
+// Host imports satisfied by JS at instantiation time (loader.js).
 
-/// Translate a native callback fn-pointer address (as stored on a
-/// StyledDom node) to the `WebAssembly.Table` index that holds the
-/// per-callback WASM's `callback` export. JS owns the addr→table
-/// mapping: at bootstrap it instantiates every
-/// `/az/cb/<sym>.<hash>.wasm` and records each module's "real"
-/// fn-addr (from a side-channel — typically the `data-az-cb-addr`
-/// attribute the server emits per node) under the table slot it
-/// placed the module's `callback` export in.
+/// Resolves a native callback fn-pointer address to its `WebAssembly.Table` index
+/// (`0xFFFFFFFF` if unregistered), using JS's bootstrap `addr -> table_idx` map.
 ///
-/// Returns `0xFFFFFFFF` if the addr isn't registered.
-///
-/// Native body is a stub for linker satisfaction (never reached
-/// natively). At lift time the M8.5a intercept replaces the body
-/// with a wasm-imported call to `env.__az_resolve_callback`
-/// satisfied by the loader.js bootstrap.
-///
-/// Both args go through `core::hint::black_box` so the optimizer
-/// can't perform dead-arg elimination at native call sites. Without
-/// this, the native compiler sees `_cb_fn_addr` as unused → doesn't
-/// bother setting up X0 with the real address at the call site →
-/// the lifted body's `bl` site has stale/zero X0 → JS-side import
-/// receives 0n instead of the actual address.
+/// The native body is a linker stub replaced at lift time by an import call to
+/// `env.__az_resolve_callback`. Both args pass through `core::hint::black_box` so
+/// dead-arg elimination does not drop `X0` at native call sites before lifting.
 #[no_mangle]
 #[inline(never)]
 pub unsafe extern "C" fn __az_resolve_callback(cb_fn_addr: u64) -> u32 {
@@ -345,19 +216,10 @@ pub unsafe extern "C" fn __az_resolve_callback(cb_fn_addr: u64) -> u32 {
     core::hint::black_box(u32::MAX)
 }
 
-/// Wasm `call_indirect` bridge.
+/// Wasm `call_indirect` bridge for per-callback wrappers `(i64, i64, i32) -> i32`.
 ///
-/// Calls `WebAssembly.Table[table_idx]` with signature
-/// `(i64, i64, i32) -> i32`. The four-arg shape matches every
-/// per-callback wrapper produced by the M5-M7 pipeline — they all
-/// expose `callback(refany_lo: i64, refany_hi: i64, info_ptr: i32)
-/// -> i32` regardless of which user-callback typedef they came from.
-///
-/// Native body is a no-op stub for linker satisfaction (this is
-/// never called natively — the lift's `bl ___az_call_indirect` site
-/// gets replaced by [`transpiler_remill::emit_helper_ir`] with a
-/// wasm-side `call_indirect` via `inttoptr i32 %tidx to ptr` + a
-/// typed `call`).
+/// The native no-op stub is replaced at lift time by
+/// [`transpiler_remill::emit_helper_ir`] with a wasm `call_indirect` into `WebAssembly.Table`.
 #[no_mangle]
 #[inline(never)]
 pub unsafe extern "C" fn __az_call_indirect(
@@ -366,10 +228,7 @@ pub unsafe extern "C" fn __az_call_indirect(
     refany_hi: u64,
     info_ptr: u32,
 ) -> u32 {
-    // Never reached natively. The lift-time intercept replaces the
-    // body with a wasm call_indirect. All args go through black_box
-    // to defeat the native compiler's dead-arg elimination (same
-    // pattern as __az_resolve_callback).
+    // Linker stub replaced at lift time; `black_box` prevents dead-arg elimination.
     let _ = core::hint::black_box(table_idx);
     let _ = core::hint::black_box(refany_lo);
     let _ = core::hint::black_box(refany_hi);
@@ -377,15 +236,9 @@ pub unsafe extern "C" fn __az_call_indirect(
     core::hint::black_box(0)
 }
 
-/// M9-3: 4-arg `call_indirect` bridge for the layout cb wrapper
-/// (whose M9-1 `Pcs::HiddenPtrReturn` signature is
-/// `(refany_lo: i64, refany_hi: i64, info_ptr: i32, out_ptr: i32)
-/// -> i32`). Kept separate from [`__az_call_indirect`] so the 3-arg
-/// widget-cb dispatch stays untouched.
-///
-/// Native body never runs; helper IR replaces the call site with a
-/// wasm `call_indirect` whose function signature is `(i64, i64, i32,
-/// i32) -> i32` (matching layout.wasm's `callback` export).
+/// Four-argument `call_indirect` bridge for layout callbacks using `Pcs::HiddenPtrReturn`:
+/// `(refany_lo: i64, refany_hi: i64, info_ptr: i32, out_ptr: i32) -> i32`.
+/// Replaced with a wasm `call_indirect` in helper IR; kept separate from [`__az_call_indirect`].
 #[no_mangle]
 #[inline(never)]
 pub unsafe extern "C" fn __az_call_indirect_layout4(
@@ -403,11 +256,7 @@ pub unsafe extern "C" fn __az_call_indirect_layout4(
     core::hint::black_box(0)
 }
 
-// =====================================================================
-// Allocator surface — bump allocator backed by __rust_alloc, which
-// M8.4c provides as a hand-written bump-impl body in helper IR.
-// Layout + per-callback WASMs import these.
-// =====================================================================
+// Bump-allocator C-ABI wrappers backed by helper-IR `__rust_alloc`.
 
 /// Allocate `size` bytes of zero-initialised storage and return the
 /// linear-memory offset. Returns 0 on failure.
@@ -416,9 +265,8 @@ pub extern "C" fn AzStartup_alloc(size: u32) -> u32 {
     if size == 0 {
         return 0;
     }
-    // `from_size_align_unchecked` (align=8 is always valid): the CHECKED `from_size_align` calls
-    // `Layout::is_size_align_valid`, a tiny core::alloc fn that the web lift Leaf-stubs (returns
-    // X0=0 = false) → `from_size_align` always Err → this allocator returned 0 → empty DOM.
+    // Use unchecked layout (`align = 8` is always valid) because checked `from_size_align`
+    // calls `Layout::is_size_align_valid`, which leaf-stubs to false in lifted wasm.
     let layout = unsafe { Layout::from_size_align_unchecked(size as usize, 8) };
     let ptr = unsafe { alloc(layout) };
     ptr as usize as u32
@@ -435,28 +283,10 @@ pub extern "C" fn AzStartup_free(ptr: u32, size: u32) {
     unsafe { dealloc(ptr as usize as *mut u8, layout) };
 }
 
-// =====================================================================
 // Lifecycle
-// =====================================================================
 
-/// Allocate the App and return its pointer.
-///
-/// `json_ptr` + `json_len` describe the server-embedded initial
-/// state payload (see `<script id="az-state">` in the rendered
-/// HTML). If a JSON deserializer has been registered via
-/// [`AzStartup_registerStateDeserializer`] before this call, it's
-/// invoked to produce the initial `RefAny`; otherwise the raw-bytes
-/// fallback path is attempted (M8.7).
-///
-/// Returns the App pointer (as a u32 wasm linear-memory offset),
-/// or `0` on allocation failure.
-///
-/// **M8.4b stub**: Box-allocates an empty `EventloopState` and
-/// returns its pointer. The JSON payload is ignored until M8.7; the
-/// deserializer-vs-raw fallback choice is also M8.7. M8.4c provides
-/// the `__rust_alloc` bump-allocator body so `Box::new` actually
-/// returns a valid wasm pointer (today it traps because the lift's
-/// `__rust_alloc` call is noop-stubbed).
+/// Allocates [`EventloopState`] via the helper-IR `__rust_alloc` bump allocator
+/// and returns its wasm linear-memory pointer (or `0` on failure).
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_init(_json_ptr: u32, _json_len: u32) -> u32 {
     let state = Box::new(EventloopState {
@@ -488,34 +318,14 @@ pub unsafe extern "C" fn AzStartup_init(_json_ptr: u32, _json_len: u32) -> u32 {
     Box::into_raw(state) as usize as u32
 }
 
-/// Server-side no-op destructor used by [`AzStartup_hydrate`]'s
-/// synthesized `RefCountInner`. The hydrated RefAny lives for the
-/// life of the wasm instance, so the destructor is never invoked in
-/// practice (run_destructor is set to `false`). The fn-pointer slot
-/// still needs to hold a valid address for the Rust struct to be
-/// constructible — this is that address.
+/// No-op destructor placeholder for [`AzStartup_hydrate`]'s `RefCountInner`
+/// (`run_destructor` is `false` for instance-lifetime wasm state).
 extern "C" fn hydrate_noop_destructor(_ptr: *mut c_void) {}
 
-/// Rebuild the app state from its JSON reflection instead of a raw byte
-/// image, for models whose bytes are meaningless in the guest.
-///
-/// `AzStartup_hydrate` copies the model's native byte image verbatim. That
-/// is right for plain-old-data state (hello-world's `{ counter: u32 }`) and
-/// wrong for anything holding pointers: a `String`'s heap address belongs to
-/// the SERVER process, so the first deref in the guest leaves linear memory.
-///
-/// The app registers its `extern "C" fn(Json) -> ResultRefAnyString` via
-/// `set_deserialize_fn` in `main()`, which never runs here — so the loader
-/// passes the address (already synth-translated by the server) to
-/// [`AzStartup_registerStateDeserializer`], and this fn calls it through the
-/// stored pointer. In the lifted world that indirect call goes through the
-/// remill dispatcher, so the deserializer's body must be part of this
-/// bundle; the mini lift seeds it as an extra root.
-///
-/// `json_ptr`/`json_len` describe UTF-8 JSON text in guest memory. Returns
-/// the wasm offset of the new `AzRefAny`, or `0` on any failure — never a
-/// silent fallback to the raw-bytes path, which would resurrect exactly the
-/// corruption this exists to avoid.
+/// Rebuilds `AzRefAny` from UTF-8 JSON (`json_ptr`/`json_len`) via the registered
+/// [`AzStartup_registerStateDeserializer`] callback for models containing host pointers
+/// that cannot be copied verbatim from native memory. Returns `0` on failure without
+/// falling back to raw bytes.
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_hydrateJson(state: u32, json_ptr: u32, json_len: u32) -> u32 {
     if state == 0 || json_ptr == 0 || json_len == 0 {
@@ -541,16 +351,9 @@ pub unsafe extern "C" fn AzStartup_hydrateJson(state: u32, json_ptr: u32, json_l
     ptr
 }
 
-/// Build a wasm-side `RefAny` from a raw type_id + data buffer.
-///
-/// Called by loader.js at bootstrap (after `AzStartup_init`): JS allocates
-/// `data_size` bytes via [`AzStartup_alloc`], writes the model's bytes, and
-/// gets back the wasm offset of a fully constructed `AzRefAny`. All
-/// allocations route through the bump allocator, so every deref the lifted
-/// callback does lands in linear memory at native-layout positions.
-/// `run_destructor` is `false`: the wasm instance never tears the hydrated
-/// RefAny down. `type_id` is split into two u32 halves so JS avoids BigInt
-/// args (and the lift wrapper needs no 64-bit param slot).
+/// Builds a bump-allocated `AzRefAny` (`run_destructor = false`) from a split 64-bit
+/// `type_id` (avoiding BigInt parameters in JS) and raw `data_size` buffer allocated via
+/// [`AzStartup_alloc`].
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_hydrate(
     type_id_lo: u32,
@@ -563,18 +366,9 @@ pub unsafe extern "C" fn AzStartup_hydrate(
         return 0;
     }
 
-    // M8.7c-3 lift constraint: don't use `Box::new(StructLiteral)`
-    // because the struct-literal codegen loads `sizeof::<T>()` +
-    // `alignof::<T>()` from an arm64 const pool (`adrp+ldr`), and
-    // those loads don't lift (the wasm offset doesn't correspond to
-    // anywhere wasm-ld emitted the constant). Instead allocate fixed
-    // upper-bound sizes via the existing AzStartup_alloc path
-    // (whose size arg comes from a register-passed u32) and write
-    // fields one at a time via plain field assignment, which lifts
-    // to direct offset stores.
-    //
-    // 128 bytes covers RefCountInner (~112B) with 16B padding;
-    // 32 bytes covers AzRefAny (24B) aligned up.
+    // Allocate fixed upper-bound sizes (128B for `RefCountInner`, 32B for `AzRefAny`)
+    // and populate fields individually instead of `Box::new(StructLiteral)`, whose
+    // `sizeof`/`alignof` const-pool loads (`adrp+ldr`) do not lift cleanly.
     let inner_ptr_u32 = AzStartup_alloc(128);
     let refany_ptr_u32 = AzStartup_alloc(32);
     if inner_ptr_u32 == 0 || refany_ptr_u32 == 0 {
@@ -622,16 +416,8 @@ pub unsafe extern "C" fn AzStartup_hydrate(
     refany_ptr_u32
 }
 
-/// Record the user-supplied `<Type>_fromJson` fn-pointer on the App
-/// so [`AzStartup_init`]'s deserialization step can call it.
-///
-/// Should be called BEFORE `AzStartup_init` for the deserializer to
-/// take effect; calling after init is allowed but won't retroactively
-/// re-deserialize.
-///
-/// `state` is the App pointer returned by `AzStartup_init` (or 0 if
-/// being called before init — in which case the call is a no-op
-/// and the deserializer setting is lost).
+/// Registers the `<Type>_fromJson` fn-pointer on `state` (`0` is a no-op); must be
+/// called before [`AzStartup_init`]'s deserialization step to take effect.
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_registerStateDeserializer(state: u32, fn_addr: u64) {
     if state == 0 {
@@ -641,39 +427,14 @@ pub unsafe extern "C" fn AzStartup_registerStateDeserializer(state: u32, fn_addr
     s.state_deserializer = fn_addr;
 }
 
-// =====================================================================
-// M9-2 Layout-callback support
-// =====================================================================
+// Layout-callback support
 
-/// Build a wasm-side `LayoutCallbackInfo` blob suitable for passing to
-/// a lifted layout callback's wrapper.
+/// Allocates a zero-initialized 512-byte `LayoutCallbackInfo` blob in wasm linear memory
+/// (returns `0` on failure) to pass as the 3rd arg (`*const LayoutCallbackInfo`) to lifted
+/// layout callbacks.
 ///
-/// Returns the wasm linear-memory offset of the blob, or `0` on alloc
-/// failure. The returned pointer is the 3rd argument to the layout cb
-/// (the `*const LayoutCallbackInfo` placed in X2 by the wrapper); the
-/// 4th argument is a separate caller-allocated destination buffer for
-/// the returned `AzDom` (see M9-1 wrapper, `Pcs::HiddenPtrReturn`).
-///
-/// **Phase 2 scope**: returns a 512-byte bump-allocated blob that's
-/// zero-initialised by the bump allocator (the helper IR's `BumpAlloc`
-/// body emits fresh, never-reused regions inside wasm linear memory).
-/// Hello-world's layout cb doesn't read any LayoutCallbackInfo fields
-/// — it just builds a Dom tree from the user data — so the cb sees a
-/// by-value copy of an all-zero LayoutCallbackInfo and never derefs
-/// the resulting `ref_data: NULL` / `callable_ptr: NULL`.
-///
-/// **Future work** (M9-3+): cbs that DO read `info.window_size`,
-/// `info.theme`, `info.system_fonts`, etc. need real stubs written
-/// into the blob: bump-allocated empty `ImageCache` / `FcFontCache`,
-/// `Arc::new(SystemStyle::default())`, viewport size encoded into the
-/// `WindowSize` slot. The field-store approach (the same one
-/// [`AzStartup_hydrate`] uses for `RefCountInner`) avoids the lift
-/// constraint that struct-literal `sizeof::<T>()` const-pool loads
-/// don't survive transpilation.
-///
-/// `viewport_w` / `viewport_h` / `theme` are accepted in the JS-side
-/// signature so callers can already pass them and Phase 3 can fill
-/// them in without an ABI bump.
+/// Uses a zeroed bump-allocated buffer covering `LayoutCallbackInfo` + `LayoutCallbackInfoRefData`
+/// (`viewport_w`/`viewport_h`/`theme` are kept in the ABI signature for future field population).
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_buildLayoutInfo(
     viewport_w: u32,
@@ -681,21 +442,13 @@ pub unsafe extern "C" fn AzStartup_buildLayoutInfo(
     theme: u32,
 ) -> u32 {
     let _ = (viewport_w, viewport_h, theme);
-    // 512 bytes covers native AArch64 `sizeof(LayoutCallbackInfo)`
-    // (~64) + `sizeof(LayoutCallbackInfoRefData)` (~40) with comfortable
-    // slack — the cb's by-value struct copy at function entry reads
-    // sizeof bytes from this pointer and can't over-read the buffer.
+    // 512 bytes covers AArch64 `sizeof(LayoutCallbackInfo)` (~64) +
+    // `sizeof(LayoutCallbackInfoRefData)` (~40) so by-value copies never over-read.
     AzStartup_alloc(512)
 }
 
-/// Record the WebAssembly.Table index of the layout cb's wrapper
-/// `callback` export. JS calls this once at bootstrap after
-/// instantiating `/az/layout/*.wasm` and grabbing the table slot
-/// it placed the export in. [`AzStartup_initLayoutCache`] reads
-/// this to dispatch via `__az_call_indirect_layout4`.
-///
-/// `state` is the eventloop-state pointer returned by
-/// [`AzStartup_init`]. A `0` state is treated as no-op.
+/// Records the `WebAssembly.Table` index of the lifted layout callback export for
+/// [`AzStartup_initLayoutCache`] (`state == 0` is a no-op).
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_setLayoutCbTableIdx(state: u32, idx: u32) {
     if state == 0 {
@@ -717,23 +470,17 @@ pub unsafe extern "C" fn AzStartup_setRefAny(state: u32, refany_ptr: u32) {
     s.refany_ptr = refany_ptr;
 }
 
-/// Run the layout callback in wasm, populating
-/// [`EventloopState::current_dom_ptr`] with the wasm offset of the
-/// returned AzDom.
+/// Invokes the layout callback in wasm and stores the returned `AzDom` offset in
+/// [`EventloopState::current_dom_ptr`].
 ///
 /// Status codes:
-///   * `0`   — success
-///   * `1`   — null state pointer
-///   * `2`   — `layout_cb_table_idx` is 0 (JS didn't call setter)
-///   * `3`   — `refany_ptr` is 0 (JS didn't hydrate or didn't call setter)
-///   * `4`   — `AzStartup_buildLayoutInfo` returned 0 (bump alloc failure)
-///   * `5`   — destination buffer alloc failure
-///   * `100..=199` — layout cb itself returned non-zero status; the low byte is the cb's status
-///     code (cb status 1 → 101, etc.)
-///
-/// Phase 3a stores the raw AzDom blob and stops there — Phase 3b
-/// extends this with the `Dom → StyledDom` cascade + the embedded
-/// `LayoutWindow` for hit-testing.
+/// - `0`: success
+/// - `1`: null state pointer
+/// - `2`: `layout_cb_table_idx` is 0
+/// - `3`: `refany_ptr` is 0
+/// - `4`: `AzStartup_buildLayoutInfo` failed
+/// - `5`: destination buffer allocation failed
+/// - `100..=199`: layout callback returned non-zero status (`100 + status`)
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_initLayoutCache(
     state: u32,
@@ -762,10 +509,8 @@ pub unsafe extern "C" fn AzStartup_initLayoutCache(
     0
 }
 
-/// Read [`EventloopState::current_dom_ptr`] without dereferencing the
-/// state pointer in JS (avoids JS having to know the EventloopState
-/// layout). Returns `0` if the state pointer is null OR the layout
-/// cache hasn't been initialised yet.
+/// Reads [`EventloopState::current_dom_ptr`] without JS knowing the struct layout
+/// (`0` if `state` is null or layout cache is uninitialized).
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_getCurrentDomPtr(state: u32) -> u32 {
     if state == 0 {
@@ -785,14 +530,8 @@ pub unsafe extern "C" fn AzStartup_getLastLayoutStatus(state: u32) -> u32 {
     s.last_layout_status
 }
 
-/// M12 debug: poke a value into last_layout_status via the same
-/// Rust pattern hydrate uses post-cascade. Lets JS verify that the
-/// write path actually works when invoked from a fresh function frame.
-/// If JS gets back `value` via `AzStartup_getLastLayoutStatus` after
-/// calling this, the write-and-readback round-trip works — which
-/// pinpoints the cascade-post-call write issue to something
-/// specific about that code path (lifted bl boundary, register
-/// preservation, etc.).
+/// Writes `value` into `last_layout_status` so JS can verify state writeback via
+/// [`AzStartup_getLastLayoutStatus`] independently of the cascade call path.
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_pokeLastLayout(state: u32, value: u32) -> u32 {
     if state == 0 {
@@ -805,14 +544,11 @@ pub unsafe extern "C" fn AzStartup_pokeLastLayout(state: u32, value: u32) -> u32
     1
 }
 
-/// M12 cascade probe: reads back display_text_node_idx, which
-/// hydrate writes 0xCAFE before StyledDom::create + 0xBABE after.
-/// Lets JS distinguish:
-///   0xCAFE      — cascade started, never returned (drop bail mid-call)
-///   0xBABE      — cascade ran fully, post-call writes visible
-///   u32::MAX    — hydrate hasn't been called
-///   anything else — some app code wrote here (display_text_node_idx
-///                   is also used by the display-node UI hook)
+/// Cascade probe reading `display_text_node_idx` around `StyledDom::create`:
+/// - `0xCAFE`: cascade started and did not return
+/// - `0xBABE`: cascade completed and post-call writes succeeded
+/// - `u32::MAX`: hydrate has not run
+/// - other values: written by app code (shared with display-node UI hook)
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_getCascadeProbe(state: u32) -> u32 {
     if state == 0 {
@@ -822,21 +558,10 @@ pub unsafe extern "C" fn AzStartup_getCascadeProbe(state: u32) -> u32 {
     s.display_text_node_idx
 }
 
-// =====================================================================
-// M9-4 Hit-test
-// =====================================================================
+// Hit-test
 
-/// Record a callback-bearing node_idx (the `data-az-cb` value the
-/// server emitted) on the eventloop state. JS calls this once per
-/// per-cb wasm instantiation. Drives the M9-4 stub [`AzStartup_hitTest`]
-/// which returns the most-recent registered node for every (x, y).
-///
-/// **Why the stub is OK for now**: hello-world has a single cb-bearing
-/// node (the button at `data-az-cb="3"`), so "any click → that node"
-/// matches the actual user-facing flow. Real bbox-based hit-test
-/// arrives with M9-3b (LayoutWindow embed); until then this keeps
-/// the demo running while phases 5 / 6 take JS-side cb-fn-cache,
-/// `azNodeIdxFromEvent` regex, and `id="az_*"` lookups offline.
+/// Records a callback-bearing `node_idx` (`data-az-cb`) on `state` as fallback target
+/// for [`AzStartup_hitTest`] when layout rects have not yet been computed.
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_registerCbNode(state: u32, node_idx: u32) {
     if state == 0 {
@@ -847,12 +572,9 @@ pub unsafe extern "C" fn AzStartup_registerCbNode(state: u32, node_idx: u32) {
     s.cb_fn_cache.insert(node_idx, node_idx as u64);
 }
 
-/// (per-EventFilter dispatch): like [`AzStartup_registerCbNode`]
-/// but also records the EVENT KIND (the loader's EVT_* int, derived from the
-/// `data-az-ev` attribute that mirrors the callback's registered EventFilter).
-/// [`AzStartup_dispatchEvent`] only invokes the hit node's callback when the
-/// incoming kind matches — a single physical click no longer triple-fires
-/// through mousedown + mouseup + click.
+/// Registers `node_idx` alongside its `EVT_*` event kind (from `data-az-ev`) so
+/// [`AzStartup_dispatchEvent`] filters invocations by matching event kind instead of
+/// firing on every mousedown/mouseup/click.
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_registerCbNodeKind(state: u32, node_idx: u32, kind: u32) {
     if state == 0 {
@@ -878,10 +600,7 @@ pub unsafe extern "C" fn AzStartup_setModelPtr(state: u32, model_ptr: u32) {
     s.model_ptr = model_ptr;
 }
 
-/// Record the node_idx of the text-bearing display node — the one
-/// that should receive the SetText patch on RefreshDom. Hello-world
-/// passes `1` (the `id="az_1"` counter div). M9-3b will swap this
-/// for a wasm-resident StyledDom walk.
+/// Records the `node_idx` of the text display node to target with `SetText` patches on `RefreshDom`.
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_setDisplayNode(state: u32, node_idx: u32) {
     if state == 0 {
@@ -891,19 +610,9 @@ pub unsafe extern "C" fn AzStartup_setDisplayNode(state: u32, node_idx: u32) {
     s.display_text_node_idx = node_idx;
 }
 
-/// Hit-test the wasm-resident DOM at (`x_f32_bits`, `y_f32_bits`) and
-/// return the node_idx that should receive the click, or
-/// `u32::MAX` when no rect contains the point.
-///
-/// `x_f32_bits` / `y_f32_bits` are `f32::to_bits()` values so the
-/// JS-side i32 signature stays clean. (The wasm `f32.reinterpret`
-/// instruction makes the cast free.)
-///
-/// **M11 Sprint 2**: walks `state.positioned_rects` (filled by
-/// `AzStartup_solveLayout`) in reverse order (last-rendered wins
-/// for stacking) and returns the first rect containing the point.
-/// Falls back to `state.last_registered_cb_node_idx` when the
-/// rect cache is empty (`solveLayout` hasn't run, or no nodes).
+/// Hit-tests `state.positioned_rects` in reverse paint order at `(x_f32_bits, y_f32_bits)`
+/// and returns the matching `node_idx`, or `u32::MAX` on miss. Falls back to
+/// `last_registered_cb_node_idx` only when the positioned-rect cache is empty.
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_hitTest(state: u32, x_f32_bits: u32, y_f32_bits: u32) -> u32 {
     if state == 0 {
@@ -914,12 +623,8 @@ pub unsafe extern "C" fn AzStartup_hitTest(state: u32, x_f32_bits: u32, y_f32_bi
         // Fallback to the legacy stub when layout hasn't run.
         return s.last_registered_cb_node_idx;
     }
-    // Convert input f32 bits to integer pixel coords. We pass them
-    // as u32 to keep the JS-side i32 signature; treat them as
-    // already-truncated integer pixels rather than re-running
-    // f32::from_bits (which might not lift cleanly through remill).
-    // M11 Sprint 2: this means JS encodes coords as
-    // `Math.floor(domEvent.clientX)` per the encoder convention.
+    // Treat inputs as pre-truncated integer CSS pixels (`Math.floor` in JS) to keep
+    // the i32 ABI without lifting `f32::from_bits`.
     let x = x_f32_bits;
     let y = y_f32_bits;
     let buf = s.positioned_rects_ptr as usize as *const u32;
@@ -942,62 +647,26 @@ pub unsafe extern "C" fn AzStartup_hitTest(state: u32, x_f32_bits: u32, y_f32_bi
             return i;
         }
     }
-    // NO rect matched → return MAX (genuine miss). The old
-    // `last_registered_cb_node_idx` fallback made EVERY click in empty space
-    // dispatch to the most-recently-registered callback (the button) — i.e.
-    // "click anywhere increments the counter". A real bbox miss must be a miss;
-    // dispatchEvent then does nothing. (The `positioned_rects_len == 0` guard
-    // above still covers the "layout never ran" case for trivial demos.)
+    // No rect matched: return `u32::MAX` (miss) so `dispatchEvent` treats it as a no-op
+    // rather than dispatching to `last_registered_cb_node_idx`.
     u32::MAX
 }
 
-// =====================================================================
-// M11 Sprint 1 — wasm-side StyledDom hydration
-// =====================================================================
+// Wasm-side StyledDom hydration
 //
-// After `AzStartup_initLayoutCache` lifts the user's layout cb +
-// writes its returned `AzDom` to `state.current_dom_ptr`, JS calls
-// `AzStartup_hydrateStyledDom(state)`. The hydrate fn walks the
-// tree iteratively (no recursion, no struct literals) to:
-//
-//   1. Confirm the blob is reachable + well-formed.
-//   2. Cache the total node count for diff arena sizing.
-//   3. Set `state.current_dom_hydrated = 1` so subsequent dispatch / hit-test / diff calls can
-//      treat the blob as the authoritative wasm-side DOM.
-//
-// **Why a marker field instead of `Option<StyledDom>` here**:
-// building a real `StyledDom` requires running the cascade — that
-// path's transitive lift complexity is the highest-risk part of the
-// web backend. For Sprint 1 we use the AzDom blob as the
-// authoritative representation. Sprint 3's diff loop walks it
-// directly via `reconcile_dom_with_changes`-shaped logic; cascade
-// derived fields aren't needed until we wire computed styles.
-//
-// **Tree-walk constraints** (same as `AzStartup_hydrate`):
-//   * No `Box::new(StructLiteral)` (the struct literal codegen emits `adrp+ldr` for sizeof/alignof
-//     — M10-F's precise data-mirror handles those, but we'd rather avoid the round- trip when
-//     possible).
-//   * Fixed-size stack arrays only (recursion + reallocs hit the bump allocator's "fresh slab per
-//     call" mode which inflates pages quickly).
-//   * Direct pointer arithmetic for struct field offsets — the compile-time `core::mem::offset_of!`
-//     becomes an `adrp+ldr` that the data mirror covers (since M10-F1's scanner widening).
+// `AzStartup_hydrateStyledDom` validates `state.current_dom_ptr`, records node count, and
+// runs `StyledDom::create` while respecting web-lift constraints:
+// - Avoid `Box::new(StructLiteral)` (its `sizeof`/`alignof` `adrp+ldr` loads need extra mirroring).
+// - Use fixed-size stack arrays instead of recursion/reallocs to limit bump-allocator slab growth.
+// - Use `core::mem::offset_of!` with direct pointer arithmetic for struct fields.
 
-/// Iterative DFS over the AzDom tree at `root`, returning the total
-/// node count (root inclusive). Returns 0 for null / unreadable.
-///
-/// Constrained to a 256-deep work-stack to keep the wasm code path
-/// allocation-free. Trees deeper than 256 cap their count at the
-/// reachable subtree size — that's an OK degraded mode for a v1.
-/// Sprint 2's hit-test + Sprint 3's diff use the same walker
-/// pattern.
+/// Iterative DFS over the `AzDom` tree at `root` returning total node count (`0` if null).
+/// Uses a fixed 256-entry stack to stay allocation-free (deeper trees cap at 256 depth).
 unsafe fn count_az_dom_nodes(root: *const u8) -> u32 {
     if root.is_null() {
         return 0;
     }
-    // Children offset inside the `#[repr(C)] Dom` struct. The macro
-    // evaluates at compile time → either a literal `mov` or an
-    // `adrp+ldr` from rodata. M10-F1's scanner widens the latter
-    // into the precise data-mirror so the lift sees a real value.
+    // Children offset inside `#[repr(C)] Dom` (compile-time literal or mirrored rodata load).
     let children_off: usize = core::mem::offset_of!(azul_core::dom::Dom, children);
     // Each Dom child in the children DomVec is `size_of::<Dom>()`
     // bytes (the AzVec stores them inline). Same compile-time path
@@ -1044,31 +713,17 @@ unsafe fn count_az_dom_nodes(root: *const u8) -> u32 {
     count
 }
 
-/// Walk the AzDom blob at `state.current_dom_ptr`, run the
-/// cascade, and store the produced `StyledDom` in
-/// `state.current_dom`.
-///
-/// M11 Sprint 1.B: this now calls `StyledDom::create(&mut dom,
-/// Css::empty())` — the cascade machinery gets transitively
-/// lifted via the new S1.A eventloop pipeline (no more JS Proxy
-/// noop stubs for non-eventloop callees). The produced
-/// `StyledDom` is the same struct desktop produces, less the
-/// runtime resources (font cache, image cache) that the layout
-/// solver fills in later.
+/// Runs `StyledDom::create` on `state.current_dom_ptr` and stores the result in
+/// `state.current_dom_styled_ptr`.
 ///
 /// Status codes:
-///   * `0`  — success, `current_dom = Some(styled)`, `current_dom_hydrated = 1`,
-///     `current_dom_node_count` filled.
-///   * `1`  — null state pointer.
-///   * `2`  — `current_dom_ptr` is 0 (initLayoutCache wasn't called yet, or it failed).
-///   * `3`  — pre-cascade tree walk returned 0 (blob unreadable / not a valid AzDom layout); state
-///     is left un-hydrated.
+/// - `0`: success (`current_dom_hydrated = 1`, `current_dom_node_count` populated)
+/// - `1`: null state pointer
+/// - `2`: `current_dom_ptr` is 0
+/// - `3`: pre-cascade walk returned 0 (unreadable `AzDom`); state remains unhydrated
 ///
-/// Idempotent: if `current_dom_hydrated == 1` already, returns
-/// `0` without re-running cascade. The lifted `StyledDom::create`
-/// CONSUMES the source `Dom` (resets it to empty per the desktop
-/// behavior), so a second cascade pass would build a 1-node
-/// StyledDom — we skip to keep `current_dom_node_count` stable.
+/// Idempotent when `current_dom_hydrated == 1` (`StyledDom::create` consumes the source
+/// `Dom`, so a second pass would overwrite with a 1-node tree).
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_hydrateStyledDom(state: u32) -> u32 {
     if state == 0 {
@@ -1084,26 +739,18 @@ pub unsafe extern "C" fn AzStartup_hydrateStyledDom(state: u32) -> u32 {
     if s.current_dom_hydrated == 1 {
         return 0;
     }
-    // Walk to count nodes BEFORE the cascade consumes the source
-    // Dom. Surfaces in `AzStartup_getDomNodeCount` for JS-side
-    // diagnostics + Sprint 3 diff-arena sizing.
+    // Count nodes before `StyledDom::create` consumes the source `Dom` (`AzStartup_getDomNodeCount`).
     let count = count_az_dom_nodes(s.current_dom_ptr as usize as *const u8);
     if count == 0 {
         return 3;
     }
-    // Take a &mut to the AzDom blob the layout cb wrote. The
-    // cb's wrapper uses X8 hidden-return to deposit the Dom value
-    // here; we reinterpret the bytes via the host's #[repr(C)]
-    // layout, which matches the AArch64 ABI the lift simulated.
+    // Reinterpret the hidden-sret `AzDom` buffer via the host `#[repr(C)]` layout
+    // (matches the lifted AArch64 ABI).
     let dom_ref: &mut Dom = &mut *(s.current_dom_ptr as usize as *mut Dom);
     s.current_dom_node_count = count;
     s.current_dom_hydrated = 1;
 
-    // Run the cascade on the layout-cb's real Dom (`dom_ref`, the AzDom
-    // the lifted layout fn deposited via the hidden sret return). Same
-    // `StyledDom::create` the desktop App.run uses; with an empty Css the
-    // selector pass is a no-op, but UA CSS + inheritance still run so
-    // widget defaults (font-size, padding) apply.
+    // Run cascade with empty CSS so UA CSS and inheritance still apply widget defaults.
     let styled = StyledDom::create(dom_ref, Css::empty());
     let boxed = Box::new(styled);
     let ptr_val = Box::into_raw(boxed) as usize as u32;
@@ -1122,10 +769,8 @@ unsafe extern "C" fn finalize_hydrate(state_u32: u32, styled_ptr: u32) {
     s.current_dom_styled_ptr = styled_ptr;
 }
 
-/// Read [`EventloopState::current_dom_hydrated`] without
-/// dereferencing the state pointer in JS. Returns `1` if hydrate
-/// has succeeded for the current AzDom blob, `0` otherwise (state
-/// null or initLayoutCache+hydrate not yet run).
+/// Reads `state.current_dom_hydrated` without JS dereferencing `EventloopState`
+/// (`1` if hydrated, `0` if null state or unhydrated).
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_isStyledDomHydrated(state: u32) -> u32 {
     if state == 0 {
@@ -1147,14 +792,8 @@ pub unsafe extern "C" fn AzStartup_getDomNodeCount(state: u32) -> u32 {
     s.current_dom_node_count
 }
 
-/// Number of nodes in `state.current_dom` (the typed `StyledDom`
-/// produced by Sprint 1.B's cascade) — `0` when hydrate hasn't
-/// run.
-///
-/// Useful as a cross-check against
-/// [`AzStartup_getDomNodeCount`]: when both return non-zero and
-/// match, the cascade preserved every node from the layout cb's
-/// returned tree.
+/// Node count in `state.current_dom` (`0` before hydration); matches
+/// [`AzStartup_getDomNodeCount`] when the cascade preserves every layout node.
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_getStyledDomNodeCount(state: u32) -> u32 {
     if state == 0 {
@@ -1168,8 +807,7 @@ pub unsafe extern "C" fn AzStartup_getStyledDomNodeCount(state: u32) -> u32 {
     styled.node_data.len() as u32
 }
 
-/// DIAG: return the raw `current_dom_styled_ptr` value so JS can see
-/// whether `Box::into_raw` produced a non-zero pointer or not.
+/// Returns the raw `current_dom_styled_ptr` so JS can verify `Box::into_raw` succeeded.
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_getStyledDomPtr(state: u32) -> u32 {
     if state == 0 {
@@ -1179,34 +817,14 @@ pub unsafe extern "C" fn AzStartup_getStyledDomPtr(state: u32) -> u32 {
     s.current_dom_styled_ptr
 }
 
-// (Removed AzStartup_writeStructConsts: adding it to the dylib deterministically
-// re-codegened the lifted cascade into an OOB-trapping shape. The JS harness now
-// HARDCODES the struct layout consts (size_of(Dom)=240, offset_of(Dom,children)=152,
-// size_of(NodeData)=152, offset_of(NodeData,node_type)=0, offset_of(StyledDom,node_data)=48),
-// extracted natively via a one-off `core::mem::offset_of!` test. The structs have no
-// cfg-gated fields, so the layout is build-independent.)
+// JS hardcodes the build-independent struct layout constants (`size_of(Dom)=240`,
+// `offset_of(Dom,children)=152`, `size_of(NodeData)=152`, `offset_of(NodeData,node_type)=0`,
+// `offset_of(StyledDom,node_data)=48`) because adding `AzStartup_writeStructConsts` altered
+// lifted cascade codegen.
 
-// =====================================================================
-// M11 Sprint 5 — VirtualView infrastructure (minimal)
-// =====================================================================
-//
-// The full virtualization story (auto-wrap large subtrees in
-// `VirtualView`, lift `VirtualViewCallback`, scroll-driven slice
-// recomputation) lives behind two pieces of infrastructure we
-// stage here so the bench (Sprint 6) + future work can extend:
-//
-//   1. `AzStartup_setAutoVirtualizeThreshold(state, n)` — JS hook to tune the heuristic. `0`
-//      disables auto-virtualization. Default = 500 (per the user's M11 directive).
-//   2. `AzStartup_setVirtualViewProvider(state, table_idx)` — records the table slot of a
-//      per-VirtualView callback wasm. Sprint 5+ will use this when the layout pass encounters a
-//      `NodeType::VirtualView` (today: a no-op recording).
-//
-// **Note**: actual VirtualView wiring requires the cascade +
-// layout pipeline to populate node_type info correctly. That's
-// blocked by the complex-struct Box::new lift gap (memory note
-// m11-complex-struct-box-new-lift). Sprint 5 ships the
-// infrastructure so the gate matrix grows; full virtualization
-// follows once that gap is closed.
+// VirtualView configuration hooks
+// - `AzStartup_setAutoVirtualizeThreshold`: configures the subtree node threshold (default 500; `0` disables).
+// - `AzStartup_setVirtualViewProvider`: records the `VirtualViewCallback` table slot for `NodeType::VirtualView`.
 
 /// Default auto-virtualize threshold: subtrees with more than this
 /// many direct children get auto-wrapped as `VirtualView`.
@@ -1233,10 +851,8 @@ pub unsafe extern "C" fn AzStartup_getAutoVirtualizeThreshold(state: u32) -> u32
     s.auto_virtualize_threshold
 }
 
-/// Record the WebAssembly.Table index of a registered
-/// `VirtualViewCallback` wasm. Sprint 5+ will invoke this when the
-/// layout pass encounters a `VirtualView` node + when scroll
-/// events cross an edge threshold.
+/// Records the `WebAssembly.Table` index of the `VirtualViewCallback` wasm for
+/// `NodeType::VirtualView` layout and scroll-edge events.
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_setVirtualViewProvider(state: u32, table_idx: u32) {
     if state == 0 {
@@ -1246,53 +862,32 @@ pub unsafe extern "C" fn AzStartup_setVirtualViewProvider(state: u32, table_idx:
     s.virtual_view_provider_table_idx = table_idx;
 }
 
-// =====================================================================
-// M11 Sprint 1.C / Sprint 2 — layout solver + positioned-rect cache
-// =====================================================================
-//
-// `AzStartup_solveLayout` runs after `AzStartup_hydrateStyledDom`
-// and computes per-node positioned rects. Sprint 2's real hit-test
-// (`AzStartup_hitTest`) walks the cache to find the topmost rect
-// containing (x, y).
-//
-// **Layout strategy (simple block flow)**: each node gets a rect
-// stacked below its predecessor. Width = viewport_w; height = a
-// fixed default (`DEFAULT_NODE_HEIGHT_PX`). This is NOT a real CSS
-// layout — it's a placeholder that produces unique non-overlapping
-// rects per node so hit-test can dispatch to the correct node.
-//
-// Sprint 5+ work will lift the real layout solver
-// (`LayoutWindow::layout_dom_recursive` + cascade-derived computed
-// values) once the complex-struct Box::new lift gap is resolved
-// (see memory note m11-complex-struct-box-new-lift).
+// Simple block-flow fallback solver and positioned-rect cache (`AzStartup_solveLayout`),
+// assigning non-overlapping `DEFAULT_NODE_HEIGHT_PX` rects stacked vertically at `viewport_w`
+// so `AzStartup_hitTest` has unique node bounds when full CSS layout is unavailable.
 
 /// Default per-node height in CSS pixels. Picked to be large enough
 /// to make node boundaries unambiguous for hit-test without
 /// requiring real CSS measurement.
 pub const DEFAULT_NODE_HEIGHT_PX: u32 = 30;
 
-/// Per-node positioned-rect layout: `(x, y, w, h)` as `u32` (so
-/// JS-side decoding is straightforward — no `f32::from_bits`
-/// dance). Stored flat in a single buffer keyed by node_idx.
+/// Per-node positioned-rect entry size (`(x, y, w, h)` as `u32` CSS pixels; avoids `f32::from_bits` in JS):
 ///
-/// **Layout (16 bytes per node)**:
-///   - offset 0:  x (u32, CSS pixels)
-///   - offset 4:  y (u32)
-///   - offset 8:  w (u32)
-///   - offset 12: h (u32)
+/// - offset 0: `x` (`u32`, CSS pixels)
+/// - offset 4: `y` (`u32`)
+/// - offset 8: `w` (`u32`)
+/// - offset 12: `h` (`u32`)
 pub const POSITIONED_RECT_BYTES: u32 = 16;
 
-/// Run the layout solver against the AzDom blob + viewport,
-/// storing per-node positioned rects in
-/// `state.positioned_rects_ptr`. Subsequent calls overwrite the
-/// previous result (the buffer is reused if its capacity matches).
+/// Computes positioned rects for `current_dom_ptr` and writes them to `state.positioned_rects_ptr`
+/// (reusing the buffer if capacity matches).
 ///
 /// Status codes:
-///   * `0`  — success.
-///   * `1`  — null state pointer.
-///   * `2`  — `current_dom_ptr` is 0 (initLayoutCache + hydrate not run).
-///   * `3`  — tree walk returned 0 nodes (blob unreadable).
-///   * `4`  — allocator failure.
+/// - `0`: success
+/// - `1`: null state pointer
+/// - `2`: `current_dom_ptr` is 0
+/// - `3`: unreadable `AzDom` (0 nodes)
+/// - `4`: allocator failure
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_solveLayout(
     state: u32,
@@ -1335,45 +930,23 @@ pub unsafe extern "C" fn AzStartup_solveLayout(
     0
 }
 
-// =====================================================================
-// M12.7 — REAL layout solver (replaces the block-flow stub above)
-// =====================================================================
-//
-// `AzStartup_solveLayoutReal` is the lifted entry into the actual
-// `azul-layout` solver. It consumes the cascaded `StyledDom` produced
-// by `AzStartup_hydrateStyledDom` (`current_dom_styled_ptr`) + a
-// viewport, runs `LayoutWindow::layout_and_generate_display_list`
-// (→ `layout_dom_recursive` → `solver3::layout_document` → taffy
-// block/flex/grid), and writes the per-node positioned rects into
-// `state.positioned_rects_ptr` in the SAME 16-byte (x,y,w,h u32)
-// layout the hit-test reads. This mirrors the desktop core loop
-// (see `dll/src/web/server.rs::dispatch_callback` +
-// `layout/tests/flexbox_integration.rs`), minus the display-list
-// consumption and CPU renderer.
-//
-// The function is registered in `EVENTLOOP_SYMBOLS` (mod.rs) + given a
-// `CallbackSignature` (transpiler_remill.rs) so the transitive lift
-// pipeline pulls in the real solver's dependency graph. Whatever the
-// `bl`-walk reaches gets lifted; unreached paths (a11y is cfg'd out,
-// most GPU/webrender transaction code is off the box-solving path)
-// never enter the wasm.
+// Full layout solver (`AzStartup_solveLayoutReal`): runs `LayoutWindow::layout_dom_recursive`
+// (`solver3::layout_document` -> taffy) on `current_dom_styled_ptr` and writes per-node
+// 16-byte `(x, y, w, h)` quads to `state.positioned_rects_ptr`. Registered in
+// `EVENTLOOP_SYMBOLS` and `CallbackSignature` so transitive lifting pulls in box-solving
+// without reaching display-list or a11y code.
 
-/// **M12.7 — REAL layout solve.** See the section comment above.
-///
-/// Consumes the cascaded `StyledDom` at `current_dom_styled_ptr`
-/// (zeroing the slot, since layout takes ownership) and fills
-/// `positioned_rects_ptr` with one `(x, y, w, h)` u32 quad per DOM
-/// node, indexed by node_idx — exactly what `AzStartup_hitTest`
-/// walks.
+/// Solves CSS layout for `current_dom_styled_ptr` (taking ownership and clearing the slot)
+/// and populates `positioned_rects_ptr` with one `(x, y, w, h)` `u32` quad per DOM node.
 ///
 /// Status codes:
-///   * `0` — success.
-///   * `1` — null state pointer.
-///   * `2` — `current_dom_styled_ptr` is 0 (hydrate didn't run).
-///   * `3` — StyledDom has 0 nodes.
-///   * `4` — `LayoutWindow::new` failed.
-///   * `5` — `layout_and_generate_display_list` returned `Err`.
-///   * `6` — allocator failure.
+/// - `0`: success
+/// - `1`: null state pointer
+/// - `2`: `current_dom_styled_ptr` is 0
+/// - `3`: `StyledDom` has 0 nodes
+/// - `4`: `LayoutWindow::new` failed
+/// - `5`: `layout_and_generate_display_list` returned `Err`
+/// - `6`: allocator failure
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_solveLayoutReal(
     state: u32,
@@ -1410,32 +983,15 @@ pub unsafe extern "C" fn AzStartup_solveLayoutReal(
         return 3;
     }
 
-    // Headless layout window. There is no filesystem in wasm, so the disk
-    // font loaders (`PathLoader::load_from_path` → `std::fs::read`) all fail —
-    // and the solver HARD-ERRORS `LayoutError::Text(FontNotFound)` even for a
-    // text-free body. Register one embedded fallback font as an in-MEMORY
-    // source (`with_memory_fonts`): it's matched as the universal fallback and
-    // loaded via `FontBytes::Owned`, never `std::fs::read`. This both unblocks
-    // the bare-body layout AND gives <p>hello</p> real glyph metrics later.
-    // WEB-FONT-VIA-JS: prefer the JS-registered buffer (real bytes in wasm memory) over the
-    // const (only partially mirrored on the lifted web path). Runtime `let`, not `const`.
+    // Register an in-memory fallback font (`with_memory_fonts` via `FontBytes::Owned`,
+    // preferring the JS-registered runtime buffer) so layout never fails on missing
+    // filesystem fonts (`FontNotFound`) and text nodes receive real glyph metrics.
     let az_web_fallback_font: &[u8] = web_fallback_font_bytes();
     let fc_cache = FcFontCache::default();
-    // rust-fontconfig matches family by SUBSTRING (stored.family.contains(query)).
-    // The solver's default FontSelector queries "serif" (text3 default), and DOMs
-    // ask for "serif"/"sans-serif"/"monospace". One stored string containing all
-    // three generics matches every such query → this one font is the universal
-    // fallback. (A specific-name query falls back through its chain to a generic.)
-    // Match by BOTH name and family (substring): the default font query is
-    // StyleFontFamily::System("serif") (azul_css DEFAULT_FONT_ID), which may
-    // populate FcPattern.name OR .family. One string with all generics covers
-    // serif/sans-serif/monospace on either field.
-    // WEB-LIFT: register the embedded fallback. unicode_ranges MUST be non-empty —
-    // `resolve_char` skips fonts whose metadata `unicode_ranges.is_empty()`, so full
-    // coverage here makes the last-resort fallback resolve for any char. Build the
-    // input Vec via Vec::new()+push (NOT `vec![(...)]`) — the lift DROPS elements of a
-    // `vec!` of a complex nested struct (M11/M12 gap), giving with_memory_fonts an
-    // EMPTY list → fc_cache.len()=0 → no font → text height 0.
+    // `rust-fontconfig` matches family/name by substring (`contains`), so registering all
+    // generic families ("serif sans-serif monospace") on both fields acts as universal
+    // fallback. Populate `unicode_ranges` (non-empty required by `resolve_char`) via
+    // `Vec::new() + push` because `vec![...]` of nested structs drops elements during lifting.
     let mut fc_unicode = Vec::new();
     fc_unicode.push(rust_fontconfig::UnicodeRange {
         start: 0,
@@ -1459,10 +1015,8 @@ pub unsafe extern "C" fn AzStartup_solveLayoutReal(
         Ok(lw) => lw,
         Err(_) => return 4,
     };
-    // Web/headless: skip the GPU transform/opacity sync in layout_dom_recursive
-    // (display-list-only, no GPU here, and GpuValueCache::synchronize mis-lifts
-    // to wasm → OOB). Heap field (a normal struct read), not a static (whose
-    // store/load is unreliable in the lifted wasm).
+    // Skip GPU transform/opacity sync (`GpuValueCache::synchronize` mis-lifts OOB);
+    // stored as a struct field rather than a static.
     lw.skip_gpu_sync = true;
     let mut ws = FullWindowState::default();
     ws.size.dimensions = LogicalSize::new(viewport_w as f32, viewport_h as f32);
@@ -1470,22 +1024,14 @@ pub unsafe extern "C" fn AzStartup_solveLayoutReal(
     let sc = ExternalSystemCallbacks::rust_internal();
     let mut dbg = None;
 
-    // Web backend: skip display-list generation. We emit TLV DOM
-    // patches, not a display list, so the painter output is dead weight
-    // — and skipping it lets the lift drop the entire `display_list`
-    // surface (those symbols are classified Leaf in symbol_table.rs, so
-    // the transitive walk never descends into the ~300+ painter fns).
-    // Positions are computed BEFORE the (now-skipped) display-list step.
+    // Skip display-list generation so transitive lifting omits Leaf-classified painter
+    // functions; node positions are still computed before the skipped display-list step.
     lw.display_list_options.skip = true;
 
-    // Call the positioning solver directly (not the public
-    // `layout_and_generate_display_list`, whose tail does virtual-view
-    // scanning + scrollbar GPU registration we don't need on web).
-    // Positions land in `layout_cache.calculated_positions`.
+    // Call positioning solver directly (skips virtual-view scan and scrollbar GPU setup)
+    // so results land in `layout_cache.calculated_positions`.
     if let Err(_e) = lw.layout_dom_recursive(styled, &ws, &rr, &sc, &mut dbg) {
-        // The layout error is EARLY (before block geometry — rects come back
-        // all-zero when we fall through), so there's no partial geometry to
-        // salvage. Surface a non-zero status so the caller can react.
+        // Layout failed before producing block geometry; report failure status.
         return 5;
     }
 
@@ -1507,14 +1053,9 @@ pub unsafe extern "C" fn AzStartup_solveLayoutReal(
             node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(i))),
         };
         let lane = &mut rects[i * 4..i * 4 + 4];
-        // M12.7 FIX: get_node_layout_rect reads self.layout_cache.tree, but
-        // layout_dom_recursive stores the laid-out tree + positions in
-        // self.layout_results[dom] (get_node_layout_rect returned None → empty cache).
-        // Use get_node_position + get_node_size, which read layout_results via the
-        // dom_to_layout mapping (the correct, populated location).
-        // Position/size are reported per-axis: a node absent from the layout
-        // results writes the 0xFFFFFFFF sentinel (the loader's SENTINEL_NO_NODE)
-        // so "not in tree" stays distinguishable from "in tree, sized 0".
+        // Read `layout_results` via `get_node_position`/`get_node_size` (rather than
+        // `get_node_layout_rect` which reads `layout_cache.tree`); write `0xFFFFFFFF`
+        // (`SENTINEL_NO_NODE`) when absent to distinguish missing nodes from zero size.
         match lw.get_node_position(node_id) {
             Some(p) => {
                 lane[0] = p.x.max(0.0).round() as u32;
@@ -1576,21 +1117,12 @@ pub unsafe extern "C" fn AzStartup_getPositionedRectsPtr(state: u32) -> u32 {
     s.positioned_rects_ptr
 }
 
-// =====================================================================
-// M9-5 TLV patch emission
-// =====================================================================
-//
-// Patch format (wire-compatible with azApplyPatches in loader_js.rs):
-//
-//   kind   : u8   = 1 (SetText), 2 (SetAttr), 3 (SetInlineStyle),
-//                   4 (RemoveNode), 5 (InsertNode), 6 (MoveNode),
-//                   7 (ReplaceSubtree)
-//   node_idx: u32 LE
-//   payload_len: u32 LE
-//   payload: [u8; payload_len]
-//
-// Per-kind payload layout matches the spec at
-// scripts/M9_WASM_DOM_HANDOFF.md § "TLV schema".
+// TLV patch emission (wire-compatible with `azApplyPatches` in `loader_js.rs`):
+//   kind        : u8 (1=SetText, 2=SetAttr, 3=SetInlineStyle, 4=RemoveNode,
+//                     5=InsertNode, 6=MoveNode, 7=ReplaceSubtree)
+//   node_idx    : u32 LE
+//   payload_len : u32 LE
+//   payload     : [u8; payload_len]
 
 const TLV_HEADER_BYTES: u32 = 1 + 4 + 4;
 pub const PATCH_KIND_SET_TEXT: u8 = 1;
@@ -1606,21 +1138,15 @@ pub const PATCH_KIND_SCROLL_TO: u8 = 10;
 pub const PATCH_KIND_ADD_CLASS: u8 = 11;
 pub const PATCH_KIND_REMOVE_CLASS: u8 = 12;
 
-/// Write a u32 in little-endian into `out` starting at `offset`.
-/// Returns the byte count written (always 4). The store is a single
-/// `i32.store` after lift — no const-pool loads, so it survives
-/// transpilation cleanly.
+/// Writes a little-endian `u32` into `out` at `offset` (lowers to a single `i32.store`
+/// without const-pool loads).
 unsafe fn write_u32_le(out: *mut u8, offset: u32, value: u32) {
     let p = (out as usize + offset as usize) as *mut u32;
     core::ptr::write_unaligned(p, value);
 }
 
-/// Convert a u32 to its decimal ASCII representation, written into
-/// `out[0..]`. Returns the number of bytes written (1..=10).
-///
-/// Wasm-friendly: only word-sized arithmetic + per-byte stores.
-/// No libc calls (which would noop via the Leaf body and return
-/// zero bytes), no const-pool loads.
+/// Formats `n` as ASCII decimal bytes into `out[0..]` and returns the byte count (`1..=10`),
+/// using only integer arithmetic and byte stores (no libc or const-pool loads).
 unsafe fn write_u32_decimal(out: *mut u8, mut n: u32) -> u32 {
     if n == 0 {
         *out = b'0';
@@ -1643,17 +1169,8 @@ unsafe fn write_u32_decimal(out: *mut u8, mut n: u32) -> u32 {
     len as u32
 }
 
-/// Encode a `SetText` TLV patch for `node_idx` with the decimal
-/// representation of `counter_value`. Writes the encoded bytes into
-/// `out_buf` (caller-owned; recommended `>= 32 bytes`) and returns
-/// the total number of bytes written, or `0` if `out_buf` is null
-/// or too small.
-///
-/// Hello-world's RefreshDom path: cb increments a u32 counter, JS
-/// reads it back from the wasm-resident model pointer, calls this
-/// to encode a SetText patch for the counter node (`az_1`), then
-/// hands the buffer to `azApplyPatches`. Replaces the hardcoded
-/// `el.textContent = newCounter.toString()` in loader.js.
+/// Encodes a `SetText` TLV patch for `node_idx` with decimal `counter_value` into
+/// `out_buf` (recommended `>= 32` bytes), returning bytes written or `0` if invalid.
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_buildCounterPatch(
     out_buf: u32,
@@ -1689,15 +1206,8 @@ pub unsafe extern "C" fn AzStartup_buildCounterPatch(
     TLV_HEADER_BYTES + text_len
 }
 
-/// Encode a TLV patch with arbitrary payload bytes. Used by Sprint 3
-/// patch emission paths that have the payload already laid out in
-/// memory (text strings, attribute values, inline-style CSS bytes).
-///
-/// Layout:
-///   kind(1) | node_idx(4) | payload_len(4) | payload[payload_len]
-///
-/// Returns total bytes written, or 0 if `out_buf` is null / too
-/// small / `payload_ptr` is null while `payload_len > 0`.
+/// Encodes a TLV patch (`kind(1) | node_idx(4) | payload_len(4) | payload[payload_len]`)
+/// into `out_buf`, returning bytes written or `0` on invalid pointers/capacity.
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_buildPatch(
     out_buf: u32,
@@ -1736,19 +1246,15 @@ pub unsafe extern "C" fn AzStartup_buildPatch(
     total
 }
 
-/// Re-run the layout callback against the current refany, writing
-/// the new AzDom blob into a fresh wasm-allocated buffer. The old
-/// buffer's wasm offset moves to `state.prev_dom_ptr`; the new
-/// offset replaces `state.current_dom_ptr`. Resets
-/// `current_dom_hydrated` + `layout_solved` so the next dispatch
-/// re-hydrates.
+/// Re-runs the layout callback against the current `RefAny`, moves `current_dom_ptr`
+/// to `prev_dom_ptr`, stores the new `AzDom` offset, and clears hydration/layout flags.
 ///
 /// Status codes:
-///   * `0`  — success, current_dom_ptr swapped.
-///   * `1`  — null state.
-///   * `2`  — `layout_cb_table_idx` or `refany_ptr` not set.
-///   * `3`  — buildLayoutInfo / alloc failure.
-///   * `100..=199` — layout cb returned non-zero status (low byte is the cb's status).
+/// - `0`: success
+/// - `1`: null state pointer
+/// - `2`: `layout_cb_table_idx` or `refany_ptr` unset
+/// - `3`: `buildLayoutInfo` / alloc failure
+/// - `100..=199`: layout callback returned non-zero status (`100 + status`)
 #[no_mangle]
 pub unsafe extern "C" fn AzStartup_relayout(state: u32) -> u32 {
     if state == 0 {
@@ -1786,46 +1292,15 @@ pub unsafe extern "C" fn AzStartup_relayout(state: u32) -> u32 {
     0
 }
 
-// =====================================================================
 // Event dispatch
-// =====================================================================
 
-/// Process one input event, returning the patch byte-stream.
-///
-/// Writes the patch-buffer length (in bytes) to `*out_len_ptr`.
-/// Returns the patch buffer's wasm linear-memory offset (`0` if no
-/// patches were produced).
-///
-/// **M8.5a partial dispatch**: extracts `node_idx` from event_bytes,
-/// looks up the App's `cb_fn_cache` for the cb fn-addr at that
-/// node, resolves to a table index via [`__az_resolve_callback`],
-/// invokes via [`__az_call_indirect`]. Patches aren't emitted yet
-/// (M8.5b adds the diff loop); the return value reports the
-/// Update enum the user callback produced as a debugging signal.
-///
-/// For M8.5a there's no real hit-test or cb-fn-cache population —
-/// `node_idx` IS treated as the cb fn-addr lookup key (test
-/// fixture). M8.5b populates the cache from the StyledDom.
-/// Fake RefAny.lo value passed to the cb. Two constraints:
-///   1. Bit 0 set — the cb's lifted body checks `(refany.lo & 1) == 0` early and short-circuits
-///      with DoNothing if so. This bit appears to be a flag in the AzRefAny internal representation
-///      (likely "has-destructor" or "is-valid") that the inlined `MyDataModel_downcastMut`
-///      validates.
-///   2. Aligned-ish — when the body derefs `*(refany.lo)` it must land in valid wasm linear memory.
-///
-/// 0x101 (= 257) satisfies #1 + lands in the cb's data section.
-/// Loads from this address would read whatever cb has there
-/// (likely zeros, harmlessly). The actual increment is invisible
-/// to us; we mirror logical state via the cb's Update return.
-///
-/// M8.9 + M8.7 will replace this with the real hydrated RefAny.
+/// Fallback `RefAny.lo` passed when `state.refany_ptr == 0`: sets bit 0 (validity flag
+/// checked by lifted downcast helpers) and points into aligned wasm data-section memory.
 const FAKE_REFANY_LO: u64 = 0x101;
 const FAKE_REFANY_HI: u64 = 0;
 
-/// Resolve `node_idx`'s callback to a table index and invoke it with the
-/// hydrated refany. The info pointer is still the raw event bytes (S1) —
-/// S2 replaces it with a real wasm-side `CallbackInfo`. Returns the cb's
-/// `Update`, or 0 when the node has no resolvable callback.
+/// Resolves `node_idx`'s callback to a table index and invokes it with the hydrated
+/// `RefAny` and `event_bytes_ptr`; returns the `Update` discriminant or `0` if unresolved.
 unsafe fn invoke_node_cb(s: &mut EventloopState, node_idx: u32, event_bytes_ptr: u32) -> u32 {
     let table_idx = __az_resolve_callback(node_idx as u64);
     if table_idx == u32::MAX {
@@ -1856,31 +1331,23 @@ pub unsafe extern "C" fn AzStartup_dispatchEvent(
     }
     let s = &mut *(state as usize as *mut EventloopState);
 
-    // M9-4/M9-6: if JS encoded SENTINEL (0xFFFFFFFF) as node_idx,
-    // hit-test wasm-side via AzStartup_hitTest. Otherwise honour
-    // the JS-supplied node_idx (DOM-target events — focusin/out,
-    // mouseenter/leave — pass the real target; mouseleave coords lie
-    // OUTSIDE the node so hit-testing them would be wrong).
+    // Hit-test via `AzStartup_hitTest` when JS passes sentinel `0xFFFFFFFF`; otherwise honor
+    // the JS-supplied `node_idx` (e.g., `focusin`/`focusout`/`mouseenter`/`mouseleave`, whose
+    // `mouseleave` coordinates lie outside the target bounds).
     let event_node_idx_ptr =
         (event_bytes_ptr as usize + event_offset::NODE_IDX as usize) as *const u32;
     let event_node_idx = core::ptr::read(event_node_idx_ptr);
     let x_bits_ptr = (event_bytes_ptr as usize + event_offset::X as usize) as *const u32;
     let y_bits_ptr = (event_bytes_ptr as usize + event_offset::Y as usize) as *const u32;
 
-    // S1 : RESIZE carries (w, h) in the x/y slots — record the
-    // viewport so later slices can surface it through CallbackInfo. Window
-    // kinds are never hit-tested.
+    // Record `(w, h)` from `RESIZE` x/y slots; window-level resize events are not hit-tested.
     if _kind == event_kind::RESIZE {
         s.viewport_w = *x_bits_ptr;
         s.viewport_h = *y_bits_ptr;
     }
 
-    // S1 routing:
-    //   * RESIZE/SCROLL/KEYDOWN/KEYUP broadcast to every node whose registered kind matches (azul
-    //     Window-filter semantics: fires regardless of pointer position). Focus-filter keyboard
-    //     precedence arrives with S2's real CallbackInfo.
-    //   * everything else: JS-supplied target (focus/enter/leave events pass the DOM target) or
-    //     bbox hit-test on SENTINEL.
+    // Broadcast `Resize`/`Scroll`/`KeyDown`/`KeyUp` to matching kind-registered nodes
+    // (window-filter semantics); other events use the DOM target or bbox hit-test on sentinel.
     let is_broadcast_kind = _kind == event_kind::RESIZE
         || _kind == event_kind::SCROLL
         || _kind == event_kind::KEYDOWN
@@ -1902,9 +1369,7 @@ pub unsafe extern "C" fn AzStartup_dispatchEvent(
 
     let mut update = 0u32;
     if node_idx != u32::MAX {
-        // Single-target path. Per-EventFilter kind check :
-        // a node registered for a specific kind only fires on that kind;
-        // unregistered nodes (0xFF) keep legacy invoke-on-any-kind.
+        // Single-target path: match registered event kind if present (`0xFF` = any kind).
         let mut kind_ok = true;
         if (node_idx as usize) < s.cb_node_kinds.len() {
             let reg = s.cb_node_kinds[node_idx as usize];
@@ -1929,18 +1394,13 @@ pub unsafe extern "C" fn AzStartup_dispatchEvent(
             i += 1;
         }
     } else {
-        // True pointer miss — nothing to invoke, no patches.
+        // Pointer miss: skip invocation and emit zero patches.
         core::ptr::write_unaligned(out_len_ptr as usize as *mut u32, 0);
         return 0;
     }
 
-    // M9-5/M9-6: on RefreshDom, encode a SetText TLV patch for the
-    // counter display node and return its buffer. The cb has
-    // already mutated the model in-place via the refany deref chain,
-    // so we just read the updated u32 from `state.model_ptr`,
-    // format to decimal, encode the TLV. JS reads the returned
-    // `(patch_ptr, patch_len)` and applies via the existing
-    // azApplyPatches decoder.
+    // On `RefreshDom`, encode a `SetText` TLV patch from the updated `u32` at
+    // `state.model_ptr` for `display_text_node_idx` and return `(patch_ptr, patch_len)`.
     if update >= UPDATE_REFRESH_DOM && s.model_ptr != 0 && s.display_text_node_idx != u32::MAX {
         // Lazy-allocate the patch buffer (32 bytes covers any
         // SetText: 9 header + ≤10 ASCII digits + slack).

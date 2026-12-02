@@ -32,10 +32,9 @@ mod autotest_generated {
         ]
     }
 
-    /// The documented contract, restated independently of the impl:
-    /// `(is_ok, has_secret)`. The exhaustive match is deliberate — adding a
-    /// variant to `KeyringResult` breaks this and forces the truth tables
-    /// below to be revisited rather than silently under-testing the new one.
+    /// Independent restatement of `(is_ok, has_secret)`.
+    ///
+    /// Exhaustive match ensures new `KeyringResult` variants force updating the truth tables.
     fn expected(r: &KeyringResult) -> (bool, bool) {
         match r {
             KeyringResult::Stored => (true, false),
@@ -54,7 +53,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- getter: KeyringResult::secret ------------------------------------
+    // KeyringResult::secret
 
     #[test]
     fn secret_returns_the_exact_payload_of_retrieved() {
@@ -105,7 +104,7 @@ mod autotest_generated {
         let r = KeyringResult::Retrieved(AzString::from(NASTY_BYTES));
         let s = r.secret().expect("Retrieved must yield a secret");
         assert_eq!(s.as_str(), NASTY_BYTES);
-        // Byte-exact: nothing truncated at the NUL, nothing re-encoded.
+        // Verify byte-exact storage without NUL truncation or re-encoding.
         assert_eq!(s.as_str().as_bytes(), NASTY_BYTES.as_bytes());
         assert_eq!(s.as_str().len(), NASTY_BYTES.len());
     }
@@ -152,7 +151,7 @@ mod autotest_generated {
         assert_eq!(first.as_str().as_ptr(), second.as_str().as_ptr());
     }
 
-    // ---- predicate: KeyringResult::is_ok ----------------------------------
+    // KeyringResult::is_ok
 
     #[test]
     fn is_ok_truth_table_is_exhaustive() {
@@ -161,7 +160,7 @@ mod autotest_generated {
             assert_eq!(r.is_ok(), want, "is_ok() wrong for {r:?}");
         }
 
-        // Spelled out as well, so a mis-edited `expected()` can't hide a bug.
+        // Explicit checks independent of `expected()`.
         assert!(KeyringResult::Stored.is_ok());
         assert!(KeyringResult::Retrieved(AzString::from("x")).is_ok());
         assert!(KeyringResult::Deleted.is_ok());
@@ -222,7 +221,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- clone/drop: AzString carries an FFI destructor ------------------
+    // Clone and drop reference counting for AzString
 
     #[test]
     fn dropping_a_clone_leaves_the_original_payload_readable() {
@@ -281,7 +280,7 @@ mod autotest_generated {
         assert_eq!(KeyringResult::Deleted, KeyringResult::Deleted);
     }
 
-    // ---- round-trip: OptionKeyringResult FFI wrapper ----------------------
+    // OptionKeyringResult FFI wrapper round-trip
 
     #[test]
     fn option_wrapper_round_trips_none_and_every_variant() {
@@ -379,7 +378,7 @@ mod autotest_generated {
         assert!(o.as_option().expect("still Some").secret().is_none());
     }
 
-    // ---- KeyringRequest: payload-carrying FFI enum ------------------------
+    // KeyringRequest variants
 
     fn store(key: &str, secret: &str, protection: KeyringProtection) -> KeyringRequest {
         KeyringRequest::Store {
@@ -507,7 +506,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- the protection level, the prompt, the probes ---------------------
+    // KeyringProtection defaults and variants
 
     #[test]
     fn the_default_protection_is_the_one_that_never_shows_a_sheet() {

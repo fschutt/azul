@@ -1,11 +1,7 @@
-//! The built-in recognizer's model fetched from the real server: the redirect of huggingface.co, the
-//! windows of the ranged download, a stop that keeps what came and a resume from it, and the check of the
-//! pinned size and SHA-256 before the file gets its name.
+//! Manual network test verifying the built-in speech model download against the real host.
 //!
-//! `cargo test -p azul-dll --test speech_model_download -- --ignored --nocapture`. Ignored by default: it
-//! fetches 16.9 MB from the network. What it proves that the unit tests (over a fake transport) and
-//! azul-layout's (over a local server) cannot: the pinned URL, size and checksum are the real ones, and
-//! the server answers ranged requests the way the downloader believes.
+//! Ignored by default (fetches 16.9 MB); checks redirects, ranged download/cancel/resume,
+//! and the pinned byte size and SHA-256 verification.
 
 use std::{
     sync::Arc,

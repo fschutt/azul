@@ -1,20 +1,11 @@
-//! Which renderer a phone window gets: what was asked for, what the bring-up of the GPU path said, the one
-//! decision, and the one line the QA harness reads. Pure: no window, no GL, no environment.
+//! Pure renderer-selection logic for mobile shells (iOS and Android).
 //!
-//! A phone shell (iOS, Android) draws a window with the CPU renderer or with WebRender on a GLES context, and
-//! chooses once, when the window is made:
-//!
-//! 1. [`GpuRequest::resolve`]: what the environment (`AZ_BACKEND`) and the window's `hw_accel` ask for. Nothing
-//!    asked is the CPU renderer, as it was before the GPU path existed.
-//! 2. The shell brings the GPU path up stage by stage ([`GpuStage`]); a stage that fails ends the attempt with a
-//!    [`GpuFallback`] (the stage and the cause the platform reports). In a TEST run `AZ_GPU_FAIL` makes a stage
-//!    fail on purpose ([`FailPlan`]; the variable is a field of `core::run_mode::TestHooks`, so a shipped app
-//!    ignores it).
-//! 3. [`decide`] turns the request and the outcome of the attempt into a [`Decision`]: which renderer runs and, when
-//!    the GPU was asked for and does not run, why.
-//! 4. [`Decision::render_line`] is the ONE line the QA harness (`scripts/ci/mobile_qa.py`) reads to learn which
-//!    renderer drew; [`Decision::fallback_line`] is the one diagnostic of a GPU request that fell back. A request
-//!    for the GPU that silently ran on the CPU is a failure of the test, so neither line may be left out.
+//! 1. [`GpuRequest::resolve`] combines `AZ_BACKEND` and window `hw_accel` (defaulting to CPU).
+//! 2. GPU initialization progresses through [`GpuStage`]s, recording any [`GpuFallback`]
+//!    (with optional test fault injection via [`FailPlan`] / `AZ_GPU_FAIL`).
+//! 3. [`decide`] selects CPU or WebRender-over-GLES and captures fallback reasons.
+//! 4. [`Decision::render_line`] and [`Decision::fallback_line`] emit the diagnostic lines
+//!    parsed by `scripts/ci/mobile_qa.py`.
 
 use azul_core::window::HwAcceleration;
 
@@ -32,11 +23,10 @@ pub const LINE_TEXT_MAX_CHARS: usize = 120;
 /// The renderer an app or the environment asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GpuRequest {
-    /// `AZ_BACKEND=cpu`, and what nothing asked for: the CPU renderer. No GL context is made.
+    /// CPU renderer (`AZ_BACKEND=cpu` or default when unconfigured); no GL context is created.
     Cpu,
-    /// `AZ_BACKEND=gpu`, `HwAcceleration::Enabled`: WebRender on a GLES context, whatever the renderer is (a
-    /// software one included: that is how the emulator's and the Simulator's GL is tested). The CPU renderer runs
-    /// only when the bring-up fails, and the fallback says why.
+    /// `AZ_BACKEND=gpu` or `HwAcceleration::Enabled`: WebRender on a GLES context
+    /// (including software GL for emulator/Simulator testing), falling back to CPU on failure.
     Gpu,
     /// `AZ_BACKEND=auto`: as `Gpu`, but only on a hardware renderer. A software GL renderer is slower than the
     /// CPU renderer, which `auto` then prefers (the fallback says so; `gpu` forces the GL path).
@@ -137,11 +127,11 @@ impl GpuStage {
     }
 }
 
-/// The failures a TEST run asks for (`AZ_GPU_FAIL`): a comma separated list of `<stage>` (the stage fails every
-/// time it is tried) and `<stage>:<n>` (it fails `n` times and then works, so a rebuild can succeed after one
-/// injected failure): `context`, `surface:1`, `renderer:2,lost:1`. The stage `lost` is a simulated loss of the
-/// context at the next swap. The plan is owned by the window that follows it (no global): every attempt of a
-/// stage asks [`FailPlan::fails`] and a `true` is a failure with the cause "injected by AZ_GPU_FAIL".
+/// Test fault-injection schedule parsed from `AZ_GPU_FAIL` (owned per window, no global state).
+///
+/// Comma-separated entries of `<stage>` (always fail) or `<stage>:<n>` (fail `n` times before
+/// succeeding), e.g. `context`, `surface:1`, `renderer:2,lost:1` (`lost` simulates context loss
+/// on the next swap). Matching [`FailPlan::fails`] calls inject `"injected by AZ_GPU_FAIL"`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FailPlan {
     /// Per stage the failures that remain; `None` is every time.
@@ -151,9 +141,9 @@ pub struct FailPlan {
 }
 
 impl FailPlan {
-    /// The plan of an `AZ_GPU_FAIL` value; `None` or blank is the empty plan. An entry that names no stage is
-    /// ignored with a note, and the caps ([`FAIL_SPEC_MAX_BYTES`], [`FAIL_SPEC_MAX_ENTRIES`],
-    /// [`FAIL_COUNT_MAX`]) apply with a note.
+    /// Parses `AZ_GPU_FAIL` into a fault plan (`None` or blank yields an empty plan).
+    /// Unknown entries and values exceeding [`FAIL_SPEC_MAX_BYTES`], [`FAIL_SPEC_MAX_ENTRIES`],
+    /// or [`FAIL_COUNT_MAX`] are logged and ignored or clamped.
     #[must_use]
     pub fn parse(spec: Option<&str>) -> Self {
         let mut plan = Self::default();
@@ -238,7 +228,7 @@ impl FailPlan {
         false
     }
 
-    /// Nothing is planned to fail.
+    /// Returns `true` when no stage failures are scheduled.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
@@ -304,10 +294,9 @@ impl DeviceInfo {
     }
 }
 
-/// `text` as one line: whitespace runs (newlines included) and control characters become one space, capped at
-/// [`LINE_TEXT_MAX_CHARS`] characters; `blank` stands for nothing. Control characters matter because the engine's GL
-/// table hands out driver strings WITH their terminating NUL (`gl-context-loader`'s `get_string`), and a log line
-/// that carries a NUL is cut or dropped by the platforms' loggers (Android's dropped the whole contract line).
+/// Normalizes `text` into a single line capped at [`LINE_TEXT_MAX_CHARS`], falling back to
+/// `blank` when empty. Strips control characters (including trailing NULs from
+/// `gl-context-loader`'s `get_string`) because platform loggers truncate or drop lines with NULs.
 fn one_line(text: &str, blank: &str) -> String {
     let joined = text
         .split(|c: char| c.is_whitespace() || c.is_control())
@@ -373,12 +362,11 @@ pub struct Decision {
     pub device: Option<DeviceInfo>,
 }
 
-/// The decision, once the bring-up has answered.
+/// Computes the final renderer [`Decision`] from the request and bring-up outcome.
 ///
-/// `attempt` is `None` when no attempt was made. For a [`GpuRequest::Cpu`] that is right; for a request of the GPU
-/// it means this build has no GPU path, and that is a fallback at the first stage. An attempt that succeeded is
-/// checked once more against what the context says: OpenGL ES 3.0 is required whatever was asked, and `auto` does
-/// not take a software renderer.
+/// `attempt == None` is expected for [`GpuRequest::Cpu`] and triggers an initial-stage
+/// fallback for GPU requests. Successful attempts are still validated for OpenGL ES 3.0
+/// support and reject software renderers under `auto`.
 #[must_use]
 pub fn decide(requested: GpuRequest, attempt: Option<Result<DeviceInfo, GpuFallback>>) -> Decision {
     let cpu = |fallback: Option<GpuFallback>, device: Option<DeviceInfo>| Decision {
@@ -423,12 +411,11 @@ pub fn decide(requested: GpuRequest, attempt: Option<Result<DeviceInfo, GpuFallb
 }
 
 impl Decision {
-    /// The ONE line the QA harness reads, written once when a window gets its renderer (the last such line
-    /// wins when a window is made again):
+    /// Formats the summary line read by the QA harness once per window renderer setup:
     ///
     /// `[render] backend=<cpu|gpu> requested=<cpu|gpu|auto> device=<text>`
     ///
-    /// `device` is the GL renderer string of a GPU window and `software` for the CPU renderer.
+    /// `device` is the GL renderer string for GPU windows and `software` for CPU.
     #[must_use]
     pub fn render_line(&self) -> String {
         let (backend, device) = match (self.ran, &self.device) {
@@ -442,8 +429,8 @@ impl Decision {
         )
     }
 
-    /// The one diagnostic of a request for the GPU that fell back, naming the stage and the cause; `None` when
-    /// there was nothing to say. It carries no `backend=` so that the harness takes only [`Self::render_line`].
+    /// Diagnostic line for a GPU fallback (stage and cause), or `None` when no fallback occurred.
+    /// Omits `backend=` so the QA harness parses only [`Self::render_line`].
     #[must_use]
     pub fn fallback_line(&self) -> Option<String> {
         let fallback = self.fallback.as_ref()?;

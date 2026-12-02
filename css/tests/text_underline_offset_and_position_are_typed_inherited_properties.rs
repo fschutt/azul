@@ -1,8 +1,8 @@
-//! `text-underline-offset` and `text-underline-position` are typed, inherited properties: `auto`,
-//! a length or a percentage are the values of the first; `auto`, or `from-font` or `under` and
-//! `left` or `right`, each group once and in either order, those of the second. `auto` is a typed
-//! value of both (not the generic keyword, which could not end the value a parent set), and a name
-//! finds its type.
+//! Tests that `text-underline-offset` and `text-underline-position` parse as typed,
+//! inherited properties.
+//!
+//! Both treat `auto` as a typed property value (so it overrides an inherited parent
+//! value instead of acting as the generic keyword), and map by property name.
 
 use azul_css::{
     css::CssPropertyValue,

@@ -15,18 +15,30 @@ use crate::props::formatter::PrintAsCssValue;
 #[repr(C)]
 #[derive(Default)]
 pub enum PageBreak {
+    /// CSS paged-media `break-before`/`break-after: auto` pagination constraint.
     #[default]
     Auto,
+    /// CSS paged-media `break-before`/`break-after: avoid` pagination constraint.
     Avoid,
+    /// CSS paged-media `break-before`/`break-after: always` pagination constraint.
     Always,
+    /// CSS paged-media `break-before`/`break-after: all` pagination constraint.
     All,
+    /// CSS paged-media `break-before`/`break-after: page` pagination constraint.
     Page,
+    /// CSS paged-media `break-before`/`break-after: avoid-page` pagination constraint.
     AvoidPage,
+    /// CSS paged-media `break-before`/`break-after: left` pagination constraint.
     Left,
+    /// CSS paged-media `break-before`/`break-after: right` pagination constraint.
     Right,
+    /// CSS paged-media `break-before`/`break-after: recto` pagination constraint.
     Recto,
+    /// CSS paged-media `break-before`/`break-after: verso` pagination constraint.
     Verso,
+    /// CSS paged-media `break-before`/`break-after: column` pagination constraint.
     Column,
+    /// CSS paged-media `break-before`/`break-after: avoid-column` pagination constraint.
     AvoidColumn,
     /// A forced region break (CSS Regions 1).
     Region,
@@ -62,10 +74,14 @@ impl PrintAsCssValue for PageBreak {
 #[repr(C)]
 #[derive(Default)]
 pub enum BreakInside {
+    /// CSS `break-inside: auto` container fragmentation constraint.
     #[default]
     Auto,
+    /// CSS `break-inside: avoid` container fragmentation constraint.
     Avoid,
+    /// CSS `break-inside: avoid-page` container fragmentation constraint.
     AvoidPage,
+    /// CSS `break-inside: avoid-column` container fragmentation constraint.
     AvoidColumn,
     /// No region break inside the box, where avoidable (CSS Regions 1).
     AvoidRegion,
@@ -90,6 +106,7 @@ impl PrintAsCssValue for BreakInside {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct Widows {
+    /// Wrapped inner value for `Widows`.
     pub inner: u32,
 }
 
@@ -110,6 +127,7 @@ impl PrintAsCssValue for Widows {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct Orphans {
+    /// Wrapped inner value for `Orphans`.
     pub inner: u32,
 }
 
@@ -132,8 +150,10 @@ impl PrintAsCssValue for Orphans {
 #[repr(C)]
 #[derive(Default)]
 pub enum BoxDecorationBreak {
+    /// Render box borders/backgrounds as a single sliced box across breaks.
     #[default]
     Slice,
+    /// Clone box borders/padding independently onto each fragment.
     Clone,
 }
 
@@ -206,7 +226,7 @@ impl crate::codegen::format::FormatAsRustCode for BoxDecorationBreak {
     }
 }
 
-// --- PARSERS ---
+// Parsers
 
 #[cfg(feature = "parser")]
 pub mod parser {
@@ -230,10 +250,11 @@ pub mod parser {
         InvalidValue(v) => format!("Invalid break value: \"{}\"", v),
     }}
 
-    /// Owned version of [`PageBreakParseError`] for FFI and storage.
+    /// Owned version of `PageBreakParseError` for FFI and storage.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum PageBreakParseErrorOwned {
+        /// Invalid or unrecognized `page break` token.
         InvalidValue(AzString),
     }
 
@@ -293,10 +314,11 @@ pub mod parser {
         InvalidValue(v) => format!("Invalid break-inside value: \"{}\"", v),
     }}
 
-    /// Owned version of [`BreakInsideParseError`] for FFI and storage.
+    /// Owned version of `BreakInsideParseError` for FFI and storage.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum BreakInsideParseErrorOwned {
+        /// Invalid or unrecognized `break inside` token.
         InvalidValue(AzString),
     }
 
@@ -420,10 +442,11 @@ pub mod parser {
         InvalidValue(v) => format!("Invalid box-decoration-break value: \"{}\"", v),
     }}
 
-    /// Owned version of [`BoxDecorationBreakParseError`] for FFI and storage.
+    /// Owned version of `BoxDecorationBreakParseError` for FFI and storage.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum BoxDecorationBreakParseErrorOwned {
+        /// Invalid or unrecognized `box decoration break` token.
         InvalidValue(AzString),
     }
 
@@ -973,10 +996,8 @@ mod autotest_generated {
         }
     }
 
-    /// Characterization: parsing goes through `i32`, so values above
-    /// `i32::MAX` are *rejected*, not saturated — even though the field is
-    /// `u32` and can hold them. `Widows { inner: u32::MAX }` therefore does not
-    /// survive a print/parse round-trip.
+    /// Parsing goes through `i32`, so values above `i32::MAX` are rejected rather than saturated
+    /// even though `Widows::inner` is `u32` (preventing `Widows { inner: u32::MAX }` round-trips).
     #[test]
     fn widows_above_i32_max_is_rejected_not_saturated() {
         assert!(parse_widows("2147483648").is_err()); // i32::MAX + 1

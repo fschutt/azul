@@ -129,7 +129,13 @@ impl From<Result<RefAny, String>> for ResultRefAnyString {
     }
 }
 
-/// Serialize a `RefAny` to JSON, returns `OptionJson::None` if not supported or fails.
+/// Serialize this `RefAny` to JSON using its registered serialize function.
+///
+/// Returns Some(Json) on success, or None if serialization is not supported.
+///
+/// # Returns
+///
+/// `OptionJson::Some(Json)` when available, or `OptionJson::None` if absent.
 #[cfg(feature = "json")]
 #[must_use]
 pub fn refany_serialize_to_json(refany: &RefAny) -> OptionJson {
@@ -139,7 +145,15 @@ pub fn refany_serialize_to_json(refany: &RefAny) -> OptionJson {
     }
 }
 
-/// Deserialize JSON into a `RefAny` using the provided deserialize function.
+/// Deserializes this `Json` value into a `RefAny` using a function pointer obtained from `RefAny::get_deserialize_fn`.
+///
+/// # Arguments
+///
+/// * `deserialize_fn` - Deserialize fn value as `usize` (for example `0` or `1`).
+///
+/// # Returns
+///
+/// `ResultRefAnyString::Ok(...)` on success, or `Err(...)` describing what failed.
 #[cfg(feature = "json")]
 #[must_use]
 pub fn json_deserialize_to_refany(json: Json, deserialize_fn: usize) -> ResultRefAnyString {

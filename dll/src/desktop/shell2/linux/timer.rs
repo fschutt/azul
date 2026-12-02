@@ -1,20 +1,8 @@
-//! Shared Linux timer implementation using timerfd.
+//! Shared Linux timer and wake descriptors (`timerfd`/`eventfd`, with `kqueue` fallback for
+//! `x11-macos` builds on macOS).
 //!
-//! Both X11 and Wayland use identical timerfd-based timer logic.
-//! This module provides the shared implementation.
-//!
-//! # Off Linux
-//!
-//! The X11 backend is also built for macOS (`x11-macos`, run against
-//! XQuartz), which has neither timerfd nor eventfd. What the event loop needs
-//! from both is a descriptor that `poll(2)` reports readable once something is
-//! owed, and a kqueue is exactly that: one `EVFILT_TIMER` (a timer) or
-//! `EVFILT_USER` (a cross-thread wake) per queue, with the queue's own fd in
-//! the poll set. The one difference a caller sees is the acknowledgement: a
-//! timerfd or eventfd is `read(2)`, while a kqueue answers `read` with ENXIO
-//! and stays readable until `kevent(2)` retrieves its event - an idle loop
-//! that read it would spin. Every acknowledgement therefore goes through
-//! [`drain_fd`], and every descriptor is created here.
+//! Because `kqueue` fds return `ENXIO` on `read(2)` and stay readable until cleared via
+//! `kevent(2)`, all descriptors created here must be acknowledged via [`drain_fd`].
 
 use std::collections::BTreeMap;
 
@@ -34,12 +22,8 @@ pub fn start_timerfd(
             libc::TFD_NONBLOCK | libc::TFD_CLOEXEC,
         );
         if fd >= 0 {
-            // A timerfd with it_value == {0, 0} is DISARMED, not "fire
-            // immediately and repeatedly". `Timer::tick_millis` legitimately
-            // returns 0 for sub-millisecond / "as fast as possible" timers, and
-            // those silently never fired on Linux while working everywhere else.
-            // One nanosecond is the smallest armed value the kernel accepts; it
-            // still coalesces to the actual timer resolution.
+            // Clamp 0 ms ("as fast as possible") timers to 1 ns; `it_value == {0, 0}` disarms
+            // timerfd instead of firing immediately.
             let interval_ns = (interval_ms as u128 * 1_000_000).max(1);
             let secs = (interval_ns / 1_000_000_000) as libc::time_t;
             let nsecs = (interval_ns % 1_000_000_000) as libc::c_long;
@@ -136,11 +120,8 @@ pub fn stop_timerfd(timer_fds: &mut BTreeMap<usize, i32>, timer_id: usize, backe
     }
 }
 
-/// Arm the one-shot frame-pace timer `*fd` to fire `after` from now, creating
-/// it on first use.
-///
-/// `false` means no timer could be armed; the caller must then render now
-/// rather than defer, because pacing must never lose a frame.
+/// Arms the one-shot frame-pace timer `*fd` for `after`, creating it on first use.
+/// Returns `false` if arming fails (callers should render immediately to avoid dropping frames).
 pub(crate) fn arm_oneshot_timer(fd: &mut i32, after: std::time::Duration) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -178,11 +159,8 @@ pub(crate) fn arm_oneshot_timer(fd: &mut i32, after: std::time::Duration) -> boo
     }
 }
 
-/// Create a wake descriptor: an fd for the poll set that another thread
-/// raises with [`signal_wake_fd`]. `-1` when it cannot be created, in which
-/// case the loop only wakes on its other descriptors.
-///
-/// Linux: an eventfd. Elsewhere: a kqueue carrying one `EVFILT_USER` event.
+/// Creates a cross-thread wake descriptor (`eventfd` on Linux, `EVFILT_USER` `kqueue` elsewhere)
+/// signaled via [`signal_wake_fd`], or `-1` on failure.
 pub(crate) fn new_wake_fd() -> i32 {
     #[cfg(target_os = "linux")]
     {
@@ -209,12 +187,8 @@ pub(crate) fn signal_wake_fd(fd: i32) {
     }
 }
 
-/// Acknowledge a timer or wake descriptor that `poll(2)` reported readable,
-/// so that it stops being reported.
-///
-/// Linux: read the 8-byte expiration / wake count (the count itself is not
-/// needed - every caller re-checks its own state). Elsewhere: retrieve the
-/// kqueue's pending event, which is the only thing that clears it.
+/// Acknowledges a readable timer or wake descriptor (`read(2)` on Linux, `kevent(2)` elsewhere)
+/// so `poll(2)` stops reporting it ready.
 pub(crate) fn drain_fd(fd: i32) {
     #[cfg(target_os = "linux")]
     {
@@ -229,11 +203,8 @@ pub(crate) fn drain_fd(fd: i32) {
     }
 }
 
-/// The kqueue-backed timers and wakes used off Linux (see the module docs).
-///
-/// Each queue carries exactly ONE event, under `IDENT`, so a queue fd is a
-/// drop-in for the timerfd / eventfd it replaces: it goes into the same poll
-/// set and is closed with the same `close(2)`.
+/// `kqueue`-backed timers and wakes for non-Linux targets; each fd holds one event under `IDENT`
+/// and drops into the same `poll(2)` / `close(2)` lifecycle as `timerfd`/`eventfd`.
 #[cfg(not(target_os = "linux"))]
 mod kqueue {
     use std::io;
@@ -241,12 +212,8 @@ mod kqueue {
     /// The identifier of the single event each queue carries.
     const IDENT: libc::uintptr_t = 1;
 
-    /// XNU fires a periodic `EVFILT_TIMER` whose period is under a
-    /// microsecond ONCE and then never again. Measured on this machine: a
-    /// 1 ns period gave one expiry in 200 ms, a 1 us period 200 000. The 0 ms
-    /// "as fast as possible" timers (`Timer::tick_millis` returns 0 for them)
-    /// are therefore armed at the smallest period that keeps firing - the
-    /// counterpart of the 1 ns floor the Linux path needs for the same timers.
+    /// XNU fires periodic `EVFILT_TIMER`s under 1 us only once, so 0 ms timers (`tick_millis == 0`)
+    /// clamp to 1 us (analogous to the 1 ns floor on Linux).
     const MIN_PERIOD_NS: u128 = 1_000;
 
     fn event(filter: i16, flags: u16, fflags: u32, data: libc::intptr_t) -> libc::kevent {
@@ -389,16 +356,9 @@ mod tests {
         unsafe { libc::poll(&mut pfd, 1, budget_ms) == 1 && (pfd.revents & libc::POLLIN) != 0 }
     }
 
-    /// `Timer::tick_millis` legitimately returns 0 for a sub-millisecond / "as
-    /// fast as possible" timer. A timerfd armed with `it_value == {0, 0}` is
-    /// DISARMED, not "fire immediately and repeatedly", so those timers worked
-    /// headlessly and silently never fired on Linux — animation and polling
-    /// timers on both Linux backends.
+    /// 0 ms timers clamp to 1 ns so `timerfd_settime` arms them instead of disarming with `{0, 0}`.
     ///
-    /// NEGATIVE CONTROL: revert the arming value to the raw milliseconds —
-    /// `let secs = (interval_ms / 1000) as libc::time_t;` /
-    /// `let nsecs = ((interval_ms % 1000) * 1_000_000) as libc::c_long;` — and
-    /// the fd never becomes readable, so this fails.
+    /// Negative control: using raw `interval_ms` (`{0, 0}`) never becomes readable.
     #[test]
     fn a_zero_millisecond_timer_is_armed_not_disarmed() {
         let mut fds = BTreeMap::new();
@@ -414,8 +374,7 @@ mod tests {
         assert!(fds.is_empty());
     }
 
-    /// An ordinary interval keeps working: the ns widening only reshapes the
-    /// existing ms → (s, ns) split, so a 20 ms timer must still tick.
+    /// Standard millisecond intervals still tick after ns conversion (`ms -> (s, ns)`).
     #[test]
     fn an_ordinary_interval_still_fires() {
         let mut fds = BTreeMap::new();
@@ -428,8 +387,7 @@ mod tests {
         assert!(fds.is_empty());
     }
 
-    /// Re-arming a live timer must replace, not duplicate, its entry — every
-    /// `set_timer` on the same id would otherwise leak a descriptor.
+    /// Re-arming an active timer replaces its descriptor rather than leaking the previous one.
     #[test]
     fn restarting_a_timer_replaces_its_entry() {
         let mut fds = BTreeMap::new();
@@ -444,12 +402,9 @@ mod tests {
         stop_timerfd(&mut fds, 3, "test");
     }
 
-    /// Acknowledging a tick is what lets an idle loop park again. A kqueue
-    /// answers `read(2)` with ENXIO and stays readable, so a loop that
-    /// "acknowledged" it that way would spin at 100% CPU between ticks.
+    /// Draining an expired periodic timer clears readiness until the next period (preventing spin).
     ///
-    /// NEGATIVE CONTROL: make `drain_fd` a no-op and the second assertion
-    /// fails - the fd is still readable right after its tick was taken.
+    /// Negative control: making `drain_fd` a no-op leaves the fd immediately readable.
     #[test]
     fn a_drained_periodic_timer_is_quiet_until_its_next_tick() {
         let mut fds = BTreeMap::new();
@@ -466,9 +421,7 @@ mod tests {
         stop_timerfd(&mut fds, 9, "test");
     }
 
-    /// The frame-pace timer is ONE-SHOT: armed, it fires once; drained, it
-    /// stays quiet until armed again - and re-arming reuses the descriptor
-    /// rather than growing one per frame.
+    /// Frame-pace timer is one-shot (quiet after `drain_fd`) and reuses its fd across re-arms.
     #[test]
     fn a_oneshot_timer_fires_once_and_rearms_in_place() {
         let mut fd = -1;
@@ -491,8 +444,7 @@ mod tests {
         }
     }
 
-    /// The WebRender notifier's wake: raised from ANOTHER thread, it makes
-    /// the loop's descriptor readable; drained, it is quiet again.
+    /// Cross-thread `signal_wake_fd` marks the wake fd readable and `drain_fd` clears it.
     #[test]
     fn a_wake_fd_wakes_the_poll_set_from_another_thread() {
         let fd = new_wake_fd();

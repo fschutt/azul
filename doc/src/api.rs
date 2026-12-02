@@ -1386,6 +1386,9 @@ pub struct FunctionData {
     // Using IndexMap here preserves argument order.
     #[serde(default, rename = "fn_args")]
     pub fn_args: Vec<IndexMap<String, String>>,
+    /// Per-argument documentation lines keyed by argument name (`fn_args` order).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arg_docs: Option<IndexMap<String, Vec<String>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returns: Option<ReturnTypeData>,
     #[serde(rename = "fn_body", default, skip_serializing_if = "Option::is_none")]

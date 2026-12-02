@@ -1,14 +1,6 @@
-//! Embedded Material Icons font — owned by the dll, downstream of codegen.
-//!
-//! `azul-doc codegen all` generates `target/codegen/material_icons.ttf.br`,
-//! and `azul-doc` builds (depends on) `azul-layout` — so the `include!` of
-//! that generated artifact must NOT live in `azul-layout` (it created a
-//! build cycle that broke on `cargo clean`). It lives here: the dll is the
-//! consumer of the codegen output and is not built by `azul-doc`. The
-//! decompressed TTF is handed to `azul_layout::icon::register_embedded_material_icons`.
+//! Embedded Material Icons font owned by `azul-dll` to avoid a build cycle between `azul-doc` (codegen) and `azul-layout`.
 
-/// Brotli-compressed Material Icons font (≈348 KB raw → ≈130 KB).
-/// Decompressed lazily on first use.
+/// Brotli-compressed Material Icons TTF (~348 KB raw -> ~130 KB compressed), decompressed on first use.
 #[cfg(feature = "icons")]
 static MATERIAL_ICONS_BR: &[u8] = include_bytes!(concat!(
     env!("AZ_CODEGEN_DIR_RESOLVED"),

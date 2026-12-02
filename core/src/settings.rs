@@ -1,15 +1,8 @@
-//! The settings of azul-core that come from the environment, built from an `EnvSource`.
+//! Environment-driven settings for `azul-core`, parsed from an [`EnvSource`] (`azul_css::env`).
 //!
-//! This is the one place of the crate that names their variables (except the test hooks, which
-//! [`crate::run_mode`] names itself).
-//!
-//! Nothing here reads the process: every constructor takes a `&dyn EnvSource`
-//! (`azul_css::env`), and `Default` is the behaviour of an EMPTY environment, switches that are on
-//! by default included. The dll builds [`CoreSettings`] once at the start from its process reader
-//! and installs what the library asks for from places that carry no context
-//! ([`CoreSettings::install`]: the log filter, the profiling gate, the diagnostics, the test
-//! hooks); the text anti-aliasing travels in `AppConfig::text_antialiasing`, the overlay in the
-//! window's `DebugState`.
+//! Constructors read only the supplied `&dyn EnvSource` (never process globals), with `Default`
+//! matching an empty environment. [`CoreSettings::install`] registers process-wide log, profile,
+//! diagnostic, and test-hook settings; text anti-aliasing and debug overlays travel on app/window state.
 
 use alloc::{string::String, vec::Vec};
 
@@ -34,15 +27,15 @@ pub static LOG_REQUEST_VARS: [&str; 6] = [
     "AZ_RECORD",
 ];
 
-/// The one-shot diagnostics the environment silenced: the tags of `AZ_SUPPRESS` (and of its
-/// misspelt alias `AZ_SUPRESS`), a comma-separated list, matched without case.
+/// One-shot diagnostic tags silenced via `AZ_SUPPRESS` (or its `AZ_SUPRESS` alias),
+/// case-insensitive.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SuppressSet {
     tags: Vec<String>,
 }
 
 impl SuppressSet {
-    /// Nothing silenced.
+    /// Creates an empty suppress set.
     #[must_use]
     pub const fn new() -> Self {
         Self { tags: Vec::new() }
@@ -88,7 +81,7 @@ pub struct DiagSettings {
 }
 
 impl DiagSettings {
-    /// The empty environment's: nothing silenced, no trace, the tree build.
+    /// Creates default diagnostic settings (no suppressed tags, tracing off, tree DOM build).
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -123,22 +116,18 @@ impl LogSettings {
         LOG_REQUEST_VARS.iter().any(|name| env.is_set(name))
     }
 
-    /// What the environment `env` asks of the log filter.
+    /// Parses log filter settings (`AZ_LOG`, `AZ_LOG_STDERR`, and [`LOG_REQUEST_VARS`]) from `env`.
     ///
-    /// `AZ_LOG` and `AZ_LOG_STDERR`, and which of [`LOG_REQUEST_VARS`] are set at all. An empty
-    /// environment asks for errors only ([`crate::log_filter::LEVEL_WHEN_NOT_ASKED`]) and no echo.
+    /// An empty environment defaults to errors only ([`crate::log_filter::LEVEL_WHEN_NOT_ASKED`]) with echo disabled.
     #[must_use]
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
         let raw = env.var("AZ_LOG").unwrap_or_default();
-        // Setting AZ_LOG AT ALL is a request to see logs, so it turns the echo on. Leaving it unset
-        // is not, which is what keeps an ordinary app run quiet. (`log_gate` additionally treats an
-        // active debug server as such a request; it can see `log_active()` and this crate cannot.)
+        // Setting `AZ_LOG` requests logs and enables stderr echo; leaving it unset keeps runs quiet.
+        // (`log_gate` separately enables echo when an active debug server is present.)
         let mut stderr_echo = (!raw.trim().is_empty()).then_some(true);
         let (parsed, overrides) = crate::log_filter::parse(&raw);
         let level = crate::log_filter::level_for(Self::asked(env), parsed);
-        // Explicit override only. The default is ON (see `LogFilter::stderr_echo`) - this exists so a
-        // build that genuinely wants the queue and nothing else can say so, not as the switch that
-        // makes logging work.
+        // Explicit override only; stderr echo defaults to enabled (see `LogFilter::stderr_echo`).
         if let Some(value) = env.var("AZ_LOG_STDERR") {
             let value = value.trim().to_ascii_lowercase();
             let off = matches!(value.as_str(), "0" | "off" | "false" | "no" | "none");
@@ -168,20 +157,15 @@ impl Default for LogSettings {
 }
 
 impl ProfileSettings {
-    /// What the environment `env` asks for.
-    ///
-    /// `AZ_PROFILE` (the tokens, see [`crate::profile`]) and `AZ_PROFILE_OUT`. What deserves a
-    /// word on stderr (an unknown token, a mode that would emit nothing) is in
-    /// [`ProfileSettings::warnings`], for the installer to say once.
+    /// Parses profiling settings (`AZ_PROFILE`, `AZ_PROFILE_OUT`) from `env`, collecting any
+    /// startup warnings (unknown tokens or non-emitting modes) in [`ProfileSettings::warnings`].
     #[must_use]
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
         let raw = env.var("AZ_PROFILE");
         let flags = raw.as_deref().map(ProfileFlags::parse).unwrap_or_default();
         let out_path = env.var("AZ_PROFILE_OUT");
         let mut warnings = Vec::new();
-        // A typo'd token must WARN and keep running, never silently parse to
-        // nothing - AZ_PROFILE=phases looked exactly like AZ_PROFILE unset,
-        // and "a zero is not a measurement".
+        // Warn on unrecognized tokens so typos like `AZ_PROFILE=phases` are not silently ignored.
         if let Some(raw) = &raw {
             let known = |t: &str| {
                 matches!(
@@ -212,10 +196,7 @@ impl ProfileSettings {
                 ));
             }
         }
-        // The announce table: a profile mode that silently emits NOTHING
-        // reads as "not looking" and has repeatedly burned real debugging
-        // time ("a zero is not a measurement"). One line, once, at the
-        // single point every mode resolves through.
+        // Emit a single diagnostic warning when a profile combination produces no output.
         if flags.heap && !flags.jsonl {
             warnings.push(String::from(
                 "[azul][profile] AZ_PROFILE=heap alone emits nothing: use \
@@ -240,13 +221,12 @@ impl ProfileSettings {
 }
 
 impl TextAntialiasing {
-    /// The settings the environment `env` asks for, or the default where it says nothing.
+    /// Parses text anti-aliasing settings from `env`, falling back to defaults for unset values.
     ///
-    /// * `AZ_TEXT_AA` = `lcd` | `legacy` | `grayscale` | `none`
-    /// * `AZ_LCD_BLEND=legacy`: the older spelling of `AZ_TEXT_AA=legacy`, honoured where
-    ///   `AZ_TEXT_AA` is unset or `lcd`
-    /// * `AZ_LCD_CONTRAST`, `AZ_LCD_CHROMA_LIMIT`, `AZ_LCD_COVERAGE_GAMMA`: 0..=255
-    /// * `AZ_LCD_PRETILE=0` or `AZ_NO_LCD_PRETILE`: no pre-blended tiles
+    /// - `AZ_TEXT_AA`: `lcd` | `legacy` | `grayscale` | `none`
+    /// - `AZ_LCD_BLEND=legacy`: legacy alias for `AZ_TEXT_AA=legacy` when `AZ_TEXT_AA` is unset or `lcd`
+    /// - `AZ_LCD_CONTRAST`, `AZ_LCD_CHROMA_LIMIT`, `AZ_LCD_COVERAGE_GAMMA`: `0..=255`
+    /// - `AZ_LCD_PRETILE=0` or `AZ_NO_LCD_PRETILE`: disables pre-blended tiles
     #[must_use]
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
         let default = Self::default();
@@ -288,11 +268,8 @@ impl TextAntialiasing {
 }
 
 impl DebugState {
-    /// The overlays `AZ_OVERLAY` names in `env` ([`DebugState::from_overlay_spec`] parses the
-    /// verbs: `hit-test`, `overdraw`, `profiler`, ...); none when it is unset.
-    ///
-    /// Available in RELEASE builds too, deliberately: the moment you need to see hit-test regions
-    /// or overdraw is usually on the build a user is running.
+    /// Parses debug overlays from `AZ_OVERLAY` via [`DebugState::from_overlay_spec`]; enabled in
+    /// release builds as well so overlays can be inspected on user builds.
     #[must_use]
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
         env.var("AZ_OVERLAY")
@@ -318,7 +295,7 @@ pub struct CoreSettings {
 }
 
 impl CoreSettings {
-    /// What the environment `env` asks for. An empty environment asks for nothing.
+    /// Parses all [`CoreSettings`] fields from `env`, using defaults for unset variables.
     #[must_use]
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
         Self {
@@ -336,15 +313,10 @@ impl CoreSettings {
         }
     }
 
-    /// Puts the settings where azul-core's context-free code finds them.
+    /// Installs log filter, profiling, diagnostics, and (when `std` is enabled) test hooks globally.
     ///
-    /// That is the log filter
-    /// ([`crate::log_filter::install`]), the profiling gate ([`crate::profile::install`]), the
-    /// diagnostics ([`crate::diagnostics::install_settings`]) and the test hooks
-    /// ([`crate::run_mode::install`]). Call it once, at the start, before the first log record;
-    /// what an earlier install put there stays (the diagnostics, the profile gate and the hooks
-    /// are install-once). The text anti-aliasing is not installed: it is the default of
-    /// `AppConfig::text_antialiasing` and travels with the config.
+    /// Must be called once at startup before logging begins; diagnostics, profiling, and test hooks
+    /// are install-once. `text_antialiasing` is not installed globally and travels on `AppConfig`.
     pub fn install(&self) {
         crate::log_filter::install(&self.log);
         crate::profile::install(self.profile.clone());

@@ -791,19 +791,107 @@ pub fn autofix_api(
         path_fixes_by_type.insert(fix.type_name.clone(), fix);
     }
 
+    // Collect doc comment diffs (Rust source `///` ground truth vs `api.json`)
+    let doc_changes_list = function_diff::doc_sync_changes(&index, api_data);
+
+    // Fill missing module-level docstrings (`module.doc` == None) via ModulePatch
+    let mut missing_mod_docs: Vec<(String, String)> = Vec::new();
+    if let Some(version) = api_data.get_latest_version_str() {
+        if let Some(version_data) = api_data.get_version(version) {
+            for (mod_name, mod_data) in &version_data.api {
+                if mod_data.doc.is_none() {
+                    if let Some(default_doc) = module_map::default_module_doc(mod_name) {
+                        missing_mod_docs.push((mod_name.to_string(), default_doc.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    if !missing_mod_docs.is_empty() {
+        let mut mod_patch = patch_format::AutofixPatch::new(format!(
+            "Populate {} missing module descriptions",
+            missing_mod_docs.len()
+        ));
+        for (mod_name, desc) in &missing_mod_docs {
+            mod_patch.add_operation(patch_format::PatchOperation::SetModuleDoc(
+                patch_format::SetModuleDocOperation {
+                    module: mod_name.clone(),
+                    doc: vec![desc.clone()],
+                },
+            ));
+        }
+        let patch_path = patches_dir.join(format!("{:04}_module_docs.patch.json", patch_count));
+        if let Ok(json) = mod_patch.to_json() {
+            fs::write(&patch_path, json)?;
+            patch_count += 1;
+        }
+    }
+    let doc_diff_types = doc_changes_list.len();
+    let doc_diff_count: usize = doc_changes_list.iter().map(|(_, _, c)| c.len()).sum();
+    let mut doc_changes_by_type: std::collections::BTreeMap<
+        String,
+        (String, Vec<patch_format::ModifyChange>),
+    > = std::collections::BTreeMap::new();
+    for (module, class_name, changes) in doc_changes_list {
+        doc_changes_by_type.insert(class_name, (module, changes));
+    }
+    if doc_diff_count > 0 {
+        println!(
+            "\n{} {} doc comment change(s) across {} type(s) (source `///` -> api.json patches)",
+            "i".blue(),
+            doc_diff_count,
+            doc_diff_types
+        );
+    }
+
     // Generate combined patches for types with both path fixes and modifications
     let mut handled_types: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
     for (type_name, mods) in &mods_by_type {
         let path_fix = path_fixes_by_type.get(type_name);
-        let patch_content = generate_combined_patch(type_name, path_fix, mods);
+        let mut patch_json = generate_combined_patch(type_name, path_fix, mods);
+        if let Some((module, doc_changes)) = doc_changes_by_type.remove(type_name) {
+            if let Ok(mut parsed) = serde_json::from_str::<patch_format::AutofixPatch>(&patch_json) {
+                parsed.operations.push(patch_format::PatchOperation::Modify(
+                    patch_format::ModifyOperation {
+                        type_name: type_name.clone(),
+                        module: Some(module),
+                        changes: doc_changes,
+                    },
+                ));
+                if let Ok(s) = serde_json::to_string_pretty(&parsed) {
+                    patch_json = s;
+                }
+            }
+        }
         let patch_path = patches_dir.join(format!(
             "{:04}_modify_{}.patch.json",
             patch_count, type_name
         ));
-        fs::write(&patch_path, &patch_content)?;
+        fs::write(&patch_path, &patch_json)?;
         patch_count += 1;
         handled_types.insert(type_name.clone());
+    }
+
+    // Doc-only patches for types without other modifications
+    for (type_name, (module, doc_changes)) in doc_changes_by_type {
+        let mut patch = patch_format::AutofixPatch::new(format!(
+            "Sync documentation comments for {} from source",
+            type_name
+        ));
+        patch.add_operation(patch_format::PatchOperation::Modify(
+            patch_format::ModifyOperation {
+                type_name: type_name.clone(),
+                module: Some(module),
+                changes: doc_changes,
+            },
+        ));
+        let patch_path = patches_dir.join(format!(
+            "{:04}_modify_{}.patch.json",
+            patch_count, type_name
+        ));
+        fs::write(&patch_path, serde_json::to_string_pretty(&patch)?)?;
+        patch_count += 1;
     }
 
     // Generate standalone path fix patches for types without modifications
@@ -5738,6 +5826,7 @@ mod function_signature_tests {
             },
             source_code: String::new(),
             methods: Vec::new(),
+            doc: Vec::new(),
         });
         let api: ApiData = serde_json::from_value(serde_json::json!({
             "0.2.0": {"apiversion": 1, "git": "", "date": "", "api": {"image": {"classes": {

@@ -1,16 +1,8 @@
-//! macOS tooltip: a borderless panel with a wrapping text field.
+//! macOS tooltip using a borderless panel with a wrapping text field.
 //!
-//! AppKit's own tooltips (`NSView.toolTip`, `addToolTipRect:owner:userData:`) are
-//! shown only by AppKit's hover tracking, after its own delay, for rects registered
-//! in advance; there is no "show this tooltip now, for this box". Azul's tooltips
-//! are shown by the engine - the title hover delay, `show_tooltip_at`, the
-//! accessibility action - and its nodes are not views, so the tooltip is this panel.
-//! AppKit still does the measuring: the text field wraps the text at the tooltip
-//! width and reports the size it needs. The panel is then placed by the rule every
-//! floating surface follows (`azul_layout::placement`): below its anchor, above it
-//! where there is no room, inside the work area of the screen the anchor is on.
-//!
-//! Used by `macos/mod.rs`, created on the first tooltip.
+//! AppKit's built-in `NSView` tooltips require pre-registered view rects and
+//! private hover timing, whereas Azul drives tooltips from engine state and
+//! positions the panel via `azul_layout::placement`.
 
 use azul_core::geom::{LogicalRect, LogicalSize};
 use azul_layout::placement::{
@@ -130,7 +122,7 @@ impl TooltipWindow {
         }
 
         // AppKit takes the frame's bottom-left in bottom-up coordinates,
-        // anchored at the bottom of the PRIMARY screen (NSScreen.screens[0]).
+        // anchored at the bottom of the primary screen (`NSScreen.screens[0]`).
         let primary_height = super::primary_screen_height().unwrap_or(0.0);
         let bottom_left = NSPoint::new(
             f64::from(frame.origin.x),
@@ -178,10 +170,7 @@ impl TooltipWindow {
         )
     }
 
-    /// Hide the tooltip
-    ///
-    /// Removes the tooltip panel from screen without destroying it.
-    /// Can be shown again with `show()`.
+    /// Hide the tooltip panel without destroying it so `show()` can reuse it.
     pub(super) fn hide(&mut self) -> Result<(), String> {
         if !self.is_visible {
             return Ok(());

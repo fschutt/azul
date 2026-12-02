@@ -1,14 +1,5 @@
-//! Menu Rendering - Converts Menu structures to StyledDom
-//!
-//! This module provides functions to render menu structures as styled DOM trees.
-//! It uses SystemStyle for native look and feel, and supports:
-//! - Regular menu items with labels
-//! - Separators
-//! - Icons (checkboxes and images)
-//! - Keyboard shortcuts
-//! - Hover states
-//! - Submenus (hierarchical structure)
-//! - Callback attachment to clickable items
+//! Renders `Menu` trees into styled DOM subtrees using `SystemStyle` metrics and colors
+//! (items, separators, checkbox/image icons, shortcuts, hover states, submenus, and callbacks).
 
 use azul_core::{
     callbacks::{CoreCallback, CoreCallbackData, CoreCallbackDataVec, Update},
@@ -44,13 +35,9 @@ struct SubmenuCallbackData {
     item_index: usize,
 }
 
-/// Callback invoked when a menu item is clicked
-///
-/// The item's own callback does NOT run here: this is the MENU's window, which closes now,
-/// and whatever the callback did to "the window" - a text it sets, the title, a timer, a
-/// thread, a rebuild - would land on the menu and die with it. The pick goes to the window
-/// that opened the menu ([`MenuPicks`]), which runs it as its own, as a native menu's item
-/// runs (`PlatformWindow::run_menu_picks`). Then the menu closes.
+/// Handles menu item clicks by forwarding the pick to the opener window's [`MenuPicks`]
+/// (`PlatformWindow::run_menu_picks`) rather than executing in the transient menu window,
+/// then closes the menu.
 extern "C" fn menu_item_click_callback(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let callback_data = match data.downcast_ref::<MenuItemCallbackData>() {
         Some(d) => d,
@@ -128,14 +115,9 @@ extern "C" fn submenu_hover_callback(mut data: RefAny, mut info: CallbackInfo) -
         }
     };
 
-    // A hover opens a submenu ONCE. `MouseOver` is the entry event, but the
-    // entry fires again whenever this menu's hover set is rebuilt — a
-    // re-layout, or the pointer grab re-entering the window — and every extra
-    // firing used to be another OS window: one hover on "More" produced THREE
-    // identical submenus on the live X11/XFCE run, each of them able to
-    // deliver its own activation for the single click the user then made.
-    // The marker is shared with every item of THIS menu, so moving to a
-    // different parent item still opens that item's submenu.
+    // Open each submenu once: `MouseOver` can re-fire on relayout or pointer-grab
+    // re-entry, so guard against spawning duplicate submenu windows for the same item.
+    // Shared per menu so hovering a different item still opens its submenu.
     {
         let Ok(mut open) = parent_menu_data.open_submenu.lock() else {
             return Update::DoNothing;
@@ -149,11 +131,8 @@ extern "C" fn submenu_hover_callback(mut data: RefAny, mut info: CallbackInfo) -
     // Get system style from CallbackInfo (safe Arc clone)
     let system_style = info.get_system_style();
 
-    // The submenu opens from THIS menu window: `item_rect` is in its logical
-    // px, its content starts at its own position on the screen, and it lies on
-    // the screen at the scale of the window that opened the chain. Without a
-    // screen (Wayland) there is nothing to map: the submenu opens on the menu's
-    // surface, where the compositor places it against the item.
+    // Map submenu position using the opener window's screen origin and DPI scale;
+    // on Wayland (without global screen coordinates), the compositor places it relative to the surface.
     let opener = parent_menu_data.opener.map(|chain_opener| {
         let scale = chain_opener.scale;
         match info.get_current_window_state().position {
@@ -183,17 +162,8 @@ extern "C" fn submenu_hover_callback(mut data: RefAny, mut info: CallbackInfo) -
         context_mouse_btn: parent_menu_data.menu.context_mouse_btn,
     };
 
-    // The submenu is placed AGAINST THIS MENU WINDOW: `opener` above is
-    // this menu's own origin and `item_rect` is local to it, so the offset
-    // `show_menu` derives is meaningless unless the backend is also told
-    // which window to add it to. `menu_window_id` was never assigned (it is
-    // `None` for every menu ever created), so the submenu named no parent,
-    // X11 resolved its offset against the MONITOR, and the parent-local
-    // (width, item y) became a screen position — the 160x54+160+94 measured
-    // beside a parent menu at +962+451.
-    //
-    // The registry key is the one thing a callback can always know about its
-    // own window: its raw handle.
+    // Identify this menu window as the submenu's parent via its raw handle in the
+    // window registry so X11 resolves offsets against the parent menu instead of the monitor.
     let parent_id = crate::desktop::menu::registry_window_id(&info.get_current_window_handle());
     let parent_id = (parent_id != 0).then_some(parent_id);
     let submenu_options = crate::desktop::menu::show_menu(
@@ -208,8 +178,7 @@ extern "C" fn submenu_hover_callback(mut data: RefAny, mut info: CallbackInfo) -
         parent_menu_data.picks.clone(),
     );
 
-    // Create the submenu window
-    // TODO: Track the returned window ID and add to parent_menu_data.child_menu_ids
+    // Create the submenu window (TODO: track returned ID in parent_menu_data.child_menu_ids).
     info.create_window(submenu_options);
 
     log_debug!(
@@ -222,14 +191,8 @@ extern "C" fn submenu_hover_callback(mut data: RefAny, mut info: CallbackInfo) -
     Update::DoNothing
 }
 
-/// Create a menu DOM with deferred CSS for use in layout callbacks.
-///
-/// Returns a `Dom` with component CSS pushed via `.add_component_css()`
-/// (deferred cascade). Use this in `LayoutCallbackType` callbacks which
-/// return `Dom` instead of `StyledDom`.
-///
-/// `picks` is the mailbox of the window that opened the menu: an item picked in this DOM
-/// runs there ([`MenuPicks`]).
+/// Creates a menu `Dom` with deferred component CSS (`.add_component_css()`) for
+/// `LayoutCallbackType` callbacks, routing picked items to the opener's [`MenuPicks`].
 pub fn create_menu_dom_with_css(
     menu: &Menu,
     system_style: &SystemStyle,
@@ -242,15 +205,7 @@ pub fn create_menu_dom_with_css(
     dom
 }
 
-/// Create menu DOM structure with callbacks attached (internal helper)
-///
-/// # Arguments
-/// * `menu` - Menu structure to render
-/// * `menu_window_data` - MenuWindowData RefAny for callbacks
-/// * `picks` - where the items picked in it go (the window that opened the menu)
-///
-/// # Returns
-/// DOM tree for the menu (unstyled but with callbacks)
+/// Builds the unstyled menu `Dom` tree with callbacks attached, forwarding picks to `picks`.
 fn create_menu_dom(menu: &Menu, menu_window_data: &RefAny, picks: &MenuPicks) -> Dom {
     // Container for all menu items
     let mut container =
@@ -258,18 +213,9 @@ fn create_menu_dom(menu: &Menu, menu_window_data: &RefAny, picks: &MenuPicks) ->
             "menu-container".into(),
         )]));
 
-    // A menu opened FOR A NODE is at least as wide as that node - the
-    // `<select>` rule, and what the drop-down widget needs to stop looking
-    // like a stray context menu (2026-09-01 request). Inline, so it beats the
-    // stylesheet's own floor; a longer item still widens the menu past it,
-    // because this is a MINIMUM.
-    //
-    // ...and BECAUSE it beats the stylesheet, it has to carry the
-    // stylesheet's floor with it (`menu_anchor_min_width`): a menu bar item
-    // is narrower than any menu, and handing its bare width over as the
-    // minimum laid the dropdown out at ~45px with every label wrapped inside
-    // it. A right-click menu passes no anchor at all, which is why only the
-    // menu bar's dropdowns were mis-sized.
+    // Anchored menus (e.g., dropdowns and menu bar items) get an inline `min-width` floor
+    // clamped above the stylesheet minimum via `menu_anchor_min_width`, preventing narrow
+    // menu bar triggers (~45px) from overriding the 160px menu stylesheet floor.
     let (anchor_width, style_min_width) = {
         let mut d = menu_window_data.clone();
         d.downcast_ref::<MenuWindowData>().map_or((None, None), |d| {
@@ -311,16 +257,7 @@ fn create_menu_dom(menu: &Menu, menu_window_data: &RefAny, picks: &MenuPicks) ->
     container
 }
 
-/// Create DOM for a single menu item with callbacks
-///
-/// # Arguments
-/// * `item` - Menu item to render
-/// * `idx` - Index of this item in the menu (for identification)
-/// * `menu_window_data` - MenuWindowData RefAny for callbacks
-/// * `picks` - where the item goes when it is picked
-///
-/// # Returns
-/// DOM node for this menu item
+/// Creates a `Dom` node for a single `MenuItem`, attaching click/hover callbacks.
 fn create_menu_item_dom(
     item: &MenuItem,
     idx: usize,
@@ -343,21 +280,11 @@ fn create_menu_item_dom(
     }
 }
 
-/// Create DOM for a string menu item (label + optional icon + optional shortcut)
+/// Creates DOM for a string menu item (label, optional icon, optional shortcut, optional submenu arrow).
 ///
-/// Structure:
-/// ```text
-/// <div class="menu-item [menu-item-disabled|menu-item-greyed]" id="menu-item-{idx}">
-///   <div class="menu-item-icon">[checkbox or image]</div>
-///   <div class="menu-item-label">Label Text</div>
-///   <div class="menu-item-shortcut">Ctrl+C</div>
-///   <div class="menu-item-arrow">▶</div>  <!-- only if has children -->
-/// </div>
-/// ```
-///
-/// Callbacks:
-/// - MouseDown: Hand the item's callback to the window that opened the menu (if not disabled)
-/// - MouseOver: Show submenu if has children
+/// Layout: `<div class="menu-item [menu-item-disabled|menu-item-greyed]" id="menu-item-{idx}">`
+/// containing `.menu-item-icon`, `.menu-item-label`, `.menu-item-shortcut`, and `.menu-item-arrow`.
+/// `MouseDown` enqueues the callback on the opener window; `MouseOver` opens submenus.
 fn create_string_menu_item_dom(
     item: &StringMenuItem,
     idx: usize,
@@ -400,21 +327,13 @@ fn create_string_menu_item_dom(
     // Create container with classes
     let mut item_dom = Dom::create_div().with_ids_and_classes(IdOrClassVec::from_vec(classes));
 
-    // Icon section (checkbox, image, or empty space)
-    // The gutter is the MENU's, not the item's: it is laid out for every
-    // item of a menu in which ANY item has an icon (so the labels line up),
-    // and for none of the items of a menu in which none does. Emitting the
-    // empty box unconditionally put a dead `icon_size + pad_h/2` column down
-    // the left edge of every menu that has no icons at all.
+    // Reserve the icon column across all items only if at least one item in this menu has an icon.
     if icon_column {
         let icon_dom = create_icon_dom(&item.icon);
         item_dom = item_dom.with_child(icon_dom);
     }
 
-    // Label text
-    // Wrap the label text in a block div so it lays out as a proper flex item: a
-    // bare text node as a direct flex-container child gets no used_size (renders
-    // invisible). Mirrors how button/drop_down widgets wrap their text.
+    // Wrap label text in a div so it lays out as a flex item with a non-zero used_size.
     let label_dom = Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_vec(vec![IdOrClass::Class(
             "menu-item-label".into(),
@@ -433,20 +352,10 @@ fn create_string_menu_item_dom(
         item_dom = item_dom.with_child(shortcut_dom);
     }
 
-    // Submenu arrow (if has children).
-    //
-    // The DESKTOP's own arrow when it has one (`system:arrow-right`, loaded
-    // from the session's icon theme at startup — see
-    // `linux::system_icons`), because a submenu indicator is a shape every
-    // platform already ships and the hardcoded "▶" is a different weight,
-    // size and baseline from all of them. `create_icon` resolves through the
-    // icon provider, so a session that registered no system pack falls back
-    // to the glyph below and nothing regresses.
+    // Submenu indicator using an icon fallback chain (`system:arrow-right` then `chevron_right`)
+    // so themed desktop arrows are preferred without leaving an empty div when absent.
     if has_children {
-        // A fallback CHAIN, which is what icon specs are for: the desktop's own
-        // arrow if the session registered one, then the Material glyph that
-        // ships with the engine. An unresolved icon renders as an empty div,
-        // so the chain is what keeps the indicator visible off-KDE.
+        // Fallback chain: desktop pack icon first, bundled Material glyph second.
         let indicator = Dom::create_icon("system:arrow-right,chevron_right")
             .with_ids_and_classes(IdOrClassVec::from_vec(vec![IdOrClass::Class(
                 "menu-item-arrow-glyph".into(),
@@ -517,10 +426,7 @@ fn create_icon_dom(icon: &OptionMenuItemIcon) -> Dom {
     if let Some(icon_value) = icon.as_option() {
         match icon_value {
             MenuItemIcon::Checkbox(checked) => {
-                // The classes stay on the icon DIV: it is the box the menu
-                // stylesheet sizes and paints. Putting them on the checkmark
-                // text node instead made them inert (a text node has no box)
-                // AND dropped the div itself.
+                // Keep icon classes on the container div rather than the child glyph node.
                 icon_dom = icon_dom.with_ids_and_classes(IdOrClassVec::from_vec(vec![
                     IdOrClass::Class("menu-item-icon".into()),
                     IdOrClass::Class("menu-item-checkbox".into()),
@@ -535,10 +441,7 @@ fn create_icon_dom(icon: &OptionMenuItemIcon) -> Dom {
                 ]));
                 // Add checkmark if checked
                 if *checked {
-                    // The desktop's own tick where the session has one, the
-                    // engine's Material glyph otherwise (an icon spec is a
-                    // fallback chain; an unresolved icon renders as an empty
-                    // div, so the tail is what keeps the mark visible).
+                    // Prefer the desktop checkmark icon, falling back to the Material glyph.
                     icon_dom = icon_dom.with_child(
                         Dom::create_icon("system:checkmark,check").with_ids_and_classes(
                             IdOrClassVec::from_vec(vec![IdOrClass::Class(
@@ -549,9 +452,7 @@ fn create_icon_dom(icon: &OptionMenuItemIcon) -> Dom {
                 }
             }
             MenuItemIcon::Image(image_ref) => {
-                // Render the custom image (typically 16x16) as a real image node.
-                // (The old TODO predates azul's image rendering — Dom::create_image
-                // now exists, so the icon's ImageRef no longer has to be dropped.)
+                // Render custom icon images directly via `Dom::create_image`.
                 icon_dom = Dom::create_image(image_ref.clone()).with_ids_and_classes(
                     IdOrClassVec::from_vec(vec![
                         IdOrClass::Class("menu-item-icon".into()),
@@ -717,35 +618,19 @@ fn virtual_key_to_str(key: &azul_core::window::VirtualKeyCode) -> &'static str {
     }
 }
 
-/// Every number a menu is built from, derived ONCE from the live
-/// [`SystemStyle`] so that the size the popup is CREATED at and the CSS it is
-/// RENDERED with cannot disagree. They used to be two independent sets of
-/// literals (a 24px item and a 200px width in the Wayland estimate, a 28px
-/// item and a 220px width in the cross-platform one, a 160px floor in the
-/// stylesheet), so no menu was ever the size any of them said.
+/// Layout and styling metrics derived once from [`SystemStyle`] so popup sizing
+/// and menu CSS remain consistent.
 ///
-/// Per property, what a KDE Plasma desktop can actually tell azul:
-/// * `font_family` / `font_size_px` — KNOWN. `kdeglobals [General] menuFont`,
-///   read by `linux::system_style::discover_kde_style`. Reported in POINTS.
-/// * `border_width`, `corner_radius` — from `SystemMetrics`, but on KDE those
-///   are still the `defaults::kde_breeze_*` presets: Breeze keeps them in its
-///   compiled QStyle `Metrics` table and publishes no config key for them.
-/// * `pad_h` / `pad_v` — the desktop's CONTROL padding, halved vertically
-///   because a menu is tighter than a button in every toolkit. Breeze's own
-///   `Metrics::MenuItem_MarginWidth` is likewise not exported.
-/// * `icon_size` — derived from the font. Plasma DOES publish the small-icon
-///   size (`kdeglobals [Icons] Size`), but `LinuxCustomization` has no field
-///   to carry it, so no discovery code could read it today.
-/// * `min_width` — azul's own floor, expressed in ems so it tracks the
-///   desktop's font instead of pinning every menu to one pixel count. Qt
-///   sizes a menu to its contents and imposes no minimum of its own.
-/// * the drop shadow is deliberately NOT derived: KWin does not shadow a
-///   client's popup, Qt paints its own into a surface margin, and azul never
-///   calls `xdg_surface_set_window_geometry` — so a shadow drawn outside the
-///   container's border box is clipped away by the popup surface.
+/// - `font_family` / `font_size_px`: from the platform menu font (converted from points).
+/// - `border_width` / `corner_radius`: from `SystemMetrics` (using presets on KDE where
+///   Breeze does not publish config keys).
+/// - `pad_h` / `pad_v`: control padding with vertical padding halved for compact menu rows.
+/// - `icon_size` / `min_width`: scaled from the menu font (`min_width` in ems).
+/// - Drop shadows are omitted on client popups because Wayland/KWin clips content outside
+///   the surface bounds without `xdg_surface_set_window_geometry`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MenuMetrics {
-    /// The desktop's menu font, in CSS pixels (it reports POINTS).
+    /// Desktop menu font size converted to CSS pixels (reported in points on Linux/Windows).
     pub font_size_px: f32,
     /// The desktop's menu font family.
     pub font_family: String,
@@ -753,10 +638,8 @@ pub struct MenuMetrics {
     pub pad_h: f32,
     /// Padding above and below an item's contents.
     pub pad_v: f32,
-    /// The content box of one item: the taller of the nominal line box and
-    /// the checkmark gutter. The REAL line box is only known after shaping;
-    /// this is the pre-layout estimate, which `measure_popup_content`
-    /// afterwards replaces with the truth.
+    /// Pre-layout estimate of an item's content box (max of nominal line box and icon gutter;
+    /// `measure_popup_content` later supplies the actual shaped size).
     pub row_height: f32,
     /// One item's border box: `row_height` plus its vertical padding.
     pub item_height: f32,
@@ -769,12 +652,8 @@ pub struct MenuMetrics {
     pub corner_radius: f32,
     /// The checkmark / icon gutter.
     pub icon_size: f32,
-    /// The submenu indicator's own box.
-    ///
-    /// An `<icon>` is a REPLACED element: a rule on the div that wraps it
-    /// does not reach it, so without a box of its own the icon pack's natural
-    /// size decided - a 16 or 24px themed arrow beside 13px text, which is
-    /// exactly how it looked on Mint's Mint-Y-Sand theme.
+    /// Box size for the submenu `<icon>` element (replaced element, so it must be sized
+    /// directly rather than relying on the wrapping div or natural icon-pack dimensions).
     pub arrow_size: f32,
     /// The width the stylesheet promises and the popup is measured at.
     pub min_width: f32,
@@ -785,8 +664,8 @@ impl MenuMetrics {
     /// from the shaped font; this only has to be close enough to create the
     /// popup surface with.
     const NOMINAL_LINE_HEIGHT: f32 = 1.2;
-    /// The checkmark gutter, as a multiple of the font size — a fixed 20px box
-    /// beside 8px text is a huge gutter and beside 16px text a cramped one.
+    /// Checkmark gutter scaled to the font size (avoids oversized boxes on small text or
+    /// cramped ones on large text).
     const ICON_COLUMN_EMS: f32 = 1.4;
     /// The menu's minimum width, in ems of its own font.
     const MIN_WIDTH_EMS: f32 = 12.0;
@@ -797,20 +676,15 @@ impl MenuMetrics {
 
     #[must_use]
     pub fn from_system_style(style: &SystemStyle) -> Self {
-        // The system reports the size in POINTS. A typographic point is 1/72
-        // inch and a CSS pixel 1/96, so on Linux and Windows the point size is
-        // 4/3 as many pixels (KDE's "Noto Sans,10" is 13.3px); used as pixels
-        // it made every menu a quarter smaller than the desktop's. On macOS a
-        // Cocoa point already IS a logical pixel.
+        // Convert typographic points (1/72 in) to CSS pixels (1/96 in, factor 4/3) on
+        // Linux and Windows; Cocoa points on macOS already equal logical pixels.
         let px_per_pt = if matches!(style.platform, azul_css::system::Platform::MacOs) {
             1.0
         } else {
             azul_css::props::basic::pixel::PT_TO_PX
         };
-        // The MENU font, not the generic UI font: KDE and GNOME both let the
-        // user set it separately, and a menu laid out in the wrong face is the
-        // most visible way to not look like the desktop. Falls back to the UI
-        // font, which is what those desktops mean by "unset" anyway.
+        // Prefer the desktop's dedicated menu font (KDE/GNOME expose it separately),
+        // falling back to the generic UI font when unset.
         let font_size_px = style
             .fonts
             .menu_font_size
@@ -826,10 +700,7 @@ impl MenuMetrics {
             .map(|f| f.as_str().to_string())
             .unwrap_or_else(|| "sans-serif".to_string());
 
-        // Item padding follows the platform's control padding instead of one
-        // hardcoded number, so a Breeze menu is as tight as Breeze and an
-        // Adwaita one as roomy as Adwaita. Menus are tighter than buttons in
-        // every toolkit, hence the vertical halving.
+        // Derive padding from platform control metrics (halved vertically to match tighter menu rows).
         let pad_h = style
             .metrics
             .button_padding_horizontal
@@ -859,9 +730,8 @@ impl MenuMetrics {
         // The icon div is always emitted, so it is a flex sibling of the label
         // and the row is as tall as the taller of the two.
         let row_height = line_box.max(icon_size);
-        // A finger needs room: an item is 48 dp tall on Android and 44 pt on iOS (a drop-down's choices and a
-        // context menu are these rows), nothing more on a desktop. Only the item's content box grows: the
-        // separators and the frame keep their padding.
+        // Enforce touch targets on mobile (48 dp Android, 44 pt iOS) on item content boxes
+        // while keeping separator and frame padding unchanged.
         let touch_item = match style.platform {
             azul_css::system::Platform::Android => 48.0,
             azul_css::system::Platform::Ios => 44.0,
@@ -886,14 +756,8 @@ impl MenuMetrics {
         }
     }
 
-    /// The size the popup surface is created at, before the DOM is measured.
-    ///
-    /// The WIDTH is the minimum the stylesheet promises and nothing more: a
-    /// menu is laid out at this width and `get_content_size` returns the
-    /// larger of it and thecontent, so it is the MEASUREMENT — not this
-    /// estimate — that decides how wide a menu ends up. An estimate wider
-    /// than the content (the old flat 200px) can never be corrected downwards,
-    /// which is why every menu used to be 200px wide whatever it contained.
+    /// Initial popup surface size before DOM measurement: sets width to the stylesheet
+    /// minimum so `get_content_size` can expand (but never unnecessarily pad) to fit content.
     #[must_use]
     pub fn estimate_menu_size(&self, menu: &Menu) -> azul_core::geom::LogicalSize {
         let content: f32 = menu
@@ -912,16 +776,9 @@ impl MenuMetrics {
     }
 }
 
-/// The menu in the app theme `flora` (the design system's menu card, on
-/// flora.css's tokens): a paper popup (`--fl-fld` in a `--fl-bd2` rule at the
-/// house radius, a soft warm shadow), rows in Garamond in the house ink; the
-/// row under the pointer and the chosen one washed in the accent's soft tint
-/// with the deep tone's ink (at night: the stone with the paper ink, flora's
-/// selection), the shortcut right-aligned in the quiet ink, the separator a
-/// `--fl-sep2` hairline, a disabled row in `--fl-disTx`. Inside `@theme(flora)`
-/// the rules outrank the system's above them (a theme block ranks before
-/// selector specificity) and are inert in every other theme; a flora spin
-/// recolours the accent like every flora paint.
+/// Menu styling overrides for the `flora` theme (`flora.css` tokens inside `@theme(flora)`).
+/// `@theme(flora)` rules outrank the base system rules and remain inactive in other themes,
+/// recoloring dynamically with flora theme updates.
 const FLORA_MENU_CSS: &str = "
 @theme(flora) {
   .menu-container { background: #FBFAF6; border-color: #B4B1A9; border-radius: 3px; box-shadow: 0 5px 14px rgba(48, 45, 38, 0.17); }
@@ -994,11 +851,8 @@ impl SystemStyleMenuExt for SystemStyle {
             .as_option()
             .copied()
             .unwrap_or(ColorU::new_rgb(128, 128, 128)); // Fallback for disabled
-        // A separator is a LINE, and every desktop publishes the colour it
-        // rules its lines in (`Colors:Window/BackgroundAlternate` on KDE, read
-        // by `discover_kde_style`). `colors.background` is the CONTENT surface
-        // — a text field's white — so the rule came out as a bright bar across
-        // a light menu and a near-black one across a dark one.
+        // Use the system line/separator color (`Colors:Window/BackgroundAlternate` on KDE)
+        // rather than `colors.background` (content surface) so separators remain subtle rules.
         let separator_color = self
             .colors
             .separator
@@ -1081,15 +935,9 @@ impl SystemStyleMenuExt for SystemStyle {
             pad_h / 2.0
         ));
 
-        // THE LABELS ARE `<p>`s, AND `<p>` CARRIES `margin: 1em 0` FROM THE UA
-        // STYLESHEET (core/src/ua_css.rs). Every menu item therefore stood a
-        // full font-size taller at BOTH ends than its padding said — roughly
-        // doubling item height, which is the "menus have extreme spacing"
-        // report. The widget label P-wrap is the house convention (a bare text
-        // node in a flex row gets no used_size), so the fix belongs here: the
-        // menu resets the margins the wrapper brings with it.
-        //
-        // NEGATIVE CONTROL: drop this rule and a 2-item menu grows by ~2em.
+        // Reset `<p>` margins from the UA stylesheet (`core/src/ua_css.rs`, `margin: 1em 0`)
+        // on P-wrapped menu labels so item rows do not double in height.
+        // Negative control: removing this rule expands a 2-item menu by ~2em.
         css.push_str(
             ".menu-item p, .menu-item-label p, .menu-item-shortcut p, .menu-item-arrow p, \
              .menu-item-icon p {\nmargin-top: 0px;\nmargin-bottom: 0px;\n}\n",
@@ -1109,10 +957,8 @@ impl SystemStyleMenuExt for SystemStyle {
             font_size * 0.9
         ));
 
-        // Submenu arrow. The box goes on the GLYPH as well as on its wrapper:
-        // an `<icon>` is a replaced element, so a rule on the wrapping div
-        // never reaches it and the icon pack's natural size decided how big
-        // the indicator after a parent item was drawn.
+        // Size the `<icon>` glyph box directly (`<icon>` is a replaced element, so rules
+        // on the wrapping div do not control its intrinsic dimensions).
         css.push_str(&format!(
             ".menu-item-arrow {{\nmargin-left: {}px;\nopacity: 0.6;\nflex-shrink:              0;\nwidth: {}px;\nheight: {}px;\n}}\n",
             pad_h / 2.0,
@@ -1164,9 +1010,7 @@ mod menu_icon_tests {
 
     use super::*;
 
-    /// A menu item's Image icon must render as a real image node. Previously the
-    /// `MenuItemIcon::Image` arm dropped the `ImageRef` (a TODO) and only added a
-    /// CSS class, so custom menu icons never appeared.
+    /// Verifies `MenuItemIcon::Image` renders as a real image node rather than an empty icon div.
     #[test]
     fn image_icon_renders_as_an_image_node() {
         let img = ImageRef::null_image(16, 16, RawImageFormat::BGRA8, Vec::new());
@@ -1178,8 +1022,7 @@ mod menu_icon_tests {
         );
     }
 
-    /// A checkbox icon is NOT an image node — guards the two icon arms from being
-    /// conflated.
+    /// Guards that checkbox icons do not emit image nodes.
     #[test]
     fn checkbox_icon_is_not_an_image_node() {
         let dom = create_icon_dom(&OptionMenuItemIcon::Some(MenuItemIcon::Checkbox(true)));
@@ -1187,8 +1030,7 @@ mod menu_icon_tests {
     }
 }
 
-/// The menu stylesheet must reflect the DETECTED desktop, and must undo the
-/// UA margins its own label wrapper brings in.
+/// Tests that the menu stylesheet follows detected desktop metrics/colors and resets UA label margins.
 #[cfg(test)]
 mod menu_stylesheet_tests {
     use azul_css::{
@@ -1209,13 +1051,9 @@ mod menu_stylesheet_tests {
         out
     }
 
-    /// Menu labels are `<p>`s (the house P-wrap convention: a bare text node
-    /// in a flex row gets no used_size), and `<p>` carries `margin: 1em 0`
-    /// from the UA stylesheet — so without a reset every item stands a full
-    /// font-size taller at each end than its padding says. That is the
-    /// "menus have extreme spacing" report.
-    ///
-    /// NEGATIVE CONTROL: delete the `.menu-item p` rule and this fails.
+    /// P-wrapped menu labels inherit `margin: 1em 0` from the UA stylesheet; verifies the
+    /// `.menu-item p` reset prevents extra vertical spacing.
+    /// Negative control: removing `.menu-item p` fails this test.
     #[test]
     fn the_menu_resets_the_ua_margins_on_its_label_wrappers() {
         let css = css_text(&defaults::kde_breeze_dark());
@@ -1226,9 +1064,7 @@ mod menu_stylesheet_tests {
         );
     }
 
-    /// The menu is laid out in the desktop's MENU font, not in whatever the
-    /// generic UI font happens to be — both KDE and GNOME let the user set
-    /// them apart.
+    /// Uses the desktop's dedicated menu font instead of the generic UI font when set.
     #[test]
     fn the_menu_font_wins_over_the_ui_font() {
         let mut style = defaults::kde_breeze_dark();
@@ -1260,11 +1096,8 @@ mod menu_stylesheet_tests {
             .collect()
     }
 
-    /// The desktop reports its menu font in POINTS ("Noto Sans,10" on KDE);
-    /// CSS pixels are 1/96 inch, points 1/72. Laid out as pixels, a Breeze
-    /// menu came out at 10px instead of 13.3px - visibly smaller and tighter
-    /// than every other menu on the desktop. On macOS a Cocoa point IS a
-    /// logical pixel, so there the number stays.
+    /// Converts point-based desktop menu font sizes to CSS pixels (4/3x on Linux/Windows,
+    /// 1x for Cocoa points on macOS).
     #[test]
     fn the_menu_font_size_is_the_desktops_point_size_in_css_pixels() {
         let mut kde = defaults::kde_breeze_light();
@@ -1288,8 +1121,7 @@ mod menu_stylesheet_tests {
         );
     }
 
-    /// With no menu font detected, the UI font is what those desktops mean by
-    /// "unset" — the menu must not fall back past it to `sans-serif`.
+    /// Falls back to the detected UI font (not `sans-serif`) when no dedicated menu font is set.
     #[test]
     fn an_undetected_menu_font_falls_back_to_the_ui_font() {
         let mut style = defaults::kde_breeze_dark();
@@ -1304,9 +1136,7 @@ mod menu_stylesheet_tests {
         );
     }
 
-    /// A menu's frame is the desktop's own line, at the desktop's own width.
-    /// A baked `1px solid rgb(180,180,180)` is a light-grey box drawn around
-    /// a Breeze DARK menu - the single most obviously foreign thing about it.
+    /// Menu border uses the system separator/line color and width rather than a fixed light-gray border.
     #[test]
     fn the_menu_frame_is_the_systems_own_colour() {
         use azul_css::props::basic::{ColorU, OptionColorU};
@@ -1340,10 +1170,7 @@ mod menu_stylesheet_tests {
         );
     }
 
-    /// A separator is a LINE, and every desktop publishes the colour it draws
-    /// its lines in. Drawing it in the CONTENT background (`Colors:View`)
-    /// paints a white bar across a light menu and a near-black one across a
-    /// dark menu - the colour of a text field, not of a rule.
+    /// Menu separators use the system separator color rather than the content background color.
     #[test]
     fn the_separator_is_the_systems_separator_colour_not_its_content_background() {
         use azul_css::props::basic::{ColorU, OptionColorU};
@@ -1376,32 +1203,16 @@ mod menu_stylesheet_tests {
     }
 }
 
-/// The inline minimum a menu carries for the control it was opened FOR.
-///
-/// A menu opened for a node is at least as wide as that node (the `<select>`
-/// rule). But the anchor is a floor ON TOP of the one the menu stylesheet
-/// already promises, never a replacement for it: the inline rule outranks the
-/// stylesheet (`rule_priority::INLINE` 30 vs `SYSTEM` 10), so handing it the
-/// bare anchor width REPLACED the menu's declared minimum. A right-click menu
-/// passes no anchor and keeps the 160px floor; a MENU BAR item passes its own
-/// ~45px rect, and its dropdown was laid out — and therefore measured and
-/// sized — at 45px, with every label wrapped inside it.
+/// Computes the inline minimum width for an anchored menu by taking `max` over the
+/// anchor width and `stylesheet_min_width` so inline styles (`rule_priority::INLINE` 30
+/// vs `SYSTEM` 10) widen narrow triggers (e.g., ~45px menu bar items) up to the 160px floor.
 #[must_use]
 pub fn menu_anchor_min_width(anchor_width: Option<f32>, stylesheet_min_width: f32) -> f32 {
     anchor_width.map_or(stylesheet_min_width, |w| w.max(stylesheet_min_width))
 }
 
-/// Does THIS menu reserve the checkmark / icon gutter?
-///
-/// The column belongs to the MENU, not to the item: GTK and Qt both drop it
-/// when no item in the menu carries an icon or a checkmark, and keep it for
-/// every item as soon as one does, so the labels stay in a column. azul
-/// emitted the (empty, `flex-shrink: 0`) icon box for every item
-/// unconditionally, so a menu without a single icon carried a dead
-/// `icon_size + pad_h/2` gutter down its whole left edge.
-///
-/// Only this menu's OWN items are asked: a submenu is its own window and
-/// makes its own decision.
+/// Returns `true` if any top-level item in `menu` has an icon or checkmark so all items
+/// reserve the aligned gutter (menus without icons omit the gutter; submenus decide separately).
 #[must_use]
 pub fn menu_reserves_icon_column(menu: &Menu) -> bool {
     menu.items.as_slice().iter().any(|item| match item {
@@ -1410,9 +1221,8 @@ pub fn menu_reserves_icon_column(menu: &Menu) -> bool {
     })
 }
 
-/// The laws a menu's ITEM METRICS obey: the width a menu is measured at, the
-/// icon gutter, and the size of the submenu indicator. Pure, so they run
-/// headless.
+/// Pure unit tests for menu item metrics: anchored minimum width, icon gutter,
+/// and submenu indicator sizing.
 #[cfg(test)]
 mod menu_metrics_tests {
     use alloc::sync::Arc;
@@ -1471,12 +1281,8 @@ mod menu_metrics_tests {
         out
     }
 
-    /// The anchor widens a menu; it never narrows one. A menu bar item is
-    /// ~45px wide and the stylesheet's own floor is 160px (12em at Breeze's
-    /// 13.33px menu font), so the dropdown a menu bar opens must still be
-    /// measured at 160px. Today the anchor REPLACES the floor, which is why
-    /// the menu bar's dropdowns are sized wrong while right-click menus —
-    /// which pass no anchor — are not.
+    /// Anchors widen a menu without narrowing it below the stylesheet floor (a ~45px
+    /// menu bar item still opens at the 160px minimum).
     #[test]
     fn the_anchor_is_a_floor_on_top_of_the_stylesheets_floor_not_a_replacement() {
         assert_eq!(
@@ -1496,13 +1302,8 @@ mod menu_metrics_tests {
         );
     }
 
-    /// The checkmark / icon gutter belongs to the MENU, not to the item: GTK
-    /// and Qt both drop the column when no item in the menu carries an icon,
-    /// and keep it for every item as soon as one does, so the labels stay in
-    /// a column. azul emitted the (empty, `flex-shrink: 0`) icon box for every
-    /// item unconditionally, so a menu without a single icon carried a dead
-    /// ~23px gutter down its whole left edge — the "excess padding on the
-    /// left of every item" from the live run.
+    /// Omits the checkmark/icon gutter when no item in the menu has an icon, avoiding
+    /// a dead left column (matches GTK and Qt).
     #[test]
     fn a_menu_with_no_icons_reserves_no_icon_column() {
         let dom = create_menu_dom(
@@ -1519,9 +1320,8 @@ mod menu_metrics_tests {
         );
     }
 
-    /// ...and the mirror law, so the column cannot simply be deleted: one
-    /// item with a checkmark gives EVERY item in that menu the gutter, or the
-    /// labels stop lining up.
+    /// Gives every item in the menu the gutter when at least one item has an icon or checkmark
+    /// so labels stay aligned.
     #[test]
     fn one_icon_in_a_menu_gives_every_item_in_it_the_gutter() {
         let dom = create_menu_dom(
@@ -1538,11 +1338,8 @@ mod menu_metrics_tests {
         }
     }
 
-    /// The submenu indicator is a glyph in the menu's own text, so it is
-    /// sized from the menu's FONT. Nothing sized it at all: the `<icon>` node
-    /// inside `.menu-item-arrow` got no box, so the icon pack's own natural
-    /// size decided — a 16 or 24px themed arrow beside 13px text, which is
-    /// the "arrow after More is too large" report.
+    /// Sizes the `<icon>` submenu indicator inside `.menu-item-arrow` from the menu font
+    /// rather than letting icon-pack intrinsic dimensions override it.
     #[test]
     fn the_submenu_indicator_is_sized_from_the_menus_font() {
         let css = css_text(&defaults::kde_breeze_light());

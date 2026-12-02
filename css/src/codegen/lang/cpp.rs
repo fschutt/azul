@@ -1,16 +1,8 @@
-//! C++17: the C API of `azul.h`, as pulled in by `azul17.hpp`.
+//! C++17 code generator targeting `azul.h` / `azul17.hpp`.
 //!
-//! The `azul::` wrapper classes of `azul17.hpp` mix raw C returns
-//! (`azul::CssProperty::width` returns an `AzCssProperty`) with move-only
-//! RAII classes (`azul::CssPropertyWithConditions`), which a nested
-//! expression cannot combine without `.release()` calls everywhere. The
-//! generated code therefore calls the C API directly (valid, idiomatic C++
-//! with the same names as C), and replaces the C99-only constructs:
-//! aggregate initialisation `AzColorU{ 255, 0, 0, 255 }` for struct literals
-//! (positional, C++17 has no designated initialisers), an immediately
-//! invoked lambda for a union member (`[]{ AzLayoutWidthValue v{}; v.Exact =
-//! ..; return v; }()`), `std::vector<AzXxx>{ .. }.data()` for the array a Vec
-//! is copied from.
+//! Emits direct C API calls (avoiding move-only RAII vs. raw-C mixing in `azul17.hpp`)
+//! with positional aggregate initialization for structs, lambdas for unions, and
+//! `std::vector` backing for `Vec` values.
 
 use alloc::{
     format,
@@ -51,8 +43,8 @@ fn cpp_param(name: &Ident) -> String {
     }
 }
 
-/// What an item parameter or a joined string turns into an `AzString`.
-/// Guarded: an export writes several headers that may be included together.
+/// Helper converting a `std::string` parameter or expression into an `AzString`
+/// (guarded against multiple header inclusion).
 const AZ_STRING_HELPER: &str = "
 #ifndef AZ_CODEGEN_STRING
 #define AZ_CODEGEN_STRING

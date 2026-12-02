@@ -1,41 +1,16 @@
-//! The macOS `<webview>` backend: one `WKWebView` per view (WEBVIEW17).
+//! macOS `<webview>` backend: one `WKWebView` per view.
 //!
-//! `WebKit.framework` is dlopen'd at the FIRST view ([`webkit`]) and every
-//! class is looked up at runtime (`AnyClass::get`), the ScreenCaptureKit
-//! way (`extra/screencap/macos.rs`): an app without a `<webview>` never loads
-//! WebKit, and nothing links it.
+//! `WebKit.framework` is loaded lazily via `dlopen` when the first view is created; apps without
+//! a `<webview>` do not load or link WebKit. Each view wraps a full-size `WKWebView` inside a
+//! `masksToBounds` clip `NSView` under the window's non-flipped render view, reclaiming keyboard
+//! focus on clicks outside the web view.
 //!
-//! Each view is a clip container `NSView` - its frame the visible part of
-//! the web view's box, `masksToBounds` on - holding the `WKWebView` at the
-//! box's full size, so a view scrolled half out of its scroll box is cut
-//! exactly where azul cuts its own content. Both are subviews of the window's
-//! render view (`GLView` / `CPUView`, layer-backed, NOT flipped: y is
-//! converted here). The page takes its own mouse and keyboard input; a press
-//! back on azul's content takes the keyboard back
-//! (`MacOSWindow::reclaim_keyboard_from_webviews`).
-//!
-//! The navigation delegate ([`NavigationDelegate`], `define_class!`; the
-//! `WKNavigationDelegate` protocol is attached once WebKit is loaded, as
-//! `SCStreamOutput` is) turns WebKit's callbacks into reports on a shared
-//! mailbox and wakes the run loop; the shell's pump (`common::webview`)
-//! dispatches them on its next turn (`MacOSWindow::drain_loop_work`). A
-//! navigation's decision handler is COPIED and called once the app's
-//! callbacks have run ([`WebViewBackend::decide_navigation`]) - WebKit allows
-//! that, and it is what lets a callback cancel the redirect that carries a
-//! sign-in code. Every copied handler is called exactly once: a view or a
-//! window going away cancels what is still pending (WebKit raises on a
-//! handler that is released uncalled).
-//!
-//! Policy before the app is asked: a `file:` page is refused; a sub-frame's
-//! navigation is allowed (the app decides about the page, not its iframes);
-//! a link that targets a new window (`target=_blank`, `window.open` - some
-//! sign-in pages use one) loads in this view instead. A server redirect is
-//! told from a fresh navigation by a provisional navigation being under way
-//! (`WKNavigationAction` has no public `isRedirect`). The store is ONE
-//! `nonPersistentDataStore` per process for ephemeral views (in memory, the
-//! app's alone) and `defaultDataStore` (the app's own, on disk) for
-//! persistent ones. No script message handler is installed: there is no
-//! bridge between the page and the app.
+//! [`NavigationDelegate`] forwards callbacks to a shared mailbox and wakes the run loop for
+//! `common::webview` dispatch. Navigation decision handlers are copied and always invoked once
+//! (pending handlers are canceled on view or window teardown to satisfy WebKit). Ephemeral views
+//! share one process-wide `nonPersistentDataStore`; persistent views use `defaultDataStore`.
+//! `file:` URLs are denied, sub-frames are allowed, new-window requests load in-place, and no
+//! script message bridge is installed.
 
 use std::{
     cell::{Cell, RefCell},
@@ -464,8 +439,7 @@ pub struct MacWebViews {
 }
 
 impl MacWebViews {
-    /// The backend of the window whose render view is `parent`. Loads
-    /// nothing: WebKit is loaded by the first `create`.
+    /// Creates a webview backend for `parent` without loading WebKit until the first `create`.
     pub fn new(parent: Retained<AnyObject>) -> Self {
         Self {
             parent,
@@ -600,11 +574,7 @@ impl WebViewBackend for MacWebViews {
         }
     }
 
-    /// A transformed page: the web view already fills the transformed box's
-    /// bounds (`place`), so the page is zoomed to keep its own size inside
-    /// it (`pageZoom`, macOS 11+) - by the smaller of the two scales when
-    /// they differ. An `NSView` subview does not turn: a turned page shows
-    /// upright in its bounds.
+    /// Scales the web view via `pageZoom` (macOS 11+) using the smaller axis scale (`NSView` subviews cannot rotate).
     fn transform(&mut self, id: WebViewId, transform: &WebViewTransform) {
         let Some(view) = self.views.get(&id) else {
             return;
@@ -664,8 +634,7 @@ impl WebViewBackend for MacWebViews {
     }
 
     fn decide_navigation(&mut self, _id: WebViewId, request: u64, allow: bool) {
-        // Out of the mailbox BEFORE the call: WebKit may call the delegate
-        // back from inside it.
+        // Remove from mailbox before calling, as WebKit may re-enter the delegate synchronously.
         let handler = self.mailbox.borrow_mut().decisions.remove(&request);
         if let Some((_, handler)) = handler {
             handler.call((if allow { POLICY_ALLOW } else { POLICY_CANCEL },));

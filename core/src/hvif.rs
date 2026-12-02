@@ -1,26 +1,19 @@
-//! HVIF, the Haiku Vector Icon Format: an icon of a few hundred bytes -
-//! styles (solid colours, gradients), paths (lines and cubic curves on a 64 x
-//! 64 grid) and shapes (a style filling or stroking some paths, with a
-//! transform). A shape can be limited to a range of sizes (its level of
-//! detail: simple shapes for 16 px, details from 64 px) and be HINTED -
-//! snapped to whole pixels when drawn small, which keeps a tiny icon crisp
-//! where a scaled vector drawing goes soft.
+//! Parser for HVIF (Haiku Vector Icon Format) icons on a 64x64 grid ([`Hvif::parse`]).
 //!
-//! This module reads the format into data ([`Hvif::parse`]); azul-layout's
-//! CPU renderer draws it at a given pixel size (the icon resolver does, on
-//! demand). Written from the format as Haiku's `FlatIconImporter` reads it.
+//! Decodes solid/gradient styles, cubic/line paths, and shapes with level-of-detail scale bounds
+//! and pixel-snapping hints for `azul-layout`'s CPU renderer.
 
 #[cfg(not(feature = "std"))]
 use crate::float_math::FloatMath as _;
 use alloc::vec::Vec;
 
-/// What the file starts with.
+/// Magic header bytes for HVIF icons (`"ncif"`).
 pub const MAGIC: &[u8; 4] = b"ncif";
 
 /// The size of the grid an icon is drawn on: its coordinates run 0..64.
 pub const GRID: f32 = 64.0;
 
-/// Why bytes are no HVIF icon.
+/// Error returned when parsing an HVIF byte stream fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HvifError {
     /// They do not start with `ncif`.
@@ -31,7 +24,7 @@ pub enum HvifError {
     UnknownType(u8),
 }
 
-/// An RGBA colour.
+/// RGBA color parsed from an HVIF icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HvifRgba {
     pub r: u8,
@@ -81,17 +74,16 @@ impl HvifAffine {
     }
 }
 
-/// How a gradient spreads its colours (Haiku's gradient types; the
-/// gradient's own space runs -64..64, placed by its transform).
+/// Gradient spread mode in gradient space (`-64..64`, placed by `HvifGradient::transform`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HvifGradientKind {
     /// Along x.
     Linear,
-    /// By the distance from the centre.
+    /// Radial distance from the center.
     Circular,
     /// By the larger of |x| and |y|.
     Diamond,
-    /// By the angle around the centre.
+    /// Angle around the center.
     Conic,
     /// By |x| * |y|.
     Xy,
@@ -99,7 +91,7 @@ pub enum HvifGradientKind {
     SqrtXy,
 }
 
-/// One stop: where (0..=255 along the gradient) and its colour.
+/// Gradient color stop with an offset in `0..=255`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HvifStop {
     pub offset: u8,
@@ -159,7 +151,7 @@ pub enum HvifLineCap {
     Round,
 }
 
-/// What a shape does to its paths before painting them.
+/// Geometry or stroke transformer applied to a shape's paths before painting.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum HvifTransformer {
     /// Another transform.

@@ -33,13 +33,9 @@ use azul_core::{
     task::Instant,
 };
 
-/// One closed enum covering every capability the framework can request.
+/// Closed enum of OS capabilities requestable by the framework.
 ///
-/// The variant set deliberately omits fields like `facing` / `accuracy` /
-/// `mode` from the research brief — those parameters belong on the bearing
-/// `NodeType` (e.g. `NodeType::CameraPreview(CameraSource::Front)`) so they
-/// can change between layout passes without forcing a re-prompt. The
-/// `Reconfigure` diff event carries the new params when a node mutates.
+/// Configuration parameters (such as `facing`, `accuracy`, or `mode`) live on the corresponding `NodeType` (e.g. `NodeType::CameraPreview(CameraSource::Front)`) so layout updates emit `Reconfigure` diffs without re-prompting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum Capability {
@@ -65,7 +61,7 @@ pub enum Capability {
     Contacts,
     /// Calendar entries.
     Calendars,
-    /// Reminders (iOS only — Android collapses into Calendars).
+    /// Reminders (iOS only - Android collapses into Calendars).
     Reminders,
     /// Push / local notification scheduling.
     Notifications,
@@ -79,22 +75,10 @@ pub enum Capability {
     LocalNetwork,
     /// iOS App Tracking Transparency (`IDFA` consent, iOS 14.5+).
     AppTrackingTransparency,
-    /// Raw HID access - macOS "Input Monitoring". APPENDED at the end for ABI
-    /// stability: this enum crosses the C API, so a variant inserted in the
-    /// middle would renumber every discriminant after it.
+    /// Raw HID device access (macOS "Input Monitoring" TCC permission).
     ///
-    /// The odd one out in this list, and worth saying why it belongs: every
-    /// other capability here gates a SENSOR or a DATA STORE, while this gates
-    /// reading input devices the app does not own. macOS models it as exactly
-    /// the same kind of thing - a TCC permission with a `Check`/`Request` pair
-    /// - so an app that wants a flight stick or a wheel can ASK, instead of
-    /// silently getting an empty device list forever (9f-i-a-i).
-    ///
-    /// macOS ONLY, and that is not an omission: Linux gates `/dev/hidraw*`
-    /// with file permissions and udev rules, which no runtime API can request;
-    /// Windows `RawInput` needs no permission at all; and neither mobile
-    /// platform exposes raw HID. Those backends leave it `NotDetermined`,
-    /// which is honest - there is nothing to ask.
+    /// - **macOS**: Supports `Check`/`Request` so apps reading external HID devices (such as flight sticks or wheels) can prompt rather than receiving an empty device list.
+    /// - **Linux / Windows / mobile**: Remains `NotDetermined` (Linux uses `/dev/hidraw*` udev rules, Windows `RawInput` requires no prompt, and mobile exposes no raw HID).
     InputMonitoring,
 }
 
@@ -123,7 +107,7 @@ impl Capability {
     ];
 }
 
-/// Quality of a granted permission. Matches research/08 §2's quality split.
+/// Quality of a granted permission. Matches research/08 Section 2's quality split.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum PermissionQuality {
@@ -133,17 +117,11 @@ pub enum PermissionQuality {
     Reduced,
 }
 
-/// State machine the manager tracks per-capability.
-///
-/// The five canonical states (`NotDetermined` / `Requested` / `Granted` /
-/// `Denied` / `Restricted`) cover what every supported platform reports.
-/// `EphemeralGranted` is the iOS 14+ "Allow Once" / Android 11+ one-time grant
-/// — semantically a Granted that the OS will reset to `NotDetermined` at the
-/// next activity launch.
+/// Per-capability permission state (`NotDetermined`, `Requested`, `Granted`, `Denied`, `Restricted`, plus `EphemeralGranted` for iOS 14+ / Android 11+ one-time grants that reset on next launch).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum PermissionState {
-    /// Initial — no prompt has been shown.
+    /// Initial - no prompt has been shown.
     NotDetermined,
     /// OS prompt is currently visible / in-flight.
     Requested,
@@ -218,7 +196,7 @@ pub enum Admission {
     Skip,
 }
 
-/// Whether [`CallbackInfo::open_app_settings`](crate::callbacks::CallbackInfo::open_app_settings)
+/// Whether `CallbackInfo::open_app_settings`
 /// found where the user changes the permission, and opened it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]

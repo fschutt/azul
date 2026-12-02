@@ -1,9 +1,6 @@
-//! Deterministic content hashing.
+//! Deterministic content hashing ([`GetHash`] and [`SipHasher13`]).
 //!
-//! [`GetHash`] used to live in `codegen::format`, which forced every runtime
-//! user (`core::dom`, `core::resources`, the layout solver) to compile the code
-//! generator. It is plain runtime infrastructure, so it lives here, always
-//! compiled; `codegen::format::GetHash` re-exports it for old import paths.
+//! Kept outside `codegen` so runtime crates can hash without enabling the code generator.
 
 /// Returns a deterministic 64-bit hash for content-based deduplication.
 pub trait GetHash {
@@ -20,12 +17,10 @@ impl<T: core::hash::Hash> GetHash for T {
     }
 }
 
-/// `SipHash` 1-3 with both keys zero, the hash std's `DefaultHasher::new()`
-/// computes.
+/// `SipHash` 1-3 with zeroed keys, matching `std::collections::hash_map::DefaultHasher::new()`.
 ///
-/// It is written out here so hashing needs no `std`, and so its values stay
-/// the same when std changes its algorithm: the code generator puts them into
-/// the names of the items it emits.
+/// Implemented in-crate for `no_std` support and stability across Rust std changes
+/// (the code generator embeds these hashes into emitted item names).
 #[derive(Debug, Clone, Copy)]
 pub struct SipHasher13 {
     v0: u64,

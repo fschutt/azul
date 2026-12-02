@@ -64,7 +64,7 @@ pub const TOOLS_WIDTH: f32 = 44.0;
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct CanvasShell {
-    /// The in-window menu bar (or nothing under a native one).
+    /// In-window menu bar, or `None` when using a native system menu bar.
     pub menu_bar: OptionDom,
     /// The tool options bar for the active tool.
     pub tool_options: OptionDom,
@@ -82,13 +82,13 @@ pub struct CanvasShell {
     pub canvas_ratio: f32,
     /// The drawer's share of the height (default 0.3).
     pub drawer_ratio: f32,
-    /// The widget theme this shell is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme this shell is pinned to (`with_theme`), or `None` to follow the application
+    /// theme.
     pub theme: OptionUiTheme,
 }
 
 impl CanvasShell {
-    /// A shell around `canvas`, nothing else.
+    /// Creates a minimal shell wrapping `canvas` with all optional panes unset.
     #[must_use]
     pub const fn create(canvas: Dom) -> Self {
         Self {
@@ -110,7 +110,7 @@ impl CanvasShell {
         self.menu_bar = OptionDom::Some(menu_bar);
     }
 
-    /// [`Self::set_menu_bar`] for the builder chain.
+    /// Builder method for `set_menu_bar`.
     #[must_use]
     pub fn with_menu_bar(mut self, menu_bar: Dom) -> Self {
         self.set_menu_bar(menu_bar);
@@ -122,7 +122,7 @@ impl CanvasShell {
         self.tool_options = OptionDom::Some(tool_options);
     }
 
-    /// [`Self::set_tool_options`] for the builder chain.
+    /// Builder method for `set_tool_options`.
     #[must_use]
     pub fn with_tool_options(mut self, tool_options: Dom) -> Self {
         self.set_tool_options(tool_options);
@@ -134,7 +134,7 @@ impl CanvasShell {
         self.tool_palette = OptionDom::Some(tool_palette);
     }
 
-    /// [`Self::set_tool_palette`] for the builder chain.
+    /// Builder method for `set_tool_palette`.
     #[must_use]
     pub fn with_tool_palette(mut self, tool_palette: Dom) -> Self {
         self.set_tool_palette(tool_palette);
@@ -146,7 +146,7 @@ impl CanvasShell {
         self.document_tabs = OptionDom::Some(document_tabs);
     }
 
-    /// [`Self::set_document_tabs`] for the builder chain.
+    /// Builder method for `set_document_tabs`.
     #[must_use]
     pub fn with_document_tabs(mut self, document_tabs: Dom) -> Self {
         self.set_document_tabs(document_tabs);
@@ -158,7 +158,7 @@ impl CanvasShell {
         self.panels = OptionDom::Some(panels);
     }
 
-    /// [`Self::set_panels`] for the builder chain.
+    /// Builder method for `set_panels`.
     #[must_use]
     pub fn with_panels(mut self, panels: Dom) -> Self {
         self.set_panels(panels);
@@ -170,7 +170,7 @@ impl CanvasShell {
         self.drawer = OptionDom::Some(drawer);
     }
 
-    /// [`Self::set_drawer`] for the builder chain.
+    /// Builder method for `set_drawer`.
     #[must_use]
     pub fn with_drawer(mut self, drawer: Dom) -> Self {
         self.set_drawer(drawer);
@@ -182,7 +182,7 @@ impl CanvasShell {
         self.canvas_ratio = ratio;
     }
 
-    /// [`Self::set_canvas_ratio`] for the builder chain.
+    /// Builder method for `set_canvas_ratio`.
     #[must_use]
     pub const fn with_canvas_ratio(mut self, ratio: f32) -> Self {
         self.set_canvas_ratio(ratio);
@@ -194,7 +194,7 @@ impl CanvasShell {
         self.drawer_ratio = ratio;
     }
 
-    /// [`Self::set_drawer_ratio`] for the builder chain.
+    /// Builder method for `set_drawer_ratio`.
     #[must_use]
     pub const fn with_drawer_ratio(mut self, ratio: f32) -> Self {
         self.set_drawer_ratio(ratio);
@@ -206,7 +206,7 @@ impl CanvasShell {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -221,7 +221,7 @@ impl CanvasShell {
         s
     }
 
-    /// The [`OfficeShell`] this shell is, its own rows (the tool options)
+    /// The `OfficeShell` this shell is, its own rows (the tool options)
     /// built in the shell's theme. The chrome the presets share (the status
     /// bar, the F6 / splitter hooks) is set on it.
     #[must_use]

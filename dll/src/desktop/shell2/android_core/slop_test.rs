@@ -14,11 +14,8 @@ fn finger(down: (f32, f32)) -> TapSlop {
     tap
 }
 
-/// A real finger jitters by a few physical pixels between the touch and the lift: that is a tap, the pointer stays where the
-/// finger LANDED (the click is there), and no scroll starts. (`adb shell input tap` sends no move at all; a finger does.)
-///
-/// Mutation: no slop (every move pans at once: the page scrolled by the jitter and the click was lost whenever the node
-/// under the finger changed).
+/// Sub-slop touch jitter remains a tap and reports the click at the initial touch-down position
+/// rather than starting a scroll.
 #[test]
 fn a_jitter_of_a_few_pixels_is_a_tap_that_clicks_where_the_finger_landed() {
     let down = (100.0, 200.0);
@@ -47,8 +44,8 @@ fn a_drag_of_ten_dp_is_a_pan_and_the_lift_is_no_click() {
     assert_eq!(tap.up(), Lift::Pan);
 }
 
-/// The first delta does not jump: it is the displacement MINUS the slop along the direction (Android's ScrollView does
-/// the same: `deltaY -= mTouchSlop`), also on a diagonal.
+/// The first pan delta subtracts the slop distance along the movement direction (matching Android
+/// `ScrollView` behavior) so scrolling does not jump across diagonal or axis-aligned drags.
 #[test]
 fn the_first_pan_delta_is_the_displacement_beyond_the_slop_along_its_direction() {
     let mut tap = finger((0.0, 0.0));
@@ -81,10 +78,7 @@ fn the_slop_is_eight_dp_scaled_by_the_density() {
     assert_eq!(finger((0.0, 0.0)).moved((8.0, 0.0)), Move::Hold, "exactly the slop");
 }
 
-/// Once past the slop the contact is a pan for good: a drag that comes back to where it started is still a pan, and its
-/// lift is still no click.
-///
-/// Mutation: the slop checked against the last position again at every move (a pan that returned became a tap).
+/// Once movement crosses the touch slop, the contact remains a pan even if it returns to its origin.
 #[test]
 fn a_pan_that_returns_to_the_start_stays_a_pan() {
     let mut tap = finger((10.0, 10.0));
@@ -105,8 +99,8 @@ fn a_contact_the_slop_does_not_apply_to_moves_at_once() {
     assert_eq!(tap.up(), Lift::Click { at: None });
 }
 
-/// A cancelled contact (the system took the gesture) leaves nothing behind: the next contact starts fresh, and a lift with
-/// no contact is the plain click it always was.
+/// Canceling an active contact resets slop state so the next touch starts fresh; lifting with no
+/// active contact yields a plain click.
 #[test]
 fn a_cancel_and_a_new_contact_start_fresh() {
     let mut tap = finger((0.0, 0.0));

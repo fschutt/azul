@@ -108,6 +108,15 @@ impl_vec_mut!(LocationCrumb, LocationCrumbVec);
 
 impl LocationCrumb {
     /// A folder `label`, called `tag` by the app.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `tag` - Tag value as `usize` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `LocationCrumb` instance ready for configuration or use.
     #[must_use]
     pub const fn create(label: AzString, tag: usize) -> Self {
         Self { label, tag }
@@ -147,6 +156,16 @@ pub struct LocationEvent {
 }
 
 /// Callback invoked for every action on the block.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `LocationEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type LocationOnEventCallbackType = extern "C" fn(RefAny, CallbackInfo, LocationEvent) -> Update;
 impl_widget_callback!(
     LocationOnEvent,
@@ -185,7 +204,7 @@ pub struct LocationBar {
     pub placeholder: AzString,
     /// What stands between two folders ("/").
     pub separator: AzString,
-    /// The widget theme this block is PINNED to, or `None` to follow the app theme.
+    /// Explicit widget theme for this block, or `None` to follow the app theme.
     pub theme: OptionUiTheme,
     /// Desktop or phone: `Auto` asks the window.
     pub form: FormFactor,
@@ -193,14 +212,20 @@ pub struct LocationBar {
     pub editable: bool,
     /// Whether the name is a text field now (the app sets it when the pen was clicked).
     pub editing: bool,
-    /// Whether a "..." button stands beside the pen: File's old items (new window, preferences,
-    /// switch workspace, export, exit) are behind it, the app shows them on a click
-    /// ([`LocationEventKind::MoreClicked`]).
+    /// Whether to display a `"..."` overflow button beside the edit icon, emitting `LocationEventKind::MoreClicked` for secondary actions (e.g. new window, preferences, switch workspace, export, exit).
     pub more: bool,
 }
 
 impl LocationBar {
     /// A block of `name`, no parents, with a pen, not editing.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `LocationBar` instance ready for configuration or use.
     #[must_use]
     pub const fn create(name: AzString) -> Self {
         Self {
@@ -330,6 +355,11 @@ impl LocationBar {
     }
 
     /// Every action on the block.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_event` - Callback of type `LocationOnEventCallback` invoked by `LocationBar::set_on_event` (`LocationOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<LocationOnEventCallback>>(&mut self, data: RefAny, on_event: C) {
         self.on_event = OptionLocationOnEvent::Some(LocationOnEvent {
             refany: data,
@@ -337,7 +367,16 @@ impl LocationBar {
         });
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// `set_on_event` for the builder chain.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_event` - Callback of type `LocationOnEventCallback` invoked by `LocationBar::with_on_event` (`LocationOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `LocationBar` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<LocationOnEventCallback>>(mut self, data: RefAny, on_event: C) -> Self {
         self.set_on_event(data, on_event);
@@ -345,6 +384,10 @@ impl LocationBar {
     }
 
     /// The block's DOM: it fills the tab band (`width: 100%`, `height: 100%`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `LocationBar::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         build(self)

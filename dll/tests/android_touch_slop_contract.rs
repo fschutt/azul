@@ -1,14 +1,10 @@
-//! The Android shell applies the touch slop (`android_core::slop`) to the primary contact, pinned in source.
+//! Source-level contract tests verifying that the Android shell applies `android_core::slop` to
+//! the primary touch contact (`target_os = "android"` cannot run on host).
 //!
-//! The pure rule (a finger is a tap candidate until it has moved 8 dp from where it landed; the move that crosses the slop
-//! makes it a pan for good; the lift of a pan is no click; a mouse and a stylus have no slop) is tested in
-//! `android_core/slop_test.rs`. The shell is compiled for `target_os = "android"` only, so what it does with the answers is
-//! read here:
-//!
-//! * a move inside the slop moves neither the pointer (the click is where the finger LANDED) nor the pan;
-//! * the move that crosses it starts the pan with the displacement beyond the slop (no jump);
-//! * the lift of a pan reaches the mouse as the end of an aborted gesture (no click);
-//! * a mouse, a stylus and an eraser are told to the rule as contacts it does not apply to.
+//! - Moves inside the 8 dp slop hold the pointer at landing and do not pan; crossing starts panning
+//!   with only the excess delta.
+//! - Lifting a panned gesture sends an aborted/cancel mouse event (no click); mouse/stylus/eraser
+//!   bypass touch slop.
 //!
 //!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_touch_slop_contract.rs -o /tmp/t && /tmp/t
 
@@ -38,11 +34,8 @@ fn a_contact_is_told_to_the_slop_and_a_mouse_or_a_stylus_has_none() {
     assert!(code.contains("window.tap.cancel()"), "a cancelled gesture leaves nothing behind");
 }
 
-/// Inside the slop the pointer stays where the finger landed and nothing pans; the move that crosses it starts the pan with
-/// the displacement beyond the slop.
-///
-/// Mutation: the pointer moved and the pan fed at every move (the state of 0f3e1eb093: "ANY Move delta above 0.01 px
-/// scrolls at once, there is NO TOUCH SLOP").
+/// Moves inside the touch slop keep the pointer at the landing position without panning; crossing
+/// the slop starts panning with only the excess displacement.
 #[test]
 fn a_move_inside_the_slop_moves_neither_the_pointer_nor_the_pan() {
     let code = shell();
@@ -60,10 +53,8 @@ fn a_move_inside_the_slop_moves_neither_the_pointer_nor_the_pan() {
     );
 }
 
-/// A pan clicks nothing when it lifts: the mouse sees the end of an aborted gesture (the hit test is empty and the pointer
-/// leaves), as it does for `ACTION_CANCEL`.
-///
-/// Mutation: the lift of a pan handed to the mouse as an `Up` (a drag that ended on the node it began on activated it).
+/// Lifting after a pan triggers an aborted gesture (`MotionAction::Cancel` semantics: empty hit
+/// test, pointer leaves) so the starting node is not clicked.
 #[test]
 fn the_lift_of_a_pan_is_an_aborted_gesture_to_the_mouse() {
     let code = shell();

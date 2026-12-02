@@ -1,36 +1,9 @@
-//! The vocabulary of a session: the words an app wants written as it spells them (names,
-//! identifiers, jargon). One reading of it for both recognizers: what each is handed
-//! ([`Vocabulary::joined`], [`Vocabulary::first`]), which words of an answer it favoured
-//! ([`Vocabulary::mark`]: favouring pulls the probability of a RIGHT word down, a correct "enum"
-//! came out at 0.32), and whether an entry is an identifier ([`looks_like_identifier`]:
-//! `CssError`, `snake_case`): the system's recognizer writes those as spelt when it is given them
-//! (`CssError` in 3 of 3 TTS voices), Whistle does not (0 of 3), which decides the order of the
-//! chain ([`super::order`]). std only.
+//! Session speech-recognition vocabulary handling (`Vocabulary`).
 //!
-//! # Evidence (TTS voices Samantha, Daniel, Fred; 19 clips; files only; 2026-11-26)
-//!
-//! How 33 identifiers (`CssError`, `SpeechSession`, `AzReview`, `DataTableCell`, `unwrap_or_else`,
-//! `ScrollManager`, `HttpRequest`, spoken in 9 clips by 3 voices) were written, as: identifier as
-//! written / spoken parts ("css error") / letters ("C. S. S.") / something else:
-//!
-//! | vocabulary given | system's recognizer | built-in model (Whistle) |
-//! |------------------|---------------------|--------------------------|
-//! | none | 0 / 11 / 0 / 22 | 0 / 12 / 3 / 18 |
-//! | the compounds | **15** / 3 / 0 / 15 | 4 / 10 / 3 / 16 |
-//! | their spoken parts | 0 / **19** / 0 / 14 | 0 / 16 / 3 / 14 |
-//! | both | 9 / 10 / 0 / 14 | 1 / 15 / 3 / 14 |
-//! | acronyms in capitals | 0 / 11 / 0 / 22 | 0 / 14 / 1 / 18 |
-//! | keywords (`enum`, `await`) | 0 / 12 / 0 / 21 | 2 / 14 / 3 / 14 |
-//! | compounds, parts, acronyms and keywords | 9 / 10 / 0 / 14 | 3 / **18** / 1 / **11** |
-//!
-//! The 27 keyword words (`enum struct await async mutex JSON HTML DOM`) written right: system 7
-//! without a vocabulary, 9 with the whole one; built-in 12 without, 18 with it. Ordinary speech
-//! ("hello world this is a test", "see us error", "the enemy is in the room"; 18 answers per row):
-//! no code word came out of any vocabulary, in either recognizer. So the system's recognizer is
-//! given the entries as the app spelt them (it writes the compound), and the built-in model the
-//! entries and, after each identifier, its spoken parts ([`Vocabulary::with_spoken_parts`]). The
-//! script that made the table is `vocab-matrix/run.py` (kept with the speech research notes), its
-//! raw answers and the table of every word's probability are `table.md` and `summary.md` beside it.
+//! Normalizes user-supplied words/identifiers and chooses recognition hints per backend:
+//! - System recognizers preserve compound identifiers (`CssError`, `snake_case`) directly.
+//! - The built-in model (Whistle) receives identifiers plus their lowercased spoken parts
+//!   via [`Vocabulary::with_spoken_parts`] because it transcribes split words more reliably.
 
 use std::collections::HashSet;
 
@@ -39,7 +12,7 @@ use super::recognizer::Word;
 /// The words a recognizer is asked to favour, kept to limits.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Vocabulary {
-    /// The entries as the app spelt them, cleaned.
+    /// Normalized entries as supplied by the application.
     entries: Vec<String>,
     /// The words of the entries, compared by [`key`].
     keys: HashSet<String>,
@@ -55,9 +28,8 @@ pub fn key(word: &str) -> String {
         .collect()
 }
 
-/// Whether an entry is spelt like an identifier: an underscore between letters or digits
-/// (`snake_case`), a capital inside it (`CssError`, `cssError`, `iPhone`), or an acronym that runs
-/// into a word (`HTTPRequest`). `CSS`, `JSON` and `Rust` are not.
+/// Returns whether `entry` looks like an identifier (`snake_case`, `CssError`, `HTTPRequest`),
+/// excluding plain acronyms or single capitalized words like `CSS`, `JSON`, or `Rust`.
 #[must_use]
 pub fn looks_like_identifier(entry: &str) -> bool {
     let chars: Vec<char> = entry.chars().collect();
@@ -79,14 +51,10 @@ pub fn looks_like_identifier(entry: &str) -> bool {
     false
 }
 
-/// The words an identifier is said as, lower case with single spaces: `CssError` is "css error",
-/// `unwrap_or_else` "unwrap or else", `HTTPRequest` "http request", `getHTTPResponseCode` "get http
-/// response code", `x86_64` "x86 64" (a digit stays with the letters before it, a capital after a
-/// digit begins a word). `None` for what is not an identifier ([`looks_like_identifier`]), for a
-/// phrase, and for one that has a single word.
+/// Splits an identifier into lowercase space-separated spoken words (`CssError` -> `"css error"`,
+/// `x86_64` -> `"x86 64"`), returning `None` for non-identifiers, phrases, or single words.
 ///
-/// The built-in model cannot write a compound but writes its words right when it is given them
-/// (see the evidence in the module's table); the system's recognizer is given the compound alone.
+/// Digits stay attached to preceding letters; an uppercase letter after a digit starts a new word.
 #[must_use]
 pub fn spoken_parts(entry: &str) -> Option<String> {
     let entry = entry.trim();
@@ -122,10 +90,8 @@ pub fn spoken_parts(entry: &str) -> Option<String> {
 }
 
 impl Vocabulary {
-    /// This vocabulary with, after each identifier in it, its spoken parts ([`spoken_parts`]; not
-    /// added where the vocabulary has them already), kept to `max_entries` (what is really sent
-    /// counts), and whether some were left out. For the built-in model; the system's recognizer
-    /// is given the entries as they are.
+    /// Returns a copy inserting spoken parts after each identifier (if not already present),
+    /// truncated to `max_entries`, along with whether any entries were omitted.
     #[must_use]
     pub fn with_spoken_parts(&self, max_entries: usize) -> (Self, bool) {
         let has = |list: &[String], text: &str| list.iter().any(|e| e.eq_ignore_ascii_case(text));
@@ -153,9 +119,8 @@ impl Vocabulary {
         (Self::of(sent), left_out)
     }
 
-    /// `words` kept to `max_entries` entries of at most `max_chars` characters (control
-    /// characters dropped, the ends trimmed, empty ones skipped), and the sentence about what was
-    /// cut (`None` when nothing was).
+    /// Sanitizes `words` to at most `max_entries` of `max_chars` characters (stripping control
+    /// characters and empty entries), returning an optional truncation notice.
     #[must_use]
     pub fn from_words(words: &[String], max_entries: usize, max_chars: usize) -> (Self, Option<String>) {
         let mut entries = Vec::new();
@@ -202,7 +167,7 @@ impl Vocabulary {
         (Self::of(self.entries[..count].to_vec()), true)
     }
 
-    /// The entries, as the app spelt them.
+    /// Returns the cleaned vocabulary entries.
     #[must_use]
     pub fn entries(&self) -> &[String] {
         &self.entries
@@ -234,8 +199,7 @@ impl Vocabulary {
         }
     }
 
-    /// Whether an entry is spelt like an identifier ([`looks_like_identifier`]; of a phrase, one
-    /// of its words).
+    /// Returns whether any entry (or word in a phrase) looks like an identifier ([`looks_like_identifier`]).
     #[must_use]
     pub fn has_identifier(&self) -> bool {
         self.entries

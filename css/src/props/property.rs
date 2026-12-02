@@ -92,25 +92,12 @@ const COMBINED_CSS_PROPERTIES_KEY_MAP: [(CombinedCssPropertyType, &str); 35] = [
     (CombinedCssPropertyType::FontVariant, "font-variant"),
     (CombinedCssPropertyType::FontSynthesis, "font-synthesis"),
     (CombinedCssPropertyType::TextDecoration, "text-decoration"),
-    // SVG's `fill` IS a background: an SVG shape's box is clipped to its own
-    // geometry, so filling the box fills the shape. Aliasing it here rather
-    // than adding a parallel paint model is what lets all three spellings -
-    // the presentation attribute, `style="fill:…"`, and a stylesheet rule
-    // matching `class="ColorScheme-Text"` - resolve through the ONE cascade,
-    // and it brings every background feature along: a gradient fill, an image
-    // fill and a `:hover` fill need no further plumbing.
-    //
-    // Placed LAST on purpose: `Display for CombinedCssPropertyType` returns
-    // the first name for a type, so this stays an accepted input spelling
-    // without becoming the printed one.
+    // Alias SVG `fill` to `BackgroundColor` so presentation attributes, inline styles, and
+    // stylesheet rules share one cascade (with gradients, images, and `:hover`). Placed last so
+    // `Display` continues printing `"background-color"`.
     (CombinedCssPropertyType::BackgroundColor, "fill"),
-    // ... and SVG's `stroke` is the BORDER of that same box. An SVG shape's
-    // box is clipped to its geometry and can never show a rectangular border,
-    // so the border slots are free, and reusing them means a stroke is styled
-    // by the same cascade as everything else: `stroke="…"`, `style="stroke:…"`
-    // and a stylesheet rule all land in one place. The display list turns them
-    // into a STROKED PATH rather than a rectangle - a stroke follows the
-    // geometry, which is the whole difference between it and a border.
+    // Alias SVG `stroke` / `stroke-width` to border slots (unused by clipped SVG shapes) so they
+    // cascade normally and emit stroked paths in the display list.
     (CombinedCssPropertyType::BorderColor, "stroke"),
     (CombinedCssPropertyType::BorderWidth, "stroke-width"),
 ];
@@ -412,209 +399,411 @@ const CSS_PROPERTY_KEY_MAP: [(CssPropertyType, &str); 229] = [
     (CssPropertyType::EmptyCells, "empty-cells"),
 ];
 
+/// Type alias for `CssPropertyValue<CaretColor>`
 // Type aliases for `CssPropertyValue<T>`
 pub type CaretColorValue = CssPropertyValue<CaretColor>;
+/// Type alias for `CssPropertyValue<CaretAnimationDuration>`
 pub type CaretAnimationDurationValue = CssPropertyValue<CaretAnimationDuration>;
+/// Type alias for `CssPropertyValue<StyleAnimation>`
 pub type StyleAnimationValue = CssPropertyValue<crate::props::basic::animation::StyleAnimation>;
+/// Type alias for `CssPropertyValue<StyleAnimationVec>`
 pub type StyleAnimationVecValue =
     CssPropertyValue<crate::props::basic::animation::StyleAnimationVec>;
+/// CSS property value wrapper (`CssPropertyValue<CaretWidth>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `CaretWidth` value.
 pub type CaretWidthValue = CssPropertyValue<CaretWidth>;
+/// Type alias for `CssPropertyValue<SelectionBackgroundColor>`
 pub type SelectionBackgroundColorValue = CssPropertyValue<SelectionBackgroundColor>;
+/// Type alias for `CssPropertyValue<SelectionColor>`
 pub type SelectionColorValue = CssPropertyValue<SelectionColor>;
+/// Type alias for `CssPropertyValue<SelectionRadius>`
 pub type SelectionRadiusValue = CssPropertyValue<SelectionRadius>;
+/// Type alias for `CssPropertyValue<StyleBackgroundContentVec>`
 pub type StyleBackgroundContentVecValue = CssPropertyValue<StyleBackgroundContentVec>;
+/// Type alias for `CssPropertyValue<StyleBackgroundPositionVec>`
 pub type StyleBackgroundPositionVecValue = CssPropertyValue<StyleBackgroundPositionVec>;
+/// Type alias for `CssPropertyValue<StyleBackgroundSizeVec>`
 pub type StyleBackgroundSizeVecValue = CssPropertyValue<StyleBackgroundSizeVec>;
+/// Type alias for `CssPropertyValue<StyleBackgroundRepeatVec>`
 pub type StyleBackgroundRepeatVecValue = CssPropertyValue<StyleBackgroundRepeatVec>;
+/// Type alias for `CssPropertyValue<StyleFontSize>`
 pub type StyleFontSizeValue = CssPropertyValue<StyleFontSize>;
+/// Type alias for `CssPropertyValue<StyleFontFamilyVec>`
 pub type StyleFontFamilyVecValue = CssPropertyValue<StyleFontFamilyVec>;
+/// Type alias for `CssPropertyValue<StyleFontWeight>`
 pub type StyleFontWeightValue = CssPropertyValue<StyleFontWeight>;
+/// Type alias for `CssPropertyValue<StyleFontStyle>`
 pub type StyleFontStyleValue = CssPropertyValue<StyleFontStyle>;
+/// Type alias for `CssPropertyValue<StyleTextColor>`
 pub type StyleTextColorValue = CssPropertyValue<StyleTextColor>;
+/// Type alias for `CssPropertyValue<StyleTextAlign>`
 pub type StyleTextAlignValue = CssPropertyValue<StyleTextAlign>;
+/// Type alias for `CssPropertyValue<StyleVerticalAlign>`
 pub type StyleVerticalAlignValue = CssPropertyValue<StyleVerticalAlign>;
+/// Type alias for `CssPropertyValue<StyleLineHeight>`
 pub type StyleLineHeightValue = CssPropertyValue<StyleLineHeight>;
+/// Type alias for `CssPropertyValue<StyleLetterSpacing>`
 pub type StyleLetterSpacingValue = CssPropertyValue<StyleLetterSpacing>;
+/// Type alias for `CssPropertyValue<StyleTextIndent>`
 pub type StyleTextIndentValue = CssPropertyValue<StyleTextIndent>;
+/// Type alias for `CssPropertyValue<StyleInitialLetter>`
 pub type StyleInitialLetterValue = CssPropertyValue<StyleInitialLetter>;
+/// Type alias for `CssPropertyValue<StyleLineClamp>`
 pub type StyleLineClampValue = CssPropertyValue<StyleLineClamp>;
+/// Type alias for `CssPropertyValue<StyleHangingPunctuation>`
 pub type StyleHangingPunctuationValue = CssPropertyValue<StyleHangingPunctuation>;
+/// Type alias for `CssPropertyValue<StyleTextCombineUpright>`
 pub type StyleTextCombineUprightValue = CssPropertyValue<StyleTextCombineUpright>;
+/// CSS property value wrapper (`CssPropertyValue<StyleUnicodeBidi>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleUnicodeBidi` value.
 pub type StyleUnicodeBidiValue = CssPropertyValue<StyleUnicodeBidi>;
+/// CSS property value wrapper (`CssPropertyValue<StyleTextBoxTrim>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleTextBoxTrim` value.
 pub type StyleTextBoxTrimValue = CssPropertyValue<StyleTextBoxTrim>;
+/// CSS property value wrapper (`CssPropertyValue<StyleTextBoxEdge>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleTextBoxEdge` value.
 pub type StyleTextBoxEdgeValue = CssPropertyValue<StyleTextBoxEdge>;
+/// CSS property value wrapper (`CssPropertyValue<StyleDominantBaseline>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleDominantBaseline` value.
 pub type StyleDominantBaselineValue = CssPropertyValue<StyleDominantBaseline>;
+/// CSS property value wrapper (`CssPropertyValue<StyleAlignmentBaseline>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleAlignmentBaseline` value.
 pub type StyleAlignmentBaselineValue = CssPropertyValue<StyleAlignmentBaseline>;
+/// CSS property value wrapper (`CssPropertyValue<StyleBaselineSource>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleBaselineSource` value.
 pub type StyleBaselineSourceValue = CssPropertyValue<StyleBaselineSource>;
+/// CSS property value wrapper (`CssPropertyValue<StyleLineFitEdge>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleLineFitEdge` value.
 pub type StyleLineFitEdgeValue = CssPropertyValue<StyleLineFitEdge>;
+/// CSS property value wrapper (`CssPropertyValue<StyleInitialLetterAlign>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleInitialLetterAlign` value.
 pub type StyleInitialLetterAlignValue = CssPropertyValue<StyleInitialLetterAlign>;
+/// CSS property value wrapper (`CssPropertyValue<StyleInitialLetterWrap>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleInitialLetterWrap` value.
 pub type StyleInitialLetterWrapValue = CssPropertyValue<StyleInitialLetterWrap>;
+/// CSS property value wrapper (`CssPropertyValue<StyleScrollbarGutter>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleScrollbarGutter` value.
 pub type StyleScrollbarGutterValue = CssPropertyValue<StyleScrollbarGutter>;
+/// CSS property value wrapper (`CssPropertyValue<StyleOverflowClipMargin>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleOverflowClipMargin` value.
 pub type StyleOverflowClipMarginValue = CssPropertyValue<StyleOverflowClipMargin>;
+/// CSS property value wrapper (`CssPropertyValue<StyleClipRect>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleClipRect` value.
 pub type StyleClipRectValue = CssPropertyValue<StyleClipRect>;
+/// Type alias for `CssPropertyValue<StyleExclusionMargin>`
 pub type StyleExclusionMarginValue = CssPropertyValue<StyleExclusionMargin>;
+/// Type alias for `CssPropertyValue<StyleHyphenationLanguage>`
 pub type StyleHyphenationLanguageValue = CssPropertyValue<StyleHyphenationLanguage>;
+/// Type alias for `CssPropertyValue<StyleWordSpacing>`
 pub type StyleWordSpacingValue = CssPropertyValue<StyleWordSpacing>;
+/// CSS property value wrapper (`CssPropertyValue<StyleTabSize>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleTabSize` value.
 pub type StyleTabSizeValue = CssPropertyValue<StyleTabSize>;
+/// Type alias for `CssPropertyValue<StyleCursor>`
 pub type StyleCursorValue = CssPropertyValue<StyleCursor>;
+/// Type alias for `CssPropertyValue<StyleBoxShadow>`
 pub type StyleBoxShadowValue = CssPropertyValue<crate::css::BoxOrStaticStyleBoxShadow>;
+/// Type alias for `CssPropertyValue<StyleBorderTopColor>`
 pub type StyleBorderTopColorValue = CssPropertyValue<StyleBorderTopColor>;
+/// Type alias for `CssPropertyValue<StyleBorderLeftColor>`
 pub type StyleBorderLeftColorValue = CssPropertyValue<StyleBorderLeftColor>;
+/// Type alias for `CssPropertyValue<StyleBorderRightColor>`
 pub type StyleBorderRightColorValue = CssPropertyValue<StyleBorderRightColor>;
+/// Type alias for `CssPropertyValue<StyleBorderBottomColor>`
 pub type StyleBorderBottomColorValue = CssPropertyValue<StyleBorderBottomColor>;
+/// Type alias for `CssPropertyValue<StyleBorderTopStyle>`
 pub type StyleBorderTopStyleValue = CssPropertyValue<StyleBorderTopStyle>;
+/// Type alias for `CssPropertyValue<StyleBorderLeftStyle>`
 pub type StyleBorderLeftStyleValue = CssPropertyValue<StyleBorderLeftStyle>;
+/// Type alias for `CssPropertyValue<StyleBorderRightStyle>`
 pub type StyleBorderRightStyleValue = CssPropertyValue<StyleBorderRightStyle>;
+/// Type alias for `CssPropertyValue<StyleBorderBottomStyle>`
 pub type StyleBorderBottomStyleValue = CssPropertyValue<StyleBorderBottomStyle>;
+/// Type alias for `CssPropertyValue<StyleBorderTopLeftRadius>`
 pub type StyleBorderTopLeftRadiusValue = CssPropertyValue<StyleBorderTopLeftRadius>;
+/// Type alias for `CssPropertyValue<StyleBorderTopRightRadius>`
 pub type StyleBorderTopRightRadiusValue = CssPropertyValue<StyleBorderTopRightRadius>;
+/// Type alias for `CssPropertyValue<StyleBorderBottomLeftRadius>`
 pub type StyleBorderBottomLeftRadiusValue = CssPropertyValue<StyleBorderBottomLeftRadius>;
+/// Type alias for `CssPropertyValue<StyleBorderBottomRightRadius>`
 pub type StyleBorderBottomRightRadiusValue = CssPropertyValue<StyleBorderBottomRightRadius>;
+/// Type alias for `CssPropertyValue<StyleOpacity>`
 pub type StyleOpacityValue = CssPropertyValue<StyleOpacity>;
+/// Type alias for `CssPropertyValue<StyleVisibility>`
 pub type StyleVisibilityValue = CssPropertyValue<StyleVisibility>;
+/// Type alias for `CssPropertyValue<StyleTransformVec>`
 pub type StyleTransformVecValue = CssPropertyValue<StyleTransformVec>;
+/// Type alias for `CssPropertyValue<StyleTransformOrigin>`
 pub type StyleTransformOriginValue = CssPropertyValue<StyleTransformOrigin>;
+/// Type alias for `CssPropertyValue<StylePerspectiveOrigin>`
 pub type StylePerspectiveOriginValue = CssPropertyValue<StylePerspectiveOrigin>;
+/// Type alias for `CssPropertyValue<StyleBackfaceVisibility>`
 pub type StyleBackfaceVisibilityValue = CssPropertyValue<StyleBackfaceVisibility>;
+/// CSS property value wrapper (`CssPropertyValue<StyleAppRegion>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleAppRegion` value.
 pub type StyleAppRegionValue = CssPropertyValue<StyleAppRegion>;
+/// CSS property value wrapper (`CssPropertyValue<StyleSpatialNavigationAction>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleSpatialNavigationAction` value.
 pub type StyleSpatialNavigationActionValue = CssPropertyValue<StyleSpatialNavigationAction>;
+/// CSS property value wrapper (`CssPropertyValue<StyleSpatialNavigationContain>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleSpatialNavigationContain` value.
 pub type StyleSpatialNavigationContainValue = CssPropertyValue<StyleSpatialNavigationContain>;
+/// CSS property value wrapper (`CssPropertyValue<StyleSpatialNavigationFunction>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleSpatialNavigationFunction` value.
 pub type StyleSpatialNavigationFunctionValue = CssPropertyValue<StyleSpatialNavigationFunction>;
+/// Type alias for `CssPropertyValue<StyleMixBlendMode>`
 pub type StyleMixBlendModeValue = CssPropertyValue<StyleMixBlendMode>;
+/// Type alias for `CssPropertyValue<StyleFilterVec>`
 pub type StyleFilterVecValue = CssPropertyValue<StyleFilterVec>;
+/// CSS property value wrapper (`CssPropertyValue<StyleBackgroundContent>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleBackgroundContent` value.
 pub type StyleBackgroundContentValue = CssPropertyValue<StyleBackgroundContent>;
+/// Type alias for `CssPropertyValue<LayoutScrollbarWidth>`
 pub type LayoutScrollbarWidthValue = CssPropertyValue<LayoutScrollbarWidth>;
+/// CSS property value wrapper (`CssPropertyValue<OverscrollBehavior>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `OverscrollBehavior` value.
 pub type OverscrollBehaviorValue = CssPropertyValue<OverscrollBehavior>;
+/// Type alias for `CssPropertyValue<StyleScrollbarColor>`
 pub type StyleScrollbarColorValue = CssPropertyValue<StyleScrollbarColor>;
+/// CSS property value wrapper (`CssPropertyValue<ScrollbarVisibilityMode>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `ScrollbarVisibilityMode` value.
 pub type ScrollbarVisibilityModeValue = CssPropertyValue<ScrollbarVisibilityMode>;
+/// CSS property value wrapper (`CssPropertyValue<ScrollbarFadeDelay>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `ScrollbarFadeDelay` value.
 pub type ScrollbarFadeDelayValue = CssPropertyValue<ScrollbarFadeDelay>;
+/// CSS property value wrapper (`CssPropertyValue<ScrollbarFadeDuration>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `ScrollbarFadeDuration` value.
 pub type ScrollbarFadeDurationValue = CssPropertyValue<ScrollbarFadeDuration>;
+/// Type alias for `CssPropertyValue<LayoutDisplay>`
 pub type LayoutDisplayValue = CssPropertyValue<LayoutDisplay>;
+/// Type alias for `CssPropertyValue<StyleHyphens>`
 pub type StyleHyphensValue = CssPropertyValue<StyleHyphens>;
+/// CSS property value wrapper (`CssPropertyValue<StyleWordBreak>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleWordBreak` value.
 pub type StyleWordBreakValue = CssPropertyValue<StyleWordBreak>;
+/// CSS property value wrapper (`CssPropertyValue<StyleOverflowWrap>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleOverflowWrap` value.
 pub type StyleOverflowWrapValue = CssPropertyValue<StyleOverflowWrap>;
+/// CSS property value wrapper (`CssPropertyValue<StyleLineBreak>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleLineBreak` value.
 pub type StyleLineBreakValue = CssPropertyValue<StyleLineBreak>;
+/// CSS property value wrapper (`CssPropertyValue<StyleTextOverflow>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleTextOverflow` value.
 pub type StyleTextOverflowValue = CssPropertyValue<StyleTextOverflow>;
+/// CSS property value wrapper (`CssPropertyValue<StyleObjectFit>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleObjectFit` value.
 pub type StyleObjectFitValue = CssPropertyValue<StyleObjectFit>;
+/// CSS property value wrapper (`CssPropertyValue<StyleObjectPosition>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleObjectPosition` value.
 pub type StyleObjectPositionValue = CssPropertyValue<StyleObjectPosition>;
+/// CSS property value wrapper (`CssPropertyValue<StyleAspectRatio>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleAspectRatio` value.
 pub type StyleAspectRatioValue = CssPropertyValue<StyleAspectRatio>;
+/// CSS property value wrapper (`CssPropertyValue<StyleTextOrientation>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleTextOrientation` value.
 pub type StyleTextOrientationValue = CssPropertyValue<StyleTextOrientation>;
+/// CSS property value wrapper (`CssPropertyValue<StyleTextAlignLast>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleTextAlignLast` value.
 pub type StyleTextAlignLastValue = CssPropertyValue<StyleTextAlignLast>;
+/// CSS property value wrapper (`CssPropertyValue<StyleTextTransform>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleTextTransform` value.
 pub type StyleTextTransformValue = CssPropertyValue<StyleTextTransform>;
+/// Type alias for `CssPropertyValue<StyleDirection>`
 pub type StyleDirectionValue = CssPropertyValue<StyleDirection>;
+/// Type alias for `CssPropertyValue<StyleUserSelect>`
 pub type StyleUserSelectValue = CssPropertyValue<StyleUserSelect>;
+/// Type alias for `CssPropertyValue<StyleTextDecoration>`
 pub type StyleTextDecorationValue = CssPropertyValue<StyleTextDecoration>;
+/// Type alias for `CssPropertyValue<StyleWhiteSpace>`
 pub type StyleWhiteSpaceValue = CssPropertyValue<StyleWhiteSpace>;
+/// Type alias for `CssPropertyValue<LayoutFloat>`
 pub type LayoutFloatValue = CssPropertyValue<LayoutFloat>;
+/// Type alias for `CssPropertyValue<LayoutBoxSizing>`
 pub type LayoutBoxSizingValue = CssPropertyValue<LayoutBoxSizing>;
+/// Type alias for `CssPropertyValue<LayoutWidth>`
 pub type LayoutWidthValue = CssPropertyValue<LayoutWidth>;
+/// Type alias for `CssPropertyValue<LayoutHeight>`
 pub type LayoutHeightValue = CssPropertyValue<LayoutHeight>;
+/// Type alias for `CssPropertyValue<LayoutMinWidth>`
 pub type LayoutMinWidthValue = CssPropertyValue<LayoutMinWidth>;
+/// Type alias for `CssPropertyValue<LayoutMinHeight>`
 pub type LayoutMinHeightValue = CssPropertyValue<LayoutMinHeight>;
+/// Type alias for `CssPropertyValue<LayoutMaxWidth>`
 pub type LayoutMaxWidthValue = CssPropertyValue<LayoutMaxWidth>;
+/// Type alias for `CssPropertyValue<LayoutMaxHeight>`
 pub type LayoutMaxHeightValue = CssPropertyValue<LayoutMaxHeight>;
+/// Type alias for `CssPropertyValue<LayoutPosition>`
 pub type LayoutPositionValue = CssPropertyValue<LayoutPosition>;
+/// Type alias for `CssPropertyValue<LayoutTop>`
 pub type LayoutTopValue = CssPropertyValue<LayoutTop>;
+/// CSS property value wrapper (`CssPropertyValue<LayoutInsetBottom>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `LayoutInsetBottom` value.
 pub type LayoutInsetBottomValue = CssPropertyValue<LayoutInsetBottom>;
+/// Type alias for `CssPropertyValue<LayoutRight>`
 pub type LayoutRightValue = CssPropertyValue<LayoutRight>;
+/// Type alias for `CssPropertyValue<LayoutLeft>`
 pub type LayoutLeftValue = CssPropertyValue<LayoutLeft>;
+/// Type alias for `CssPropertyValue<LayoutZIndex>`
 pub type LayoutZIndexValue = CssPropertyValue<LayoutZIndex>;
+/// Type alias for `CssPropertyValue<LayoutPaddingTop>`
 pub type LayoutPaddingTopValue = CssPropertyValue<LayoutPaddingTop>;
+/// Type alias for `CssPropertyValue<LayoutPaddingBottom>`
 pub type LayoutPaddingBottomValue = CssPropertyValue<LayoutPaddingBottom>;
+/// Type alias for `CssPropertyValue<LayoutPaddingLeft>`
 pub type LayoutPaddingLeftValue = CssPropertyValue<LayoutPaddingLeft>;
+/// Type alias for `CssPropertyValue<LayoutPaddingRight>`
 pub type LayoutPaddingRightValue = CssPropertyValue<LayoutPaddingRight>;
+/// Type alias for `CssPropertyValue<LayoutPaddingInlineStart>`
 pub type LayoutPaddingInlineStartValue = CssPropertyValue<LayoutPaddingInlineStart>;
+/// Type alias for `CssPropertyValue<LayoutPaddingInlineEnd>`
 pub type LayoutPaddingInlineEndValue = CssPropertyValue<LayoutPaddingInlineEnd>;
+/// Type alias for `CssPropertyValue<LayoutMarginTop>`
 pub type LayoutMarginTopValue = CssPropertyValue<LayoutMarginTop>;
+/// Type alias for `CssPropertyValue<LayoutMarginBottom>`
 pub type LayoutMarginBottomValue = CssPropertyValue<LayoutMarginBottom>;
+/// Type alias for `CssPropertyValue<LayoutTextJustify>`
 pub type LayoutTextJustifyValue = CssPropertyValue<LayoutTextJustify>;
+/// Type alias for `CssPropertyValue<LayoutMarginLeft>`
 pub type LayoutMarginLeftValue = CssPropertyValue<LayoutMarginLeft>;
+/// Type alias for `CssPropertyValue<LayoutMarginRight>`
 pub type LayoutMarginRightValue = CssPropertyValue<LayoutMarginRight>;
+/// Type alias for `CssPropertyValue<LayoutBorderTopWidth>`
 pub type LayoutBorderTopWidthValue = CssPropertyValue<LayoutBorderTopWidth>;
+/// Type alias for `CssPropertyValue<LayoutBorderLeftWidth>`
 pub type LayoutBorderLeftWidthValue = CssPropertyValue<LayoutBorderLeftWidth>;
+/// Type alias for `CssPropertyValue<LayoutBorderRightWidth>`
 pub type LayoutBorderRightWidthValue = CssPropertyValue<LayoutBorderRightWidth>;
+/// Type alias for `CssPropertyValue<LayoutBorderBottomWidth>`
 pub type LayoutBorderBottomWidthValue = CssPropertyValue<LayoutBorderBottomWidth>;
+/// Type alias for `CssPropertyValue<LayoutOverflow>`
 pub type LayoutOverflowValue = CssPropertyValue<LayoutOverflow>;
+/// Type alias for `CssPropertyValue<LayoutFlexDirection>`
 pub type LayoutFlexDirectionValue = CssPropertyValue<LayoutFlexDirection>;
+/// Type alias for `CssPropertyValue<LayoutFlexWrap>`
 pub type LayoutFlexWrapValue = CssPropertyValue<LayoutFlexWrap>;
+/// Type alias for `CssPropertyValue<LayoutFlexGrow>`
 pub type LayoutFlexGrowValue = CssPropertyValue<LayoutFlexGrow>;
+/// Type alias for `CssPropertyValue<LayoutFlexShrink>`
 pub type LayoutFlexShrinkValue = CssPropertyValue<LayoutFlexShrink>;
+/// Type alias for `CssPropertyValue<LayoutFlexBasis>`
 pub type LayoutFlexBasisValue = CssPropertyValue<LayoutFlexBasis>;
+/// Type alias for `CssPropertyValue<LayoutJustifyContent>`
 pub type LayoutJustifyContentValue = CssPropertyValue<LayoutJustifyContent>;
+/// Type alias for `CssPropertyValue<LayoutAlignItems>`
 pub type LayoutAlignItemsValue = CssPropertyValue<LayoutAlignItems>;
+/// Type alias for `CssPropertyValue<LayoutAlignContent>`
 pub type LayoutAlignContentValue = CssPropertyValue<LayoutAlignContent>;
+/// Type alias for `CssPropertyValue<LayoutColumnGap>`
 pub type LayoutColumnGapValue = CssPropertyValue<LayoutColumnGap>;
+/// Type alias for `CssPropertyValue<LayoutRowGap>`
 pub type LayoutRowGapValue = CssPropertyValue<LayoutRowGap>;
+/// Type alias for `CssPropertyValue<GridTemplate>`
 pub type LayoutGridTemplateColumnsValue = CssPropertyValue<GridTemplate>;
+/// Type alias for `CssPropertyValue<GridTemplate>`
 pub type LayoutGridTemplateRowsValue = CssPropertyValue<GridTemplate>;
+/// Type alias for `CssPropertyValue<GridAutoTracks>`
 pub type LayoutGridAutoColumnsValue = CssPropertyValue<GridAutoTracks>;
+/// Type alias for `CssPropertyValue<GridAutoTracks>`
 pub type LayoutGridAutoRowsValue = CssPropertyValue<GridAutoTracks>;
+/// Type alias for `CssPropertyValue<GridPlacement>`
 pub type LayoutGridColumnValue = CssPropertyValue<GridPlacement>;
+/// Type alias for `CssPropertyValue<GridPlacement>`
 pub type LayoutGridRowValue = CssPropertyValue<GridPlacement>;
+/// CSS property value wrapper (`CssPropertyValue<LayoutGridTemplateAreas>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `LayoutGridTemplateAreas` value.
 pub type LayoutGridTemplateAreasValue = CssPropertyValue<GridTemplateAreas>;
+/// Type alias for `CssPropertyValue<LayoutWritingMode>`
 pub type LayoutWritingModeValue = CssPropertyValue<LayoutWritingMode>;
+/// Type alias for `CssPropertyValue<LayoutClear>`
 pub type LayoutClearValue = CssPropertyValue<LayoutClear>;
+/// Type alias for `CssPropertyValue<LayoutGridAutoFlow>`
 pub type LayoutGridAutoFlowValue = CssPropertyValue<LayoutGridAutoFlow>;
+/// Type alias for `CssPropertyValue<LayoutJustifySelf>`
 pub type LayoutJustifySelfValue = CssPropertyValue<LayoutJustifySelf>;
+/// Type alias for `CssPropertyValue<LayoutJustifyItems>`
 pub type LayoutJustifyItemsValue = CssPropertyValue<LayoutJustifyItems>;
+/// Type alias for `CssPropertyValue<LayoutGap>`
 pub type LayoutGapValue = CssPropertyValue<LayoutGap>;
+/// Type alias for `CssPropertyValue<LayoutAlignSelf>`
 pub type LayoutAlignSelfValue = CssPropertyValue<LayoutAlignSelf>;
+/// Type alias for `CssPropertyValue<StyleFontFamilyVec>`
 pub type StyleFontValue = CssPropertyValue<StyleFontFamilyVec>;
+/// Type alias for `CssPropertyValue<PageBreak>`
 pub type PageBreakValue = CssPropertyValue<PageBreak>;
+/// Type alias for `CssPropertyValue<BreakInside>`
 pub type BreakInsideValue = CssPropertyValue<BreakInside>;
+/// Type alias for `CssPropertyValue<Widows>`
 pub type WidowsValue = CssPropertyValue<Widows>;
+/// Type alias for `CssPropertyValue<Orphans>`
 pub type OrphansValue = CssPropertyValue<Orphans>;
+/// Type alias for `CssPropertyValue<BoxDecorationBreak>`
 pub type BoxDecorationBreakValue = CssPropertyValue<BoxDecorationBreak>;
+/// Type alias for `CssPropertyValue<ColumnCount>`
 pub type ColumnCountValue = CssPropertyValue<ColumnCount>;
+/// Type alias for `CssPropertyValue<ColumnWidth>`
 pub type ColumnWidthValue = CssPropertyValue<ColumnWidth>;
+/// Type alias for `CssPropertyValue<ColumnSpan>`
 pub type ColumnSpanValue = CssPropertyValue<ColumnSpan>;
+/// Type alias for `CssPropertyValue<ColumnFill>`
 pub type ColumnFillValue = CssPropertyValue<ColumnFill>;
+/// Type alias for `CssPropertyValue<ColumnRuleWidth>`
 pub type ColumnRuleWidthValue = CssPropertyValue<ColumnRuleWidth>;
+/// Type alias for `CssPropertyValue<ColumnRuleStyle>`
 pub type ColumnRuleStyleValue = CssPropertyValue<ColumnRuleStyle>;
+/// Type alias for `CssPropertyValue<ColumnRuleColor>`
 pub type ColumnRuleColorValue = CssPropertyValue<ColumnRuleColor>;
+/// Type alias for `CssPropertyValue<FlowInto>`
 pub type FlowIntoValue = CssPropertyValue<FlowInto>;
+/// Type alias for `CssPropertyValue<FlowFrom>`
 pub type FlowFromValue = CssPropertyValue<FlowFrom>;
+/// CSS property value wrapper (`CssPropertyValue<WrapThrough>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `WrapThrough` value.
 pub type WrapThroughValue = CssPropertyValue<WrapThrough>;
+/// CSS property value wrapper (`CssPropertyValue<WrapFlow>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `WrapFlow` value.
 pub type WrapFlowValue = CssPropertyValue<WrapFlow>;
+/// CSS property value wrapper (`CssPropertyValue<RegionFragment>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `RegionFragment` value.
 pub type RegionFragmentValue = CssPropertyValue<RegionFragment>;
+/// Type alias for `CssPropertyValue<ShapeOutside>`
 pub type ShapeOutsideValue = CssPropertyValue<ShapeOutside>;
+/// Type alias for `CssPropertyValue<ShapeInside>`
 pub type ShapeInsideValue = CssPropertyValue<ShapeInside>;
+/// Type alias for `CssPropertyValue<ClipPath>`
 pub type ClipPathValue = CssPropertyValue<ClipPath>;
+/// Type alias for `CssPropertyValue<ShapeMargin>`
 pub type ShapeMarginValue = CssPropertyValue<ShapeMargin>;
+/// Type alias for `CssPropertyValue<ShapeImageThreshold>`
 pub type ShapeImageThresholdValue = CssPropertyValue<ShapeImageThreshold>;
+/// Type alias for `CssPropertyValue<LayoutTableLayout>`
 pub type LayoutTableLayoutValue = CssPropertyValue<LayoutTableLayout>;
+/// Type alias for `CssPropertyValue<StyleBorderCollapse>`
 pub type StyleBorderCollapseValue = CssPropertyValue<StyleBorderCollapse>;
+/// Type alias for `CssPropertyValue<LayoutBorderSpacing>`
 pub type LayoutBorderSpacingValue = CssPropertyValue<LayoutBorderSpacing>;
+/// Type alias for `CssPropertyValue<StyleCaptionSide>`
 pub type StyleCaptionSideValue = CssPropertyValue<StyleCaptionSide>;
+/// Type alias for `CssPropertyValue<StyleEmptyCells>`
 pub type StyleEmptyCellsValue = CssPropertyValue<StyleEmptyCells>;
+/// Type alias for `CssPropertyValue<Content>`
 pub type ContentValue = CssPropertyValue<Content>;
+/// Type alias for `CssPropertyValue<CounterReset>`
 pub type CounterResetValue = CssPropertyValue<CounterReset>;
+/// Type alias for `CssPropertyValue<CounterIncrement>`
 pub type CounterIncrementValue = CssPropertyValue<CounterIncrement>;
+/// Type alias for `CssPropertyValue<StyleListStyleType>`
 pub type StyleListStyleTypeValue = CssPropertyValue<StyleListStyleType>;
+/// Type alias for `CssPropertyValue<StyleListStylePosition>`
 pub type StyleListStylePositionValue = CssPropertyValue<StyleListStylePosition>;
+/// Type alias for `CssPropertyValue<StringSet>`
 pub type StringSetValue = CssPropertyValue<StringSet>;
+/// CSS property value wrapper (`CssPropertyValue<StyleZoom>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleZoom` value.
 pub type StyleZoomValue = CssPropertyValue<StyleZoom>;
+/// CSS property value wrapper (`CssPropertyValue<StyleBackgroundClipVec>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleBackgroundClipVec` value.
 pub type StyleBackgroundClipVecValue = CssPropertyValue<StyleBackgroundClipVec>;
+/// CSS property value wrapper (`CssPropertyValue<StyleFontVariantNumeric>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleFontVariantNumeric` value.
 pub type StyleFontVariantNumericValue = CssPropertyValue<StyleFontVariantNumeric>;
+/// CSS property value wrapper (`CssPropertyValue<StyleFontVariantCaps>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleFontVariantCaps` value.
 pub type StyleFontVariantCapsValue = CssPropertyValue<StyleFontVariantCaps>;
+/// CSS property value wrapper (`CssPropertyValue<StyleFontFeatureSettings>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleFontFeatureSettings` value.
 pub type StyleFontFeatureSettingsValue = CssPropertyValue<StyleFontFeatureSettings>;
+/// CSS property value wrapper (`CssPropertyValue<StyleFontStretch>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleFontStretch` value.
 pub type StyleFontStretchValue = CssPropertyValue<StyleFontStretch>;
+/// CSS property value wrapper (`CssPropertyValue<StyleFontVariationSettings>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleFontVariationSettings` value.
 pub type StyleFontVariationSettingsValue = CssPropertyValue<StyleFontVariationSettings>;
+/// CSS property value wrapper (`CssPropertyValue<StyleFontOpticalSizing>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleFontOpticalSizing` value.
 pub type StyleFontOpticalSizingValue = CssPropertyValue<StyleFontOpticalSizing>;
+/// CSS property value wrapper (`CssPropertyValue<StyleFontKerning>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleFontKerning` value.
 pub type StyleFontKerningValue = CssPropertyValue<StyleFontKerning>;
+/// CSS property value wrapper (`CssPropertyValue<StyleTextDecorationStyle>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleTextDecorationStyle` value.
 pub type StyleTextDecorationStyleValue = CssPropertyValue<StyleTextDecorationStyle>;
+/// CSS property value wrapper (`CssPropertyValue<StyleTextUnderlineOffset>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleTextUnderlineOffset` value.
 pub type StyleTextUnderlineOffsetValue = CssPropertyValue<StyleTextUnderlineOffset>;
+/// CSS property value wrapper (`CssPropertyValue<StyleTextUnderlinePosition>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleTextUnderlinePosition` value.
 pub type StyleTextUnderlinePositionValue = CssPropertyValue<StyleTextUnderlinePosition>;
+/// CSS property value wrapper (`CssPropertyValue<StyleTextDecorationColor>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleTextDecorationColor` value.
 pub type StyleTextDecorationColorValue = CssPropertyValue<StyleTextDecorationColor>;
+/// CSS property value wrapper (`CssPropertyValue<StyleTextDecorationThickness>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleTextDecorationThickness` value.
 pub type StyleTextDecorationThicknessValue = CssPropertyValue<StyleTextDecorationThickness>;
+/// CSS property value wrapper (`CssPropertyValue<StyleTextWrap>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleTextWrap` value.
 pub type StyleTextWrapValue = CssPropertyValue<StyleTextWrap>;
+/// CSS property value wrapper (`CssPropertyValue<StyleFontVariantPosition>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleFontVariantPosition` value.
 pub type StyleFontVariantPositionValue = CssPropertyValue<StyleFontVariantPosition>;
+/// CSS property value wrapper (`CssPropertyValue<StyleTextRendering>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleTextRendering` value.
 pub type StyleTextRenderingValue = CssPropertyValue<StyleTextRendering>;
+/// CSS property value wrapper (`CssPropertyValue<StyleFontVariantLigatures>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleFontVariantLigatures` value.
 pub type StyleFontVariantLigaturesValue = CssPropertyValue<StyleFontVariantLigatures>;
+/// CSS property value wrapper (`CssPropertyValue<StyleFontVariantEastAsian>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleFontVariantEastAsian` value.
 pub type StyleFontVariantEastAsianValue = CssPropertyValue<StyleFontVariantEastAsian>;
+/// CSS property value wrapper (`CssPropertyValue<StyleFontSynthesis>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleFontSynthesis` value.
 pub type StyleFontSynthesisValue = CssPropertyValue<StyleFontSynthesis>;
+/// CSS property value wrapper (`CssPropertyValue<CounterSet>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `CounterSet` value.
 pub type CounterSetValue = CssPropertyValue<CounterSet>;
+/// CSS property value wrapper (`CssPropertyValue<StyleQuotes>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleQuotes` value.
 pub type StyleQuotesValue = CssPropertyValue<StyleQuotes>;
+/// CSS property value wrapper (`CssPropertyValue<StyleBackgroundOriginVec>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleBackgroundOriginVec` value.
 pub type StyleBackgroundOriginVecValue = CssPropertyValue<StyleBackgroundOriginVec>;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -639,10 +828,7 @@ std::thread_local! {
     pub(crate) static KEY_MAP_BUILDS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
-/// The maps of every CSS property name, for parsing the keys of stylesheets.
-///
-/// Built on first use and kept for the life of the process, so a parse only
-/// looks its keys up (inline styles are parsed for every row a list renders).
+/// Returns the process-wide static [`CssKeyMap`], initialized on first use.
 #[cfg(feature = "std")]
 #[must_use]
 pub fn css_key_map() -> &'static CssKeyMap {
@@ -652,11 +838,8 @@ pub fn css_key_map() -> &'static CssKeyMap {
     MAP.get_or_init(build_css_key_map)
 }
 
-/// Returns a map useful for parsing the keys of CSS stylesheets: a copy of
-/// [`css_key_map`], for a caller that wants its own.
-///
-/// Without `std` there is no process-wide cell to keep the maps in, so each
-/// call builds them.
+/// Returns an owned [`CssKeyMap`] (cloned from [`css_key_map`] when `std` is enabled, or
+/// freshly constructed under `no_std`).
 #[must_use]
 pub fn get_css_key_map() -> CssKeyMap {
     #[cfg(feature = "std")]
@@ -681,34 +864,61 @@ fn build_css_key_map() -> CssKeyMap {
     }
 }
 
+/// CSS shorthand property key expanding into multiple individual `CssPropertyType` declarations.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum CombinedCssPropertyType {
+    /// CSS `border-radius` shorthand property expanding into component declarations.
     BorderRadius,
+    /// CSS `overflow` shorthand property expanding into component declarations.
     Overflow,
+    /// CSS `overscroll-behavior` shorthand property expanding into component declarations.
     OverscrollBehavior,
+    /// CSS `margin` shorthand property expanding into component declarations.
     Margin,
+    /// CSS `border` shorthand property expanding into component declarations.
     Border,
+    /// CSS `border-left` shorthand property expanding into component declarations.
     BorderLeft,
+    /// CSS `border-right` shorthand property expanding into component declarations.
     BorderRight,
+    /// CSS `border-top` shorthand property expanding into component declarations.
     BorderTop,
+    /// CSS `border-bottom` shorthand property expanding into component declarations.
     BorderBottom,
+    /// CSS `border-color` shorthand property expanding into component declarations.
     BorderColor,
+    /// CSS `border-style` shorthand property expanding into component declarations.
     BorderStyle,
+    /// CSS `border-width` shorthand property expanding into component declarations.
     BorderWidth,
+    /// CSS `padding` shorthand property expanding into component declarations.
     Padding,
+    /// CSS `box-shadow` shorthand property expanding into component declarations.
     BoxShadow,
+    /// CSS `background-color` shorthand property expanding into component declarations.
     BackgroundColor, // CssPropertyType::BackgroundColor
+    /// CSS `background-image` shorthand property expanding into component declarations.
     BackgroundImage, // CssPropertyType::BackgroundContent
+    /// CSS `background` shorthand property expanding into component declarations.
     Background,
+    /// CSS `flex` shorthand property expanding into component declarations.
     Flex,
+    /// CSS `grid` shorthand property expanding into component declarations.
     Grid,
+    /// CSS `gap` shorthand property expanding into component declarations.
     Gap,
+    /// CSS `grid-gap` shorthand property expanding into component declarations.
     GridGap,
+    /// CSS `font` shorthand property expanding into component declarations.
     Font,
+    /// CSS `columns` shorthand property expanding into component declarations.
     Columns,
+    /// CSS `column-rule` shorthand property expanding into component declarations.
     ColumnRule,
+    /// CSS `grid-area` shorthand property expanding into component declarations.
     GridArea,
+    /// CSS `text-box` shorthand property expanding into component declarations.
     TextBox,
     /// `inset-block` shorthand: sets `inset-block-start` + `inset-block-end`
     /// (maps to `top` + `bottom` in horizontal-tb writing mode)
@@ -719,25 +929,19 @@ pub enum CombinedCssPropertyType {
     /// `list-style` shorthand: sets `list-style-type` + `list-style-position`
     /// (`list-style-image` is not supported and ignored)
     ListStyle,
-    /// `font-variant` shorthand: sets `font-variant-numeric`, `font-variant-caps`,
-    /// `font-variant-ligatures`, `font-variant-east-asian` and `font-variant-position`;
-    /// the keywords of the other `font-variant-*` longhands (alternates, emoji), which
-    /// azul has not, set nothing
+    /// `font-variant` shorthand setting `font-variant-numeric`, `font-variant-caps`, `font-variant-ligatures`, `font-variant-east-asian`, and `font-variant-position` (unsupported sub-properties such as alternates and emoji have no effect).
     FontVariant,
     /// `font-synthesis` shorthand: sets `font-synthesis-weight`, `-style`,
     /// `-small-caps` and `-position`
     FontSynthesis,
-    /// `text-decoration` shorthand: sets `text-decoration-line` (the typed property
-    /// `CssPropertyType::TextDecoration`), `-style`, `-color` and `-thickness`; a longhand the
-    /// value does not name is reset to its initial value
+    /// `text-decoration` shorthand setting `text-decoration-line` (`CssPropertyType::TextDecoration`), `-style`, `-color`, and `-thickness`, resetting omitted longhands to their initial values.
     TextDecoration,
 }
 
 impl fmt::Display for CombinedCssPropertyType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The map is `[(CombinedCssPropertyType, &str)]`, so the NAME is slot 1.
-        // `.map(|(k, _)| k)` bound slot 0 — the enum itself — and `write!` then called
-        // this very impl on it again, recursing until the stack blew.
+        // The map stores `(CombinedCssPropertyType, &str)`; extract slot 1 (the name) so `write!`
+        // does not recurse on `Display for CombinedCssPropertyType`.
         let key = COMBINED_CSS_PROPERTIES_KEY_MAP
             .iter()
             .find(|(v, _)| *v == *self)
@@ -782,220 +986,417 @@ impl CombinedCssPropertyType {
     }
 }
 
-/// Represents one parsed CSS key-value pair, such as `"width: 20px"` =>
-/// `CssProperty::Width(LayoutWidth::px(20.0))`
+/// Represents one parsed CSS key-value pair, such as `"width: 20px"` => `CssProperty::Width(LayoutWidth::px(20.0))`
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C, u8)]
 pub enum CssProperty {
+    /// CSS `caret-color` property.
     CaretColor(CaretColorValue),
+    /// CSS `caret-animation-duration` property.
     CaretAnimationDuration(CaretAnimationDurationValue),
-    /// `animation: all 2s [timing]` — diff-driven transitions; the OLD tree's
-    /// value governs (USER spec 2026-08-17).
+    /// CSS `animation` property (`all 2s [timing]`) driving diff-based transitions governed by the previous tree's value.
     Animation(StyleAnimationVecValue),
-    /// `-azul-animation-in: <name> <duration> [timing]` — runs on mount.
+    /// `-azul-animation-in: <name> <duration> [timing]` - runs on mount.
     AnimationIn(StyleAnimationVecValue),
-    /// `-azul-animation-out: <name> <duration> [timing]` — runs on unmount,
+    /// `-azul-animation-out: <name> <duration> [timing]` - runs on unmount,
     /// against the retained (frozen) zombie subtree.
     AnimationOut(StyleAnimationVecValue),
+    /// CSS `caret-width` property.
     CaretWidth(CaretWidthValue),
+    /// CSS `selection-background-color` property.
     SelectionBackgroundColor(SelectionBackgroundColorValue),
+    /// CSS `selection-color` property.
     SelectionColor(SelectionColorValue),
+    /// CSS `selection-radius` property.
     SelectionRadius(SelectionRadiusValue),
+    /// CSS `text-color` property.
     TextColor(StyleTextColorValue),
+    /// CSS `font-size` property.
     FontSize(StyleFontSizeValue),
+    /// CSS `font-family` property.
     FontFamily(StyleFontFamilyVecValue),
+    /// CSS `font-weight` property.
     FontWeight(StyleFontWeightValue),
+    /// CSS `font-style` property.
     FontStyle(StyleFontStyleValue),
+    /// CSS `text-align` property.
     TextAlign(StyleTextAlignValue),
+    /// CSS `text-justify` property.
     TextJustify(LayoutTextJustifyValue),
+    /// CSS `vertical-align` property.
     VerticalAlign(StyleVerticalAlignValue),
+    /// CSS `letter-spacing` property.
     LetterSpacing(StyleLetterSpacingValue),
+    /// CSS `text-indent` property.
     TextIndent(StyleTextIndentValue),
+    /// CSS `initial-letter` property.
     InitialLetter(StyleInitialLetterValue),
+    /// CSS `line-clamp` property.
     LineClamp(StyleLineClampValue),
+    /// CSS `hanging-punctuation` property.
     HangingPunctuation(StyleHangingPunctuationValue),
+    /// CSS `text-combine-upright` property.
     TextCombineUpright(StyleTextCombineUprightValue),
+    /// CSS `unicode-bidi` property.
     UnicodeBidi(StyleUnicodeBidiValue),
+    /// CSS `text-box-trim` property.
     TextBoxTrim(StyleTextBoxTrimValue),
+    /// CSS `text-box-edge` property.
     TextBoxEdge(StyleTextBoxEdgeValue),
+    /// CSS `dominant-baseline` property.
     DominantBaseline(StyleDominantBaselineValue),
+    /// CSS `alignment-baseline` property.
     AlignmentBaseline(StyleAlignmentBaselineValue),
+    /// CSS `baseline-source` property.
     BaselineSource(StyleBaselineSourceValue),
+    /// CSS `line-fit-edge` property.
     LineFitEdge(StyleLineFitEdgeValue),
+    /// CSS `initial-letter-align` property.
     InitialLetterAlign(StyleInitialLetterAlignValue),
+    /// CSS `initial-letter-wrap` property.
     InitialLetterWrap(StyleInitialLetterWrapValue),
+    /// CSS `scrollbar-gutter` property.
     ScrollbarGutter(StyleScrollbarGutterValue),
+    /// CSS `overflow-clip-margin` property.
     OverflowClipMargin(StyleOverflowClipMarginValue),
+    /// CSS `clip` property.
     Clip(StyleClipRectValue),
+    /// CSS `exclusion-margin` property.
     ExclusionMargin(StyleExclusionMarginValue),
+    /// CSS `hyphenation-language` property.
     HyphenationLanguage(StyleHyphenationLanguageValue),
+    /// CSS `line-height` property.
     LineHeight(StyleLineHeightValue),
+    /// CSS `word-spacing` property.
     WordSpacing(StyleWordSpacingValue),
+    /// CSS `tab-size` property.
     TabSize(StyleTabSizeValue),
+    /// CSS `white-space` property.
     WhiteSpace(StyleWhiteSpaceValue),
+    /// CSS `hyphens` property.
     Hyphens(StyleHyphensValue),
+    /// CSS `word-break` property.
     WordBreak(StyleWordBreakValue),
+    /// CSS `overflow-wrap` property.
     OverflowWrap(StyleOverflowWrapValue),
+    /// CSS `line-break` property.
     LineBreak(StyleLineBreakValue),
+    /// CSS `text-overflow` property.
     TextOverflow(StyleTextOverflowValue),
+    /// CSS `object-fit` property.
     ObjectFit(StyleObjectFitValue),
+    /// CSS `object-position` property.
     ObjectPosition(StyleObjectPositionValue),
+    /// CSS `aspect-ratio` property.
     AspectRatio(StyleAspectRatioValue),
+    /// CSS `text-orientation` property.
     TextOrientation(StyleTextOrientationValue),
+    /// CSS `text-align-last` property.
     TextAlignLast(StyleTextAlignLastValue),
+    /// CSS `text-transform` property.
     TextTransform(StyleTextTransformValue),
+    /// CSS `direction` property.
     Direction(StyleDirectionValue),
+    /// CSS `user-select` property.
     UserSelect(StyleUserSelectValue),
+    /// CSS `text-decoration` property.
     TextDecoration(StyleTextDecorationValue),
+    /// CSS `cursor` property.
     Cursor(StyleCursorValue),
+    /// CSS `display` property.
     Display(LayoutDisplayValue),
+    /// CSS `float` property.
     Float(LayoutFloatValue),
+    /// CSS `box-sizing` property.
     BoxSizing(LayoutBoxSizingValue),
+    /// CSS `width` property.
     Width(LayoutWidthValue),
+    /// CSS `height` property.
     Height(LayoutHeightValue),
+    /// CSS `min-width` property.
     MinWidth(LayoutMinWidthValue),
+    /// CSS `min-height` property.
     MinHeight(LayoutMinHeightValue),
+    /// CSS `max-width` property.
     MaxWidth(LayoutMaxWidthValue),
+    /// CSS `max-height` property.
     MaxHeight(LayoutMaxHeightValue),
+    /// CSS `position` property.
     Position(LayoutPositionValue),
+    /// CSS `top` property.
     Top(LayoutTopValue),
+    /// CSS `right` property.
     Right(LayoutRightValue),
+    /// CSS `left` property.
     Left(LayoutLeftValue),
+    /// CSS `bottom` property.
     Bottom(LayoutInsetBottomValue),
+    /// CSS `z-index` property.
     ZIndex(LayoutZIndexValue),
+    /// CSS `flex-wrap` property.
     FlexWrap(LayoutFlexWrapValue),
+    /// CSS `flex-direction` property.
     FlexDirection(LayoutFlexDirectionValue),
+    /// CSS `flex-grow` property.
     FlexGrow(LayoutFlexGrowValue),
+    /// CSS `flex-shrink` property.
     FlexShrink(LayoutFlexShrinkValue),
+    /// CSS `flex-basis` property.
     FlexBasis(LayoutFlexBasisValue),
+    /// CSS `justify-content` property.
     JustifyContent(LayoutJustifyContentValue),
+    /// CSS `align-items` property.
     AlignItems(LayoutAlignItemsValue),
+    /// CSS `align-content` property.
     AlignContent(LayoutAlignContentValue),
+    /// CSS `column-gap` property.
     ColumnGap(LayoutColumnGapValue),
+    /// CSS `row-gap` property.
     RowGap(LayoutRowGapValue),
+    /// CSS `grid-template-columns` property.
     GridTemplateColumns(LayoutGridTemplateColumnsValue),
+    /// CSS `grid-template-rows` property.
     GridTemplateRows(LayoutGridTemplateRowsValue),
+    /// CSS `grid-auto-columns` property.
     GridAutoColumns(LayoutGridAutoColumnsValue),
+    /// CSS `grid-auto-rows` property.
     GridAutoRows(LayoutGridAutoRowsValue),
+    /// CSS `grid-column` property.
     GridColumn(LayoutGridColumnValue),
+    /// CSS `grid-row` property.
     GridRow(LayoutGridRowValue),
+    /// CSS `grid-template-areas` property.
     GridTemplateAreas(LayoutGridTemplateAreasValue),
+    /// CSS `writing-mode` property.
     WritingMode(LayoutWritingModeValue),
+    /// CSS `clear` property.
     Clear(LayoutClearValue),
+    /// CSS `background-content` property.
     BackgroundContent(StyleBackgroundContentVecValue),
+    /// CSS `background-position` property.
     BackgroundPosition(StyleBackgroundPositionVecValue),
+    /// CSS `background-size` property.
     BackgroundSize(StyleBackgroundSizeVecValue),
+    /// CSS `background-repeat` property.
     BackgroundRepeat(StyleBackgroundRepeatVecValue),
+    /// CSS `overflow-x` property.
     OverflowX(LayoutOverflowValue),
+    /// CSS `overflow-y` property.
     OverflowY(LayoutOverflowValue),
+    /// CSS `overflow-block` property.
     OverflowBlock(LayoutOverflowValue),
+    /// CSS `overflow-inline` property.
     OverflowInline(LayoutOverflowValue),
+    /// CSS `grid-auto-flow` property.
     GridAutoFlow(LayoutGridAutoFlowValue),
+    /// CSS `justify-self` property.
     JustifySelf(LayoutJustifySelfValue),
+    /// CSS `justify-items` property.
     JustifyItems(LayoutJustifyItemsValue),
+    /// CSS `gap` property.
     Gap(LayoutGapValue),
+    /// CSS `grid-gap` property.
     GridGap(LayoutGapValue),
+    /// CSS `align-self` property.
     AlignSelf(LayoutAlignSelfValue),
+    /// CSS `font` property.
     Font(StyleFontValue),
+    /// CSS `padding-top` property.
     PaddingTop(LayoutPaddingTopValue),
+    /// CSS `padding-left` property.
     PaddingLeft(LayoutPaddingLeftValue),
+    /// CSS `padding-right` property.
     PaddingRight(LayoutPaddingRightValue),
+    /// CSS `padding-bottom` property.
     PaddingBottom(LayoutPaddingBottomValue),
+    /// CSS `padding-inline-start` property.
     PaddingInlineStart(LayoutPaddingInlineStartValue),
+    /// CSS `padding-inline-end` property.
     PaddingInlineEnd(LayoutPaddingInlineEndValue),
+    /// CSS `margin-top` property.
     MarginTop(LayoutMarginTopValue),
+    /// CSS `margin-left` property.
     MarginLeft(LayoutMarginLeftValue),
+    /// CSS `margin-right` property.
     MarginRight(LayoutMarginRightValue),
+    /// CSS `margin-bottom` property.
     MarginBottom(LayoutMarginBottomValue),
+    /// CSS `border-top-left-radius` property.
     BorderTopLeftRadius(StyleBorderTopLeftRadiusValue),
+    /// CSS `border-top-right-radius` property.
     BorderTopRightRadius(StyleBorderTopRightRadiusValue),
+    /// CSS `border-bottom-left-radius` property.
     BorderBottomLeftRadius(StyleBorderBottomLeftRadiusValue),
+    /// CSS `border-bottom-right-radius` property.
     BorderBottomRightRadius(StyleBorderBottomRightRadiusValue),
+    /// CSS `border-top-color` property.
     BorderTopColor(StyleBorderTopColorValue),
+    /// CSS `border-right-color` property.
     BorderRightColor(StyleBorderRightColorValue),
+    /// CSS `border-left-color` property.
     BorderLeftColor(StyleBorderLeftColorValue),
+    /// CSS `border-bottom-color` property.
     BorderBottomColor(StyleBorderBottomColorValue),
+    /// CSS `border-top-style` property.
     BorderTopStyle(StyleBorderTopStyleValue),
+    /// CSS `border-right-style` property.
     BorderRightStyle(StyleBorderRightStyleValue),
+    /// CSS `border-left-style` property.
     BorderLeftStyle(StyleBorderLeftStyleValue),
+    /// CSS `border-bottom-style` property.
     BorderBottomStyle(StyleBorderBottomStyleValue),
+    /// CSS `border-top-width` property.
     BorderTopWidth(LayoutBorderTopWidthValue),
+    /// CSS `border-right-width` property.
     BorderRightWidth(LayoutBorderRightWidthValue),
+    /// CSS `border-left-width` property.
     BorderLeftWidth(LayoutBorderLeftWidthValue),
+    /// CSS `border-bottom-width` property.
     BorderBottomWidth(LayoutBorderBottomWidthValue),
+    /// CSS `box-shadow-left` property.
     BoxShadowLeft(StyleBoxShadowValue),
+    /// CSS `box-shadow-right` property.
     BoxShadowRight(StyleBoxShadowValue),
+    /// CSS `box-shadow-top` property.
     BoxShadowTop(StyleBoxShadowValue),
+    /// CSS `box-shadow-bottom` property.
     BoxShadowBottom(StyleBoxShadowValue),
+    /// CSS `scrollbar-track` property.
     ScrollbarTrack(StyleBackgroundContentValue),
+    /// CSS `scrollbar-thumb` property.
     ScrollbarThumb(StyleBackgroundContentValue),
+    /// CSS `scrollbar-button` property.
     ScrollbarButton(StyleBackgroundContentValue),
+    /// CSS `scrollbar-corner` property.
     ScrollbarCorner(StyleBackgroundContentValue),
+    /// CSS `scrollbar-resizer` property.
     ScrollbarResizer(StyleBackgroundContentValue),
+    /// CSS `scrollbar-width` property.
     ScrollbarWidth(LayoutScrollbarWidthValue),
+    /// CSS `overscroll-behavior-x` property.
     OverscrollBehaviorX(OverscrollBehaviorValue),
+    /// CSS `overscroll-behavior-y` property.
     OverscrollBehaviorY(OverscrollBehaviorValue),
+    /// CSS `scrollbar-color` property.
     ScrollbarColor(StyleScrollbarColorValue),
+    /// CSS `scrollbar-visibility` property.
     ScrollbarVisibility(ScrollbarVisibilityModeValue),
+    /// CSS `scrollbar-fade-delay` property.
     ScrollbarFadeDelay(ScrollbarFadeDelayValue),
+    /// CSS `scrollbar-fade-duration` property.
     ScrollbarFadeDuration(ScrollbarFadeDurationValue),
+    /// CSS `opacity` property.
     Opacity(StyleOpacityValue),
+    /// CSS `visibility` property.
     Visibility(StyleVisibilityValue),
+    /// CSS `transform` property.
     Transform(StyleTransformVecValue),
+    /// CSS `transform-origin` property.
     TransformOrigin(StyleTransformOriginValue),
+    /// CSS `perspective-origin` property.
     PerspectiveOrigin(StylePerspectiveOriginValue),
+    /// CSS `backface-visibility` property.
     BackfaceVisibility(StyleBackfaceVisibilityValue),
+    /// CSS `app-region` property.
     AppRegion(StyleAppRegionValue),
+    /// CSS `spatial-navigation-action` property.
     SpatialNavigationAction(StyleSpatialNavigationActionValue),
+    /// CSS `spatial-navigation-contain` property.
     SpatialNavigationContain(StyleSpatialNavigationContainValue),
+    /// CSS `spatial-navigation-function` property.
     SpatialNavigationFunction(StyleSpatialNavigationFunctionValue),
+    /// CSS `mix-blend-mode` property.
     MixBlendMode(StyleMixBlendModeValue),
+    /// CSS `filter` property.
     Filter(StyleFilterVecValue),
+    /// CSS `backdrop-filter` property.
     BackdropFilter(StyleFilterVecValue),
+    /// CSS `text-shadow` property.
     TextShadow(StyleBoxShadowValue),
+    /// CSS `break-before` property.
     BreakBefore(PageBreakValue),
+    /// CSS `break-after` property.
     BreakAfter(PageBreakValue),
+    /// CSS `break-inside` property.
     BreakInside(BreakInsideValue),
+    /// CSS `orphans` property.
     Orphans(OrphansValue),
+    /// CSS `widows` property.
     Widows(WidowsValue),
+    /// CSS `box-decoration-break` property.
     BoxDecorationBreak(BoxDecorationBreakValue),
+    /// CSS `column-count` property.
     ColumnCount(ColumnCountValue),
+    /// CSS `column-width` property.
     ColumnWidth(ColumnWidthValue),
+    /// CSS `column-span` property.
     ColumnSpan(ColumnSpanValue),
+    /// CSS `column-fill` property.
     ColumnFill(ColumnFillValue),
+    /// CSS `column-rule-width` property.
     ColumnRuleWidth(ColumnRuleWidthValue),
+    /// CSS `column-rule-style` property.
     ColumnRuleStyle(ColumnRuleStyleValue),
+    /// CSS `column-rule-color` property.
     ColumnRuleColor(ColumnRuleColorValue),
+    /// CSS `flow-into` property.
     FlowInto(FlowIntoValue),
+    /// CSS `flow-from` property.
     FlowFrom(FlowFromValue),
+    /// CSS `wrap-through` property.
     WrapThrough(WrapThroughValue),
+    /// CSS `wrap-flow` property.
     WrapFlow(WrapFlowValue),
+    /// CSS `region-fragment` property.
     RegionFragment(RegionFragmentValue),
+    /// CSS `shape-outside` property.
     ShapeOutside(ShapeOutsideValue),
+    /// CSS `shape-inside` property.
     ShapeInside(ShapeInsideValue),
+    /// CSS `clip-path` property.
     ClipPath(ClipPathValue),
+    /// CSS `shape-margin` property.
     ShapeMargin(ShapeMarginValue),
+    /// CSS `shape-image-threshold` property.
     ShapeImageThreshold(ShapeImageThresholdValue),
+    /// CSS `table-layout` property.
     TableLayout(LayoutTableLayoutValue),
+    /// CSS `border-collapse` property.
     BorderCollapse(StyleBorderCollapseValue),
+    /// CSS `border-spacing` property.
     BorderSpacing(LayoutBorderSpacingValue),
+    /// CSS `caption-side` property.
     CaptionSide(StyleCaptionSideValue),
+    /// CSS `empty-cells` property.
     EmptyCells(StyleEmptyCellsValue),
+    /// CSS `content` property.
     Content(ContentValue),
+    /// CSS `counter-reset` property.
     CounterReset(CounterResetValue),
+    /// CSS `counter-increment` property.
     CounterIncrement(CounterIncrementValue),
+    /// CSS `list-style-type` property.
     ListStyleType(StyleListStyleTypeValue),
+    /// CSS `list-style-position` property.
     ListStylePosition(StyleListStylePositionValue),
+    /// CSS `string-set` property.
     StringSet(StringSetValue),
+    /// CSS `zoom` property.
     Zoom(StyleZoomValue),
     /// One box per background layer, in the layers' paint order (the bottom
     /// layer's first, like `BackgroundContent`'s).
     BackgroundClip(StyleBackgroundClipVecValue),
+    /// CSS `font-variant-numeric` property.
     FontVariantNumeric(StyleFontVariantNumericValue),
+    /// CSS `font-variant-caps` property.
     FontVariantCaps(StyleFontVariantCapsValue),
+    /// CSS `font-feature-settings` property.
     FontFeatureSettings(StyleFontFeatureSettingsValue),
+    /// CSS `counter-set` property.
     CounterSet(CounterSetValue),
+    /// CSS `quotes` property.
     Quotes(StyleQuotesValue),
+    /// CSS `background-origin` property.
     BackgroundOrigin(StyleBackgroundOriginVecValue),
     /// `background-color`: the colour under every background layer (a
     /// `Color` or a `SystemColor`), apart from `BackgroundContent` so a later
@@ -1076,20 +1477,13 @@ pub enum CssPropertyCategory {
     InheritedPaint,
 }
 
-/// Fine-grained dirty classification for CSS property changes.
-///
-/// Inspired by Taffy's binary dirty flag but extended to 4 levels for CSS-specific
-/// optimizations. Instead of "clean vs dirty", we classify property changes by their
-/// actual layout impact, enabling the engine to skip unnecessary work.
-///
-/// Reference: Taffy (<https://github.com/DioxusLabs/taffy>) uses a binary dirty flag
-/// (clean/dirty). Our improvement: 4-level classification enables IFC-only reflow,
-/// sizing-only recomputation, and paint-only updates without full subtree relayout.
+/// Four-level dirty classification for CSS property changes (`None`, `IfcOnly`, `SizingOnly`,
+/// `Full`), enabling incremental reflow and paint-only updates without full subtree relayout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum RelayoutScope {
-    /// No relayout needed — repaint only (e.g., color, background, opacity, transform).
+    /// No relayout needed - repaint only (e.g., color, background, opacity, transform).
     /// The node's size and position are unchanged.
     #[default]
     None,
@@ -1109,235 +1503,454 @@ pub enum RelayoutScope {
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum CssPropertyType {
+    /// CSS `caret-color` property.
     CaretColor,
+    /// CSS `caret-animation-duration` property.
     CaretAnimationDuration,
+    /// CSS `-azul-animation` property.
     Animation,
+    /// CSS `-azul-animation-in` property.
     AnimationIn,
+    /// CSS `-azul-animation-out` property.
     AnimationOut,
+    /// CSS `caret-width` property.
     CaretWidth,
+    /// CSS `selection-background-color` property.
     SelectionBackgroundColor,
+    /// CSS `selection-color` property.
     SelectionColor,
+    /// CSS `selection-radius` property.
     SelectionRadius,
+    /// CSS `text-color` property.
     TextColor,
+    /// CSS `font-size` property.
     FontSize,
+    /// CSS `font-family` property.
     FontFamily,
+    /// CSS `font-weight` property.
     FontWeight,
+    /// CSS `font-style` property.
     FontStyle,
+    /// CSS `text-align` property.
     TextAlign,
+    /// CSS `text-justify` property.
     TextJustify,
+    /// CSS `vertical-align` property.
     VerticalAlign,
+    /// CSS `letter-spacing` property.
     LetterSpacing,
+    /// CSS `text-indent` property.
     TextIndent,
+    /// CSS `initial-letter` property.
     InitialLetter,
+    /// CSS `line-clamp` property.
     LineClamp,
+    /// CSS `hanging-punctuation` property.
     HangingPunctuation,
+    /// CSS `text-combine-upright` property.
     TextCombineUpright,
+    /// CSS `unicode-bidi` property.
     UnicodeBidi,
+    /// CSS `text-box-trim` property.
     TextBoxTrim,
+    /// CSS `text-box-edge` property.
     TextBoxEdge,
+    /// CSS `dominant-baseline` property.
     DominantBaseline,
+    /// CSS `alignment-baseline` property.
     AlignmentBaseline,
+    /// CSS `baseline-source` property.
     BaselineSource,
+    /// CSS `line-fit-edge` property.
     LineFitEdge,
+    /// CSS `initial-letter-align` property.
     InitialLetterAlign,
+    /// CSS `initial-letter-wrap` property.
     InitialLetterWrap,
+    /// CSS `scrollbar-gutter` property.
     ScrollbarGutter,
+    /// CSS `overflow-clip-margin` property.
     OverflowClipMargin,
+    /// CSS `clip` property.
     Clip,
+    /// CSS `exclusion-margin` property.
     ExclusionMargin,
+    /// CSS `hyphenation-language` property.
     HyphenationLanguage,
+    /// CSS `line-height` property.
     LineHeight,
+    /// CSS `word-spacing` property.
     WordSpacing,
+    /// CSS `tab-size` property.
     TabSize,
+    /// CSS `white-space` property.
     WhiteSpace,
+    /// CSS `hyphens` property.
     Hyphens,
+    /// CSS `word-break` property.
     WordBreak,
+    /// CSS `overflow-wrap` property.
     OverflowWrap,
+    /// CSS `line-break` property.
     LineBreak,
+    /// CSS `text-overflow` property.
     TextOverflow,
+    /// CSS `object-fit` property.
     ObjectFit,
+    /// CSS `object-position` property.
     ObjectPosition,
+    /// CSS `aspect-ratio` property.
     AspectRatio,
+    /// CSS `text-orientation` property.
     TextOrientation,
+    /// CSS `text-align-last` property.
     TextAlignLast,
+    /// CSS `text-transform` property.
     TextTransform,
+    /// CSS `direction` property.
     Direction,
+    /// CSS `user-select` property.
     UserSelect,
+    /// CSS `text-decoration` property.
     TextDecoration,
+    /// CSS `cursor` property.
     Cursor,
+    /// CSS `display` property.
     Display,
+    /// CSS `float` property.
     Float,
+    /// CSS `box-sizing` property.
     BoxSizing,
+    /// CSS `width` property.
     Width,
+    /// CSS `height` property.
     Height,
+    /// CSS `min-width` property.
     MinWidth,
+    /// CSS `min-height` property.
     MinHeight,
+    /// CSS `max-width` property.
     MaxWidth,
+    /// CSS `max-height` property.
     MaxHeight,
+    /// CSS `position` property.
     Position,
+    /// CSS `top` property.
     Top,
+    /// CSS `right` property.
     Right,
+    /// CSS `left` property.
     Left,
+    /// CSS `bottom` property.
     Bottom,
+    /// CSS `z-index` property.
     ZIndex,
+    /// CSS `flex-wrap` property.
     FlexWrap,
+    /// CSS `flex-direction` property.
     FlexDirection,
+    /// CSS `flex-grow` property.
     FlexGrow,
+    /// CSS `flex-shrink` property.
     FlexShrink,
+    /// CSS `flex-basis` property.
     FlexBasis,
+    /// CSS `justify-content` property.
     JustifyContent,
+    /// CSS `align-items` property.
     AlignItems,
+    /// CSS `align-content` property.
     AlignContent,
+    /// CSS `column-gap` property.
     ColumnGap,
+    /// CSS `row-gap` property.
     RowGap,
+    /// CSS `grid-template-columns` property.
     GridTemplateColumns,
+    /// CSS `grid-template-rows` property.
     GridTemplateRows,
+    /// CSS `grid-auto-columns` property.
     GridAutoColumns,
+    /// CSS `grid-auto-rows` property.
     GridAutoRows,
+    /// CSS `grid-column` property.
     GridColumn,
+    /// CSS `grid-row` property.
     GridRow,
+    /// CSS `grid-template-areas` property.
     GridTemplateAreas,
+    /// CSS `grid-auto-flow` property.
     GridAutoFlow,
+    /// CSS `justify-self` property.
     JustifySelf,
+    /// CSS `justify-items` property.
     JustifyItems,
+    /// CSS `gap` property.
     Gap,
+    /// CSS `grid-gap` property.
     GridGap,
+    /// CSS `align-self` property.
     AlignSelf,
+    /// CSS `font` property.
     Font,
+    /// CSS `writing-mode` property.
     WritingMode,
+    /// CSS `clear` property.
     Clear,
+    /// CSS `background-content` property.
     BackgroundContent,
+    /// CSS `background-position` property.
     BackgroundPosition,
+    /// CSS `background-size` property.
     BackgroundSize,
+    /// CSS `background-repeat` property.
     BackgroundRepeat,
+    /// CSS `overflow-x` property.
     OverflowX,
+    /// CSS `overflow-y` property.
     OverflowY,
+    /// CSS `overflow-block` property.
     OverflowBlock,
+    /// CSS `overflow-inline` property.
     OverflowInline,
+    /// CSS `padding-top` property.
     PaddingTop,
+    /// CSS `padding-left` property.
     PaddingLeft,
+    /// CSS `padding-right` property.
     PaddingRight,
+    /// CSS `padding-bottom` property.
     PaddingBottom,
+    /// CSS `padding-inline-start` property.
     PaddingInlineStart,
+    /// CSS `padding-inline-end` property.
     PaddingInlineEnd,
+    /// CSS `margin-top` property.
     MarginTop,
+    /// CSS `margin-left` property.
     MarginLeft,
+    /// CSS `margin-right` property.
     MarginRight,
+    /// CSS `margin-bottom` property.
     MarginBottom,
+    /// CSS `border-top-left-radius` property.
     BorderTopLeftRadius,
+    /// CSS `border-top-right-radius` property.
     BorderTopRightRadius,
+    /// CSS `border-bottom-left-radius` property.
     BorderBottomLeftRadius,
+    /// CSS `border-bottom-right-radius` property.
     BorderBottomRightRadius,
+    /// CSS `border-top-color` property.
     BorderTopColor,
+    /// CSS `border-right-color` property.
     BorderRightColor,
+    /// CSS `border-left-color` property.
     BorderLeftColor,
+    /// CSS `border-bottom-color` property.
     BorderBottomColor,
+    /// CSS `border-top-style` property.
     BorderTopStyle,
+    /// CSS `border-right-style` property.
     BorderRightStyle,
+    /// CSS `border-left-style` property.
     BorderLeftStyle,
+    /// CSS `border-bottom-style` property.
     BorderBottomStyle,
+    /// CSS `border-top-width` property.
     BorderTopWidth,
+    /// CSS `border-right-width` property.
     BorderRightWidth,
+    /// CSS `border-left-width` property.
     BorderLeftWidth,
+    /// CSS `border-bottom-width` property.
     BorderBottomWidth,
+    /// CSS `box-shadow-left` property.
     BoxShadowLeft,
+    /// CSS `box-shadow-right` property.
     BoxShadowRight,
+    /// CSS `box-shadow-top` property.
     BoxShadowTop,
+    /// CSS `box-shadow-bottom` property.
     BoxShadowBottom,
+    /// CSS `scrollbar-track` property.
     ScrollbarTrack,
+    /// CSS `scrollbar-thumb` property.
     ScrollbarThumb,
+    /// CSS `scrollbar-button` property.
     ScrollbarButton,
+    /// CSS `scrollbar-corner` property.
     ScrollbarCorner,
+    /// CSS `scrollbar-resizer` property.
     ScrollbarResizer,
+    /// CSS `scrollbar-width` property.
     ScrollbarWidth,
+    /// CSS `overscroll-behavior-x` property.
     OverscrollBehaviorX,
+    /// CSS `overscroll-behavior-y` property.
     OverscrollBehaviorY,
+    /// CSS `scrollbar-color` property.
     ScrollbarColor,
+    /// CSS `scrollbar-visibility` property.
     ScrollbarVisibility,
+    /// CSS `scrollbar-fade-delay` property.
     ScrollbarFadeDelay,
+    /// CSS `scrollbar-fade-duration` property.
     ScrollbarFadeDuration,
+    /// CSS `opacity` property.
     Opacity,
+    /// CSS `visibility` property.
     Visibility,
+    /// CSS `transform` property.
     Transform,
+    /// CSS `transform-origin` property.
     TransformOrigin,
+    /// CSS `perspective-origin` property.
     PerspectiveOrigin,
+    /// CSS `backface-visibility` property.
     BackfaceVisibility,
+    /// CSS `app-region` property.
     AppRegion,
+    /// CSS `spatial-navigation-action` property.
     SpatialNavigationAction,
+    /// CSS `spatial-navigation-contain` property.
     SpatialNavigationContain,
+    /// CSS `spatial-navigation-function` property.
     SpatialNavigationFunction,
+    /// CSS `mix-blend-mode` property.
     MixBlendMode,
+    /// CSS `filter` property.
     Filter,
+    /// CSS `backdrop-filter` property.
     BackdropFilter,
+    /// CSS `text-shadow` property.
     TextShadow,
+    /// CSS `break-before` property.
     BreakBefore,
+    /// CSS `break-after` property.
     BreakAfter,
+    /// CSS `break-inside` property.
     BreakInside,
+    /// CSS `orphans` property.
     Orphans,
+    /// CSS `widows` property.
     Widows,
+    /// CSS `box-decoration-break` property.
     BoxDecorationBreak,
+    /// CSS `column-count` property.
     ColumnCount,
+    /// CSS `column-width` property.
     ColumnWidth,
+    /// CSS `column-span` property.
     ColumnSpan,
+    /// CSS `column-fill` property.
     ColumnFill,
+    /// CSS `column-rule-width` property.
     ColumnRuleWidth,
+    /// CSS `column-rule-style` property.
     ColumnRuleStyle,
+    /// CSS `column-rule-color` property.
     ColumnRuleColor,
+    /// CSS `flow-into` property.
     FlowInto,
+    /// CSS `flow-from` property.
     FlowFrom,
+    /// CSS `wrap-through` property.
     WrapThrough,
+    /// CSS `wrap-flow` property.
     WrapFlow,
+    /// CSS `region-fragment` property.
     RegionFragment,
+    /// CSS `shape-outside` property.
     ShapeOutside,
+    /// CSS `shape-inside` property.
     ShapeInside,
+    /// CSS `clip-path` property.
     ClipPath,
+    /// CSS `shape-margin` property.
     ShapeMargin,
+    /// CSS `shape-image-threshold` property.
     ShapeImageThreshold,
+    /// CSS `table-layout` property.
     TableLayout,
+    /// CSS `border-collapse` property.
     BorderCollapse,
+    /// CSS `border-spacing` property.
     BorderSpacing,
+    /// CSS `caption-side` property.
     CaptionSide,
+    /// CSS `empty-cells` property.
     EmptyCells,
+    /// CSS `content` property.
     Content,
+    /// CSS `counter-reset` property.
     CounterReset,
+    /// CSS `counter-increment` property.
     CounterIncrement,
+    /// CSS `list-style-type` property.
     ListStyleType,
+    /// CSS `list-style-position` property.
     ListStylePosition,
+    /// CSS `string-set` property.
     StringSet,
+    /// CSS `zoom` property.
     Zoom,
+    /// CSS `background-clip` property.
     BackgroundClip,
+    /// CSS `font-variant-numeric` property.
     FontVariantNumeric,
+    /// CSS `font-variant-caps` property.
     FontVariantCaps,
+    /// CSS `font-feature-settings` property.
     FontFeatureSettings,
+    /// CSS `counter-set` property.
     CounterSet,
+    /// CSS `quotes` property.
     Quotes,
+    /// CSS `background-origin` property.
     BackgroundOrigin,
+    /// CSS `background-color` property.
     BackgroundColor,
+    /// CSS `font-stretch` property.
     FontStretch,
+    /// CSS `font-variation-settings` property.
     FontVariationSettings,
+    /// CSS `font-optical-sizing` property.
     FontOpticalSizing,
+    /// CSS `font-kerning` property.
     FontKerning,
+    /// CSS `text-decoration-style` property.
     TextDecorationStyle,
+    /// CSS `text-underline-offset` property.
     TextUnderlineOffset,
+    /// CSS `text-underline-position` property.
     TextUnderlinePosition,
+    /// CSS `text-decoration-color` property.
     TextDecorationColor,
+    /// CSS `text-decoration-thickness` property.
     TextDecorationThickness,
+    /// CSS `text-wrap` property.
     TextWrap,
+    /// CSS `font-variant-position` property.
     FontVariantPosition,
+    /// CSS `text-rendering` property.
     TextRendering,
+    /// CSS `font-variant-ligatures` property.
     FontVariantLigatures,
+    /// CSS `font-variant-east-asian` property.
     FontVariantEastAsian,
+    /// CSS `font-synthesis-weight` property.
     FontSynthesisWeight,
+    /// CSS `font-synthesis-style` property.
     FontSynthesisStyle,
+    /// CSS `font-synthesis-small-caps` property.
     FontSynthesisSmallCaps,
+    /// CSS `font-synthesis-position` property.
     FontSynthesisPosition,
 }
 
 impl CssPropertyType {
-    /// All CSS property types, in declaration order.
-    ///
-    /// Use this instead of strum's `EnumIter` — ensures a compile error
-    /// if a variant is added to the enum but not to this array.
+    /// All CSS property types, in declaration order (compile-checked against missing variants).
     pub const ALL: &[Self] = &[
         Self::CaretColor,
         Self::CaretAnimationDuration,
@@ -1837,8 +2450,15 @@ impl CssPropertyType {
         }
     }
 
-    /// Returns whether this property will be inherited during cascading
-    /// Returns whether this CSS property is inherited by default according to CSS specifications.
+    /// Returns whether the property is one of the three that declare an animation: `animation` (a transition of the
+    /// node's own values), `-azul-animation-in` (on mount) and `-azul-animation-out` (on unmount). These are what
+    /// "Reduce motion" switches off.
+    #[must_use]
+    pub const fn is_animation_declaration(&self) -> bool {
+        matches!(self, Self::Animation | Self::AnimationIn | Self::AnimationOut)
+    }
+
+    /// Returns whether this CSS property is inherited by default during cascading per CSS specs.
     ///
     /// Reference: <https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Cascade/Inheritance>
     // +spec:display-property:b4cf6d - unicode-bidi does not inherit (removed from inheritable set)
@@ -1875,11 +2495,7 @@ impl CssPropertyType {
             // Table properties
             BorderCollapse | BorderSpacing | CaptionSide | EmptyCells |
 
-            // Other inherited properties
-            // NOTE: Cursor is inheritable per CSS spec (https://developer.mozilla.org/en-US/docs/Web/CSS/cursor)
-            // This means a Button with cursor:pointer will pass that to child Text nodes.
-            // This is correct behavior - if you want text inside a button to show I-beam,
-            // the Text node needs an explicit cursor:text style that overrides the inherited value.
+            // Inherited properties (`cursor` inherits per CSS spec so child text overrides with `cursor: text`).
             Visibility | Cursor | Widows | Orphans |
 
             // Writing mode
@@ -2023,17 +2639,11 @@ impl CssPropertyType {
             | BackdropFilter
             | TextShadow
             | Clip
-            // The animation properties are META: they DESCRIBE motion, they
-            // are not motion. Changing them must never charge a layout pass
-            // (the transition driver reads them at the diff seam).
+            // Animation metadata: read by the transition driver at diff time without triggering relayout.
             | Animation
             | AnimationIn
             | AnimationOut
-            // The spatial-navigation properties are meta in the same way, and
-            // one step further: they describe what an ARROW KEY does. They
-            // move no box and paint no pixel, so a relayout here would be pure
-            // cost. The default for an unlisted property is `true`, which is
-            // why they have to be named.
+            // Spatial-navigation metadata: configures arrow-key focus without affecting layout or paint.
             | SpatialNavigationAction
             | SpatialNavigationContain
             | SpatialNavigationFunction
@@ -2050,19 +2660,10 @@ impl CssPropertyType {
         }
     }
 
-    /// Context-dependent relayout scope for a CSS property change.
+    /// Classifies the incremental [`RelayoutScope`] required when this property changes.
     ///
-    /// This is a more granular replacement for `can_trigger_relayout()`.
-    /// Instead of returning a flat bool, it classifies the property change
-    /// into one of four impact levels (see `RelayoutScope`).
-    ///
-    /// Inspired by Taffy's binary dirty flag, extended with CSS-specific
-    /// knowledge: font/text changes only affect IFC, sizing changes don't
-    /// require full subtree relayout, and paint-only changes skip layout entirely.
-    ///
-    /// `node_is_ifc_member`: whether this node participates in an IFC
-    /// (has inline formatting context membership). When true, font/text
-    /// property changes trigger IFC-only relayout instead of being ignored.
+    /// Set `node_is_ifc_member` to `true` when the node participates in an inline formatting
+    /// context so font/text changes trigger `IfcOnly` instead of `None`.
     #[must_use]
     // One classification table over every property type, one arm per scope:
     // splitting it would scatter the table, not shorten it.
@@ -2153,11 +2754,7 @@ impl CssPropertyType {
             | Animation
             | AnimationIn
             | AnimationOut
-            // Same argument, one step further: these describe what an arrow
-            // key does and change nothing on screen at all. `None` and not
-            // `PaintOnly`, because there is nothing to repaint either. The
-            // fallthrough here is `Full`, so being unlisted would cost a whole
-            // layout pass per declaration.
+            // Spatial-navigation properties affect focus movement only (neither layout nor paint).
             | SpatialNavigationAction
             | SpatialNavigationContain
             | SpatialNavigationFunction => RelayoutScope::None,
@@ -2176,10 +2773,7 @@ impl CssPropertyType {
                 if node_is_ifc_member {
                     RelayoutScope::IfcOnly
                 } else {
-                    // Block container with only block children: font properties
-                    // are inherited but don't affect this node's own sizing.
-                    // Children pick up the change via inheritance and get their
-                    // own dirty flags.
+                    // Block container with only block children: inherited font changes mark children dirty directly.
                     RelayoutScope::None
                 }
             }
@@ -2200,7 +2794,7 @@ impl CssPropertyType {
     }
 }
 
-// -- PARSING --
+// Parsing
 
 #[cfg(feature = "parser")]
 /// Master error type that aggregates all possible CSS parsing errors.
@@ -2569,7 +3163,7 @@ pub enum CssParsingErrorOwned {
     Zoom(ZoomParseErrorOwned),
 }
 
-// -- PARSING ERROR IMPLEMENTATIONS --
+// Parsing error implementations
 
 #[cfg(feature = "parser")]
 impl_debug_as_display!(CssParsingError<'a>);
@@ -3675,19 +4269,10 @@ impl CssParsingErrorOwned {
     }
 }
 
-/// Whether a bare `auto` belongs to `key`'s grammar and is read as the generic
-/// [`CssProperty::auto`].
+/// Returns whether bare `auto` belongs to `key`'s grammar as [`CssProperty::auto`].
 ///
-/// `auto` is NOT a CSS-wide keyword (those are `initial`, `inherit`, `unset`
-/// and `revert`), so it must not be accepted on every property: where the
-/// grammar lacks it, `parse_css_property` hands the bare `auto` to the
-/// property's own parser, which rejects it, and the declaration is dropped
-/// instead of overriding an earlier valid one.
-///
-/// Listed: every property whose grammar has `auto` and that is not already
-/// in `parse_css_property`'s `has_typed_auto` list (those parse `auto`
-/// through their own typed parser). A missing entry here silently drops a
-/// valid `auto`, so add new properties with care.
+/// Excludes properties whose typed parser handles `auto` directly (and properties without `auto`
+/// in their grammar, which must reject it so invalid declarations are dropped).
 #[cfg(feature = "parser")]
 const fn grammar_accepts_bare_auto(key: CssPropertyType) -> bool {
     use self::CssPropertyType as T;
@@ -3776,10 +4361,7 @@ pub fn parse_css_property(
         CssPropertyType::OverflowBlock |
         CssPropertyType::OverflowInline |
         CssPropertyType::UserSelect | // user-select: auto is a typed value
-        // overscroll-behavior: auto/none are TYPED values (OverscrollBehavior::
-        // Auto / ::None), not the CSS-wide keywords. Intercepting them here
-        // produced `CssPropertyValue::None`, which reads back as "no value" —
-        // so `overscroll-behavior-x: none` silently resolved to the default.
+        // `overscroll-behavior: auto | none` are typed variants, not CSS-wide keywords.
         CssPropertyType::OverscrollBehaviorX |
         CssPropertyType::OverscrollBehaviorY |
         // scrollbar-width: auto / none / thin are the three typed values
@@ -3809,11 +4391,7 @@ pub fn parse_css_property(
         CssPropertyType::TextDecoration | // text-decoration: none is a typed value
         CssPropertyType::OverscrollBehaviorX | // see the auto list above
         CssPropertyType::OverscrollBehaviorY |
-        // scrollbar-width: none means LayoutScrollbarWidth::None: no bar and no gutter. As the
-        // CSS-wide keyword it read back as "no value" (the compact cache never flagged the node,
-        // the style stayed the UA's), so every `scrollbar-width: none` written as CSS text drew
-        // its scrollbar all the same - only the typed property (`CssProperty::ScrollbarWidth`
-        // with `Exact(None)`) hid it.
+        // `scrollbar-width: none` is `LayoutScrollbarWidth::None` (hide bar and gutter), not "no value".
         CssPropertyType::ScrollbarWidth |
         CssPropertyType::ObjectFit | // object-fit: none means StyleObjectFit::None
         // border-*-style: none is BorderStyle::None. As the CSS-wide keyword
@@ -3836,10 +4414,8 @@ pub fn parse_css_property(
         // text-justify: none turns the justification off (CSS Text 3 s6.4); as the
         // generic keyword it read back as "no value": the initial `auto`, which justifies.
         CssPropertyType::TextJustify |
-        // font-optical-sizing / font-kerning / font-synthesis-*: none turns the
-        // feature off; font-variant-ligatures: none turns every ligature off.
-        // As the generic keyword each read back as "no value": the initial
-        // `auto` / `normal`, so the author's `none` did nothing.
+        // `font-optical-sizing`, `font-kerning`, `font-synthesis-*`, and `font-variant-ligatures`
+        // treat `none` as a typed value disabling features rather than the CSS-wide unset keyword.
         CssPropertyType::FontOpticalSizing |
         CssPropertyType::FontKerning |
         CssPropertyType::FontVariantLigatures |
@@ -4395,7 +4971,7 @@ pub fn parse_css_property(
 }
 
 #[cfg(feature = "parser")]
-/// The `background-color` value of a parsed colour.
+/// The `background-color` value of a parsed color.
 const fn background_color_layer(value: ColorOrSystem) -> StyleBackgroundContent {
     match value {
         ColorOrSystem::Color(color) => StyleBackgroundContent::Color(color),
@@ -4676,19 +5252,11 @@ pub fn parse_combined_css_property(
         }
     };
 
-    // For Overflow, "auto" is a typed value (LayoutOverflow::Auto), not the generic CSS keyword,
-    // so we must not intercept it here and let the specific parser handle it below.
-    // So is the `auto` of `text-decoration`: the thickness `auto`, which the initial values of the
-    // other three longhands go with.
+    // `overflow: auto` (`LayoutOverflow::Auto`) and `text-decoration: auto` (auto thickness) are
+    // typed values handled by their property parsers rather than the CSS-wide `auto` keyword.
     let has_typed_auto = matches!(key, Overflow | TextDecoration);
-    // `list-style: none` is the TYPE `none` (no marker), not the CSS keyword.
-    // So is the `none` of a border: `border: none` is `border-style: none`
-    // with the initial width and colour (CSS Backgrounds 3 s4.4, what
-    // `parse_style_border` makes of it). Expanded as the CSS-wide keyword it
-    // set all twelve longhands to "no value": the compact cache kept the
-    // style a lower layer set (an `<hr>`'s UA `inset`) and read the width as
-    // undeclared - `medium` - so `border: none; border-top: 1px solid` drew
-    // a 1 + 3 px rule (Chrome 1).
+    // `list-style: none` and `border*: none` are typed `none` values (`border: none` resets
+    // style to `none` with initial width and color per CSS Backgrounds 3 rather than unsetting).
     let has_typed_none = matches!(
         key,
         ListStyle
@@ -4832,7 +5400,7 @@ pub fn parse_combined_css_property(
                     }
                     .into()
                 } else {
-                    // No colour: reset to the initial `currentcolor`.
+                    // No color: reset to the initial `currentcolor`.
                     CssPropertyValue::Initial
                 }),
                 CssProperty::BorderRightColor(if border.color_given {
@@ -4841,7 +5409,7 @@ pub fn parse_combined_css_property(
                     }
                     .into()
                 } else {
-                    // No colour: reset to the initial `currentcolor`.
+                    // No color: reset to the initial `currentcolor`.
                     CssPropertyValue::Initial
                 }),
                 CssProperty::BorderLeftColor(if border.color_given {
@@ -4850,7 +5418,7 @@ pub fn parse_combined_css_property(
                     }
                     .into()
                 } else {
-                    // No colour: reset to the initial `currentcolor`.
+                    // No color: reset to the initial `currentcolor`.
                     CssPropertyValue::Initial
                 }),
                 CssProperty::BorderBottomColor(if border.color_given {
@@ -4859,7 +5427,7 @@ pub fn parse_combined_css_property(
                     }
                     .into()
                 } else {
-                    // No colour: reset to the initial `currentcolor`.
+                    // No color: reset to the initial `currentcolor`.
                     CssPropertyValue::Initial
                 }),
                 CssProperty::BorderTopStyle(
@@ -4921,7 +5489,7 @@ pub fn parse_combined_css_property(
                     }
                     .into()
                 } else {
-                    // No colour: reset to the initial `currentcolor`.
+                    // No color: reset to the initial `currentcolor`.
                     CssPropertyValue::Initial
                 }),
                 CssProperty::BorderLeftStyle(
@@ -4947,7 +5515,7 @@ pub fn parse_combined_css_property(
                     }
                     .into()
                 } else {
-                    // No colour: reset to the initial `currentcolor`.
+                    // No color: reset to the initial `currentcolor`.
                     CssPropertyValue::Initial
                 }),
                 CssProperty::BorderRightStyle(
@@ -4973,7 +5541,7 @@ pub fn parse_combined_css_property(
                     }
                     .into()
                 } else {
-                    // No colour: reset to the initial `currentcolor`.
+                    // No color: reset to the initial `currentcolor`.
                     CssPropertyValue::Initial
                 }),
                 CssProperty::BorderTopStyle(
@@ -4999,7 +5567,7 @@ pub fn parse_combined_css_property(
                     }
                     .into()
                 } else {
-                    // No colour: reset to the initial `currentcolor`.
+                    // No color: reset to the initial `currentcolor`.
                     CssPropertyValue::Initial
                 }),
                 CssProperty::BorderBottomStyle(
@@ -5088,10 +5656,8 @@ pub fn parse_combined_css_property(
             ])
         }
         BackgroundColor => {
-            // Its own property: a later `background-image` (even `none`)
-            // leaves the colour standing. A `system:` keyword stays a
-            // reference; the getters resolve it against the theme the
-            // cascade evaluated.
+            // Separate property so later `background-image` declarations keep this color; `system:`
+            // keywords remain unresolved references until getter resolution against the active theme.
             Ok(vec![CssProperty::BackgroundColor(CssPropertyValue::Exact(
                 background_color_layer(parse_color_or_system(value)?),
             ))])
@@ -5110,7 +5676,7 @@ pub fn parse_combined_css_property(
             // box per layer.
             let layers = parse_style_background_layers(value)?;
             // The shorthand sets `background-color` too: the final layer's
-            // colour, else transparent.
+            // color, else transparent.
             let colour = layers
                 .colour
                 .unwrap_or(StyleBackgroundContent::Color(ColorU::TRANSPARENT));
@@ -5241,10 +5807,7 @@ pub fn parse_combined_css_property(
                 Err(CssParsingError::InvalidValue(InvalidValueErr(value)))
             }
         }
-        // CSS Fonts 4 s2.8: sets every font longhand; the ones the value does
-        // not name are reset to their initial value. A system font keyword
-        // (`caption`, `menu`, `system:ui`...) keeps the family-only
-        // `CssProperty::Font`.
+        // CSS Fonts 4: sets/resets all font longhands, or emits family-only `CssProperty::Font` for system keywords.
         Font => crate::props::basic::font_shorthand::parse_font_shorthand(value)
             .map_err(CssParsingError::InvalidValue),
         FontSynthesis => crate::props::basic::font_shorthand::parse_font_synthesis_shorthand(value)
@@ -5265,12 +5828,7 @@ pub fn parse_combined_css_property(
             Ok(props)
         }
         GridArea => {
-            // CSS grid-area shorthand: grid-area: <name>
-            // Expands to grid-row: <name> / <name> and grid-column: <name> / <name>
-            // This tells taffy to resolve the named area via NamedLineResolver.
-            //
-            // Full syntax: grid-area: row-start / column-start / row-end / column-end
-            // But for named areas, typically just: grid-area: <name>
+            // `grid-area: <name>` expands to `<name> / <name>` for both `grid-row` and `grid-column`.
             let parts: Vec<&str> = value.split('/').map(str::trim).collect();
             let (row_start, col_start, row_end, col_end) = match parts.len() {
                 1 => (parts[0], parts[0], parts[0], parts[0]),
@@ -5327,10 +5885,7 @@ pub fn parse_combined_css_property(
                     CssProperty::TextBoxEdge(CssPropertyValue::Exact(StyleTextBoxEdge::AUTO)),
                 ]);
             }
-            // Trim keywords are single tokens; the edge is ONE value of up
-            // to TWO tokens ("cap alphabetic"). Collect all non-trim tokens
-            // and parse them as one edge - the per-token loop rejected every
-            // two-token edge and silently dropped the whole declaration.
+            // Collect non-trim tokens into a single edge slice so two-token edges (e.g. "cap alphabetic") parse together.
             let parts: Vec<&str> = trimmed.split_whitespace().collect();
             let mut trim_val = None;
             let mut edge_tokens: Vec<&str> = Vec::new();
@@ -5391,10 +5946,7 @@ pub fn parse_combined_css_property(
                 CssProperty::Right(end.into()),
             ])
         }
-        // CSS Lists 3: `list-style: <type> || <position> || <image>`, each at
-        // most once, in any order; an omitted one is reset to its initial value
-        // (`disc`, `outside`); `none` is the type. An image (`url(..)`) is not
-        // supported and ignored.
+        // CSS Lists 3: `<type> || <position> || <image>` (omitted parts reset to `disc`/`outside`; `url()` ignored).
         ListStyle => {
             let mut list_type = None;
             let mut position = None;
@@ -5423,15 +5975,7 @@ pub fn parse_combined_css_property(
                 )),
             ])
         }
-        // CSS Fonts 4 s6.11: `normal | none | [ <common-lig-values> || ... ||
-        // <numeric-figure-values> || ... || <caps-values> || ... ]`. `none`
-        // is the ligatures' `none` (the other longhands are `normal`). The
-        // numeric keywords go to `font-variant-numeric`, the ligature ones to
-        // `font-variant-ligatures`, the East Asian ones to
-        // `font-variant-east-asian`, one caps keyword to `font-variant-caps`,
-        // `sub` or `super` to `font-variant-position`; the keywords of the
-        // longhands azul has not (alternates, emoji) are taken and set
-        // nothing.
+        // CSS Fonts 4: delegates to `parse_font_variant_shorthand` (handles `normal`/`none` and ignored spec sub-keywords).
         FontVariant => crate::props::basic::font_shorthand::parse_font_variant_shorthand(value)
             .map_err(CssParsingError::InvalidValue),
     }
@@ -5651,10 +6195,8 @@ impl_from_css_prop!(LayoutBorderSpacing, CssProperty::BorderSpacing);
 impl_from_css_prop!(StyleCaptionSide, CssProperty::CaptionSide);
 impl_from_css_prop!(StyleEmptyCells, CssProperty::EmptyCells);
 
-/// The colour a `background-color` value shows: its colour, or the
-/// transparent of no background for a value that names none (`auto`, `none`,
-/// `initial`, `unset`); `None` for one that cannot be read without the
-/// cascade (`inherit`, `revert`) or is no colour.
+/// Returns the resolved color for `background-color` (transparent for `auto`/`none`/`initial`/`unset`,
+/// or `None` for cascade-dependent or non-color values).
 const fn background_colour_or_none(v: &CssPropertyValue<StyleBackgroundContent>) -> Option<ColorU> {
     match v {
         CssPropertyValue::Exact(StyleBackgroundContent::Color(c)) => Some(*c),
@@ -5685,6 +6227,7 @@ impl CssProperty {
         self.get_type().to_str()
     }
 
+    /// Formats only the property value portion as CSS text without the property key.
     // Every arm delegates to `v.get_css_value_fmt()`, but each `v` is a different
     // `CssPropertyValue<T>` — the identical bodies cannot merge into one or-pattern
     // (mismatched binding types), so clippy::match_same_arms is a false positive here.
@@ -5919,6 +6462,7 @@ impl CssProperty {
         }
     }
 
+    /// Formats this declaration as a CSS `key: value` string.
     #[must_use]
     pub fn format_css(&self) -> String {
         format!("{}: {};", self.key(), self.value())
@@ -6185,15 +6729,8 @@ impl CssProperty {
                 let end = end.get_property().copied().unwrap_or_default();
                 Self::PerspectiveOrigin(CssPropertyValue::Exact(start.interpolate(&end, t)))
             }
-            // A face tweens layer by layer (a solid colour is the one-layer
-            // case, flora's gradient faces and stones the rest), fades in a
-            // layer it adds, and cross-fades into a face of another shape
-            // (`interpolate_background_layers`). No value is no layer: a
-            // background fades in from `none` and out to it. Only a face that
-            // cannot fade (an image) switches half way.
-            // A colour tweens; a `system:` one (unresolved) switches half way.
-            // No colour is the transparent the property starts out as, so a
-            // hover colour fades out to no background and in from it.
+            // Interpolates solid/system colors (unresolved `system:` colors switch discretely;
+            // missing values fade against transparent) and background layers via `interpolate_background_layers`.
             (Self::BackgroundColor(start), Self::BackgroundColor(end))
                 if matches!(
                     (start, end),
@@ -6228,10 +6765,7 @@ impl CssProperty {
                     None => self.clone(),
                 }
             }
-            // A shadow slot tweens its shadow, fades one in or out, or fades
-            // an inset shadow into an outset one through no shadow
-            // (`interpolate_shadow`): flora's glow, its lip, its pressed well,
-            // its keyboard ring.
+            // Interpolates box-shadow values (fading added/removed shadows via zero-size transparent twins).
             (Self::BoxShadowLeft(start), Self::BoxShadowLeft(end)) => {
                 Self::BoxShadowLeft(tween_shadow_value(start, end, t))
             }
@@ -6247,11 +6781,7 @@ impl CssProperty {
             (Self::TextShadow(start), Self::TextShadow(end)) => {
                 Self::TextShadow(tween_shadow_value(start, end, t))
             }
-            // Two lists of the same functions tween function by function, and
-            // `none` / no value stands for the identity of the other side's
-            // (`interpolate_transform_lists`): a chevron turned by a seeded
-            // transition TURNS. Lists that do not pair up keep the half-way
-            // switch below.
+            // Interpolates matching transform function lists per-function; mismatched lists switch at t = 0.5.
             (Self::Transform(start), Self::Transform(end)) => {
                 let from: &[StyleTransform] = match start.get_property() {
                     Some(list) => list.as_ref(),
@@ -6268,11 +6798,7 @@ impl CssProperty {
                     },
                 )
             }
-            /*
-            animate background:
-            CssProperty::BackgroundPosition(CssPropertyValue<StyleBackgroundPositionVec>),
-            CssProperty::BackgroundSize(CssPropertyValue<StyleBackgroundSizeVec>),
-            */
+            // BackgroundPosition and BackgroundSize are not interpolated yet.
             (_, _) => {
                 // not animatable, fallback
                 if t > 0.5 {
@@ -6751,107 +7277,133 @@ impl CssProperty {
 
     // const constructors for easier API access
 
+    /// Constructs a `CssProperty` with `CssPropertyValue::None` for `prop_type`.
     #[must_use]
     pub const fn none(prop_type: CssPropertyType) -> Self {
         css_property_from_type!(prop_type, None)
     }
+    /// Constructs a `CssProperty` with `CssPropertyValue::Auto` for `prop_type`.
     #[must_use]
     pub const fn auto(prop_type: CssPropertyType) -> Self {
         css_property_from_type!(prop_type, Auto)
     }
+    /// Constructs a `CssProperty` reset to `CssPropertyValue::Initial` for `prop_type`.
     #[must_use]
     pub const fn initial(prop_type: CssPropertyType) -> Self {
         css_property_from_type!(prop_type, Initial)
     }
+    /// Constructs a `CssProperty` set to `CssPropertyValue::Inherit` for `prop_type`.
     #[must_use]
     pub const fn inherit(prop_type: CssPropertyType) -> Self {
         css_property_from_type!(prop_type, Inherit)
     }
 
+    /// Constructs an explicit `CssProperty` declaration for CSS `text_color`.
     #[must_use]
     pub const fn text_color(input: StyleTextColor) -> Self {
         Self::TextColor(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `font_size`.
     #[must_use]
     pub const fn font_size(input: StyleFontSize) -> Self {
         Self::FontSize(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `font_family`.
     #[must_use]
     pub const fn font_family(input: StyleFontFamilyVec) -> Self {
         Self::FontFamily(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `font_weight`.
     #[must_use]
     pub const fn font_weight(input: StyleFontWeight) -> Self {
         Self::FontWeight(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `font_style`.
     #[must_use]
     pub const fn font_style(input: StyleFontStyle) -> Self {
         Self::FontStyle(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `text_align`.
     #[must_use]
     pub const fn text_align(input: StyleTextAlign) -> Self {
         Self::TextAlign(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `text_justify`.
     #[must_use]
     pub const fn text_justify(input: LayoutTextJustify) -> Self {
         Self::TextJustify(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `vertical_align`.
     #[must_use]
     pub const fn vertical_align(input: StyleVerticalAlign) -> Self {
         Self::VerticalAlign(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `letter_spacing`.
     #[must_use]
     pub const fn letter_spacing(input: StyleLetterSpacing) -> Self {
         Self::LetterSpacing(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `text_indent`.
     #[must_use]
     pub const fn text_indent(input: StyleTextIndent) -> Self {
         Self::TextIndent(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `line_height`.
     #[must_use]
     pub const fn line_height(input: StyleLineHeight) -> Self {
         Self::LineHeight(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `word_spacing`.
     #[must_use]
     pub const fn word_spacing(input: StyleWordSpacing) -> Self {
         Self::WordSpacing(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `tab_size`.
     #[must_use]
     pub const fn tab_size(input: StyleTabSize) -> Self {
         Self::TabSize(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `cursor`.
     #[must_use]
     pub const fn cursor(input: StyleCursor) -> Self {
         Self::Cursor(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `user_select`.
     #[must_use]
     pub const fn user_select(input: StyleUserSelect) -> Self {
         Self::UserSelect(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `text_decoration`.
     #[must_use]
     pub const fn text_decoration(input: StyleTextDecoration) -> Self {
         Self::TextDecoration(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `display`.
     #[must_use]
     pub const fn display(input: LayoutDisplay) -> Self {
         Self::Display(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `box_sizing`.
     #[must_use]
     pub const fn box_sizing(input: LayoutBoxSizing) -> Self {
         Self::BoxSizing(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `width`.
     #[must_use]
     pub const fn width(input: LayoutWidth) -> Self {
         Self::Width(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `height`.
     #[must_use]
     pub const fn height(input: LayoutHeight) -> Self {
         Self::Height(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `min_width`.
     #[must_use]
     pub const fn min_width(input: LayoutMinWidth) -> Self {
         Self::MinWidth(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `caret_color`.
     #[must_use]
     pub const fn caret_color(input: CaretColor) -> Self {
         Self::CaretColor(CssPropertyValue::Exact(input))
@@ -6860,130 +7412,162 @@ impl CssProperty {
     pub const fn caret_width(input: CaretWidth) -> Self {
         Self::CaretWidth(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `caret_animation_duration`.
     #[must_use]
     pub const fn caret_animation_duration(input: CaretAnimationDuration) -> Self {
         Self::CaretAnimationDuration(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `selection_background_color`.
     #[must_use]
     pub const fn selection_background_color(input: SelectionBackgroundColor) -> Self {
         Self::SelectionBackgroundColor(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `selection_color`.
     #[must_use]
     pub const fn selection_color(input: SelectionColor) -> Self {
         Self::SelectionColor(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `min_height`.
     #[must_use]
     pub const fn min_height(input: LayoutMinHeight) -> Self {
         Self::MinHeight(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `max_width`.
     #[must_use]
     pub const fn max_width(input: LayoutMaxWidth) -> Self {
         Self::MaxWidth(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `max_height`.
     #[must_use]
     pub const fn max_height(input: LayoutMaxHeight) -> Self {
         Self::MaxHeight(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `position`.
     #[must_use]
     pub const fn position(input: LayoutPosition) -> Self {
         Self::Position(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `top`.
     #[must_use]
     pub const fn top(input: LayoutTop) -> Self {
         Self::Top(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `right`.
     #[must_use]
     pub const fn right(input: LayoutRight) -> Self {
         Self::Right(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `left`.
     #[must_use]
     pub const fn left(input: LayoutLeft) -> Self {
         Self::Left(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `bottom`.
     #[must_use]
     pub const fn bottom(input: LayoutInsetBottom) -> Self {
         Self::Bottom(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `z_index`.
     #[must_use]
     pub const fn z_index(input: LayoutZIndex) -> Self {
         Self::ZIndex(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `flex_wrap`.
     #[must_use]
     pub const fn flex_wrap(input: LayoutFlexWrap) -> Self {
         Self::FlexWrap(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `flex_direction`.
     #[must_use]
     pub const fn flex_direction(input: LayoutFlexDirection) -> Self {
         Self::FlexDirection(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `flex_grow`.
     #[must_use]
     pub const fn flex_grow(input: LayoutFlexGrow) -> Self {
         Self::FlexGrow(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `flex_shrink`.
     #[must_use]
     pub const fn flex_shrink(input: LayoutFlexShrink) -> Self {
         Self::FlexShrink(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `justify_content`.
     #[must_use]
     pub const fn justify_content(input: LayoutJustifyContent) -> Self {
         Self::JustifyContent(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `grid_auto_flow`.
     #[must_use]
     pub const fn grid_auto_flow(input: LayoutGridAutoFlow) -> Self {
         Self::GridAutoFlow(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `justify_self`.
     #[must_use]
     pub const fn justify_self(input: LayoutJustifySelf) -> Self {
         Self::JustifySelf(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `justify_items`.
     #[must_use]
     pub const fn justify_items(input: LayoutJustifyItems) -> Self {
         Self::JustifyItems(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `gap`.
     #[must_use]
     pub const fn gap(input: LayoutGap) -> Self {
         Self::Gap(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `grid_gap`.
     #[must_use]
     pub const fn grid_gap(input: LayoutGap) -> Self {
         Self::GridGap(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `align_self`.
     #[must_use]
     pub const fn align_self(input: LayoutAlignSelf) -> Self {
         Self::AlignSelf(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `font`.
     #[must_use]
     pub const fn font(input: StyleFontFamilyVec) -> Self {
         Self::Font(StyleFontValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `align_items`.
     #[must_use]
     pub const fn align_items(input: LayoutAlignItems) -> Self {
         Self::AlignItems(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `align_content`.
     #[must_use]
     pub const fn align_content(input: LayoutAlignContent) -> Self {
         Self::AlignContent(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `background_content`.
     #[must_use]
     pub const fn background_content(input: StyleBackgroundContentVec) -> Self {
         Self::BackgroundContent(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `background_position`.
     #[must_use]
     pub const fn background_position(input: StyleBackgroundPositionVec) -> Self {
         Self::BackgroundPosition(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `background_size`.
     #[must_use]
     pub const fn background_size(input: StyleBackgroundSizeVec) -> Self {
         Self::BackgroundSize(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `background_repeat`.
     #[must_use]
     pub const fn background_repeat(input: StyleBackgroundRepeatVec) -> Self {
         Self::BackgroundRepeat(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `overflow_x`.
     #[must_use]
     pub const fn overflow_x(input: LayoutOverflow) -> Self {
         Self::OverflowX(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `overflow_y`.
     #[must_use]
     pub const fn overflow_y(input: LayoutOverflow) -> Self {
         Self::OverflowY(CssPropertyValue::Exact(input))
@@ -6996,256 +7580,319 @@ impl CssProperty {
     pub const fn overflow_inline(input: LayoutOverflow) -> Self {
         Self::OverflowInline(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `padding_top`.
     #[must_use]
     pub const fn padding_top(input: LayoutPaddingTop) -> Self {
         Self::PaddingTop(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `padding_left`.
     #[must_use]
     pub const fn padding_left(input: LayoutPaddingLeft) -> Self {
         Self::PaddingLeft(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `padding_right`.
     #[must_use]
     pub const fn padding_right(input: LayoutPaddingRight) -> Self {
         Self::PaddingRight(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `padding_bottom`.
     #[must_use]
     pub const fn padding_bottom(input: LayoutPaddingBottom) -> Self {
         Self::PaddingBottom(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `margin_top`.
     #[must_use]
     pub const fn margin_top(input: LayoutMarginTop) -> Self {
         Self::MarginTop(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `margin_left`.
     #[must_use]
     pub const fn margin_left(input: LayoutMarginLeft) -> Self {
         Self::MarginLeft(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `margin_right`.
     #[must_use]
     pub const fn margin_right(input: LayoutMarginRight) -> Self {
         Self::MarginRight(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `margin_bottom`.
     #[must_use]
     pub const fn margin_bottom(input: LayoutMarginBottom) -> Self {
         Self::MarginBottom(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `border_top_left_radius`.
     #[must_use]
     pub const fn border_top_left_radius(input: StyleBorderTopLeftRadius) -> Self {
         Self::BorderTopLeftRadius(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `border_top_right_radius`.
     #[must_use]
     pub const fn border_top_right_radius(input: StyleBorderTopRightRadius) -> Self {
         Self::BorderTopRightRadius(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `border_bottom_left_radius`.
     #[must_use]
     pub const fn border_bottom_left_radius(input: StyleBorderBottomLeftRadius) -> Self {
         Self::BorderBottomLeftRadius(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `border_bottom_right_radius`.
     #[must_use]
     pub const fn border_bottom_right_radius(input: StyleBorderBottomRightRadius) -> Self {
         Self::BorderBottomRightRadius(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `border_top_color`.
     #[must_use]
     pub const fn border_top_color(input: StyleBorderTopColor) -> Self {
         Self::BorderTopColor(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `border_right_color`.
     #[must_use]
     pub const fn border_right_color(input: StyleBorderRightColor) -> Self {
         Self::BorderRightColor(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `border_left_color`.
     #[must_use]
     pub const fn border_left_color(input: StyleBorderLeftColor) -> Self {
         Self::BorderLeftColor(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `border_bottom_color`.
     #[must_use]
     pub const fn border_bottom_color(input: StyleBorderBottomColor) -> Self {
         Self::BorderBottomColor(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `border_top_style`.
     #[must_use]
     pub const fn border_top_style(input: StyleBorderTopStyle) -> Self {
         Self::BorderTopStyle(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `border_right_style`.
     #[must_use]
     pub const fn border_right_style(input: StyleBorderRightStyle) -> Self {
         Self::BorderRightStyle(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `border_left_style`.
     #[must_use]
     pub const fn border_left_style(input: StyleBorderLeftStyle) -> Self {
         Self::BorderLeftStyle(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `border_bottom_style`.
     #[must_use]
     pub const fn border_bottom_style(input: StyleBorderBottomStyle) -> Self {
         Self::BorderBottomStyle(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `border_top_width`.
     #[must_use]
     pub const fn border_top_width(input: LayoutBorderTopWidth) -> Self {
         Self::BorderTopWidth(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `border_right_width`.
     #[must_use]
     pub const fn border_right_width(input: LayoutBorderRightWidth) -> Self {
         Self::BorderRightWidth(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `border_left_width`.
     #[must_use]
     pub const fn border_left_width(input: LayoutBorderLeftWidth) -> Self {
         Self::BorderLeftWidth(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `border_bottom_width`.
     #[must_use]
     pub const fn border_bottom_width(input: LayoutBorderBottomWidth) -> Self {
         Self::BorderBottomWidth(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `box_shadow_left`.
     #[must_use]
     pub fn box_shadow_left(input: StyleBoxShadow) -> Self {
         Self::BoxShadowLeft(CssPropertyValue::Exact(BoxOrStatic::heap(input)))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `box_shadow_right`.
     #[must_use]
     pub fn box_shadow_right(input: StyleBoxShadow) -> Self {
         Self::BoxShadowRight(CssPropertyValue::Exact(BoxOrStatic::heap(input)))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `box_shadow_top`.
     #[must_use]
     pub fn box_shadow_top(input: StyleBoxShadow) -> Self {
         Self::BoxShadowTop(CssPropertyValue::Exact(BoxOrStatic::heap(input)))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `box_shadow_bottom`.
     #[must_use]
     pub fn box_shadow_bottom(input: StyleBoxShadow) -> Self {
         Self::BoxShadowBottom(CssPropertyValue::Exact(BoxOrStatic::heap(input)))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `opacity`.
     #[must_use]
     pub const fn opacity(input: StyleOpacity) -> Self {
         Self::Opacity(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `visibility`.
     #[must_use]
     pub const fn visibility(input: StyleVisibility) -> Self {
         Self::Visibility(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `transform`.
     #[must_use]
     pub const fn transform(input: StyleTransformVec) -> Self {
         Self::Transform(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `transform_origin`.
     #[must_use]
     pub const fn transform_origin(input: StyleTransformOrigin) -> Self {
         Self::TransformOrigin(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `perspective_origin`.
     #[must_use]
     pub const fn perspective_origin(input: StylePerspectiveOrigin) -> Self {
         Self::PerspectiveOrigin(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `backface_visibility`.
     #[must_use]
     pub const fn backface_visibility(input: StyleBackfaceVisibility) -> Self {
         Self::BackfaceVisibility(CssPropertyValue::Exact(input))
     }
 
+    /// Constructs an explicit `CssProperty` declaration for CSS `break_before`.
     // New DTP const fn constructors
     #[must_use]
     pub const fn break_before(input: PageBreak) -> Self {
         Self::BreakBefore(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `break_after`.
     #[must_use]
     pub const fn break_after(input: PageBreak) -> Self {
         Self::BreakAfter(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `break_inside`.
     #[must_use]
     pub const fn break_inside(input: BreakInside) -> Self {
         Self::BreakInside(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `orphans`.
     #[must_use]
     pub const fn orphans(input: Orphans) -> Self {
         Self::Orphans(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `widows`.
     #[must_use]
     pub const fn widows(input: Widows) -> Self {
         Self::Widows(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `box_decoration_break`.
     #[must_use]
     pub const fn box_decoration_break(input: BoxDecorationBreak) -> Self {
         Self::BoxDecorationBreak(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `column_count`.
     #[must_use]
     pub const fn column_count(input: ColumnCount) -> Self {
         Self::ColumnCount(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `column_width`.
     #[must_use]
     pub const fn column_width(input: ColumnWidth) -> Self {
         Self::ColumnWidth(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `column_span`.
     #[must_use]
     pub const fn column_span(input: ColumnSpan) -> Self {
         Self::ColumnSpan(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `column_fill`.
     #[must_use]
     pub const fn column_fill(input: ColumnFill) -> Self {
         Self::ColumnFill(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `column_rule_width`.
     #[must_use]
     pub const fn column_rule_width(input: ColumnRuleWidth) -> Self {
         Self::ColumnRuleWidth(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `column_rule_style`.
     #[must_use]
     pub const fn column_rule_style(input: ColumnRuleStyle) -> Self {
         Self::ColumnRuleStyle(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `column_rule_color`.
     #[must_use]
     pub const fn column_rule_color(input: ColumnRuleColor) -> Self {
         Self::ColumnRuleColor(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `flow_into`.
     #[must_use]
     pub const fn flow_into(input: FlowInto) -> Self {
         Self::FlowInto(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `flow_from`.
     #[must_use]
     pub const fn flow_from(input: FlowFrom) -> Self {
         Self::FlowFrom(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `wrap_through`.
     #[must_use]
     pub const fn wrap_through(input: WrapThrough) -> Self {
         Self::WrapThrough(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `wrap_flow`.
     #[must_use]
     pub const fn wrap_flow(input: WrapFlow) -> Self {
         Self::WrapFlow(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `region_fragment`.
     #[must_use]
     pub const fn region_fragment(input: RegionFragment) -> Self {
         Self::RegionFragment(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `shape_outside`.
     #[must_use]
     pub const fn shape_outside(input: ShapeOutside) -> Self {
         Self::ShapeOutside(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `shape_inside`.
     #[must_use]
     pub const fn shape_inside(input: ShapeInside) -> Self {
         Self::ShapeInside(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `clip_path`.
     #[must_use]
     pub const fn clip_path(input: ClipPath) -> Self {
         Self::ClipPath(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `shape_margin`.
     #[must_use]
     pub const fn shape_margin(input: ShapeMargin) -> Self {
         Self::ShapeMargin(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `shape_image_threshold`.
     #[must_use]
     pub const fn shape_image_threshold(input: ShapeImageThreshold) -> Self {
         Self::ShapeImageThreshold(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `content`.
     #[must_use]
     pub const fn content(input: Content) -> Self {
         Self::Content(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `counter_reset`.
     #[must_use]
     pub const fn counter_reset(input: CounterReset) -> Self {
         Self::CounterReset(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `counter_increment`.
     #[must_use]
     pub const fn counter_increment(input: CounterIncrement) -> Self {
         Self::CounterIncrement(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `counter_set`.
     #[must_use]
     pub const fn counter_set(input: CounterSet) -> Self {
         Self::CounterSet(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `quotes`.
     #[must_use]
     pub const fn quotes(input: StyleQuotes) -> Self {
         Self::Quotes(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `background_origin`.
     #[must_use]
     pub const fn background_origin(input: StyleBackgroundOriginVec) -> Self {
         Self::BackgroundOrigin(CssPropertyValue::Exact(input))
@@ -7255,14 +7902,17 @@ impl CssProperty {
     pub const fn background_color(input: StyleBackgroundContent) -> Self {
         Self::BackgroundColor(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `list_style_type`.
     #[must_use]
     pub const fn list_style_type(input: StyleListStyleType) -> Self {
         Self::ListStyleType(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `list_style_position`.
     #[must_use]
     pub const fn list_style_position(input: StyleListStylePosition) -> Self {
         Self::ListStylePosition(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `string_set`.
     #[must_use]
     pub const fn string_set(input: StringSet) -> Self {
         Self::StringSet(CssPropertyValue::Exact(input))
@@ -7276,6 +7926,7 @@ impl CssProperty {
     pub const fn background_clip(input: StyleBackgroundClipVec) -> Self {
         Self::BackgroundClip(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `font_variant_numeric`.
     #[must_use]
     pub const fn font_variant_numeric(input: StyleFontVariantNumeric) -> Self {
         Self::FontVariantNumeric(CssPropertyValue::Exact(input))
@@ -7360,22 +8011,27 @@ impl CssProperty {
     pub const fn font_synthesis_position(input: StyleFontSynthesis) -> Self {
         Self::FontSynthesisPosition(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `table_layout`.
     #[must_use]
     pub const fn table_layout(input: LayoutTableLayout) -> Self {
         Self::TableLayout(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `border_collapse`.
     #[must_use]
     pub const fn border_collapse(input: StyleBorderCollapse) -> Self {
         Self::BorderCollapse(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `border_spacing`.
     #[must_use]
     pub const fn border_spacing(input: LayoutBorderSpacing) -> Self {
         Self::BorderSpacing(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `caption_side`.
     #[must_use]
     pub const fn caption_side(input: StyleCaptionSide) -> Self {
         Self::CaptionSide(CssPropertyValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `empty_cells`.
     #[must_use]
     pub const fn empty_cells(input: StyleEmptyCells) -> Self {
         Self::EmptyCells(CssPropertyValue::Exact(input))
@@ -8930,6 +9586,7 @@ impl CssProperty {
         }
     }
 
+    /// Returns `true` if this `CssProperty` holds `CssPropertyValue::Initial`.
     // Cross-type dispatch: each `c` is a different `CssPropertyValue<T>`, so the
     // identical `c.is_initial()` bodies can't merge (clippy::match_same_arms FP).
     #[allow(clippy::match_same_arms)]
@@ -9268,6 +9925,7 @@ impl CssProperty {
     pub const fn const_display(input: LayoutDisplay) -> Self {
         Self::Display(LayoutDisplayValue::Exact(input))
     }
+    /// Constructs an explicit `CssProperty` declaration for CSS `float`.
     #[must_use]
     pub const fn const_float(input: LayoutFloat) -> Self {
         Self::Float(LayoutFloatValue::Exact(input))
@@ -10690,7 +11348,7 @@ mod autotest_generated {
     use super::*;
     use crate::props::basic::animation::AnimationInterpolationFunction;
 
-    // ---- helpers -----------------------------------------------------------
+    // helpers
 
     fn resolver() -> InterpolateResolver {
         InterpolateResolver {
@@ -10721,7 +11379,7 @@ mod autotest_generated {
     // Every property type now resolves through CSS_PROPERTY_KEY_MAP.
     const KEYS_MISSING_FROM_KEY_MAP: &[CssPropertyType] = &[];
 
-    // ---- CssKeyMap / get_css_key_map ---------------------------------------
+    // CssKeyMap / get_css_key_map
 
     #[test]
     fn key_map_is_populated_and_deterministic() {
@@ -10743,7 +11401,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- from_str: malformed / boundary / unicode ---------------------------
+    // from_str: malformed / boundary / unicode
 
     #[test]
     fn from_str_empty_input_returns_none() {
@@ -10810,7 +11468,7 @@ mod autotest_generated {
     #[test]
     fn from_str_is_case_sensitive() {
         // CSS keys are case-insensitive per spec, but these lookups are raw map
-        // hits: normalisation is the caller's job (see parser2). Locked in so a
+        // hits: normalization is the caller's job (see parser2). Locked in so a
         // future change to the casing contract is a deliberate, visible one.
         let map = get_css_key_map();
         for input in ["WIDTH", "Width", "wIdTh"] {
@@ -10941,7 +11599,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- to_str / Display / Debug round-trips -------------------------------
+    // to_str / Display / Debug round-trips
 
     #[test]
     fn css_property_type_to_str_is_non_empty_and_unique() {
@@ -11048,7 +11706,7 @@ mod autotest_generated {
         assert_eq!(map.shorthands.len(), COMBINED_CSS_PROPERTIES_KEY_MAP.len());
     }
 
-    // ---- predicates: totality + known true/false -----------------------------
+    // predicates: totality + known true/false
 
     #[test]
     fn is_inheritable_matches_the_css_spec_for_known_properties() {
@@ -11162,14 +11820,11 @@ mod autotest_generated {
         );
     }
 
-    // ---- relayout_scope ------------------------------------------------------
+    // relayout_scope
 
     #[test]
     fn relayout_scope_never_contradicts_can_trigger_relayout() {
-        // relayout_scope is documented as "a more granular replacement for
-        // can_trigger_relayout()". The safe direction must hold: anything the
-        // coarse predicate calls paint-only must also be scope None, or an
-        // incremental-layout consumer would skip a relayout it actually needs.
+        // Any property where `can_trigger_relayout()` is false must map to `RelayoutScope::None`.
         for t in CssPropertyType::iter() {
             if !t.can_trigger_relayout() {
                 for ifc in [false, true] {
@@ -11213,7 +11868,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- CssProperty keyword constructors: totality over all 180 variants -----
+    // CssProperty keyword constructors: totality over all 180 variants
 
     #[test]
     fn keyword_constructors_preserve_the_property_type_for_every_variant() {
@@ -11294,7 +11949,7 @@ mod autotest_generated {
         assert_eq!(font_size_px_of(&font_size(-16.0)), -16.0);
     }
 
-    // ---- interpolate ---------------------------------------------------------
+    // interpolate
 
     #[test]
     fn interpolate_at_and_beyond_the_endpoints() {
@@ -11342,8 +11997,8 @@ mod autotest_generated {
             a: 255,
         };
 
-        // A switch track fading from its off to its on colour passes through
-        // the colours in between instead of snapping at the half-way mark.
+        // A switch track fading from its off to its on color passes through
+        // the colors in between instead of snapping at the half-way mark.
         let mid = solid(off).interpolate(&solid(on), 0.5, &r);
         let CssProperty::BackgroundContent(CssPropertyValue::Exact(layers)) = &mid else {
             panic!("expected an exact background, got {mid:?}");
@@ -11356,9 +12011,7 @@ mod autotest_generated {
             "the half-way colour lies between the ends, got {c:?}"
         );
 
-        // A gradient without stops paints nothing and has nothing to fade
-        // (a gradient WITH stops fades - `background_face_tween_tests`): it
-        // keeps the nearer endpoint.
+        // Stop-less gradients cannot interpolate smoothly and fall back to the discrete midpoint switch.
         let gradient = CssProperty::background_content(
             vec![B::LinearGradient(LinearGradient::default())].into(),
         );
@@ -11378,10 +12031,7 @@ mod autotest_generated {
         };
         let colour = CssProperty::background_color(B::Color(blue));
         let unset = CssProperty::auto(CssPropertyType::BackgroundColor);
-        // A tab whose hover colour goes away when the pointer leaves: the
-        // colour fades out to the transparent a background without one
-        // shows, hue kept, instead of the tween holding no value for its whole
-        // duration (which restyled the tab on every frame and showed nothing).
+        // Unset `background-color` fades to/from transparent with the active color's RGB preserved.
         for (from, to, alpha) in [(&colour, &unset, 191), (&unset, &colour, 64)] {
             let quarter = from.interpolate(to, 0.25, &r);
             let CssProperty::BackgroundColor(CssPropertyValue::Exact(B::Color(c))) = quarter else {
@@ -11462,7 +12112,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- parse_css_property --------------------------------------------------
+    // parse_css_property
 
     #[test]
     #[cfg(feature = "parser")]
@@ -11648,7 +12298,7 @@ mod autotest_generated {
         assert!(parse_css_property(CssPropertyType::Width, "garbage 100px").is_err());
     }
 
-    // ---- parse_combined_css_property ------------------------------------------
+    // parse_combined_css_property
 
     #[test]
     #[cfg(feature = "parser")]
@@ -11752,7 +12402,7 @@ mod autotest_generated {
         let _ = parse_combined_css_property(CombinedCssPropertyType::Border, &nested);
     }
 
-    // ---- CssParsingError round-trip -------------------------------------------
+    // CssParsingError round-trip
 
     #[test]
     #[cfg(feature = "parser")]
@@ -11798,11 +12448,8 @@ mod autotest_generated {
     }
 }
 
-/// A `transform` tweens: two lists of the same functions interpolate
-/// function by function (CSS Transforms 1, section 9), and `none` stands for
-/// the identity of the other side's functions. It used to hold its start value
-/// until the midpoint and then jump, so a chevron turned on open / close
-/// flipped half way through the tween instead of turning.
+/// Verifies function-by-function `transform` interpolation per CSS Transforms 1 section 9 (`none`
+/// acts as identity for the paired list).
 #[cfg(test)]
 mod transform_tween_tests {
     use super::*;
@@ -11895,9 +12542,7 @@ mod transform_tween_tests {
         }
     }
 
-    /// Lists of different functions have no per-function tween: they keep
-    /// the old discrete half-way switch (CSS would decompose the matrices; a
-    /// turn is not ambiguous there, but a mixed list is a different feature).
+    /// Verifies that lists of differing transform functions fall back to a discrete midpoint switch.
     #[test]
     fn mismatched_lists_still_switch_half_way() {
         let r = linear();
@@ -11908,22 +12553,8 @@ mod transform_tween_tests {
     }
 }
 
-/// A face that changes between two GRADIENTS of the same shape fades stop by
-/// stop (ANIM8, 2026-10-03). flora's buttons are gradient faces (a paper face
-/// that hovers to a lighter paper, a stone with a streak), and a background
-/// tween understood only one solid colour: anything else held its start face
-/// until the midpoint and then jumped - a declared hover fade that snapped
-/// half way. Layers pair up one to one: colour with colour, a gradient with a
-/// gradient of the same kind and number of stops, whose colours AND positions
-/// tween (CSS Images 4); a colour pairs with a gradient as that gradient in
-/// one colour. Faces that do not pair up cross-fade, the way a browser fades
-/// one picture into another.
-///
-/// flora's blue stone - the primary button - is six layers, three of them
-/// radial, and its streak moves its stops on hover: until the user saw it
-/// ("it switches immediately to the hover state without interpolating the
-/// gradient, glow, etc.", 2026-10-07) only linear gradients with stops in
-/// place paired, and the stone held its face and jumped.
+/// Verifies layer-by-layer background interpolation: matching colors, matching gradient shapes/stop
+/// counts, solid-to-gradient promotion, and cross-fade fallback for mismatched shapes or layer counts.
 #[cfg(test)]
 mod background_face_tween_tests {
     use super::*;
@@ -12016,7 +12647,7 @@ mod background_face_tween_tests {
         })
     }
 
-    /// An elliptical radial gradient centred at (`x` %, `y` %).
+    /// An elliptical radial gradient centered at (`x` %, `y` %).
     fn radial_at(x: isize, y: isize, stops: &[(isize, ColorU)]) -> B {
         B::RadialGradient(RadialGradient {
             shape: Shape::Ellipse,
@@ -12041,7 +12672,7 @@ mod background_face_tween_tests {
         }
     }
 
-    /// `(offset in %, colour)` of every stop of a linear or radial layer.
+    /// `(offset in %, color)` of every stop of a linear or radial layer.
     fn stops(layer: &B) -> Vec<(f32, ColorU)> {
         let of = |s: &[NormalizedLinearColorStop]| {
             s.iter()
@@ -12087,10 +12718,7 @@ mod background_face_tween_tests {
 
     #[test]
     fn a_stone_of_radial_layers_tweens_every_layer_and_its_streak_moves() {
-        // flora's stone, cut down to two of its six layers: the radial gem
-        // (the same at rest and hovered) and the specular streak, which
-        // brightens AND widens under the pointer (flora.css's
-        // `.btn-primary:hover::before`).
+        // Two-layer gradient fixture: stationary radial layer plus a linear streak that shifts stops on hover.
         let gem = radial_at(
             30,
             12,
@@ -12180,7 +12808,7 @@ mod background_face_tween_tests {
     #[test]
     fn a_colour_fades_into_a_gradient_and_back() {
         // flat's neutral button on a dark desktop rests on the desktop's
-        // button face (one colour) and hovers to Office's gradient.
+        // button face (one color) and hovers to Office's gradient.
         let r = linear();
         let solid = background(vec![B::Color(rgb(100, 0, 0))]);
         let gradient = background(vec![face(rgb(200, 0, 0), rgb(0, 0, 100), 100)]);
@@ -12230,9 +12858,7 @@ mod background_face_tween_tests {
 
     #[test]
     fn a_cross_fade_into_a_translucent_face_fades_the_old_face_out() {
-        // A linear and a radial gradient have no stops in common: the old
-        // face goes as the new one comes, or it would show through the new
-        // face at the end and jump away when the tween is over.
+        // Incompatible gradient shapes cross-fade rather than snapping at the end.
         let r = linear();
         let paper = face(rgb(250, 250, 250), rgb(230, 230, 230), 100);
         let glow = radial_at(
@@ -12291,8 +12917,7 @@ mod background_face_tween_tests {
 
     #[test]
     fn faces_of_images_keep_the_half_way_switch() {
-        // An image has no colour to fade: a face made of one switches half
-        // way, as a discrete property does.
+        // Images have no color stops to fade and switch discretely at the midpoint.
         let r = linear();
         let a = background(vec![B::Image(AzString::from_const_str("a.png"))]);
         let b = background(vec![B::Image(AzString::from_const_str("b.png"))]);
@@ -12301,15 +12926,8 @@ mod background_face_tween_tests {
     }
 }
 
-/// A box shadow tweens (CSS Backgrounds 3 s7.1, "a shadow list"): two
-/// shadows tween every length and their colour, and a slot with no shadow
-/// takes a transparent shadow of zero size as its twin, so a shadow that
-/// comes or goes fades in or out. An inset shadow has no outset twin: it
-/// fades out through nothing, and the other comes in.
-///
-/// flora's hover glow is two shadows - the gold rim and the bloom off the
-/// stone - and its pressed well, its lip and its keyboard ring are shadows
-/// too. A shadow had no interpolation: every one of them held, then jumped.
+/// Verifies box-shadow list interpolation per CSS Backgrounds 3 section 7.1 (paired shadows tween
+/// lengths and color; added/removed shadows fade via zero-size transparent twins; inset/outset pairs switch).
 #[cfg(test)]
 mod shadow_tween_tests {
     use super::*;
@@ -12488,11 +13106,7 @@ mod shadow_tween_tests {
     }
 }
 
-/// `font-variant-numeric` (CSS Fonts 4 s6.7): `normal | [ <numeric-figure-values>
-/// || <numeric-spacing-values> || <numeric-fraction-values> || ordinal ||
-/// slashed-zero ]`, inherited. It was not a property at all - the declaration
-/// was dropped as unknown - although the shaper supports the OpenType
-/// features (`lnum`, `onum`, `pnum`, `tnum`, `frac`, `afrc`, `ordn`, `zero`).
+/// Tests `font-variant-numeric` (CSS Fonts 4 section 6.7) parsing and OpenType feature mapping.
 #[cfg(test)]
 mod font_variant_numeric_tests {
     use super::*;
@@ -12558,13 +13172,8 @@ mod font_variant_numeric_tests {
     }
 }
 
-/// The `font-variant` shorthand (CSS Fonts 4 s6.11): `normal | none | [
-/// <common-lig-values> || ... || <numeric-figure-values> || ... ||
-/// <caps-values> || ... ]`, each longhand at most once and the ones left out
-/// reset. Azul has `font-variant-numeric` and `font-variant-caps`; the
-/// keywords of the others are taken and set nothing, so a declaration that
-/// names them still applies. The shorthand was not parsed at all: `font-variant:
-/// small-caps` was dropped as unknown.
+/// Tests `font-variant` shorthand (CSS Fonts 4 section 6.11) parsing, longhand resets, and
+/// ignored spec sub-keywords.
 #[cfg(test)]
 mod font_variant_shorthand_tests {
     use super::*;
@@ -12671,12 +13280,8 @@ mod font_variant_shorthand_tests {
     }
 }
 
-/// `font-feature-settings` (CSS Fonts 4 s6.12): `normal | <feature-tag-value>#`
-/// where `<feature-tag-value> = <opentype-tag> [ <integer [0,inf]> | on | off ]?`,
-/// inherited. The tag is a quoted string of four printable ASCII characters,
-/// case-sensitive; a missing value means 1, `on` 1 and `off` 0; a tag given
-/// twice takes its last value. AzDrive asks for `tnum` (the size and date
-/// columns), `dlig` and `ss01` this way.
+/// Tests `font-feature-settings` (CSS Fonts 4 section 6.12): 4-byte ASCII tags, `on`/`off`/integer
+/// values, and last-wins duplicate tags.
 #[cfg(test)]
 mod font_feature_settings_tests {
     use super::*;
@@ -12743,10 +13348,7 @@ mod font_feature_settings_tests {
     }
 }
 
-/// `font-variant-caps` (CSS Fonts 4 s6.6): `normal | small-caps |
-/// all-small-caps | petite-caps | all-petite-caps | unicase | titling-caps`,
-/// inherited. AzDrive's capitals (tab buttons, group titles, caps headers)
-/// are `all-small-caps` in the design.
+/// Tests `font-variant-caps` (CSS Fonts 4 section 6.6) keywords (`small-caps`, `all-small-caps`, etc.).
 #[cfg(test)]
 mod font_variant_caps_tests {
     use super::*;

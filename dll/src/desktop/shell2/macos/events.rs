@@ -25,8 +25,7 @@ use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
 use objc2_foundation::NSPoint;
 
 use super::{super::common::debug_server::LogCategory, MacOSWindow};
-// The keycode table lives in `common` so it is tested on every host: nothing in
-// CI compiles this module, so a test next to the table would never run.
+// Keycode table lives in `common` so it is tested on every host (macOS builds don't run in CI).
 use super::keyboard_layout::virtual_key_for_keycode as convert_keycode;
 // Re-export common types
 pub(super) use crate::desktop::shell2::common::event::HitTestNode;
@@ -47,12 +46,9 @@ const MACOS_KEYCODE_RALT: u16 = 0x3D;
 const MACOS_KEYCODE_RWIN: u16 = 0x36;
 const MACOS_KEYCODE_CAPSLOCK: u16 = 0x39;
 
-/// Device-DEPENDENT modifier masks (IOKit `IOLLEvent.h`), carried in the low
-/// 16 bits of `modifierFlags` next to the device-independent class flags
-/// (`Shift`, `Control`, …, all `1<<16` and above). They are the only way to
-/// tell a left modifier from its right twin AND the only way to read a
-/// release correctly: letting go of LShift while RShift is held leaves the
-/// `Shift` class flag set, so the class flag alone reports "still down".
+/// Device-dependent modifier masks (IOKit `IOLLEvent.h`) in the low 16 bits of `modifierFlags`.
+/// Needed to distinguish left/right keys and detect individual releases when the opposite twin
+/// keeps the device-independent class flag set.
 const NX_DEVICE_LCONTROL: usize = 0x0000_0001;
 const NX_DEVICE_LSHIFT: usize = 0x0000_0002;
 const NX_DEVICE_RSHIFT: usize = 0x0000_0004;
@@ -71,20 +67,13 @@ fn button_to_flags(button: MouseButton) -> u8 {
     }
 }
 
-/// Convert macOS window coordinates to Azul logical coordinates.
-///
-/// macOS uses a bottom-left origin coordinate system where Y=0 is at the bottom.
-/// Azul/WebRender uses a top-left origin coordinate system where Y=0 is at the top.
-/// This function converts from macOS to Azul coordinates.
+/// Converts macOS bottom-left window coordinates to Azul top-left logical coordinates.
 #[inline]
 pub(super) fn macos_to_azul_coords(location: NSPoint, window_height: f32) -> LogicalPosition {
     LogicalPosition::new(location.x as f32, window_height - location.y as f32)
 }
 
-/// An `NSEvent.phase` / `momentumPhase` as the engine's
-/// [`azul_core::events::ScrollPhase`]: `Stationary` is a `Changed` without
-/// motion, `Cancelled` an end; `MayBegin` (fingers resting, nothing scrolled
-/// yet) and no phase are no gesture.
+/// Maps `NSEvent` scroll/momentum phase to [`azul_core::events::ScrollPhase`].
 pub(super) fn scroll_phase_of(
     phase: objc2_app_kit::NSEventPhase,
 ) -> azul_core::events::ScrollPhase {
@@ -101,16 +90,9 @@ pub(super) fn scroll_phase_of(
     }
 }
 
-/// Result of processing an event - determines whether to redraw, update layout, etc.
+/// Result of processing a macOS event, determining redraw, relayout, or window close actions.
 ///
-/// TODO(superplan g6): this macOS-only enum is a (now less) lossy projection of
-/// `azul_core::events::ProcessEventResult` (see `convert_process_result` below —
-/// `UpdateHitTesterAndProcessAgain` and `ShouldRegenerateDomAllWindows` still
-/// collapse into coarser variants; `ShouldIncrementalRelayout` now maps 1:1 to
-/// `RegenerateLayoutIncremental`). It should be dropped in favour of the core
-/// type, but ~40 match sites in `macos/mod.rs` (owned by Group 7) consume these
-/// variants, so the conversion has to be removed there in the same pass. Left
-/// as-is to avoid breaking mod.rs.
+/// Maps from `azul_core::events::ProcessEventResult` for consumption by `macos/mod.rs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EventProcessResult {
     /// No action needed
@@ -119,14 +101,8 @@ pub enum EventProcessResult {
     RequestRedraw,
     /// Regenerate display list from existing layout tree (text edit, no DOM rebuild)
     UpdateDisplayList,
-    /// Restyle / runtime edit changed layout-affecting properties (hover/focus CSS,
-    /// `set_css_property`, `set_node_text`): re-run layout on the EXISTING StyledDom
-    /// via `incremental_relayout()` — NO DOM rebuild (the `layout_callback` is NOT
-    /// re-invoked). This is the non-lossy projection of
-    /// `ProcessEventResult::ShouldIncrementalRelayout` (previously collapsed into
-    /// `UpdateDisplayList`, which only rebuilt the display list and never re-ran
-    /// layout). Mapped to `incremental_relayout()` + `request_relayout_only()` in the
-    /// main-window input handlers.
+    /// Restyle or runtime edit changed layout properties; re-run layout on the existing `StyledDom`
+    /// via `incremental_relayout()` without invoking `layout_callback`.
     RegenerateLayoutIncremental,
     /// Full DOM rebuild needed (layout callback will be re-invoked)
     RegenerateDisplayList,
@@ -144,23 +120,15 @@ impl MacOSWindow {
             PER::ShouldReRenderCurrentWindow => EventProcessResult::RequestRedraw,
             PER::ShouldUpdateDisplayListCurrentWindow => EventProcessResult::UpdateDisplayList,
             PER::UpdateHitTesterAndProcessAgain => EventProcessResult::RegenerateDisplayList,
-            // Restyle that needs re-layout (not a DOM rebuild) now maps to its own
-            // variant instead of collapsing into UpdateDisplayList, so the main-window
-            // input handlers can route it to incremental_relayout() (the fast path)
-            // rather than forcing the full regenerate_layout().
+            // Route restyle relayouts to incremental_relayout() instead of full DOM regeneration.
             PER::ShouldIncrementalRelayout => EventProcessResult::RegenerateLayoutIncremental,
             PER::ShouldRegenerateDomCurrentWindow => EventProcessResult::RegenerateDisplayList,
             PER::ShouldRegenerateDomAllWindows => EventProcessResult::RegenerateDisplayList,
         }
     }
 
-    /// Convert a `ProcessEventResult`, fanning `ShouldRegenerateDomAllWindows`
-    /// out to every OTHER registered window first (mirrors the X11 fan-out).
-    /// The conversion to the macOS-local `EventProcessResult` erases the
-    /// all-windows information, so the fan-out must happen here — without it,
-    /// app-global changes (undo/redo, shared-state mutations from a second
-    /// window) refreshed only the window that received the event; every other
-    /// window kept rendering the stale DOM until its own next input.
+    /// Converts a `ProcessEventResult` and fans `ShouldRegenerateDomAllWindows` out to all other
+    /// registered windows before the local enum drops all-windows scope.
     fn convert_result_with_fanout(
         &mut self,
         result: azul_core::events::ProcessEventResult,
@@ -181,11 +149,8 @@ impl MacOSWindow {
         Self::convert_process_result(result)
     }
 
-    // NOTE: route_pointer_press(), route_pointer_move() and end_scrollbar_drag()
-    // are provided by the PlatformWindow trait. They wrap the ONE press router
-    // (`LayoutWindow::route_press` & co. in azul_layout::press_router), which a
-    // scripted press and the E2E runner go through too; this file adds only
-    // the platform tail (the result fan-out).
+    // `route_pointer_press`, `route_pointer_move`, and `end_scrollbar_drag` come from
+    // `PlatformWindow` (`azul_layout::press_router`); this file adds only the macOS result fan-out.
 
     /// Process a mouse button down event.
     pub fn handle_mouse_down(
@@ -201,11 +166,7 @@ impl MacOSWindow {
         // the keyboard back to the render view if a web view held it.
         self.reclaim_keyboard_from_webviews();
 
-        // The press router FIRST (before state changes): scrollbar, then
-        // content. A press a scrollbar takes is recorded (the button is still
-        // PHYSICALLY DOWN for the whole thumb drag) and swallowed by the
-        // shared helper, so every backend - and a scripted press - gets the
-        // same answer.
+        // Route through the shared press router first (scrollbar, then content) before mutating state.
         if let Some(result) = PlatformWindow::route_pointer_press(
             self,
             position,
@@ -215,7 +176,7 @@ impl MacOSWindow {
             return self.convert_result_with_fanout(result);
         }
 
-        // Save previous state BEFORE making changes
+        // Snapshot previous state before mutating window state.
         self.snapshot_window_state_baseline("macos.handle_mouse_down");
 
         // Update mouse state
@@ -238,11 +199,7 @@ impl MacOSWindow {
         // Feed Wacom/pen pressure+tilt (tablet events arrive as mouse events).
         self.feed_tablet_pen(event, position, true);
 
-        // Use V2 cross-platform event system - it will automatically:
-        // - Detect MouseDown event (left/right/middle)
-        // - Dispatch to hovered nodes (including CSD buttons with callbacks)
-        // - Handle event propagation
-        // - Process callback results recursively
+        // Dispatch via V2 cross-platform event system (hit-test diffing and callback propagation).
         let result = self.process_window_events(0);
 
         self.convert_result_with_fanout(result)
@@ -256,9 +213,8 @@ impl MacOSWindow {
         self.release_button(position, button, Some(event))
     }
 
-    /// Release `button` where the pointer is now, as the OS's release would have: for a release
-    /// a native menu's tracking loop took, so the window never heard it
-    /// (`buttons_released_meanwhile`). There is no event, so no pen state to feed.
+    /// Releases `button` at the current cursor location when a native menu tracking loop consumed
+    /// the OS mouse-up event.
     pub fn release_button_taken_by_menu(&mut self, button: MouseButton) -> EventProcessResult {
         let location = self.window.mouseLocationOutsideOfEventStream();
         let window_height = self.common.current_window_state().size.dimensions.height;
@@ -274,11 +230,7 @@ impl MacOSWindow {
         button: MouseButton,
         event: Option<&NSEvent>,
     ) -> EventProcessResult {
-        // End scrollbar drag if active (before state changes).
-        //
-        // The release must CLEAR what the press latched: `handle_mouse_down`
-        // records the button on a scrollbar hit, and a release that skipped the
-        // write would leave it down forever after the first thumb drag.
+        // End any active scrollbar drag first so the latched button state is cleared.
         let scrollbar_release = PlatformWindow::end_scrollbar_drag(
             self,
             position,
@@ -289,7 +241,7 @@ impl MacOSWindow {
             return self.convert_result_with_fanout(result);
         }
 
-        // Save previous state BEFORE making changes
+        // Snapshot previous state before mutating window state.
         self.snapshot_window_state_baseline("macos.handle_mouse_up");
 
         // Update mouse state - clear appropriate button flag
@@ -311,23 +263,11 @@ impl MacOSWindow {
             self.feed_tablet_pen(event, position, false);
         }
 
-        // Resolve a right-click context menu, but do NOT present it here: a
-        // native menu spins a synchronous nested tracking runloop, and we are
-        // holding a `&mut MacOSWindow` reconstructed from the registry's raw
-        // pointer. The tick timers run in `kCFRunLoopCommonModes` (deliberately,
-        // so blink/tweens survive menu tracking) and would take a SECOND `&mut`
-        // to this same window — aliased `&mut` plus logical re-entrancy. The
-        // view handler presents `pending_context_menu` after the borrow ends.
-        //
-        // Returning early here ALSO destroyed the mouse-up delta this handler
-        // had just recorded (`right_down = false`), so MouseUp(Right) callbacks
-        // never fired on a node that carried a context menu.
+        // Queue right-click context menu for presentation after `&mut MacOSWindow` is dropped;
+        // running a nested NSMenu tracking loop here would allow timers to alias `&mut self`, and
+        // returning early would skip dispatching MouseUp(Right).
         if button == MouseButton::Right {
-            // WHICH menu is the engine's one answer
-            // (`LayoutWindow::context_menu_under_pointer`, shared with every
-            // other shell): the front-most node under the release, walking up
-            // to the nearest node that carries a menu. A right-click on a label
-            // inside a box opens the box's menu.
+            // Resolve the front-most ancestor node carrying a context menu.
             self.resolve_context_menu(position);
         }
 
@@ -336,14 +276,8 @@ impl MacOSWindow {
         self.convert_result_with_fanout(result)
     }
 
-    /// Feed Wacom/pen pressure + tilt into the gesture manager's pen state if
-    /// `event` is a tablet event. macOS delivers tablet input as regular mouse
-    /// events whose subtype is `TabletPoint` (with pressure/tilt/rotation fields
-    /// on the NSEvent). `in_contact` = the pen tip is touching (tip == the mouse
-    /// button). This populates the W3C PointerEvent fields (pressure, tilt,
-    /// tangentialPressure, twist, eraser) so apps can read `get_pen_state()`;
-    /// the cursor + mouse events already drive the pointer. Mirrors the iOS /
-    /// Android pen feed.
+    /// Updates gesture-manager pen state from tablet-subtype mouse events for W3C PointerEvent
+    /// fields (pressure, tilt, tangential pressure, twist, eraser).
     fn feed_tablet_pen(&mut self, event: &NSEvent, position: LogicalPosition, in_contact: bool) {
         use objc2_app_kit::NSEventSubtype;
         let subtype = unsafe { event.subtype() };
@@ -359,14 +293,8 @@ impl MacOSWindow {
         self.feed_tablet_point(event, position, in_contact);
     }
 
-    /// The pen sample of a tablet-point event (a mouse event of subtype
-    /// `TabletPoint`, or an `NSEventTypeTabletPoint` of its own): pressure,
-    /// tilt, tangential pressure, rotation and the barrel buttons.
-    ///
-    /// Only what a POINT event carries is read here. Which tool it is (pen
-    /// or eraser) is a property of the PROXIMITY event (`pointingDeviceType`
-    /// is valid on proximity events only), so it is taken from the pen state
-    /// [`Self::note_tablet_proximity`] recorded.
+    /// Records a tablet-point sample (`pressure`, `tilt`, `tangentialPressure`, `rotation`, barrel
+    /// buttons); tool kind/ID come from the preceding proximity event via `note_tablet_proximity`.
     fn feed_tablet_point(&mut self, event: &NSEvent, position: LogicalPosition, in_contact: bool) {
         use azul_layout::managers::gesture::TabletToolKind;
         use objc2_app_kit::NSEventButtonMask;
@@ -402,13 +330,7 @@ impl MacOSWindow {
         );
     }
 
-    /// A pen came into the tablet's range or left it (`tabletProximity:`, or
-    /// a mouse event of subtype `TabletProximity`).
-    ///
-    /// Entering starts the pen state - `PenEnter`, the tool's kind (pen,
-    /// eraser, puck) and identity for every sample after it; leaving clears
-    /// it - `PenLeave`, which never fired on macOS. The pointer source says
-    /// a pen drives the cursor while it is in range.
+    /// Updates pen tool state and `pointer_source` on tablet proximity enter/leave events.
     fn note_tablet_proximity(&mut self, event: &NSEvent) {
         use azul_core::events::PointerSource;
         use azul_layout::managers::gesture::TabletToolKind;
@@ -433,8 +355,7 @@ impl MacOSWindow {
             TabletToolKind::Unknown
         };
         let device_id = unsafe { event.pointingDeviceID() } as u64;
-        // The tool's own identity (Wacom's serial number of THIS pen),
-        // truncated as on the other platforms: Wintab's tool ids are 32-bit.
+        // Tool serial ID truncated to 32 bits to match Wintab on other platforms.
         let tool_id = unsafe { event.uniqueID() } as u32;
         let position = self
             .common
@@ -474,11 +395,8 @@ impl MacOSWindow {
         self.convert_result_with_fanout(result)
     }
 
-    /// `tabletPoint:` - a pen sample that comes as no mouse event: what
-    /// AppKit sends when only the pressure, tilt or rotation changed (the pen
-    /// held still), so a brush that thickens with the pressure did not until
-    /// the pen moved. The position and the contact are the pointer's own
-    /// (the tip is the left button).
+    /// Handles standalone `tabletPoint:` events when pressure, tilt, or rotation changes without
+    /// cursor movement.
     pub fn handle_tablet_point(&mut self, event: &NSEvent) -> EventProcessResult {
         use objc2_app_kit::NSEventButtonMask;
         let location = unsafe { event.locationInWindow() };
@@ -508,7 +426,7 @@ impl MacOSWindow {
             return self.convert_result_with_fanout(result);
         }
 
-        // Save previous state BEFORE making changes
+        // Snapshot previous state before mutating window state.
         self.snapshot_window_state_baseline("macos.handle_mouse_move");
 
         // Update mouse state
@@ -537,8 +455,7 @@ impl MacOSWindow {
         let pen_in_contact = self.common.current_window_state().mouse_state.left_down;
         self.feed_tablet_pen(event, position, pen_in_contact);
 
-        // Update cursor based on CSS cursor properties
-        // This is done BEFORE callbacks so callbacks can override the cursor
+        // Update OS cursor from CSS cursor properties before callbacks run so callbacks can override.
         if let Some(layout_window) = self.common.layout_window.as_ref() {
             if let Some(hit_test) = layout_window
                 .hover_manager
@@ -565,7 +482,7 @@ impl MacOSWindow {
         let window_height = self.common.current_window_state().size.dimensions.height;
         let position = macos_to_azul_coords(location, window_height);
 
-        // Save previous state BEFORE making changes
+        // Snapshot previous state before mutating window state.
         self.snapshot_window_state_baseline("macos.handle_mouse_entered");
 
         // Update mouse state - cursor is now in window
@@ -585,7 +502,7 @@ impl MacOSWindow {
         let window_height = self.common.current_window_state().size.dimensions.height;
         let position = macos_to_azul_coords(location, window_height);
 
-        // Save previous state BEFORE making changes
+        // Snapshot previous state before mutating window state.
         self.snapshot_window_state_baseline("macos.handle_mouse_exited");
 
         // Update mouse state - cursor left window
@@ -618,19 +535,14 @@ impl MacOSWindow {
             let precise = unsafe { event.hasPreciseScrollingDeltas() };
             (dx, dy, precise)
         } else {
-            // Pre-10.7: use legacy deltaX/deltaY (discrete wheel events)
+            // Pre-10.7 fallback: discrete wheel deltas.
             let dx = unsafe { event.deltaX() };
             let dy = unsafe { event.deltaY() };
             (dx, dy, false)
         };
 
-        // Whether the user has "natural scrolling" on for this device, which
-        // is the same fact Wayland reports as `axis_relative_direction`.
-        // Recorded, not applied: AppKit has ALREADY inverted the deltas above
-        // to match the preference, so flipping them here would undo it. It
-        // exists for a client that wants motion in DEVICE terms — a scrollbar
-        // drag, or a viewport that should orbit with the hand rather than with
-        // the page.
+        // Record the natural-scrolling flag (matching Wayland's `axis_relative_direction`) without
+        // re-inverting deltas, since AppKit already applied it to `scrollingDeltaX/Y`.
         let direction_inverted = if has_modern_scroll {
             unsafe { event.isDirectionInvertedFromDevice() }
         } else {
@@ -641,16 +553,8 @@ impl MacOSWindow {
             lw.scroll_manager.scroll_direction_inverted = direction_inverted;
         }
 
-        // `hasPreciseScrollingDeltas` is the only place AppKit says whether the
-        // thing that scrolled was a finger or a ratcheting wheel — the motion
-        // events themselves are identical, exactly as on Wayland, where
-        // `wl_pointer.axis_source` plays the same role. Recording it here is
-        // what lets an app know a pinch is possible at all.
-        //
-        // A Magic Mouse reports precise deltas too, and is reported as
-        // `Touchpad` for that reason: the question this answers is "can this
-        // device do continuous, gesture-capable scrolling", not "is it shaped
-        // like a mouse".
+        // `hasPreciseScrollingDeltas` distinguishes continuous trackpad/Magic Mouse gestures from
+        // ratcheting wheel ticks (analogous to Wayland `wl_pointer.axis_source`).
         self.common.mouse_state_mut().pointer_source = if has_precise {
             azul_core::events::PointerSource::Touchpad
         } else {
@@ -668,8 +572,7 @@ impl MacOSWindow {
             )
         };
 
-        // Trackpad/precise deltas are already pixels; a ratcheting wheel (and the
-        // pre-10.7 fallback) reports LINES and must be scaled to match X11/Win32.
+        // Precise deltas are already pixels; discrete wheel lines scale to match X11/Win32.
         use crate::desktop::shell2::common::event::discrete_scroll_delta_to_pixels;
         let delta_x = discrete_scroll_delta_to_pixels(raw_delta_x, has_precise);
         let delta_y = discrete_scroll_delta_to_pixels(raw_delta_y, has_precise);
@@ -678,10 +581,10 @@ impl MacOSWindow {
         let window_height = self.common.current_window_state().size.dimensions.height;
         let position = macos_to_azul_coords(location, window_height);
 
-        // Save previous state BEFORE making changes
+        // Snapshot previous state before mutating window state.
         self.snapshot_window_state_baseline("macos.handle_scroll_wheel");
 
-        // Update hit test FIRST (required for scroll manager)
+        // Update hit test first so scroll_manager can resolve scroll targets.
         self.update_hit_test(position);
 
         // Trace the scroll-target resolution: the wheel only scrolls when the
@@ -714,20 +617,13 @@ impl MacOSWindow {
             );
         }
 
-        // Determine scroll input source based on event phase and precision.
-        // Trackpad gestures have hasPreciseScrollingDeltas() == true.
-        // When the gesture ends (fingers lifted), we send TrackpadEnd
-        // so the scroll timer can trigger spring-back for rubber-banding.
+        // Classify scroll input source by precision and phase so TrackpadEnd triggers rubber-band spring-back.
         let source = {
             use azul_layout::managers::scroll_state::ScrollInputSource;
             if has_precise {
                 let phase = unsafe { event.phase() };
                 let momentum_phase = unsafe { event.momentumPhase() };
-                // momentumPhase == Cancelled means the momentum scroll was
-                // interrupted (a finger landed on the trackpad). Like Ended it
-                // is the LAST event of the gesture and carries a zero delta, so
-                // omitting it left the physics timer in TrackpadContinuous and
-                // the rubber-band spring-back was never triggered.
+                // Treat Cancelled like Ended because interrupted momentum also marks gesture end with zero delta.
                 if phase == objc2_app_kit::NSEventPhase::Ended
                     || phase == objc2_app_kit::NSEventPhase::Cancelled
                     || momentum_phase == objc2_app_kit::NSEventPhase::Ended
@@ -737,10 +633,7 @@ impl MacOSWindow {
                 } else if momentum_phase == objc2_app_kit::NSEventPhase::Began
                     || momentum_phase == objc2_app_kit::NSEventPhase::Changed
                 {
-                    // The fingers are up: these deltas are the OS's momentum
-                    // tail. Classified apart so the physics timer can let the
-                    // rubber-band spring own an edge instead of being killed
-                    // by every one of them (the user never saw a spring-back).
+                    // Classify OS momentum separately so the physics timer preserves rubber-band spring-back.
                     ScrollInputSource::TrackpadMomentum
                 } else {
                     ScrollInputSource::TrackpadContinuous
@@ -750,15 +643,8 @@ impl MacOSWindow {
             }
         };
 
-        // Queue scroll input for the physics timer instead of directly setting offsets.
-        // The timer will consume these via ScrollInputQueue and push CallbackChange::ScrollTo.
-        //
-        // TrackpadEnd must pass this gate even though the phase-Ended /
-        // momentum-Ended NSEvent carries a ZERO delta: it is the signal the
-        // physics timer needs to run rubber-band spring-back after an
-        // overshoot. Gating it behind the delta threshold dropped it on every
-        // gesture end (the Wayland backend sends the equivalent explicit
-        // 0-delta TrackpadEnd from wl_pointer.axis_stop for the same reason).
+        // Queue scroll deltas for the physics timer; allow zero-delta TrackpadEnd through so
+        // overshoot rubber-banding starts when fingers lift.
         let is_trackpad_end =
             source == azul_layout::managers::scroll_state::ScrollInputSource::TrackpadEnd;
         // Whether a box took the sideways part of this event: then a
@@ -776,10 +662,7 @@ impl MacOSWindow {
 
                 if let Some((dom_id, node_id, start_timer)) =
                     layout_window.scroll_manager.record_scroll_from_hit_test(
-                        // Raw delta; direction sign applied centrally in
-                        // ScrollManager (natural-scroll flag). NOTE: macOS already
-                        // applies the system natural-scroll setting to scrollingDelta
-                        // before we see it, so the flag stays at its default here.
+                        // AppKit already applies natural-scrolling sign, so pass default sign to ScrollManager.
                         delta_x as f32,
                         delta_y as f32,
                         source,
@@ -816,15 +699,8 @@ impl MacOSWindow {
                                 || (across > 0.01
                                     && info.current_offset.x < info.max_scroll_x - 0.5)
                         });
-                    // GUARD: `start_timer` only means "the input queue was drained
-                    // when this event arrived", which the 16 ms physics tick
-                    // makes true for almost every event of a gesture. Without
-                    // also checking that the timer is not already registered,
-                    // `start_timer` below REPLACED the live `ScrollPhysicsState`
-                    // — throwing away velocity, animate targets and pending
-                    // positions mid-gesture, and resetting the tick phase. The
-                    // shared arming site in `common/event.rs` has always had
-                    // this check.
+                    // Only start the scroll timer if not already registered, so mid-gesture events
+                    // do not overwrite the active `ScrollPhysicsState`.
                     should_start_timer = start_timer
                         && !layout_window
                             .timers
@@ -858,11 +734,7 @@ impl MacOSWindow {
             }
         }
 
-        // CTRL + SCROLL IS A PINCH, as on Windows: what every browser zooms
-        // on, and on a mouse without a trackpad the only zoom gesture there
-        // is. `AppConfig::synthesize_pinch_from_ctrl_wheel` turns it off for
-        // an app where Ctrl + wheel means something else. The scroll is still
-        // delivered (with Ctrl among its modifiers), as on Windows.
+        // Synthesize pinch events from Ctrl + scroll (matching Windows), while still delivering the scroll.
         let ctrl_held = unsafe { event.modifierFlags() }.contains(NSEventModifierFlags::Control);
         if ctrl_held && self.common.app.synthesize_pinch_from_ctrl_wheel() {
             self.ctrl_scroll_pinch(
@@ -874,12 +746,7 @@ impl MacOSWindow {
             );
         }
 
-        // A Mac's page swipe ("swipe between pages: scroll left or right with
-        // two fingers", the default) arrives as this scroll gesture, and
-        // AppKit apps turn it into one where nothing scrolls sideways
-        // (Safari's back and forward). Momentum events carry no `phase` and
-        // are not part of it. Judged here, injected before the event pass, so
-        // `SwipeLeft` / `SwipeRight` reach the app as on the other platforms.
+        // Detect two-finger horizontal swipe gestures on precise non-momentum events when no box scrolled horizontally.
         if has_precise {
             use azul_layout::managers::gesture::{NativeGestureEvent, TrackpadGesturePhase};
             use objc2_app_kit::NSEventPhase;
@@ -924,16 +791,8 @@ impl MacOSWindow {
         self.convert_result_with_fanout(result)
     }
 
-    /// The pinch a Ctrl + scroll makes, injected before the event pass.
-    ///
-    /// A ratcheting wheel reports lines, a notch about one: each notch is a
-    /// pinch of its own (`began` and `ended`), 10 % per notch, as Windows'
-    /// `WM_MOUSEWHEEL` makes it. A trackpad (or Magic Mouse) scroll is one
-    /// gesture from the fingers down to their lift: one pinch, its scale
-    /// added up over the gesture's deltas (a line's worth of pixels a notch)
-    /// and its end reported; the momentum after the lift zooms nothing.
-    /// Positive deltas (a scroll up, in the direction the user's preference
-    /// gives the content) zoom in.
+    /// Synthesizes pinch gestures from Ctrl + scroll (discrete wheel ticks emit a 10% begin+end
+    /// pinch per notch; trackpad gestures accumulate deltas across phases and ignore momentum).
     fn ctrl_scroll_pinch(
         &mut self,
         ns_phase: objc2_app_kit::NSEventPhase,
@@ -968,7 +827,7 @@ impl MacOSWindow {
         } else if ns_phase == NSEventPhase::Ended || ns_phase == NSEventPhase::Cancelled {
             TrackpadGesturePhase::Ended
         } else {
-            // MayBegin (fingers resting, nothing moved) and phase-less events.
+            // Ignore MayBegin (fingers resting before movement) and phaseless events.
             return;
         };
         let notches = raw_delta_y as f32
@@ -1008,11 +867,8 @@ impl MacOSWindow {
             focused
         );
 
-        // Save previous state BEFORE making changes.
-        // For key repeats (holding a key down), macOS sends repeated keyDown events.
-        // To ensure the state-diff system detects each repeat as a new KeyDown,
-        // temporarily clear current_virtual_keycode in the snapshot so the diff
-        // sees None → Some(key) instead of Some(key) → Some(key).
+        // Snapshot previous state before mutating; for key repeats, clear `current_virtual_keycode`
+        // in the snapshot so state diffing sees `None -> Some(key)` and fires `VirtualKeyDown`.
         let is_repeat = unsafe { event.isARepeat() };
         let mut prev_snapshot = self.common.current_window_state().clone();
         if is_repeat {
@@ -1021,33 +877,12 @@ impl MacOSWindow {
         }
         self.set_previous_window_state(prev_snapshot);
 
-        // Whether THIS key event is an auto-repeat. Already read above to fix
-        // the state diff; a callback could not see it because nothing carried
-        // it into the keyboard state. A text field wants repeats, a jump
-        // button does not, and without this the two are indistinguishable.
+        // Propagate repeat flag into keyboard_state so callbacks can distinguish held repeats.
         self.common.keyboard_state_mut().is_repeat = is_repeat;
 
-        // RECORD (do not apply) the text this key produces, BEFORE the pass —
-        // the same order X11 and Wayland use. `record_text_input` only stages a
-        // pending changeset in the TextInputManager; the pass dispatches
-        // VirtualKeyDown first and the shared post-callback filter then emits
-        // `ApplyPendingTextInput` → `ApplyTextChangeset` →
-        // `ScrollCursorIntoViewAfterTextInput`, but ONLY when no callback called
-        // `prevent_default()`.
-        //
-        // This used to call `handle_text_input()` — which takes its OWN
-        // `previous = current.clone()` snapshot — AFTER the keycode had already
-        // been written into `current`. That left `previous == current`, so the
-        // None→Some(key) diff was gone and NO VirtualKeyDown ever fired for a
-        // printable key (Shift+letter included); only control chars, PUA
-        // function keys and Cmd/Ctrl combos, which skip the branch, kept theirs.
-        // It also inserted the text BEFORE dispatch, so a KeyDown handler could
-        // never suppress the insertion.
-        //
-        // Note: interpretKeyEvents → insertText: does NOT work reliably with objc2's
-        // protocol conformance. The insertText:replacementRange: method may not be called
-        // by the ObjC runtime. So we stage text here for printable characters.
-        // Control characters and modified keys (Cmd+X, Ctrl+C) are NOT inserted as text.
+        // Stage printable text via `record_text_input` before event dispatch (matching X11/Wayland)
+        // so `VirtualKeyDown` runs first and callbacks can suppress text insertion via `prevent_default()`.
+        // (`interpretKeyEvents` -> `insertText:` is unreliable under objc2 protocol conformance.)
         if let Some(ch) = character {
             let is_control_char = ch.is_control();
             let has_cmd = modifiers.contains(NSEventModifierFlags::Command);
@@ -1088,7 +923,7 @@ impl MacOSWindow {
         let key_code = unsafe { event.keyCode() };
         let modifiers = unsafe { event.modifierFlags() };
 
-        // Save previous state BEFORE making changes
+        // Snapshot previous state before mutating window state.
         self.snapshot_window_state_baseline("macos.handle_key_up");
 
         // Update keyboard state
@@ -1103,21 +938,9 @@ impl MacOSWindow {
         self.convert_result_with_fanout(result)
     }
 
-    /// Process text input from IME (called from insertText:replacementRange:)
-    ///
-    /// This is the proper way to handle text input on macOS, as it respects
-    /// the IME composition system for non-ASCII characters (accents, CJK, etc.)
-    ///
-    /// Routed through the SHARED `CallbackChange::CreateTextInput` arm (the same
-    /// one the headless runner and the debug server use) instead of a bespoke
-    /// re-implementation: the local copy dispatched the synthetic Input events
-    /// and applied the changeset correctly but omitted the arm's closing
-    /// `scroll_selection_into_view(Cursor, Instant)`, so typing ran off the
-    /// bottom of a scrollable text node without ever following the caret.
-    ///
-    /// NOT used by the key-down path any more — `handle_key_down` stages the
-    /// text with `record_text_input` and lets its own pass apply it, which is
-    /// what makes a KeyDown callback able to `prevent_default()` the insertion.
+    /// Processes IME text input (`insertText:replacementRange:`) via `CallbackChange::CreateTextInput`
+    /// so non-ASCII/CJK composition commits and scrolls the selection into view.
+    /// (Key-down printable input is staged via `record_text_input` in `handle_key_down` instead.)
     pub fn handle_text_input(&mut self, text: &str) {
         use azul_layout::callbacks::CallbackChange;
 
@@ -1140,18 +963,13 @@ impl MacOSWindow {
             has_cursor
         );
 
-        // Save previous state BEFORE making changes: the arm dispatches its own
-        // synthetic Input events and a user callback inside that dispatch may
-        // re-enter `process_window_events`, which needs a baseline.
+        // Snapshot state before dispatching synthetic Input events in case a callback re-enters.
         self.snapshot_window_state_baseline("macos.handle_text_input");
 
         let result = self.apply_user_change(&CallbackChange::CreateTextInput { text: text.into() });
 
-        // Apply the result: text edits go through the incremental path
-        // (display_list_dirty / incremental_relayout), NOT the full DOM rebuild
-        // path (a regeneration request). The display list was already regenerated
-        // inside apply_text_changeset() → update_text_cache_after_edit() →
-        // regenerate_display_list_for_dom().
+        // Route text edits through incremental relayout/display-list paths (`apply_text_changeset`
+        // already refreshed the text cache and display list).
         let event_result = self.convert_result_with_fanout(result);
         match event_result {
             EventProcessResult::RegenerateDisplayList => {
@@ -1163,10 +981,7 @@ impl MacOSWindow {
                 self.common.display_list_dirty = true;
                 self.request_redraw();
             }
-            // A text edit that changed the line count returns
-            // ShouldIncrementalRelayout. This arm was MISSING — it fell into
-            // `_ => {}`, so a reflowing edit ran no relayout and requested no
-            // frame at all and the window kept showing the pre-edit layout.
+            // Line-count changes return ShouldIncrementalRelayout; apply via incremental relayout.
             EventProcessResult::RegenerateLayoutIncremental => {
                 self.apply_incremental_relayout_result();
             }
@@ -1176,12 +991,7 @@ impl MacOSWindow {
             _ => {}
         }
 
-        // Keep frames coming while anything is animating. x11, wayland and
-        // windows all gate their next frame on `needs_animation_frame()`;
-        // macOS never asked, so a tween that nothing else repainted simply
-        // stopped — visible now that an imperative `set_css_property` can
-        // seed a CSS transition (a switch would have frozen at its `from`
-        // value instead of snapping to the new one).
+        // Keep requesting redraws while scroll animations or CSS transitions remain active.
         let still_animating = self.common.layout_window.as_ref().is_some_and(|lw| {
             lw.scroll_manager.has_active_animations() || lw.needs_animation_frame()
         });
@@ -1190,22 +1000,15 @@ impl MacOSWindow {
         }
     }
 
-    /// Process a flags changed event (modifier keys).
-    ///
-    /// A `flagsChanged:` event carries the keyCode of the ONE physical key whose
-    /// state flipped, so that is what decides which `VirtualKeyCode` to report —
-    /// the previous version only ever synthesized the `L*` twins from the
-    /// device-independent class flags, so a physical RShift/RAlt/RControl/RCmd
-    /// arrived as its left counterpart and Caps Lock produced nothing at all.
+    /// Processes a `flagsChanged:` modifier event using `keyCode` to identify the exact left/right
+    /// modifier key or Caps Lock that changed.
     pub fn handle_flags_changed(&mut self, event: &NSEvent) -> EventProcessResult {
         let modifiers = unsafe { event.modifierFlags() };
         let key_code = unsafe { event.keyCode() };
         let raw = modifiers.0 as usize;
 
-        // Is the key that changed now DOWN? Read its device-DEPENDENT bit, not
-        // the class flag: releasing one Shift while the other is held leaves the
-        // `Shift` class flag set. Caps Lock is a LOCK — the class flag IS its
-        // state and the keyboard sends a flagsChanged on each toggle.
+        // Read device-dependent modifier bits so releasing one Shift while the other stays held
+        // reports key-up accurately; Caps Lock uses the class flag because it toggles on press.
         let is_down = match key_code {
             MACOS_KEYCODE_LSHIFT => raw & NX_DEVICE_LSHIFT != 0,
             MACOS_KEYCODE_RSHIFT => raw & NX_DEVICE_RSHIFT != 0,
@@ -1220,8 +1023,7 @@ impl MacOSWindow {
             _ => return EventProcessResult::DoNothing,
         };
 
-        // Nothing to dispatch if the engine already agrees with the OS (a
-        // duplicate flagsChanged, or a modifier we re-synced on focus).
+        // Skip dispatch if engine state already matches the OS modifier state.
         let Some(vk) = self.convert_keycode(key_code) else {
             return EventProcessResult::DoNothing;
         };
@@ -1235,9 +1037,7 @@ impl MacOSWindow {
             return EventProcessResult::DoNothing;
         }
 
-        // Save previous state BEFORE making changes: this handler used to mutate
-        // in place and rely on the next handler's snapshot, which destroyed the
-        // very transition it had just produced.
+        // Snapshot previous state before updating modifier flags.
         self.snapshot_window_state_baseline("macos.handle_flags_changed");
 
         flags_changed_keyboard_state(
@@ -1260,21 +1060,14 @@ impl MacOSWindow {
             height: new_height as f32,
         };
 
-        // Store old context for comparison
+        // Save previous selector context for change detection.
         let old_context = self.dynamic_selector_context.clone();
 
-        // Save previous state BEFORE making changes. The size delta is what the
-        // shared pass turns into a `WindowResize` dispatch — this handler used to
-        // mutate in place with no snapshot and no pass, so the delta simply sat
-        // there until the NEXT handler's snapshot overwrote it and the resize
-        // was never dispatched to any callback.
+        // Snapshot previous state before updating dimensions so WindowResize diffs fire.
         self.snapshot_window_state_baseline("macos.handle_resize");
 
-        // Update window state. Size REPORTED by the OS (source = Os): the
-        // OS-sync baseline must advance in lockstep, or the next
-        // `sync_window_state()` diffs a stale baseline against the new size and
-        // echoes a `setContentSize` back at AppKit — mid-live-resize that echo
-        // carries the PREVIOUS frame's size and fights the user's drag.
+        // Record OS-reported size under `WindowStateSource::Os` to keep the OS-sync baseline aligned
+        // and prevent `sync_window_state()` from echoing stale `setContentSize` calls during live resize.
         self.common.update_window_state(
             crate::desktop::shell2::common::event::WindowStateSource::Os,
             |ws| ws.size.dimensions = new_size,
@@ -1333,16 +1126,8 @@ impl MacOSWindow {
                 .max(EventProcessResult::RequestRedraw);
         }
 
-        // RESIZE POLICY (user ruling 2026-08-08, same as Wayland/X11/Win32):
-        // a live-resize drag delivers one windowDidResize per frame, and the
-        // app's layout() is only re-invoked when a recorded window-size
-        // query answer flips or a CSS breakpoint / orientation is crossed —
-        // `request_regeneration_for_resize` folds all three signals. This
-        // replaces "the platform path requests a full DOM rebuild on every
-        // resize so that window-size checks always reflect the live size":
-        // the recorded-query channel exists precisely so the engine can tell
-        // WHICH sizes the callback cares about, instead of assuming all of
-        // them.
+        // Request full DOM regeneration on resize only when recorded window-size queries,
+        // breakpoints, or orientation change (`request_regeneration_for_resize`, matching other backends).
         let old_logical = LogicalSize::new(
             old_context.viewport_width,
             old_context.viewport_height,
@@ -1369,48 +1154,34 @@ impl MacOSWindow {
         // restyle) and consume the delta.
         let result = self.process_window_events(0);
 
-        // Either way the compositor needs a frame; the caller's RequestRedraw
-        // arm sets surface_needs_update + request_redraw, and the fast path's
-        // latch is consumed (once, coalesced) at the top of build_atomic_txn —
-        // so the pass result is floored at RequestRedraw, never below it.
+        // Ensure at least RequestRedraw so the compositor presents the resized surface.
         self.convert_result_with_fanout(result)
             .max(EventProcessResult::RequestRedraw)
     }
 
-    /// Process a file drop event (the user released the dragged files over the
-    /// window — emits `EventType::FileDrop`).
-    ///
-    /// The `NSDraggingDestination` delegate IS wired in `macos/mod.rs` on both
-    /// `GLView` and `CPUView` (registerForDraggedTypes at view creation;
-    /// draggingEntered:/draggingUpdated:/draggingExited:/performDragOperation:
-    /// forward here) — a stale TODO here previously claimed otherwise
-    /// (MWA-C-file_drop). The three `handle_file_*` methods below own all
-    /// manager mutation + one-shot clearing, so the delegate only extracts
-    /// paths + the drag location and forwards.
+    /// Processes a file drop (`EventType::FileDrop`), called by the `NSDraggingDestination`
+    /// `performDragOperation:` delegate on `GLView` / `CPUView`.
     pub fn handle_file_drop(
         &mut self,
         position: LogicalPosition,
         paths: Vec<String>,
     ) -> EventProcessResult {
-        // Save previous state BEFORE making changes
+        // Snapshot previous state before mutating window state.
         self.snapshot_window_state_baseline("macos.handle_file_drop");
-        // MWA-B7: the OS drag location is the ONLY fresh position — no
-        // mouse-move events arrive during an OS drag, so the cached cursor
-        // is stale (wherever the pointer was before the drag started).
+        // Use the OS drag location directly since no mouse-move events arrive during an OS drag.
         self.common.mouse_state_mut().cursor_position = CursorPosition::InWindow(position);
 
         // Update cursor manager with dropped file
         if !paths.is_empty() {
             if let Some(layout_window) = self.common.layout_window.as_mut() {
-                // MWA-B7: pass EVERY path — multi-file drops were silently
-                // truncated to the first file at this ingress.
+                // Pass all dropped file paths.
                 layout_window
                     .file_drop_manager
                     .set_dropped_files(paths.iter().map(|p| p.clone().into()).collect());
             }
         }
 
-        // Update hit test at the OS-provided drop location (MWA-B7).
+        // Update hit test at the OS-provided drop location.
         self.update_hit_test(position);
 
         // V2 system will detect FileDrop event from state diff
@@ -1432,21 +1203,19 @@ impl MacOSWindow {
         position: LogicalPosition,
         paths: Vec<String>,
     ) -> EventProcessResult {
-        // Save previous state BEFORE making changes
+        // Snapshot previous state before mutating window state.
         self.snapshot_window_state_baseline("macos.handle_file_drag_entered");
 
-        // Record ALL hovered files (MWA-B7).
+        // Record all hovered file paths.
         if !paths.is_empty() {
             if let Some(layout_window) = self.common.layout_window.as_mut() {
-                // MWA-B7: pass EVERY path — multi-file drops were silently
-                // truncated to the first file at this ingress.
                 layout_window
                     .file_drop_manager
                     .set_hovered_files(paths.iter().map(|p| p.clone().into()).collect());
             }
         }
 
-        // Update hit test at the OS-provided drag location (MWA-B7).
+        // Update hit test at the OS-provided drag location.
         self.common.mouse_state_mut().cursor_position = CursorPosition::InWindow(position);
         self.update_hit_test(position);
 
@@ -1459,7 +1228,7 @@ impl MacOSWindow {
     /// `EventType::FileHoverCancel`). Called by the `NSDraggingDestination`
     /// `draggingExited:` delegate (see `handle_file_drop`).
     pub fn handle_file_drag_exited(&mut self) -> EventProcessResult {
-        // Save previous state BEFORE making changes
+        // Snapshot previous state before mutating window state.
         self.snapshot_window_state_baseline("macos.handle_file_drag_exited");
 
         // Clear the hovered file; the Some -> None transition latches the
@@ -1495,15 +1264,8 @@ fn update_keyboard_state_of(
 ) {
     use azul_core::window::VirtualKeyCode;
 
-    // Convert keycode to VirtualKeyCode first.
-    //
-    // `None` — a key the LOGICAL table has no entry for — must NOT skip
-    // the whole handler the way it used to. The physical position, the
-    // lock state and the modifier set are all true regardless of whether
-    // this codebase happens to name the key's layout meaning, and
-    // returning early left them stale for exactly the keys (media, OEM,
-    // non-US extras) a positional binding is most likely to want. Only the
-    // pressed-VIRTUAL-key bookkeeping below actually needs the `vk`.
+    // Translate to VirtualKeyCode first, but continue updating physical key, modifiers, and locks
+    // even if the logical keymap returns None (e.g., media/OEM keys).
     let vk_opt = convert_keycode(keycode);
 
     if let Some(vk) = vk_opt {
@@ -1542,10 +1304,7 @@ fn update_keyboard_state_of(
         }
     }
 
-    // The PHYSICAL position of this key, which `current_virtual_keycode`
-    // cannot answer: it names what the user's LAYOUT produces, so a game
-    // binding "forward" to the W position gets Z on AZERTY. Carbon
-    // keycodes are positional, so this is a table lookup, not a guess.
+    // Record layout-independent Carbon physical keycode (unlike layout-dependent VirtualKeyCode).
     keyboard_state.current_physical_key = if is_down {
         azul_core::window::OptionPhysicalKey::Some(
             azul_core::window::PhysicalKey::from_macos_keycode(keycode),
@@ -1558,13 +1317,8 @@ fn update_keyboard_state_of(
     // recomputed wherever that set moves.
     keyboard_state.sync_modifiers();
 
-    // `locks` is NOT derivable from the pressed set: a lock is a toggle
-    // that stays engaged after its key is released, and no key event
-    // describes it. It has to be read from the OS, which is what the flags
-    // on the event carry. macOS reports only caps lock this way — its
-    // `NSEventModifierFlags` has no num-lock or scroll-lock bit (the
-    // `NumericPad` flag means "this key is on the keypad", not "num lock is
-    // on") — so the other two stay false rather than being guessed from it.
+    // Read Caps Lock from OS event flags (`NSEventModifierFlags` omits Num/Scroll Lock;
+    // `NumericPad` indicates keypad origin, not Num Lock state).
     keyboard_state.locks.caps_lock = modifiers.contains(NSEventModifierFlags::CapsLock);
 }
 
@@ -1583,18 +1337,10 @@ const FLAGS_CHANGED_KEYCODES: [u16; 9] = [
     MACOS_KEYCODE_CAPSLOCK,
 ];
 
-/// `flagsChanged:`'s change to the keyboard state: the one modifier key (or
-/// Caps Lock) whose state flipped.
+/// Applies a `flagsChanged:` modifier update to `keyboard_state`.
 ///
-/// When the LAST Cmd key comes up it also releases every other key still in
-/// the pressed set: AppKit sends no `keyUp:` for a key released while Cmd is
-/// held (NSApplication does not forward it to the key window), so after
-/// Cmd+<letter> that no menu item took, the letter would stay "held" until it
-/// was pressed again. Its key-up can no longer arrive, so this is the
-/// release; the pass `handle_flags_changed` runs dispatches it with the Cmd
-/// release (one state diff). The modifiers and Caps Lock stay: they report
-/// their own release here. A key the user still physically holds after
-/// letting go of Cmd is released too; its auto-repeat presses it again.
+/// When the last Command key is released, also clears non-modifier keys from the pressed set
+/// because `NSApplication` suppresses `keyUp:` events while Command is held.
 fn flags_changed_keyboard_state(
     keyboard_state: &mut KeyboardState,
     keycode: u16,
@@ -1644,13 +1390,10 @@ impl MacOSWindow {
         // Update WebRender document size
         let mut txn = webrender::Transaction::new();
         let device_rect = DeviceIntRect::from_size(new_size);
-        // NOTE: azul_layout outputs coordinates in CSS pixels (logical pixels).
+        // Layout outputs coordinates in CSS logical pixels.
         txn.set_document_view(device_rect, DevicePixelScale::new(hidpi_factor.inner.get()));
 
-        // Send transaction (GPU backend only — in CPU mode `render_api` is None and
-        // the WebRender document does not exist; the CPU framebuffer resize below is
-        // what matters there. This guard is C1: unconditional unwrap here aborted every
-        // macOS demo on the first resize when running on the CPU backend.)
+        // Send WebRender transaction on GPU backend only (no-op in CPU mode where render_api is None).
         if let Some(ref layout_window) = self.common.layout_window {
             if let Some(render_api) = self.common.render_api.as_mut() {
                 let document_id = crate::desktop::wr_translate2::wr_translate_document_id(
@@ -1686,12 +1429,7 @@ impl MacOSWindow {
             }
         }
 
-        // Resize CPU framebuffer if using CPU backend. The full-view
-        // invalidation is needed so drawRect runs and resizes the
-        // framebuffer - but windowDidResize already routed its event result
-        // through request_redraw()/incremental relayout above, so with a
-        // LIVE display link this bare mark only defeated the damage-rect
-        // present. Keep it solely as the no-link fallback.
+        // Trigger CPU framebuffer resize on drawRect when no DisplayLink is actively driving frames.
         if let Some(cpu_view) = &self.cpu_view {
             let link_running = self
                 .display_link
@@ -1707,14 +1445,14 @@ impl MacOSWindow {
         Ok(())
     }
 
-    /// Resolve the context menu under the pointer and QUEUE it.
-    /// Returns Some if a menu was queued, None otherwise.
-    ///
-    /// Which node's menu opens is the engine's answer
-    /// (`LayoutWindow::context_menu_under_pointer`); this adds only the
-    /// platform half. Presentation is deliberately not done here — see
-    /// `pending_context_menu` and `take_pending_context_menu` in `macos/mod.rs`.
+    /// Resolves the context menu under the pointer via `LayoutWindow::context_menu_under_pointer`
+    /// and queues it (deferred out of `&mut MacOSWindow` borrow; see `pending_context_menu`).
     fn resolve_context_menu(&mut self, position: LogicalPosition) -> Option<()> {
+        // A window with one surface shows its context menu inside itself: the engine opens it
+        // from the long press / the secondary press the common event pass sees.
+        if crate::desktop::shell2::common::event::PlatformWindow::has_one_surface(&*self) {
+            return None;
+        }
         let (owner, context_menu) = self
             .common
             .layout_window
@@ -1747,12 +1485,8 @@ impl MacOSWindow {
         Some(())
     }
 
-    /// Build the NSMenu for a context menu and park it in `pending_context_menu`
-    /// together with the view + view-space point it must pop up at.
-    ///
-    /// `pub(super)` because `show_menu_from_callback` (in `macos/mod.rs`, the
-    /// `info.open_menu()` route) parks through here too — it used to pop the
-    /// menu up synchronously while holding `&mut MacOSWindow`.
+    /// Builds an `NSMenu` and parks it in `pending_context_menu` for deferred presentation after
+    /// `&mut MacOSWindow` is released (also used by `show_menu_from_callback`).
     pub(super) fn queue_native_context_menu_at_position(
         &mut self,
         menu: &azul_core::menu::Menu,
@@ -1775,10 +1509,7 @@ impl MacOSWindow {
 
         let ns_menu = NSMenu::new(mtm);
 
-        // A drop-down is AT LEAST as wide as the control it drops out of -
-        // that is what an NSPopUpButton does, and a menu narrower than its
-        // swatch/button reads as a stray context menu (2026-09-01 request).
-        // `minimumWidth` is a floor, so a long item still widens the menu.
+        // Enforce anchor width as minimumWidth so dropdown menus are not narrower than their trigger.
         if let Some(width) = anchor.map(|a| a.size.width).filter(|w| *w > 0.0) {
             ns_menu.setMinimumWidth(f64::from(width));
         }
@@ -1786,12 +1517,7 @@ impl MacOSWindow {
         // Build menu items recursively from Azul menu structure
         Self::recursive_build_nsmenu(&ns_menu, menu.items.as_slice(), &mtm, &mut self.menu_state);
 
-        // Show the menu at the specified position. `position` is azul-logical
-        // (top-left origin, y-down); popUpMenuPositioningItem:atLocation:inView:
-        // takes the point in the VIEW's coordinate system, which is BOTTOM-left
-        // origin (neither view overrides isFlipped) — flip y once, the inverse
-        // of macos_to_azul_coords. Unflipped, the menu opened vertically
-        // mirrored (right-click near the top popped the menu near the bottom).
+        // Convert top-left Azul logical coordinates to bottom-left NSView coordinates for popUpMenu.
         let window_height = self.common.current_window_state().size.dimensions.height;
         let view_point = NSPoint {
             x: position.x as f64,
@@ -1829,12 +1555,7 @@ impl MacOSWindow {
         }
     }
 
-    /// Show a context menu using Azul window-based menu system
-    ///
-    /// This uses the same unified menu system as regular menus (crate::desktop::menu::show_menu)
-    /// but spawns at cursor position instead of below a trigger rect.
-    ///
-    /// The menu window creation is queued and will be processed in Phase 3 of the event loop.
+    /// Queues an Azul window-based context menu at `position` for creation in event-loop Phase 3.
     fn show_window_based_context_menu(
         &mut self,
         menu: &azul_core::menu::Menu,
@@ -1850,7 +1571,7 @@ impl MacOSWindow {
             None,           // No trigger rect for context menus (they spawn at cursor)
             Some(position), // Cursor position for menu positioning
             None,           // No parent menu
-            // The item picked in it runs in THIS window (`drain_loop_work`).
+            // Execute picked menu items in this window (`drain_loop_work`).
             self.common.menu_picks.clone(),
         );
 
@@ -1867,10 +1588,7 @@ impl MacOSWindow {
         self.pending_window_creates.push(menu_options);
     }
 
-    /// Recursively builds an NSMenu from Azul MenuItem array
-    ///
-    /// Delegates to `menu::build_menu_items` which handles leaf items,
-    /// submenus, separators, and MenuItemState.
+    /// Recursively populates an `NSMenu` from Azul `MenuItem`s via `menu::build_menu_items`.
     pub(crate) fn recursive_build_nsmenu(
         menu: &objc2_app_kit::NSMenu,
         items: &[azul_core::menu::MenuItem],
@@ -1920,14 +1638,8 @@ impl MacOSWindow {
             .next()
     }
 
-    // V2 Cross-Platform Event Processing
-    // NOTE: All V2 event processing methods are now provided by the
-    // PlatformWindow trait in common/event.rs. The trait provides:
-    // - process_window_events_v2() - Entry point (public API)
-    // - process_window_events() - Recursive processing
-    // - dispatch_events_propagated() - W3C Capture→Target→Bubble dispatch
-    // - apply_user_change() - Result handling
-    // This eliminates ~336 lines of platform-specific duplicated code.
+    // V2 event processing methods (`process_window_events`, `dispatch_events_propagated`,
+    // `apply_user_change`) are implemented via `PlatformWindow` in `common/event.rs`.
 }
 
 #[cfg(test)]

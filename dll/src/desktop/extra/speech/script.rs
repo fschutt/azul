@@ -1,31 +1,12 @@
-//! The script of a scripted run (`AZ_SPEECH_SCRIPT`, a JSON file a test hook names): what the
-//! scripted recognizers of the chain do, call after call. std only.
+//! JSON script parser for deterministic speech recognizer testing (`AZ_SPEECH_SCRIPT`, std-only).
 //!
-//! ```json
-//! {
-//!   "native":  [ {"refuse": "denied", "message": "the microphone is turned off for Terminal"} ],
-//!   "builtin": [ {"say": "navigate to Leipzig", "delay_ms": 300, "language": "en"},
-//!                {"say": [["delete", 0, 300, 0.99], ["it", 300, 500, 0.8]]},
-//!                {"silence": true},
-//!                {"fail": "the model ran out of memory", "after_ms": 400, "partial": "delete the"} ],
-//!   "then": "repeat",
-//!   "preference": "native_first"
-//! }
-//! ```
-//!
-//! A step is exactly one of `say` (a text, whose words are 300 ms long at probability 0.95, or a
-//! list of `[word, start_ms, end_ms, probability]`), `silence`, `refuse` (`denied` or
-//! `unavailable`, with a `message`) and `fail` (a message, `after_ms`, the `partial` text said so
-//! far). `delay_ms` (200 by default) is when the words are said, `language` what was recognised.
-//! `then` is what happens after the last step: `silence` (the default) or `repeat` (the last
-//! step again). A stream (`SpeechSession::start_stream`) walks the same steps: a `say` step is one
-//! utterance whose words come as `Partial` events when they end (at their `end_ms`, or at the step's
-//! `delay_ms` when that is sooner) and as a `Final` at `delay_ms`, a `silence` step is a stretch of
-//! quiet that gives a `Quiet` event after a second, a `refuse` ends the stream (before any event
-//! the next recognizer takes it) and a `fail` gives the words of `partial` as partials and then
-//! ends the stream with the failure. A recognizer that has no list in the script hears nothing. `preference` is who is
-//! asked first: `automatic` (the default: by the call's language and the vocabulary, as a real run
-//! does), `native_first` or `builtin_first`.
+//! Schema: `{ "native": [Step...], "builtin": [Step...], "then": "silence"|"repeat", "preference": "automatic"|"native_first"|"builtin_first" }`.
+//! Each step is one of:
+//! - `{"say": "<text>" | [[word, start_ms, end_ms, prob], ...], "delay_ms": 200, "language": "en"}`: emits `Partial` events per word and `Final` at `delay_ms`.
+//! - `{"silence": true}`: emits `Quiet` after 1 s on streams.
+//! - `{"refuse": "denied"|"unavailable", "message": "..."}`: ends the stream before fallback.
+//! - `{"fail": "<msg>", "after_ms": 200, "partial": "..."}`: emits partial words then fails.
+//! Omitted recognizer lists default to silence; `then` defaults to `"silence"`.
 
 use super::{
     json::{self, Value},
@@ -42,15 +23,15 @@ const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
 /// The longest delay a step may ask for: ten minutes of a mock clock is already a mistake.
 const MAX_DELAY_MS: f64 = 600_000.0;
 
-/// The scripts of the two recognizers a test run puts in the chain.
+/// Scripted recognizer steps for a test run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Script {
-    /// The system's recognizer; `None`: hears nothing.
+    /// System recognizer steps (`None` simulates silence).
     pub native: Option<Vec<Step>>,
-    /// The built-in recognizer; `None`: hears nothing.
+    /// Built-in recognizer steps (`None` simulates silence).
     pub builtin: Option<Vec<Step>>,
     pub then: Then,
-    /// Who is asked first (`automatic` unless the script says).
+    /// Initial recognizer preference (`automatic` by default).
     pub preference: Preference,
 }
 
@@ -68,12 +49,11 @@ pub fn heard_every_time(text: &str) -> Vec<Step> {
     }]
 }
 
-/// Reads a script.
+/// Parses a scripted recognition JSON document.
 ///
 /// # Errors
 ///
-/// A message naming what is wrong: a text that is not JSON, a member nobody knows, a step that
-/// is none of the four, a number out of range.
+/// Returns an error on invalid JSON, unknown fields, invalid step kinds, or out-of-range values.
 pub fn parse(text: &str) -> Result<Script, String> {
     if text.len() > MAX_SCRIPT_BYTES {
         return Err(format!("the script is {} bytes long, more than the {MAX_SCRIPT_BYTES} read", text.len()));
