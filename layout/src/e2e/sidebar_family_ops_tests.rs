@@ -497,6 +497,17 @@ fn the_bottom_panes_grip_dragged_by_the_mouse_follows_it_past_the_pane() {
 
 // ---- the location block's field ----
 
+/// The field takes the keyboard: the wrapper's mount does it for an app that opens the field by a rebuild (the pen's click), the
+/// initial document of this harness has no such rebuild, so the scenario puts the focus where the mount would.
+fn focus_field() -> Vec<serde_json::Value> {
+    vec![
+        frame(),
+        frame(),
+        serde_json::json!({ "op": "focus_node", "selector": ".__azul-native-text-input-container" }),
+        frame(),
+    ]
+}
+
 fn type_key(key: &str) -> Vec<serde_json::Value> {
     vec![
         serde_json::json!({ "op": "key_down", "key": key, "text": key }),
@@ -521,8 +532,8 @@ fn location_kinds(told: &Told) -> Vec<(LocationEventKind, String)> {
 
 #[test]
 fn a_field_that_opens_empty_takes_the_first_key_as_the_text() {
-    // The field takes the keyboard when it appears (no click): a key is what the user typed, the list below follows it.
-    let mut steps = vec![frame(), frame()];
+    // A key is what the user typed, the list below follows it.
+    let mut steps = focus_field();
     steps.extend(type_key("x"));
     let (result, told) = run_page("field_empty", (600, 120), &steps, |t| location_page(t, true));
     assert_passes(&result, &told);
@@ -532,7 +543,7 @@ fn a_field_that_opens_empty_takes_the_first_key_as_the_text() {
 #[test]
 fn a_field_that_opens_with_the_name_appends_the_first_key_to_it() {
     // The default: the name is in the field, the caret behind it (a rename).
-    let mut steps = vec![frame(), frame()];
+    let mut steps = focus_field();
     steps.extend(type_key("x"));
     let (result, told) = run_page("field_named", (600, 120), &steps, |t| location_page(t, false));
     assert_passes(&result, &told);
@@ -541,7 +552,7 @@ fn a_field_that_opens_with_the_name_appends_the_first_key_to_it() {
 
 #[test]
 fn enter_commits_what_was_typed_and_on_an_empty_field_it_gives_the_edit_up() {
-    let mut typed = vec![frame(), frame()];
+    let mut typed = focus_field();
     typed.extend(type_key("x"));
     typed.extend(press("Return"));
     let (result, told) = run_page("field_enter", (600, 120), &typed, |t| location_page(t, true));
@@ -553,7 +564,7 @@ fn enter_commits_what_was_typed_and_on_an_empty_field_it_gives_the_edit_up() {
         told_text(&told)
     );
 
-    let mut empty = vec![frame(), frame()];
+    let mut empty = focus_field();
     empty.extend(press("Return"));
     let (result, told) = run_page("field_enter_empty", (600, 120), &empty, |t| location_page(t, true));
     assert_passes(&result, &told);
@@ -562,7 +573,7 @@ fn enter_commits_what_was_typed_and_on_an_empty_field_it_gives_the_edit_up() {
 
 #[test]
 fn escape_gives_the_edit_up() {
-    let mut steps = vec![frame(), frame()];
+    let mut steps = focus_field();
     steps.extend(press("Escape"));
     let (result, told) = run_page("field_escape", (600, 120), &steps, |t| location_page(t, true));
     assert_passes(&result, &told);
@@ -597,10 +608,33 @@ fn diag_slop() {
     panic!("DIAG slop\n{}\n{}", responses(&result), told_text(&told));
 }
 
+fn diag_click_at(x: f32) -> String {
+    let steps = vec![
+        frame(),
+        mouse("mouse_move", x, 19.0),
+        frame(),
+        mouse("mouse_down", x, 19.0),
+        frame(),
+        mouse("mouse_up", x, 19.0),
+        frame(),
+        serde_json::json!({ "op": "hit_test", "x": x, "y": 19.0 }),
+    ];
+    let (result, told) = run("diag_click", DESKTOP, DESKTOP_WINDOW, &steps);
+    format!("x={x}: {}\n{}", responses(&result), told_text(&told))
+}
+
+#[test]
+fn diag_slop_clicks() {
+    panic!("DIAG clicks\n{}\n{}\n{}", diag_click_at(8.0), diag_click_at(18.0), diag_click_at(30.0));
+}
+
 #[test]
 fn diag_field() {
     let steps = vec![
         frame(),
+        frame(),
+        serde_json::json!({ "op": "get_focus_state" }),
+        serde_json::json!({ "op": "focus_node", "selector": ".__azul-native-text-input-container" }),
         frame(),
         serde_json::json!({ "op": "get_focus_state" }),
         serde_json::json!({ "op": "key_down", "key": "x", "text": "x" }),
