@@ -217,12 +217,15 @@ azmaps-offline-row = { $name } · { $tiles } road tiles · { $size }
 ## Saved places, imports and exports
 
 azmaps-category-places = Places
+azmaps-category-credits = Credits
 azmaps-saved = Saved
 azmaps-list-favourites = Favourites
 azmaps-list-recents = Recent destinations
 azmaps-clear-recent-destinations = Clear recent destinations and searches
 azmaps-lists-unsaved = The saved places could not be written: { $why }
 azmaps-places-title = Import and export
+azmaps-credits-title = Map data and services
+azmaps-credits = Map credits: show every source
 azmaps-import-file = Import a file …
 azmaps-import-folder = Import a folder …
 azmaps-import-formats = GPX (OsmAnd favourites too), KML or KMZ (Google My Maps, Organic Maps, MAPS.ME), GeoJSON, CSV with latitude and longitude, or the unpacked Google Takeout folder (Saved Places, Labeled places, the Saved lists).

@@ -217,12 +217,15 @@ azmaps-offline-row = { $name } · { $tiles } Straßenkacheln · { $size }
 ## Gespeicherte Orte, Import und Export
 
 azmaps-category-places = Orte
+azmaps-category-credits = Quellen
 azmaps-saved = Gespeichert
 azmaps-list-favourites = Favoriten
 azmaps-list-recents = Letzte Ziele
 azmaps-clear-recent-destinations = Letzte Ziele und Suchen löschen
 azmaps-lists-unsaved = Die gespeicherten Orte konnten nicht geschrieben werden: { $why }
 azmaps-places-title = Import und Export
+azmaps-credits-title = Kartendaten und Dienste
+azmaps-credits = Kartenquellen: alle anzeigen
 azmaps-import-file = Datei importieren …
 azmaps-import-folder = Ordner importieren …
 azmaps-import-formats = GPX (auch OsmAnd-Favoriten), KML oder KMZ (Google My Maps, Organic Maps, MAPS.ME), GeoJSON, CSV mit Breite und Länge, oder der entpackte Google-Takeout-Ordner (Gespeicherte Orte, markierte Orte, die gespeicherten Listen).

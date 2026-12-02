@@ -229,6 +229,54 @@ fn every_rect(w: &LayoutWindow) -> Vec<(usize, LogicalRect)> {
 const PHONES: [(f32, f32, f32, f32); 4] =
     [(320.0, 640.0, 24.0, 0.0), (360.0, 800.0, 24.0, 24.0), (393.0, 852.0, 59.0, 34.0), (411.0, 914.0, 48.8, 48.0)];
 
+/// The height of the credit line of the map (the app's own `ATTRIBUTION_LOOK`, as the app places it on a phone: from the left edge, at most
+/// 72 % of the window wide) around `text`; `clamp` false takes the two-line clamp out of the style.
+fn credit_height(text: &str, clamp: bool) -> f32 {
+    let look = const_css(MAPS, "ATTRIBUTION_LOOK");
+    let look = if clamp { look } else { look.replace("line-clamp: 2;", "") };
+    let mut dom = Dom::create_body().with_css("margin: 0px; width: 100%; height: 100%;").with_child(
+        Dom::create_div()
+            .with_css("position: relative; width: 411px; height: 800px;")
+            .with_id("root".into())
+            .with_child(
+                Dom::create_div()
+                    .with_css(&format!("position: absolute; left: 6px; bottom: 180px; max-width: 72%; {look}"))
+                    .with_id("credit".into())
+                    .with_child(Dom::create_span_with_text(text)),
+            ),
+    );
+    let (css, _) = azul_css::parser2::new_from_str("");
+    let styled_dom = StyledDom::create(&mut dom, css);
+    let mut window = LayoutWindow::new(FcFontCache::build()).expect("a layout window");
+    let mut window_state = FullWindowState::default();
+    window_state.size.dimensions = LogicalSize::new(411.0, 800.0);
+    window.current_window_state = window_state.clone();
+    let mut debug_messages = Some(Vec::new());
+    window
+        .layout_and_generate_display_list(
+            styled_dom,
+            &window_state,
+            &RendererResources::default(),
+            &ExternalSystemCallbacks::rust_internal(),
+            &mut debug_messages,
+        )
+        .expect("layout");
+    rect_of_id(&window, "credit").size.height
+}
+
+#[test]
+fn the_credit_line_takes_two_lines_at_most_however_long_the_credit_is() {
+    // the longest the app writes: the data's, the dark style's and the routing server's credit together
+    let long = "\u{a9} OpenFreeMap \u{a9} OpenMapTiles \u{b7} Data \u{a9} OpenStreetMap contributors \u{b7} Style: Google Maps Platform night-mode sample \
+                (Apache-2.0) \u{b7} Routing: Valhalla, FOSSGIS / \u{a9} OpenStreetMap contributors";
+    let one_line = credit_height("\u{a9} OpenStreetMap", true);
+    let clamped = credit_height(long, true);
+    let unclamped = credit_height(long, false);
+    assert!(unclamped > 2.5 * one_line, "without the clamp the long credit takes three lines or more: {unclamped} against a line of {one_line}");
+    assert!(clamped > 1.5 * one_line, "the long credit does wrap (two lines): {clamped} against a line of {one_line}");
+    assert!(clamped < 2.0 * one_line + 2.0, "with the clamp it takes two lines and no more: {clamped} against a line of {one_line}");
+}
+
 #[test]
 fn the_width_under_which_the_screen_is_a_phones_is_the_one_the_tests_of_the_app_use() {
     assert!(

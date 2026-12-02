@@ -83,6 +83,13 @@
         "tolerance": 2.0
       },
       {
+        "op": "assert_layout",
+        "selector": "#__azmaps_map-credits",
+        "property": "height",
+        "expected": 30.0,
+        "tolerance": 10.0
+      },
+      {
         "op": "wait_frame"
       },
       {

@@ -279,6 +279,20 @@ def phone_files():
     return out
 
 
+# ---- the credit line ----
+
+def credits_steps(phone):
+    """The credit line at the map's lower edge takes two lines at most (a phone's window wraps the long credit: two lines of 10 px, not four);
+    a tap on it opens the settings page at the Credits category, where every source stands in full; Cancel closes it."""
+    s = [op("set_mode", mode="light")] + tiles()
+    s += [op("assert_exists", selector="#__azmaps_map-credits")]
+    if phone:
+        s += [op("assert_layout", selector="#__azmaps_map-credits", property="height", expected=26.0, tolerance=10.0)]
+    s += click("#__azmaps_map-credits") + [op("assert_exists", selector="#appkit-settings")] + shot()   # 1 the Credits page
+    s += click("#appkit-settings-cancel") + [op("assert_not_exists", selector="#appkit-settings"), op("assert_exists", selector="#__azmaps_map")]
+    return s
+
+
 # ---- a dropped pin ----
 
 def pin_steps():
@@ -313,6 +327,8 @@ def text_size_steps(scale, phone, root_top=None, root_height=None, width=None):
           op("assert_exists", selector="#__azmaps_zoom-in")]
     if boxes:
         s += [op("assert_layout", selector="#__azmaps_search-bar", property="height", expected=float(grown(56.0, scale)), tolerance=2.0)]
+        # the credit line follows the text size only to 1.3 times and takes two lines at most: about 30 px, not four or five lines of it
+        s += [op("assert_layout", selector="#__azmaps_map-credits", property="height", expected=30.0, tolerance=10.0)]
     s += shot()                                                                                      # 1 first look
     s += type_search("Stuttgart") + [op("assert_exists", selector="#__azmaps_results")] + shot()     # 2 the results
     s += click("#__azmaps_suggestion-0") + [op("assert_exists", selector="#__azmaps_place")] + tiles() + shot()   # 3 the place
@@ -365,6 +381,20 @@ def files():
                        "away, 8 the settings page.",
         "only_on": DESKTOPS,
         "steps": window("tablet", 834, 1194, "off") + desktop_steps(),
+    }]
+    out["maps_credits_desktop.json"] = [{
+        "name": "azul_maps_credit_line_opens_the_credits_page_desktop",
+        "description": "A click on the credit line at the map's lower edge opens the settings page at the Credits category (every source in full); "
+                       "Cancel closes it. Picture: 1 the Credits page.",
+        "only_on": DESKTOPS,
+        "steps": window("desktop", 1280, 800, "off") + credits_steps(phone=False),
+    }]
+    out["maps_credits_phone.json"] = [{
+        "name": "azul_maps_credit_line_two_lines_and_the_credits_page_phone_host",
+        "description": "In a Pixel 8 sized window the credit line takes two lines at most (the long credit is cut with an ellipsis); a tap on it opens "
+                       "the settings page at the Credits category (every source in full); Cancel closes it. Picture: 1 the Credits page.",
+        "only_on": DESKTOPS,
+        "steps": window("pixel8", 411, 914, "pixel8") + credits_steps(phone=True),
     }]
     out["maps_pin_desktop.json"] = [{
         "name": "azul_maps_pin_dropped_saved_and_removed_desktop",

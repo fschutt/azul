@@ -140,6 +140,7 @@ use azul_appkit::{
     args::AppSpec,
     files::{FileJob, FileOutcome},
     l10n::{label, t_args, Arg},
+    pieces::Clickable,
     shortcuts::Shortcut,
     insets::Insets,
     ui as kit,
@@ -189,8 +190,12 @@ pub static SHORTCUTS: [Shortcut; 6] = [
 ];
 
 /// AzMaps' own categories of the settings page (`azmaps-category-<name>`): Navigation (where
-/// the position comes from), Places (imports, the review, exports).
-pub static APP_CATEGORIES: [&str; 2] = ["Navigation", "Places"];
+/// the position comes from), Places (imports, the review, exports), Credits (the map's sources in
+/// full: the line on the map shows two lines of them, a tap on it opens this page).
+pub static APP_CATEGORIES: [&str; 3] = ["Navigation", "Places", CREDITS_CATEGORY];
+
+/// The name of the Credits category in [`APP_CATEGORIES`].
+const CREDITS_CATEGORY: &str = "Credits";
 
 /// A place as `(lat, lon)` in degrees.
 type LatLon = (f64, f64);
@@ -310,8 +315,9 @@ const SECTION_HEAD: &str = "display: flex; flex-direction: row; align-items: cen
 const RECENTS_LIST: &str = "display: flex; flex-direction: column; gap: 2px; overflow-y: auto; \
                             flex-grow: 1; min-height: 0px;";
 /// The tiles' licence line - required (ODbL, CC BY), so it stays, small: map chrome, so its text follows the system's text size only up to
-/// 1.3 times (`--azul-text-scale-max`; at twice the size four lines of it would cover the map).
-const ATTRIBUTION_LOOK: &str = "--azul-text-scale-max: 1.3; font-size: 10px; color: \
+/// 1.3 times (`--azul-text-scale-max`) and it takes two lines at most, the second ending in an ellipsis (`line-clamp`: at twice the size
+/// four or five lines of it covered the map). A tap shows it all: the Credits page of the settings ([`on_credits_tap`]).
+const ATTRIBUTION_LOOK: &str = "--azul-text-scale-max: 1.3; font-size: 10px; overflow: hidden; line-clamp: 2; cursor: pointer; color: \
                            #333333; background: rgba(255,255,255,0.7); padding: 1px 4px; \
                            border-radius: 3px; @theme(flora) { color: #262521; background: \
                            rgba(251, 250, 246, 0.8); @media (prefers-color-scheme: dark) { \
@@ -1598,18 +1604,8 @@ fn screen(s: &MapState, app: &RefAny, dark: bool, frame: &ui::Frame) -> Dom {
     for part in ui::floating(s, app, frame) {
         root.add_child(part);
     }
-    // The credit of the map as it is shown: the data's, the style on show (the layer's own line names both halves of a style that
-    // follows the window's mode), and the routing server's while routes are asked of it.
-    let mut credits = MapTileLayer::default().attribution.as_str().to_string();
-    let style_credit = s.layer.theme.credit(if dark { DarkLightMode::Dark } else { DarkLightMode::Light });
-    if !style_credit.as_str().is_empty() {
-        credits.push_str(" \u{b7} ");
-        credits.push_str(style_credit.as_str());
-    }
-    if s.routing.is_none() && s.online.is_some() {
-        credits.push_str(" \u{b7} ");
-        credits.push_str(label("azmaps-routing-credit").as_str());
-    }
+    // The credit of the map as it is shown (see [`credit_parts`]), in two lines at most: a tap shows it all.
+    let credits = credit_parts(s, dark).join(" \u{b7} ");
     let spot = if wide || s.drive.nav.is_some() {
         "position: absolute; right: 4px; bottom: 3px;".to_string()
     } else {
@@ -1621,7 +1617,9 @@ fn screen(s: &MapState, app: &RefAny, dark: bool, frame: &ui::Frame) -> Dom {
         root.add_child(
             Dom::create_div()
                 .with_css(format!("{spot} {ATTRIBUTION_LOOK}").as_str())
-                .with_child(Dom::create_span_with_text(credits)),
+                .with_id(ids::MAP_CREDITS)
+                .with_child(Dom::create_span_with_text(credits))
+                .clickable("azmaps-credits", app.clone(), on_credits_tap),
         );
     }
     if s.location_denied {
@@ -1695,6 +1693,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                     drive_ui::routing_tiles_section(&s, &app),
                     offline_ui::section(&s, &app),
                     lists_ui::places_section(&s, &app),
+                    credits_section(&s, dark),
                 ],
             ))
     } else {
@@ -2229,6 +2228,44 @@ extern "C" fn on_locate(mut data: RefAny, mut info: CallbackInfo) -> Update {
 /// The kit's handle, out of the app's state.
 fn kit_of(data: &mut RefAny) -> Option<RefAny> {
     data.downcast_ref::<MapState>().map(|s| s.kit.clone())
+}
+
+/// The credits of the map as it is shown, one per source: the tiles' data (the layer's own line), the style on show (the layer's line
+/// names both halves of a style that follows the window's mode) and the routing server's while routes are asked of it.
+fn credit_parts(s: &MapState, dark: bool) -> Vec<String> {
+    let mut parts = vec![MapTileLayer::default().attribution.as_str().to_string()];
+    let style = s.layer.theme.credit(if dark { DarkLightMode::Dark } else { DarkLightMode::Light });
+    if !style.as_str().is_empty() {
+        parts.push(style.as_str().to_string());
+    }
+    if s.routing.is_none() && s.online.is_some() {
+        parts.push(label("azmaps-routing-credit").as_str().to_string());
+    }
+    parts
+}
+
+/// The Credits page of the settings: every source of the map in full, one line each (the line on the map shows two lines of them at most).
+fn credits_section(s: &MapState, dark: bool) -> kit::AppSection {
+    let mut content = Dom::create_div().with_css(COLUMN);
+    for part in credit_parts(s, dark) {
+        content.add_child(kit::note(part.as_str()));
+    }
+    if s.online.is_some() {
+        content.add_child(kit::note(geocode::source_credit(&SuggestionSource::Transitous).as_str()));
+    }
+    kit::AppSection {
+        category: APP_CATEGORIES.iter().position(|c| *c == CREDITS_CATEGORY).unwrap_or(0),
+        title: t_args("azmaps-credits-title", &[]),
+        content,
+    }
+}
+
+/// The credit line on the map: the settings page at the Credits category, where every source stands in full.
+extern "C" fn on_credits_tap(mut data: RefAny, _info: CallbackInfo) -> Update {
+    if let Some(kit_ref) = kit_of(&mut data) {
+        kit::open_settings(&kit_ref, Some(CREDITS_CATEGORY));
+    }
+    Update::RefreshDom
 }
 
 /// The gear: azul-appkit's settings page.
