@@ -1347,7 +1347,7 @@ impl_option!(
     [Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash]
 );
 
-/// Two-dimensional size in PixelValue units (width, height)
+/// Two-dimensional size in `PixelValue` units (width, height)
 /// Used for background-size and similar properties
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]

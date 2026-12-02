@@ -816,7 +816,7 @@ pub struct TimerCallbackReturn {
 }
 
 impl TimerCallbackReturn {
-    /// Creates a new TimerCallbackReturn with the given update and terminate flags.
+    /// Creates a new `TimerCallbackReturn` with the given update and terminate flags.
     ///
     /// # Arguments
     ///

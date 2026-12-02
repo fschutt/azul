@@ -221,6 +221,7 @@ fi
 if [ "$session" = fontwait ]; then
   # the font-wait A/B (scripts/ci/font_wait_series.py): AZ_QA_FONTWAIT_PLAN="control:A=a.app;control:B=b.app;..." (.app folders, one bundle id), AZ_QA_FONTWAIT_STARTS per block
   python3 "$here/font_wait_series.py" ios --out "$out/fontwait" --udid "$udid" --bundle "$bid" --starts "${AZ_QA_FONTWAIT_STARTS:-10}" \
+      ${AZ_QA_FONTWAIT_INTERLEAVE:+--interleave} \
     --plan "${AZ_QA_FONTWAIT_PLAN:?AZ_QA_FONTWAIT_PLAN}" --label "$label" 2>&1 | tee "$out/fontwait.log"
 fi
 if [ "$session" = startup ]; then

@@ -1,5 +1,5 @@
-# The compiler's sweep (ARCH29 section 9.4 A7, ARCH30-2). THIS FILE IS NOT READ BY `cargo clippy` (the azul checkout has no
-# clippy.toml: its crates are linted with the default configuration). Only the azul-apps checkout's
+# The compiler's sweep (ARCH29 section 9.4 A7, ARCH30-2). THIS FILE IS NOT READ BY `cargo clippy` (the azul checkout's own
+# clippy.toml, in its root, holds only `doc-valid-idents`). Only the azul-apps checkout's
 # `iso/scripts/ci-local.sh --lints` (iso/scripts/lints.py) points CLIPPY_CONF_DIR at this directory, so no lane's clippy run
 # turns red at the sites that are not converted yet. The run counts the sites per crate (azul-storage, azcloud-kit, AzDrive,
 # azul-bridge, AzMail, azul-mail-core), compares them with iso/lints/baseline.tsv in that checkout (which only falls) and

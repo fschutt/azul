@@ -182,6 +182,44 @@ class FakeClock:
         return self.now
 
 
+class InterleaveTests(unittest.TestCase):
+    """The fairer series (AZ_QA_FONTWAIT_INTERLEAVE=1): MISS starts of the builds taken in turn, the second variant's builds in the reverse order, so that a drift of the machine does not sit on one build"""
+
+    def test_the_miss_order_is_a_b_b_a_a_b_b_a(self):
+        order = f.interleaved_miss_order([("A", "a.apk"), ("B", "b.apk")], 4)
+        self.assertEqual([b for b, _p in order], list("ABBAABBA"))
+        self.assertEqual(sum(1 for b, _p in order if b == "A"), 4)
+
+    def test_three_builds_each_get_their_count(self):
+        order = f.interleaved_miss_order([("A", "a"), ("B", "b"), ("C", "c")], 3)
+        self.assertEqual(len(order), 9)
+        self.assertEqual({b: sum(1 for x, _ in order if x == b) for b in "ABC"}, {"A": 3, "B": 3, "C": 3})
+
+    def test_counterbalanced_blocks_reverse_the_builds_of_every_second_variant(self):
+        plan = [("control", "A", "ca"), ("control", "B", "cb"), ("bundled", "A", "ba"), ("bundled", "B", "bb")]
+        plain = [(v, b, m) for v, b, _p, m in f.blocks_of(plan)]
+        self.assertEqual(plain, [("control", "A", "miss"), ("control", "A", "hit"), ("control", "B", "miss"), ("control", "B", "hit"),
+                                 ("bundled", "A", "miss"), ("bundled", "A", "hit"), ("bundled", "B", "miss"), ("bundled", "B", "hit")])
+        balanced = [(v, b) for v, b, _p, m in f.blocks_of(plan, counterbalance=True) if m == "miss"]
+        self.assertEqual(balanced, [("control", "A"), ("control", "B"), ("bundled", "B"), ("bundled", "A")])
+
+    def test_every_miss_start_installs_its_build_first_and_starts_from_an_empty_cache(self):
+        events = []
+        with tempfile.TemporaryDirectory() as d:
+            results = f.run_interleaved_miss(lambda clear: (events.append(("start", clear)), console(1000.0, MARKS_MISS))[1], lambda p: events.append(("install", p)),
+                                             "control", [("A", "a.apk"), ("B", "b.apk")], 2, d, log=lambda *_: None)
+            self.assertEqual([r["build"] for r in results], ["A", "B"])
+            self.assertTrue(all(r["mode"] == "miss" and r["summary"]["n"] == 2 for r in results))
+            self.assertEqual(len(list((Path(d) / "starts").glob("control-A-miss-*.txt"))), 2)
+        installs = [p for kind, p in events if kind == "install"]
+        self.assertEqual(installs, ["a.apk", "b.apk", "a.apk", "b.apk", "b.apk", "a.apk"])     # the two warm-ups, then A B B A
+        self.assertTrue(all(clear is True for kind, clear in events if kind == "start"))
+
+    def test_both_sessions_pass_the_switch_on(self):
+        for name in ("android_qa.sh", "ios_qa.sh"):
+            self.assertIn("${AZ_QA_FONTWAIT_INTERLEAVE:+--interleave}", (Path(__file__).resolve().parent / name).read_text(encoding="utf-8"), name)
+
+
 class AndroidRunnerTests(unittest.TestCase):
     def run_start(self, clear):
         log = []

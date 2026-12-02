@@ -205,7 +205,7 @@ impl Default for UpdateSettings {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct NamedFont {
-    /// The font family name to use in CSS (e.g. "Roboto", "MyCustomFont")
+    /// The font family name to use in CSS (e.g. `"Roboto"`, `"MyCustomFont"`)
     pub name: AzString,
     /// Raw TTF or OTF font file bytes.
     pub bytes: U8Vec,
@@ -758,6 +758,7 @@ impl crate::refany::RefAnyHolder for AnimationFunction {
 }
 
 /// Configuration for platform-driven animations, including momentum scrolling physics and caret/selection tweens.
+///
 /// A duration of `0` disables a tween; caret blinking is paused while a caret tween is active.
 #[derive(Debug, Clone)]
 #[repr(C)]
@@ -2462,7 +2463,7 @@ impl ImageRef {
     }
 
     /// Get a pointer to the raw bytes for debugging/profiling purposes
-    /// Returns a unique pointer for this ImageRef's data
+    /// Returns a unique pointer for this `ImageRef`'s data
     ///
     /// # Returns
     ///
@@ -2674,7 +2675,7 @@ pub const fn image_ref_hash_to_image_key(hash: ImageRefHash, namespace: IdNamesp
     }
 }
 
-/// Returns the hash of the FontRef (fast)
+/// Returns the hash of the `FontRef` (fast)
 #[must_use]
 pub fn font_ref_get_hash(fr: &FontRef) -> u64 {
     fr.get_hash()
