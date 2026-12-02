@@ -481,7 +481,10 @@ def audit(layout_answer, a11y_answer, state_answer, bars, orientation, scroll_an
                              "container_h": round(st.get("container_height", 0.0), 1), "content_w": round(st.get("content_width", 0.0), 1),
                              "max_scroll_x": round(st["max_scroll_x"], 1)})
     sideways.sort(key=lambda e: -e["max_scroll_x"])
-    result["sideways_scroll"] = {"count": len(sideways), "top": sideways, "scrollers": len(scroll_states(scroll_answer)), "offset_at_reading": offsets}
+    # a ROW that scrolls sideways (chips, a strip of tabs) is by design; a tall one is the page or a big pane: that is the finding (SIDEWAYS_ROW_MAX_SHARE)
+    page_level = [e for e in sideways if e.get("container_h", 0.0) > SIDEWAYS_ROW_MAX_SHARE * height_dp]
+    result["sideways_scroll"] = {"count": len(sideways), "page_level": len(page_level), "rows": len(sideways) - len(page_level), "top": sideways,
+                                 "scrollers": len(scroll_states(scroll_answer)), "offset_at_reading": offsets}
 
     # -- text-bearing boxes that cross the window or a clipping ancestor
     cut = []
@@ -601,7 +604,7 @@ def report_markdown(audits, label=""):
         out += [f"### Text that is a localisation key instead of words: {rk['count']}", ""]
         out += _table(rk["top"], ["node", "role", "text", "x", "y", "w", "h"])
         sw = a["sideways_scroll"]
-        out += [f"### Scroll containers whose content is wider than the container: {sw['count']} of {sw['scrollers']} (the page scrolls sideways)", ""]
+        out += [f"### Scroll containers whose content is wider than the container: {sw['count']} of {sw['scrollers']} ({sw.get('page_level', sw['count'])} page-level: the page scrolls sideways; {sw.get('rows', 0)} rows by design)", ""]
         if sw["top"]:
             out += ["| node | container w x h (dp) | content w | scrolls sideways by |", "|---|---|---|---|"]
             out += [f"| {e['node']} | {e['container_w']} x {e['container_h']} | {e['content_w']} | {e['max_scroll_x']} |" for e in sw["top"][:LIST_LIMIT]] + [""]

@@ -5319,6 +5319,14 @@ pub trait PlatformWindow {
 
             CallbackChange::QueueWindowStateSequence { states } => {
                 let mut result = ProcessEventResult::DoNothing;
+                // A queued state sets the window's own fields (title, size, position, flags) only where it differs from the state before
+                // it in the sequence. A callback that ran between two states (a click's handler that puts the window on a simulated phone
+                // sets the display preset and the system bars) changed them on the window, and a later state built before it carries the
+                // old values: it must not undo that.
+                let mut before = {
+                    let current = self.get_current_window_state();
+                    (current.title.clone(), current.size, current.position, current.flags)
+                };
                 for queued_state in states {
                     let mut old_state = self.get_current_window_state().clone();
                     // Route each queued state through the scrollbar press router first.
@@ -5340,11 +5348,25 @@ pub trait PlatformWindow {
                             current.pointer_seats = queued_state.pointer_seats.clone();
                             current.keyboard_state = queued_state.keyboard_state.clone();
                             current.keyboard_seats = queued_state.keyboard_seats.clone();
-                            current.title = queued_state.title.clone();
-                            current.size = queued_state.size;
-                            current.position = queued_state.position;
-                            current.flags = queued_state.flags;
+                            if queued_state.title != before.0 {
+                                current.title = queued_state.title.clone();
+                            }
+                            if queued_state.size != before.1 {
+                                current.size = queued_state.size;
+                            }
+                            if queued_state.position != before.2 {
+                                current.position = queued_state.position;
+                            }
+                            if queued_state.flags != before.3 {
+                                current.flags = queued_state.flags;
+                            }
                         });
+                    before = (
+                        queued_state.title.clone(),
+                        queued_state.size,
+                        queued_state.position,
+                        queued_state.flags,
+                    );
 
                     for seat in queued_state.pointer_seats.as_ref() {
                         if let Some(pos) = seat.state.cursor_position.get_position() {
