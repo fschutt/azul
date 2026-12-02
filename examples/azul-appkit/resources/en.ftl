@@ -251,3 +251,21 @@ kit-update-later = Later
 kit-update-skip = Skip this version
 kit-update-failed = The update could not be started: { $reason }
 kit-update-no-manager = AzInstallManager was not found. Close the app and open AzInstallManager to finish the update.
+
+## The flow editor's quick access (the formatting buttons of the collapsed rail of a writing app)
+kit-flow-undo = Undo
+kit-flow-redo = Redo
+kit-flow-bold = Bold
+kit-flow-italic = Italic
+kit-flow-underline = Underline
+kit-flow-strike = Strikethrough
+kit-flow-code = Code
+kit-flow-size-down = Smaller text
+kit-flow-size-up = Larger text
+kit-flow-bullets = Bulleted list
+kit-flow-numbers = Numbered list
+kit-flow-checklist = Checklist
+kit-flow-heading = Heading
+kit-flow-quote = Quote
+kit-flow-outdent = Decrease indent
+kit-flow-indent = Increase indent

@@ -37,6 +37,8 @@
 //! - [`history`]: undo / redo of whole-state snapshots ([`UndoHistory`]).
 //! - [`follow`]: the top-edge rule of a list with a Preview (the selection and the Preview follow the row at
 //!   the list's top edge while it scrolls; a tap holds them until it scrolls on), plain data.
+//! - `flow` (feature `azul`): the FLOW editor the writing apps share (AzWriter, AzNotes): the page the
+//!   text flows on, the formatting quick access of the sidebar's rail and what a tap on it runs.
 //! - `form` (feature `azul`): whether a window is a phone's or a desktop's, how the sidebar starts, what a
 //!   choice does to a phone's drawer, the tab strip's offsets.
 //! - `list` (feature `azul`): the rows of an app's own scroll box that are in view.
@@ -92,6 +94,7 @@ pub mod csv;
 pub mod data;
 pub mod files;
 pub mod find;
+pub mod flow_rules;
 pub mod follow;
 pub mod history;
 pub mod insets;
@@ -119,6 +122,8 @@ mod clickable_tests;
 
 #[cfg(feature = "azul")]
 pub mod backstage;
+#[cfg(feature = "azul")]
+pub mod flow;
 #[cfg(feature = "azul")]
 pub mod form;
 #[cfg(feature = "azul")]
