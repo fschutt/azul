@@ -674,6 +674,9 @@ pub mod window;
 /// Window state types (keyboard, mouse, DPI, focus).
 #[cfg(feature = "text_layout")]
 pub mod window_state;
+/// The window's tab content (a ribbon's band) folds away by itself in a window of compact height (a phone held sideways).
+#[cfg(feature = "text_layout")]
+pub mod tab_fold;
 /// XML and XHTML parsing for declarative UI definitions.
 #[cfg(feature = "xml")]
 // Scoped (was crate-wide): incremental parser-state assignments.

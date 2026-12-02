@@ -2552,6 +2552,10 @@ pub struct CommonWindowState {
     /// The platform id of the window that owns this one (`WindowCreateOptions::owned`),
     /// 0 for a window nobody owns. The owner's close asks this window to close.
     pub owner_window_id: u64,
+    /// What the engine knows of the fold of this window's tab content (`WindowFlags::tab_content_hidden`): who decided it,
+    /// so that a window of compact height (a phone held sideways) starts folded and a decision of the app's or of a person's
+    /// holds for the session ([`Self::settle_tab_fold`], `azul_layout::tab_fold`).
+    pub tab_fold: azul_layout::tab_fold::TabFold,
 }
 
 impl CommonWindowState {
@@ -2717,7 +2721,9 @@ impl CommonWindowState {
         old_logical: azul_core::geom::LogicalSize,
         new_logical: azul_core::geom::LogicalSize,
     ) -> bool {
-        let full = self.resize_needs_full_regeneration(old_logical, new_logical);
+        // A resize across the compact height folds or unfolds the tab content: the DOM is built again for the new flag.
+        let folded_by_the_engine = self.settle_tab_fold(new_logical.height);
+        let full = self.resize_needs_full_regeneration(old_logical, new_logical) || folded_by_the_engine;
         if full {
             self.request_regeneration(azul_core::callbacks::RelayoutReason::Resize);
         } else {
@@ -2826,7 +2832,25 @@ impl CommonWindowState {
             menu_release_owed: false,
             menu_picks: crate::desktop::menu::MenuPicks::default(),
             owner_window_id: 0,
+            tab_fold: azul_layout::tab_fold::TabFold::new(),
         }
+    }
+
+    /// Settles the fold of the window's tab content for a window `height` dp high, before a layout: a window of compact height
+    /// (a touch platform or a simulated phone under 480 dp: a phone held sideways) starts with the content folded, the chevron
+    /// unfolds it, and what the app started with or a person chose holds for the session (`azul_layout::tab_fold`). The flag is
+    /// the app's own window flag, changed as a callback's `modify_window_state` changes it. Returns whether it changed: the
+    /// layout the caller is about to run (or schedules) builds the DOM for the new value.
+    pub fn settle_tab_fold(&mut self, height: f32) -> bool {
+        let mut flags = self.current_window_state.flags;
+        if !self.tab_fold.settle(&mut flags, height) {
+            return false;
+        }
+        let hidden = flags.tab_content_hidden;
+        self.update_window_state(WindowStateSource::App, |state| {
+            state.flags.tab_content_hidden = hidden;
+        });
+        true
     }
 
     /// Returns the last OS-reported desktop theme (the window's displayed theme is `current_window_state().theme`).
@@ -4174,6 +4198,11 @@ pub trait PlatformWindow {
         };
 
         self.poll_transient_mailbox();
+        // The fold of the tab content for the window's height, as a window of compact height starts it: before the DOM is
+        // built, so that the build reads the flag the window has (the first layout of a phone held sideways included).
+        let common = self.get_common_mut();
+        let height = common.current_window_state().size.dimensions.height;
+        common.settle_tab_fold(height);
         // Every layout pass ends with the accessibility pass; the refill below
         // only runs when none did (`refill_a11y_tree_unless_refreshed`).
         let a11y_updates_before = self.a11y_tree_updates();
