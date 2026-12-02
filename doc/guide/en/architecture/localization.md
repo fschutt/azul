@@ -143,6 +143,15 @@ let body = info.translate("backup-done".into(), vec![FluentArgKV {
 }].into());
 ```
 
+## The Engine's Own Words
+
+A widget of the engine (the window controls of a title bar, a sidebar's handle) has words of its own that no app wrote: the
+names it tells a screen reader. It cannot ask an app for them, because an app may register no resources at all, so the widget
+declares a key (`String::tr("azul-csd-close")` as an accessible name, a description, a tooltip title) and the window says it with
+the engine's table of words, English and German (`layout/src/engine_words.rs`, one row per key named
+`azul-<widget>-<what>`). An app that wants other words, or another language, defines the same id in its own resources: its
+message wins. A key nobody has a word for is said as it is.
+
 ## Translation Completeness
 
 In large applications, it is easy to forget to translate a string. Azul provides a 
