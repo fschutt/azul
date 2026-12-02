@@ -172,6 +172,7 @@ fn the_assertion_needs_a_keyboard_and_the_op_a_height() {
             { "op": "set_keyboard_inset", "height": -5 },
             { "op": "set_keyboard_inset", "height": 120 },
             { "op": "assert_above_keyboard", "selector": "#nothing" },
+            { "op": "assert_above_keyboard", "selector": "" },
             { "op": "assert_above_keyboard" },
         ]),
     );
@@ -181,9 +182,28 @@ fn the_assertion_needs_a_keyboard_and_the_op_a_height() {
         .filter(|s| s.status != "pass")
         .map(|s| (s.op.clone(), s.error.clone().unwrap_or_default()))
         .collect();
-    assert_eq!(failed.len(), 4, "four steps refuse: {failed:#?}");
+    assert_eq!(failed.len(), 5, "five steps refuse: {failed:#?}");
     assert!(failed[0].1.contains("no keyboard is up"), "{:?}", failed[0]);
     assert!(failed[1].1.contains("no height"), "a negative height is refused: {:?}", failed[1]);
     assert!(failed[2].1.contains("no node matches"), "{:?}", failed[2]);
-    assert!(failed[3].1.contains("missing 'selector'"), "{:?}", failed[3]);
+    assert!(failed[3].1.contains("'selector' is empty"), "{:?}", failed[3]);
+    assert!(failed[4].1.contains("nothing is focused"), "without a selector the focused node is meant: {:?}", failed[4]);
+}
+
+/// Without a selector the assertion is about the focused node: the field the person types in, whatever the app calls it.
+#[test]
+fn without_a_selector_the_assertion_is_about_the_focused_node() {
+    let (result, _) = run(
+        "focused_node_above_keyboard",
+        200.0,
+        false,
+        serde_json::json!([
+            { "op": "wait_frame" },
+            { "op": "focus_node", "selector": "#field" },
+            { "op": "set_keyboard_inset", "height": 120 },
+            { "op": "wait_frame" },
+            { "op": "assert_above_keyboard" },
+        ]),
+    );
+    assert!(result.status == "pass" && result.steps_failed == 0, "scenario failed:\n{}", failures(&result));
 }

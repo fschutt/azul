@@ -7545,7 +7545,7 @@ impl AssertionResult {
 /// | `assert_css`         | `selector`, `property`, `expected`           |
 /// | `assert_app_state`   | `path`, `expected`                           |
 /// | `assert_scroll`      | `selector`, `x?`, `y?`, `tolerance?`         |
-/// | `assert_above_keyboard` | `selector`, `tolerance?`                  |
+/// | `assert_above_keyboard` | `selector?` (the focused node), `tolerance?` |
 /// | `assert_screenshot`  | `reference`, `threshold?`, `max_diff_ratio?`, `save_actual?` |
 /// | `assert_state_machines_idle` | `damage?`                            |
 /// | `assert_manager_invariants`  | `managers?`, `cross?`                |
@@ -8730,12 +8730,12 @@ fn json_values_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     }
 }
 
-/// `assert_above_keyboard`: assert that the first node matching `selector` is drawn above the keyboard.
+/// `assert_above_keyboard`: assert that a node is drawn above the keyboard: the first node matching `selector`, else the focused one.
 ///
 /// The bottom edge of its box on the screen, with the scroll offsets over it, is not below the
 /// keyboard's top edge. Optional `tolerance` (default 0.5 px). Fails, and says so, while no keyboard
-/// is up (put one up with `set_keyboard_inset`): with none every node is above it and the assertion
-/// would hold for any layout.
+/// is up (put one up with `set_keyboard_inset`, or on a phone raise the real one by tapping a field):
+/// with none every node is above it and the assertion would hold for any layout.
 #[cfg(feature = "std")]
 fn eval_assert_above_keyboard(
     params: &serde_json::Value,
@@ -8744,10 +8744,6 @@ fn eval_assert_above_keyboard(
     if let Some(bad) = reject_unknown_params("assert_above_keyboard", params, &["selector", "tolerance"]) {
         return bad;
     }
-    let selector = match params.get("selector").and_then(|v| v.as_str()) {
-        Some(s) if !s.is_empty() => s,
-        _ => return AssertionResult::fail("assert_above_keyboard: missing 'selector' parameter"),
-    };
     let tolerance: f64 = params
         .get("tolerance")
         .and_then(serde_json::Value::as_f64)
@@ -8756,34 +8752,59 @@ fn eval_assert_above_keyboard(
     let Some(keyboard_top) = layout_window.keyboard_top_edge() else {
         return AssertionResult::fail(
             "assert_above_keyboard: no keyboard is up, so every node is above it: put one up first \
-             (`set_keyboard_inset`)"
+             (`set_keyboard_inset`, or tap a text field on a phone)"
                 .to_string(),
         );
     };
-    let Some(node_id) = resolve_node_target(callback_info, params_dom(params), Some(selector), None, None)
-    else {
-        return AssertionResult::fail(format!(
-            "assert_above_keyboard: no node matches selector '{selector}'"
-        ));
+    let (what, dom_node_id) = match params.get("selector").and_then(|v| v.as_str()) {
+        Some("") => return AssertionResult::fail("assert_above_keyboard: 'selector' is empty"),
+        Some(selector) => {
+            let Some(node_id) =
+                resolve_node_target(callback_info, params_dom(params), Some(selector), None, None)
+            else {
+                return AssertionResult::fail(format!(
+                    "assert_above_keyboard: no node matches selector '{selector}'"
+                ));
+            };
+            (
+                format!("'{selector}'"),
+                azul_core::dom::DomNodeId {
+                    dom: params_dom(params),
+                    node: Some(node_id).into(),
+                },
+            )
+        }
+        None => {
+            let Some(focused) = layout_window.focus_manager.get_focused_node().copied() else {
+                return AssertionResult::fail(
+                    "assert_above_keyboard: no 'selector' and nothing is focused".to_string(),
+                );
+            };
+            ("the focused node".to_string(), focused)
+        }
     };
-    let dom_node_id = azul_core::dom::DomNodeId {
-        dom: ROOT_DOM_ID,
-        node: Some(node_id).into(),
+    // The window's own DOM: the box where it is DRAWN. A child DOM's box is in its host's place.
+    let rect = if dom_node_id.dom == ROOT_DOM_ID {
+        layout_window.get_node_laid_out_bounds_on_screen(dom_node_id)
+    } else {
+        callback_info
+            .get_node_rect(dom_node_id)
+            .map(|rect| lift_rect_to_window_space(callback_info, dom_node_id.dom, rect))
     };
-    let Some(rect) = layout_window.get_node_laid_out_bounds_on_screen(dom_node_id) else {
+    let Some(rect) = rect else {
         return AssertionResult::fail(format!(
-            "assert_above_keyboard: node '{selector}' has no box on the screen"
+            "assert_above_keyboard: {what} has no box on the screen"
         ));
     };
     let bottom = f64::from(rect.origin.y + rect.size.height);
     let top_edge = f64::from(keyboard_top);
     if bottom <= top_edge + tolerance {
         AssertionResult::pass(format!(
-            "assert_above_keyboard: '{selector}' ends at y = {bottom:.1}, the keyboard starts at y = {top_edge:.1}"
+            "assert_above_keyboard: {what} ends at y = {bottom:.1}, the keyboard starts at y = {top_edge:.1}"
         ))
     } else {
         AssertionResult::fail_with(
-            format!("assert_above_keyboard: '{selector}' is under the keyboard"),
+            format!("assert_above_keyboard: {what} is under the keyboard"),
             format!("bottom edge at most {top_edge:.1} (the keyboard's top edge, ± {tolerance:.1})"),
             format!("{bottom:.1}"),
         )
