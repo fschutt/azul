@@ -827,6 +827,30 @@ def e2e_session(args):
         device_shot(s, "code-sheet")
         s.check("the status bar's Problems opens the panel at Problems (AZCODE_PANEL_TAB problems)", bool(problems) and "problems" in panel, f"at {problems}, printed {panel}")
 
+        # the system BACK closes the topmost thing, ONE per press and never the app while something is open (the phone UI of the app, 2 Dec 2026: palette, drawer, sheet, find / go-to bars).
+        # Not required until a run on the phone UI has shown it: the nodes are named by the app's ids, `#__azcode_sheet` (the panel on a phone) and `#__azcode_drawer`.
+        def node_present(selector):
+            try:
+                answer = srv.op("get_node_layout", selector=selector, timeout=30)
+            except Exception:  # noqa: BLE001
+                return False
+            return isinstance(find_key(answer, "screen_rect") or find_key(answer, "rect"), dict)
+
+        sheet_up = node_present("#__azcode_sheet")
+        dev.back()
+        dev.settle(1.5)
+        device_shot(s, "code-after-back-sheet")
+        s.check("the system BACK closes the sheet: one press, its node is gone, the app is still in front", sheet_up and not node_present("#__azcode_sheet") and dev.alive(),
+                f"the sheet stood: {sheet_up}", required=False)
+        tap_node(s, "#__azcode_drawer-button")
+        dev.settle(2.0)
+        drawer_up = node_present("#__azcode_drawer")
+        dev.back()
+        dev.settle(1.5)
+        device_shot(s, "code-after-back-drawer")
+        s.check("the system BACK closes the drawer: one press, its node is gone, the app is still in front", drawer_up and not node_present("#__azcode_drawer") and dev.alive(),
+                f"the drawer stood: {drawer_up}", required=False)
+
     scripts = {"paint": s_script_paint, "writer": s_script_writer, "maps": s_script_maps, "meet": s_script_meet, "code": s_script_code}
     if args.script and args.platform == "android":
         run.step(f"e40-script-{args.script}", f"the scripted check of the {args.script} app", scripts[args.script])
