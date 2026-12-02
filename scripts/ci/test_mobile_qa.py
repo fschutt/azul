@@ -1557,6 +1557,7 @@ class HoverProbeTests(unittest.TestCase):
 
     def test_the_probe_taps_with_a_finger_and_with_a_mouse_and_keeps_three_pictures(self):
         body = self.TEXT[self.TEXT.index("def s_probe_hover(s):"):self.TEXT.index("# ---- the server survives the lifecycle")]
+        self.assertIn('selector = "#form-reset"', body)                # an element with a screen box (a text node has none)
         self.assertIn("dev.tap(cx, cy)", body)                         # the touchscreen source: a finger
         self.assertIn('input mouse tap', body)                        # the mouse source: its tool type is a mouse
         for name in ("hover-rest", "hover-after-finger-tap", "hover-after-mouse-tap"):
