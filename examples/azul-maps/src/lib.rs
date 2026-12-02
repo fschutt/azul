@@ -49,7 +49,7 @@
 //! worker, `AZMAPS_ROUTE <mode> <km>
 //! <minutes> <compute_ms>` when its route comes back from the route worker,
 //! `AZMAPS_PANEL open|closed` (the desktop panel folded or shown), `AZMAPS_CHIP <n> <words>`, `AZMAPS_SHARE <link>`,
-//! `AZMAPS_STYLE <key>` (the layers' menu). With `--stats` (`args.rs`): `AZMAPS_LAYOUT
+//! `AZMAPS_STYLE <key>` (the layers' menu), `AZMAPS_LIMIT search|source|pins <max>` (a text longer than the search or the GPS source's field takes was refused; the oldest dropped pins were cut). With `--stats` (`args.rs`): `AZMAPS_LAYOUT
 //! <n> <us>` for every window rebuild (how long `layout` took), `AZMAPS_PAN
 //! map <us>` for every step of a pan (how long AzMaps took for it), and the map widget's `AZ_MAP_TILES` /
 //! `AZ_MAP_RENDER` / `AZ_MAP_TILE` counters.
@@ -116,7 +116,10 @@ use azul::{
         ButtonOnClickCallbackType, TextInputOnTextInputCallbackType,
         TextInputOnVirtualKeyDownCallbackType, TimerCallbackInfo, TimerCallbackReturn,
     },
-    css::{ColorU, CssProperty, CssPropertyWithConditions, DarkLightMode, LayoutWidth, PixelValue, SystemColorRef},
+    css::{
+        ColorU, CssProperty, CssPropertyWithConditions, DarkLightMode, LayoutMaxWidth, LayoutWidth, PixelValue,
+        SystemColorRef,
+    },
     dom::{DomId, GeolocationProbeConfig, VirtualKeyCode},
     misc::{Capability, PermissionState, SettingsOpened},
     option::OptionString,
@@ -137,6 +140,7 @@ use azul_appkit::{
     args::AppSpec,
     files::{FileJob, FileOutcome},
     l10n::{label, t_args, Arg},
+    pieces::Clickable,
     shortcuts::Shortcut,
     insets::Insets,
     ui as kit,
@@ -186,8 +190,12 @@ pub static SHORTCUTS: [Shortcut; 6] = [
 ];
 
 /// AzMaps' own categories of the settings page (`azmaps-category-<name>`): Navigation (where
-/// the position comes from), Places (imports, the review, exports).
-pub static APP_CATEGORIES: [&str; 2] = ["Navigation", "Places"];
+/// the position comes from), Places (imports, the review, exports), Credits (the map's sources in
+/// full: the line on the map shows two lines of them, a tap on it opens this page).
+pub static APP_CATEGORIES: [&str; 3] = ["Navigation", "Places", CREDITS_CATEGORY];
+
+/// The name of the Credits category in [`APP_CATEGORIES`].
+const CREDITS_CATEGORY: &str = "Credits";
 
 /// A place as `(lat, lon)` in degrees.
 type LatLon = (f64, f64);
@@ -280,13 +288,13 @@ const TO_MARK: &str = "width: 10px; height: 10px; border-radius: 6px; border: 2p
 /// The typeahead's suggestions under the travel fields.
 const SUGGESTIONS: &str = "display: flex; flex-direction: column; gap: 2px;";
 const NO_SUGGESTIONS: &str = "font-size: 12px; color: system:secondary-text; padding: 4px 6px;";
-/// A suggestion's row: the place, then its source, small.
-const SUGGESTION_ROW: &str = "display: flex; flex-direction: row; align-items: center; gap: 4px;";
+/// A suggestion's row: the place, then (for a saved place) its list, small; the tag goes under the place when the two do not fit one line.
+const SUGGESTION_ROW: &str = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px;";
 const SOURCE_TAG: &str = "font-size: 10px; color: system:secondary-text; white-space: nowrap;";
 /// The search results' credits under the list.
 const CREDITS: &str = "font-size: 10px; color: system:secondary-text; padding: 2px 6px; white-space: normal;";
-const DISTANCE: &str = "flex-grow: 1; text-align: right; font-size: 13px; color: \
-                        system:secondary-text; white-space: nowrap;";
+/// The way's summary (the distance, the time, where it comes from): a line of its own under the modes, its words wrapping.
+const DISTANCE: &str = "font-size: 13px; color: system:secondary-text; white-space: normal; padding: 0px 2px;";
 /// The line saying where a route request goes while the routing server is asked.
 const PRIVACY_NOTE: &str = "font-size: 11px; color: system:secondary-text; white-space: normal;";
 /// The turn-by-turn steps: their own scrolling box, so the panel keeps its
@@ -306,8 +314,10 @@ const SECTION_HEAD: &str = "display: flex; flex-direction: row; align-items: cen
                             letter-spacing: 0.12em; }";
 const RECENTS_LIST: &str = "display: flex; flex-direction: column; gap: 2px; overflow-y: auto; \
                             flex-grow: 1; min-height: 0px;";
-/// The tiles' licence line - required (ODbL, CC BY), so it stays, small.
-const ATTRIBUTION_LOOK: &str = "font-size: 10px; color: \
+/// The tiles' licence line - required (ODbL, CC BY), so it stays, small: map chrome, so its text follows the system's text size only up to
+/// 1.3 times (`--azul-text-scale-max`) and it takes two lines at most, the second ending in an ellipsis (`line-clamp`: at twice the size
+/// four or five lines of it covered the map). A tap shows it all: the Credits page of the settings ([`on_credits_tap`]).
+const ATTRIBUTION_LOOK: &str = "--azul-text-scale-max: 1.3; font-size: 10px; overflow: hidden; line-clamp: 2; cursor: pointer; color: \
                            #333333; background: rgba(255,255,255,0.7); padding: 1px 4px; \
                            border-radius: 3px; @theme(flora) { color: #262521; background: \
                            rgba(251, 250, 246, 0.8); @media (prefers-color-scheme: dark) { \
@@ -499,6 +509,9 @@ struct MapState {
     /// The typeahead's suggestions, as the geocoder worker answered the
     /// newest search; `None` hides the list.
     suggestions: Option<Suggestions>,
+    /// The field and the text of a list the person closed (Escape): a late answer of the search for that same text (the online
+    /// search comes after the local one) must not open it again. Typing, a chip or the clear key forgets it.
+    suggestions_closed: Option<(End, String)>,
     /// The field whose first suggestion is picked as soon as it comes back:
     /// Return was pressed before the search answered.
     pick_first: Option<End>,
@@ -676,23 +689,28 @@ impl MapState {
     /// What the panel at the left (its width) and the sheet at the bottom (its height) cover of
     /// the map, px: what a place or a route is framed beside.
     fn covered(&self) -> (f32, f32) {
-        let (width, height) = self.size.get();
+        let (_, height) = self.size.get();
         if self.drive.nav.is_some() {
             return (0.0, 0.0);
         }
-        if flow::is_wide(width) {
+        let frame = self.frame_of();
+        if frame.wide() {
             return (if self.flow.collapsed { 0.0 } else { ui::PANEL_COVER }, 0.0);
         }
-        let sheet = ui::sheet_height(self.sheet, &self.frame_of());
+        let sheet = ui::sheet_height(self.sheet, &frame);
         (0.0, sheet.min(height))
     }
 
     /// The window as the last build saw it (before the first build: its size, no insets).
     fn frame_of(&self) -> ui::Frame {
+        let size = self.size.get();
         self.frame.get().unwrap_or(ui::Frame {
-            size: self.size.get(),
+            size,
             insets: Insets::default(),
             title: kit::TitleInsets { left: 0.0, right: 0.0, height: 0.0 },
+            text_scale: 1.0,
+            wide: flow::is_wide(size.0),
+            narrow: azul_appkit::look::narrow(size.0),
         })
     }
 
@@ -719,6 +737,57 @@ impl MapState {
         self.selected = card.pin;
         self.flow.show_place(card);
         self.sheet = SheetDetent::Peek;
+    }
+
+    /// Keeps the newest [`model::MAX_PINS`] pins (the oldest go, and the card or the selection that pointed at one follows the indexes),
+    /// with a notice and a diagnostic line when it had to cut.
+    fn cap_pins(&mut self) {
+        let extra = model::cap_pins(&mut self.pins);
+        if extra == 0 {
+            return;
+        }
+        for _ in 0..extra {
+            self.flow.pin_removed(Some(0));
+        }
+        self.selected = self.selected.and_then(|i| i.checked_sub(extra));
+        println!("AZMAPS_LIMIT pins {}", model::MAX_PINS);
+        self.toast = (t_args("azmaps-pins-capped", &[("max", Arg::from(model::MAX_PINS as i64))]), TOAST_TICKS);
+    }
+
+    /// The search's text and results go, and the place with its pin: the search field's clear key.
+    fn clear_search(&mut self) {
+        self.travel.to.clear();
+        self.travel.to_pick = None;
+        self.suggestions = None;
+        self.suggestions_closed = None;
+        self.typed = None;
+        self.selected = None;
+        self.flow.clear();
+        self.announce_travel();
+    }
+
+    /// What a Back does now (see [`flow::back_step`]): a phone's sheet is raised when it stands above its peek.
+    fn back_step(&self) -> flow::BackStep {
+        // While a navigation runs the panel and the sheet are not shown (the banner and the bar are): nothing there to step out of.
+        if self.drive.nav.is_some() {
+            return flow::BackStep::Leave;
+        }
+        let phone = !self.frame_of().wide();
+        let searching = !self.travel.to.is_empty() || self.suggestions.is_some();
+        flow::back_step(self.flow.panel, searching, phone && self.sheet != SheetDetent::Peek)
+    }
+
+    /// One step back.
+    fn step_back(&mut self, step: flow::BackStep) {
+        match step {
+            flow::BackStep::View => {
+                self.flow.back();
+                self.selected = self.flow.place.as_ref().and_then(|p| p.pin);
+            }
+            flow::BackStep::Search => self.clear_search(),
+            flow::BackStep::Sheet => self.sheet = SheetDetent::Peek,
+            flow::BackStep::Leave => {}
+        }
     }
 
     /// The dropped pin `index` opens as a place.
@@ -911,8 +980,19 @@ fn tool(app: &RefAny, icon: &str, name: &str, id: AzString, on_click: ButtonOnCl
         .with_icon(icon)
         .with_on_click(app.clone(), on_click)
         .dom()
+        // a button is `align-self: flex-start` by itself (it must not stretch in a column): in a row it would stand at the top of a bar
+        // taller than itself (the gear above the bar's middle at the text sizes 1.3 and 2.0)
+        .with_css("align-self: center;")
         .with_id(id)
         .with_accessibility_name(label(name))
+}
+
+/// A button no wider than its row: a long label wraps inside it (a button is as wide as its label by itself and runs out of a narrow panel
+/// at a large text size). The step rows say it with a width of 100 %; this is for the buttons that keep the width of a short label.
+pub(crate) fn within_row(button: Dom) -> Dom {
+    button.with_css_property(CssPropertyWithConditions::simple(CssProperty::max_width(LayoutMaxWidth {
+        inner: PixelValue::percent(100.0),
+    })))
 }
 
 /// One travel field: which one, and the app.
@@ -1002,6 +1082,7 @@ fn travel_panel(s: &MapState, app: &RefAny) -> Dom {
                 .with_accessibility_name(label(mode.label())),
         );
     }
+    let mut distance = None;
     if let (Some(a), Some(b)) = s.travel_ends() {
         // The distance as the crow flies at once; the route worker's time
         // once it answers for these ends.
@@ -1052,7 +1133,7 @@ fn travel_panel(s: &MapState, app: &RefAny) -> Dom {
                 }
             }
         }
-        modes.add_child(
+        distance = Some(
             Dom::create_div()
                 .with_css(DISTANCE)
                 .with_id(ids::TRAVEL_DISTANCE)
@@ -1069,6 +1150,9 @@ fn travel_panel(s: &MapState, app: &RefAny) -> Dom {
         panel.add_child(suggestion_list(list, app));
     }
     panel.add_child(modes);
+    if let Some(distance) = distance {
+        panel.add_child(distance);
+    }
     if let (Some(_), Some(_)) = s.travel_ends() {
         if s.route_source() == RouteSource::Online {
             panel.add_child(
@@ -1186,31 +1270,34 @@ fn suggestion_list(list: &Suggestions, app: &RefAny) -> Dom {
         );
     }
     for (index, place) in list.list.iter().enumerate() {
-        rows.add_child(
-            Dom::create_div()
-                .with_css(SUGGESTION_ROW)
-                .with_child(
-                    Dom::create_div().with_css(FIELD_GROW).with_child(
-                        Button::create(place.label(german))
-                            .with_icon(place.kind.icon())
-                            .with_toggled(index == list.highlighted)
-                            .with_on_click(
-                                RefAny::new(SuggestionRef {
-                                    app: app.clone(),
-                                    index,
-                                }),
-                                on_suggestion as ButtonOnClickCallbackType,
-                            )
-                            .dom()
-                            .with_id(ids::indexed("suggestion", index)),
-                    ),
+        // The row's own width, not the label's: the label wraps (its list, for a saved place, goes under it when the two do not fit).
+        let button = within_row(
+            Button::create(place.label(german))
+                .with_icon(place.kind.icon())
+                .with_toggled(index == list.highlighted)
+                .with_on_click(
+                    RefAny::new(SuggestionRef {
+                        app: app.clone(),
+                        index,
+                    }),
+                    on_suggestion as ButtonOnClickCallbackType,
                 )
-                .with_child(
-                    Dom::create_div()
-                        .with_css(SOURCE_TAG)
-                        .with_child(Dom::create_span_with_text(source_tag(&place.source))),
-                ),
+                .dom()
+                .with_id(ids::indexed("suggestion", index)),
         );
+        let mut row = Dom::create_div()
+            .with_css(SUGGESTION_ROW)
+            .with_child(Dom::create_div().with_css(FIELD_GROW).with_child(button));
+        // A saved place names its list; the online and the own results are credited in full under the list: a tag on every row
+        // ('OSM') stood in the way of the place on a panel as short as a phone's on its side (the list's scrollbar clipped it).
+        if let Some(saved) = saved_list_of(&place.source) {
+            row.add_child(
+                Dom::create_div()
+                    .with_css(SOURCE_TAG)
+                    .with_child(Dom::create_span_with_text(saved.to_string())),
+            );
+        }
+        rows.add_child(row);
     }
     // The sources of what is listed, credited in full under the list.
     let mut credits: Vec<String> = Vec::new();
@@ -1233,12 +1320,11 @@ fn suggestion_list(list: &Suggestions, app: &RefAny) -> Dom {
     rows
 }
 
-/// A suggestion's source as the row says it, short: `OSM`, `AzMaps`, the saved list's name.
-fn source_tag(source: &SuggestionSource) -> String {
+/// The name of the saved list a suggestion comes from, which its row says; the other sources are credited under the list.
+fn saved_list_of(source: &SuggestionSource) -> Option<&str> {
     match source {
-        SuggestionSource::Places => "AzMaps".to_string(),
-        SuggestionSource::Transitous => "OSM".to_string(),
-        SuggestionSource::Saved(list) => list.clone(),
+        SuggestionSource::Saved(list) => Some(list.as_str()),
+        SuggestionSource::Places | SuggestionSource::Transitous => None,
     }
 }
 
@@ -1522,7 +1608,7 @@ fn screen(s: &MapState, app: &RefAny, dark: bool, frame: &ui::Frame) -> Dom {
     let wide = frame.wide();
     // What a phone's sheet covers at the bottom (and the keyboard under it): the keys, the licence line and the notices stand above it.
     let above = if wide || s.drive.nav.is_some() { 0.0 } else { ui::sheet_height(s.sheet, frame) + frame.insets.lift() };
-    let compass_top = if wide { frame.top() + 8.0 } else { frame.top() + 56.0 + 8.0 + 44.0 + 12.0 };
+    let compass_top = if wide { frame.top() + 8.0 } else { frame.top() + frame.bar_height() + 8.0 + frame.chips_height() + 12.0 };
     let mut root = Dom::create_div().with_css(ROOT).with_child(map_area(s, app, compass_top));
     if let Some(strip) = ui::drag_strip(frame) {
         root.add_child(strip);
@@ -1530,18 +1616,8 @@ fn screen(s: &MapState, app: &RefAny, dark: bool, frame: &ui::Frame) -> Dom {
     for part in ui::floating(s, app, frame) {
         root.add_child(part);
     }
-    // The credit of the map as it is shown: the data's, the style on show (the layer's own line names both halves of a style that
-    // follows the window's mode), and the routing server's while routes are asked of it.
-    let mut credits = MapTileLayer::default().attribution.as_str().to_string();
-    let style_credit = s.layer.theme.credit(if dark { DarkLightMode::Dark } else { DarkLightMode::Light });
-    if !style_credit.as_str().is_empty() {
-        credits.push_str(" \u{b7} ");
-        credits.push_str(style_credit.as_str());
-    }
-    if s.routing.is_none() && s.online.is_some() {
-        credits.push_str(" \u{b7} ");
-        credits.push_str(label("azmaps-routing-credit").as_str());
-    }
+    // The credit of the map as it is shown (see [`credit_parts`]), in two lines at most: a tap shows it all.
+    let credits = credit_parts(s, dark).join(" \u{b7} ");
     let spot = if wide || s.drive.nav.is_some() {
         "position: absolute; right: 4px; bottom: 3px;".to_string()
     } else {
@@ -1553,7 +1629,9 @@ fn screen(s: &MapState, app: &RefAny, dark: bool, frame: &ui::Frame) -> Dom {
         root.add_child(
             Dom::create_div()
                 .with_css(format!("{spot} {ATTRIBUTION_LOOK}").as_str())
-                .with_child(Dom::create_span_with_text(credits)),
+                .with_id(ids::MAP_CREDITS)
+                .with_child(Dom::create_span_with_text(credits))
+                .clickable("azmaps-credits", app.clone(), on_credits_tap),
         );
     }
     if s.location_denied {
@@ -1607,7 +1685,13 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let raw = Insets::of(&info);
     let size = raw.root_size(window);
     s.size.set(size);
-    let frame = ui::Frame { size, insets: raw.inside_root(), title: kit::title_insets(&info) };
+    // `get_accessibility_preferences` declares that this layout depends on the user's settings: it runs again when the text size changes.
+    let text_scale = info.get_accessibility_preferences().text_scale.into_option().unwrap_or(1.0);
+    // The composition (the panel or the sheet) and the settings page's form are chosen through the engine's threshold queries: it records them,
+    // builds the window again when a resize flips one and only reflows it otherwise (a width read raw is no dependency it can see).
+    let wide = !info.window_width_less_than(flow::WIDE_WIDTH);
+    let narrow = info.window_width_less_than(azul_appkit::look::NARROW_WIDTH);
+    let frame = ui::Frame { size, insets: raw.inside_root(), title: kit::title_insets(&info), text_scale, wide, narrow };
     s.frame.set(Some(frame));
     let content = if kit::settings_open(&s.kit) {
         // azul-appkit's settings page: Appearance, Data, Shortcuts, About.
@@ -1621,6 +1705,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                     drive_ui::routing_tiles_section(&s, &app),
                     offline_ui::section(&s, &app),
                     lists_ui::places_section(&s, &app),
+                    credits_section(&s, dark),
                 ],
             ))
     } else {
@@ -1698,6 +1783,7 @@ extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
                                 // Indexes moved: no card stays open on another place.
                                 s.selected = None;
                                 s.flow.pin_removed(None);
+                                s.cap_pins();
                                 println!("AZMAPS_PINS_LOADED {}", s.pins.len());
                             }
                             Err(why) => {
@@ -1766,6 +1852,7 @@ extern "C" fn on_pin_tap(mut data: RefAny, mut info: CallbackInfo, coord: MapLat
             return;
         }
         s.pins.push((coord.lat_deg, coord.lon_deg));
+        s.cap_pins();
         dropped = true;
         if s.flow.panel == Panel::Browse {
             let last = s.pins.len() - 1;
@@ -1864,9 +1951,22 @@ extern "C" fn on_travel_text(
     let Some((mut app, end)) = field_of(&mut data) else {
         return keep;
     };
+    // A text longer than the search takes (a pasted page) is refused with a notice; the field keeps what it had.
+    if !geocode::query_fits(state.get_text().as_str()) {
+        println!("AZMAPS_LIMIT search {}", geocode::MAX_QUERY_CHARS);
+        if let Some(mut s) = app.downcast_mut::<MapState>() {
+            let max = Arg::from(geocode::MAX_QUERY_CHARS as i64);
+            s.toast = (t_args("azmaps-search-too-long", &[("max", max)]), TOAST_TICKS);
+        }
+        return OnTextInputReturn {
+            update: Update::RefreshDom,
+            valid: TextInputValid::No,
+        };
+    }
     if let Some(mut s) = app.downcast_mut::<MapState>() {
         *s.travel.text_mut(end) = state.get_text().as_str().to_string();
         s.typed = Some((end, std::time::Instant::now()));
+        s.suggestions_closed = None;
         // Typing in the search leaves the place that is open: what it finds comes in the search view (one rebuild for the
         // first key, none for the rest).
         if end == End::To && s.flow.panel == Panel::Place {
@@ -1928,8 +2028,18 @@ extern "C" fn on_travel_key(
                 Update::RefreshDom
             }
             Some(VirtualKeyCode::Escape) if s.suggestions.is_some() => {
+                s.suggestions_closed = s.suggestions.as_ref().map(|list| (list.end, list.query.clone()));
                 s.suggestions = None;
+                // the key is claimed: a Back that closed the list does not leave the app as well
+                info.prevent_default();
                 Update::RefreshDom
+            }
+            // No list open: the field lets go of the focus (the keyboard goes) and the key is claimed; the next Back steps out of the
+            // search itself (`flow::back_step`), which a focused field would keep from hearing it.
+            Some(VirtualKeyCode::Escape) => {
+                info.clear_focus();
+                info.prevent_default();
+                Update::DoNothing
             }
             _ => Update::DoNothing,
         }
@@ -1990,6 +2100,10 @@ extern "C" fn on_search_done(mut app: RefAny, mut msg: RefAny, mut info: Callbac
             return Update::DoNothing;
         };
         if s.search_latest.load(Ordering::Acquire) != id || s.travel.text(end).trim() != query {
+            return Update::DoNothing;
+        }
+        // the person closed the list of this very text: a late answer for it does not open it again
+        if model::is_answer_for_a_closed_list(s.suggestions_closed.as_ref(), end, &query) {
             return Update::DoNothing;
         }
         // Nothing known without the network yet: the list waits for the online search.
@@ -2134,6 +2248,44 @@ fn kit_of(data: &mut RefAny) -> Option<RefAny> {
     data.downcast_ref::<MapState>().map(|s| s.kit.clone())
 }
 
+/// The credits of the map as it is shown, one per source: the tiles' data (the layer's own line), the style on show (the layer's line
+/// names both halves of a style that follows the window's mode) and the routing server's while routes are asked of it.
+fn credit_parts(s: &MapState, dark: bool) -> Vec<String> {
+    let mut parts = vec![MapTileLayer::default().attribution.as_str().to_string()];
+    let style = s.layer.theme.credit(if dark { DarkLightMode::Dark } else { DarkLightMode::Light });
+    if !style.as_str().is_empty() {
+        parts.push(style.as_str().to_string());
+    }
+    if s.routing.is_none() && s.online.is_some() {
+        parts.push(label("azmaps-routing-credit").as_str().to_string());
+    }
+    parts
+}
+
+/// The Credits page of the settings: every source of the map in full, one line each (the line on the map shows two lines of them at most).
+fn credits_section(s: &MapState, dark: bool) -> kit::AppSection {
+    let mut content = Dom::create_div().with_css(COLUMN);
+    for part in credit_parts(s, dark) {
+        content.add_child(kit::note(part.as_str()));
+    }
+    if s.online.is_some() {
+        content.add_child(kit::note(geocode::source_credit(&SuggestionSource::Transitous).as_str()));
+    }
+    kit::AppSection {
+        category: APP_CATEGORIES.iter().position(|c| *c == CREDITS_CATEGORY).unwrap_or(0),
+        title: t_args("azmaps-credits-title", &[]),
+        content,
+    }
+}
+
+/// The credit line on the map: the settings page at the Credits category, where every source stands in full.
+extern "C" fn on_credits_tap(mut data: RefAny, _info: CallbackInfo) -> Update {
+    if let Some(kit_ref) = kit_of(&mut data) {
+        kit::open_settings(&kit_ref, Some(CREDITS_CATEGORY));
+    }
+    Update::RefreshDom
+}
+
 /// The gear: azul-appkit's settings page.
 extern "C" fn on_settings_open(mut data: RefAny, _info: CallbackInfo) -> Update {
     if let Some(kit_ref) = kit_of(&mut data) {
@@ -2181,13 +2333,18 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     }
     let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
-    // Escape steps back: the way goes to its place, the place to the search (the styles' popover closes itself).
-    let open = data.downcast_ref::<MapState>().is_some_and(|s| s.flow.panel != Panel::Browse);
-    if key == Some(VirtualKeyCode::Escape) && open {
-        return with_map(&mut data, |s| {
-            s.flow.back();
-            s.selected = s.flow.place.as_ref().and_then(|p| p.pin);
-        });
+    // Escape - and the system's Back, which arrives as one - steps back one thing at a time: the way goes to its place, the place to
+    // the search, the search's text and results go, a sheet drawn up comes down (the styles' popover closes itself). A step claims the
+    // key (`prevent_default`); a Back nothing claims leaves the app.
+    if key == Some(VirtualKeyCode::Escape) {
+        let step = data.downcast_ref::<MapState>().map_or(flow::BackStep::Leave, |s| s.back_step());
+        if step == flow::BackStep::Leave {
+            return Update::DoNothing;
+        }
+        info.prevent_default();
+        let update = with_map(&mut data, |s| s.step_back(step));
+        adopt_field_texts(&mut info);
+        return update;
     }
     let step: fn(&mut MapState) = match key {
         Some(VirtualKeyCode::Left) => |s: &mut MapState| s.pan(-1.0, 0.0),
@@ -2543,6 +2700,7 @@ pub fn start() {
         route_latest: Arc::new(AtomicU64::new(0)),
         typed: None,
         suggestions: None,
+        suggestions_closed: None,
         pick_first: None,
         search_latest: Arc::new(AtomicU64::new(0)),
         services,

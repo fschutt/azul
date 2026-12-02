@@ -366,7 +366,7 @@ pub(crate) fn saved_section(s: &MapState, app: &RefAny) -> Option<Dom> {
             ListKind::Recents => "history",
             ListKind::Named => "list",
         };
-        rows.add_child(
+        rows.add_child(crate::within_row(
             Button::create(format!("{} ({})", list_name(list), list.places.len()))
                 .with_icon(icon)
                 .with_toggled(s.lists.open == Some(index))
@@ -380,12 +380,12 @@ pub(crate) fn saved_section(s: &MapState, app: &RefAny) -> Option<Dom> {
                 )
                 .dom()
                 .with_id(ids::indexed("list", index)),
-        );
+        ));
         if s.lists.open == Some(index) {
             let mut places = Dom::create_div().with_css(PLACES);
             for (p, place) in list.places.iter().enumerate().take(100) {
                 let name = if place.name.is_empty() { crate::coords(place.at.0, place.at.1) } else { place.name.clone() };
-                places.add_child(
+                places.add_child(crate::within_row(
                     Button::create(name)
                         .with_icon("place")
                         .with_on_click(
@@ -398,7 +398,7 @@ pub(crate) fn saved_section(s: &MapState, app: &RefAny) -> Option<Dom> {
                         )
                         .dom()
                         .with_id(ids::indexed("saved-place", p)),
-                );
+                ));
             }
             rows.add_child(places);
         }
