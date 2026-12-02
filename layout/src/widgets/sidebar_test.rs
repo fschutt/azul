@@ -34,6 +34,15 @@ fn first<'a>(dom: &'a Dom, class: &str) -> Option<&'a Dom> {
     all(dom, class).into_iter().next()
 }
 
+/// Whether the node has a `background` declaration that PARSED: `background: currentColor` is no value the CSS parser knows, the
+/// declaration was dropped and the mark it was written for (a grip) was not there.
+fn paints_a_background(dom: &Dom) -> bool {
+    use azul_css::props::property::CssPropertyType;
+    dom.root.style.iter_inline_properties().any(|(property, _)| {
+        matches!(property.get_type(), CssPropertyType::BackgroundContent | CssPropertyType::BackgroundColor)
+    })
+}
+
 fn texts(dom: &Dom, out: &mut Vec<String>) {
     if let azul_core::dom::NodeType::Text(t) = dom.root.get_node_type() {
         out.push(t.as_ref().as_str().to_string());
@@ -1184,4 +1193,13 @@ fn the_label_of_an_expanded_status_row_keeps_its_width_and_the_text_gives_way() 
     assert_eq!(text_of(&kids[1]), "Sync");
     assert_eq!(flex_shrink_of(&kids[1]), Some(0.0), "the label has its natural width first");
     assert_eq!(flex_shrink_of(&kids[2]), Some(1.0), "the text takes what is left");
+}
+
+#[test]
+fn the_handles_grab_bar_paints_a_background_in_every_surface() {
+    for surface in [SidebarSurface::Theme, SidebarSurface::Inherit, SidebarSurface::Leather, SidebarSurface::BlueJeans, SidebarSurface::Aluminium, SidebarSurface::Vellum] {
+        let dom = mail().with_state(SidebarState::Handle).with_surface(surface).dom();
+        let grab = first(&dom, SIDEBAR_GRAB_CLASS).expect("the handle has its grab bar");
+        assert!(paints_a_background(grab), "{surface:?}: the grab bar's background parsed (it is the surface's ink)");
+    }
 }

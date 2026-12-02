@@ -929,7 +929,7 @@ fn build(sheet: BottomSheet) -> Dom {
 
     let pill = styled(
         Dom::create_div(),
-        "width: 40px; height: 4px; border-radius: 2px; background: currentColor; opacity: 0.45;",
+        "width: 40px; height: 4px; border-radius: 2px; background: system:text; opacity: 0.45;",
     )
     .with_ids_and_classes(classes(&[BOTTOM_SHEET_PILL_CLASS]));
     let percent = (height / length(container_height, CONTAINER_HEIGHT_DEFAULT) * 100.0).round();
