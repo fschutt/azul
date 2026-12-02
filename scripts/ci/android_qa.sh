@@ -194,12 +194,14 @@ for mode in "${mode_list[@]}"; do
     mapks=()
     for mapk in "$apk" ${AZ_QA_MATRIX_APKS:-}; do mapks+=(--apk "$mapk"); done
     a11y_reset() {
+      # NEUTRAL VALUES ARE PUT, not deleted: a `settings delete` of the font weight adjustment left the system's configuration at 300 (the bold
+      # text of the 'bold' set showed in every set after it, 2026-12-02: the readout of the section said `bold text On` under 'contrast')
       adb shell settings put system font_scale 1.0 >/dev/null 2>&1
-      adb shell settings delete secure font_weight_adjustment >/dev/null 2>&1
+      adb shell settings put secure font_weight_adjustment 0 >/dev/null 2>&1
       adb shell settings put secure high_text_contrast_enabled 0 >/dev/null 2>&1
-      adb shell settings delete secure contrast_level >/dev/null 2>&1
+      adb shell settings put secure contrast_level 0.0 >/dev/null 2>&1
       for k in animator_duration_scale transition_animation_scale window_animation_scale; do adb shell settings put global "$k" 1.0 >/dev/null 2>&1; done
-      adb shell settings delete global disable_window_blurs >/dev/null 2>&1
+      adb shell settings put global disable_window_blurs 0 >/dev/null 2>&1
       adb shell cmd uimode night no >/dev/null 2>&1
     }
     a11y_apply() {   # a11y_apply <set>: the commands of one set (the sets are the names below)
