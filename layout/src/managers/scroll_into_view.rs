@@ -83,6 +83,10 @@ struct ScrollableAncestor {
     /// layout put it, so the next container out sees the target that much to the left and up as well, and a
     /// container inside it stands that much higher on the screen.
     offset: LogicalPosition,
+    /// Whether [`Self::offset`] is part of `target_lift` already: this is the host of the `VirtualView` the walk came out of, and the lift
+    /// is where the view's content is DRAWN in it (the content's place less the host's scroll). The containers outside the host see the
+    /// target there, so the host's scroll must not take it out of place a second time.
+    offset_in_lift: bool,
     /// Whether horizontal scroll is enabled
     scroll_x: bool,
     /// Whether vertical scroll is enabled
@@ -185,7 +189,11 @@ pub(crate) fn scroll_rect_into_view(
         // own start), and moves by the delta applied below. Only the delta was subtracted before, so a click on a
         // pill of a strip that had been scrolled before scrolled the PAGE to reveal a pill the strip already
         // showed (the iPhone SE: the page went to its end, 215 pt, and the pill left the window).
-        let mut moved = ancestor.offset;
+        let mut moved = if ancestor.offset_in_lift {
+            LogicalPosition::zero()
+        } else {
+            ancestor.offset
+        };
 
         // Only add adjustment if there's actual scrolling to do
         if delta.x.abs() > SCROLL_DELTA_THRESHOLD || delta.y.abs() > SCROLL_DELTA_THRESHOLD {
@@ -367,6 +375,7 @@ fn find_scrollable_ancestors(
                 check_if_scrollable(current_dom, candidate, layout_result, scroll_manager)
             {
                 ancestor.target_lift = lift;
+                ancestor.offset_in_lift = host == Some(candidate);
                 ancestors.push(ancestor);
             }
         }
@@ -484,6 +493,8 @@ fn check_if_scrollable(
         scrollport_top: scroll_state.container_rect.origin.y,
         scrollport_height: scroll_state.container_rect.size.height,
         offset: scroll_state.current_offset,
+        // Filled in by the walk, together with the lift.
+        offset_in_lift: false,
         scroll_x: scroll_x && has_overflow_x,
         scroll_y: scroll_y && has_overflow_y,
     })
@@ -503,13 +514,13 @@ fn viewport_top_on_window(ancestors: &[ScrollableAncestor], i: usize, hop: Neste
     if this.dom_id == DomId::ROOT_ID {
         return Some(top);
     }
-    let (parent, host, offset) = hop(this.dom_id)?;
+    let (parent, _host, offset) = hop(this.dom_id)?;
     if parent != DomId::ROOT_ID {
         return None;
     }
     let scrolled_in_window: f32 = outside
         .iter()
-        .filter(|o| o.dom_id == DomId::ROOT_ID && o.node_id != host)
+        .filter(|o| o.dom_id == DomId::ROOT_ID && !o.offset_in_lift)
         .map(|o| o.offset.y)
         .sum();
     Some(top + offset.y - scrolled_in_window)

@@ -41,6 +41,7 @@ fn container_node(dom: usize, node: usize, scrollport_top: f32, scrollport_heigh
         scrollport_top,
         scrollport_height,
         offset: LogicalPosition::new(0.0, offset_y),
+        offset_in_lift: false,
         scroll_x: false,
         scroll_y: true,
     }
@@ -107,8 +108,9 @@ fn a_box_in_a_view_is_lifted_through_the_host_and_the_scroll_outside_it() {
 #[test]
 fn the_scroll_of_the_host_is_counted_once() {
     let host = 4;
-    let ancestors =
-        [container_node(1, 1, 20.0, 80.0, 0.0), container_node(0, host, 200.0, 300.0, 40.0), container_node(0, 7, 0.0, 600.0, 70.0)];
+    let mut the_host = container_node(0, host, 200.0, 300.0, 40.0);
+    the_host.offset_in_lift = true;
+    let ancestors = [container_node(1, 1, 20.0, 80.0, 0.0), the_host, container_node(0, 7, 0.0, 600.0, 70.0)];
     // the host stands at 200 and shows its content 40 up: the hop's offset is 200 - 40
     let hop = move |dom: DomId| (dom == DomId { inner: 1 }).then_some((DomId::ROOT_ID, NodeId::new(host), LogicalPosition::new(0.0, 160.0)));
     assert_eq!(viewport_top_on_window(&ancestors, 0, &hop), Some(110.0), "20 + 160 less the page's 70, not the host's 40 again");
@@ -141,11 +143,20 @@ fn div_with_class(class: &str) -> Dom {
 /// A window of one dom: `body > .outer > .inner > .target`, both containers scrollable by their style, no geometry (the tests register the
 /// containers with the scroll manager and name the target's rectangle themselves).
 fn chain_window() -> BTreeMap<DomId, DomLayoutResult> {
+    BTreeMap::from([(DomId::ROOT_ID, chain_result())])
+}
+
+/// The window's dom and a second one standing in for the content of a `VirtualView` hosted by `.inner` of the first.
+fn window_with_a_view() -> BTreeMap<DomId, DomLayoutResult> {
+    BTreeMap::from([(DomId::ROOT_ID, chain_result()), (DomId { inner: 1 }, chain_result())])
+}
+
+fn chain_result() -> DomLayoutResult {
     let mut dom = Dom::create_body().with_child(div_with_class("outer").with_child(div_with_class("inner").with_child(div_with_class("target"))));
     let (css, _warnings) = azul_css::parser2::new_from_str(SCROLL_CSS);
     let styled_dom = StyledDom::create(&mut dom, css);
     let layout_tree = LayoutTree::mirroring_dom(&styled_dom);
-    let result = DomLayoutResult {
+    DomLayoutResult {
         styled_dom,
         layout_tree: layout_tree.into(),
         calculated_positions: Vec::new(),
@@ -153,8 +164,7 @@ fn chain_window() -> BTreeMap<DomId, DomLayoutResult> {
         display_list: std::sync::Arc::new(DisplayList::default()),
         scroll_ids: HashMap::new(),
         scroll_id_to_node_id: HashMap::new(),
-    };
-    BTreeMap::from([(DomId::ROOT_ID, result)])
+    }
 }
 
 fn now() -> Instant {
@@ -271,4 +281,34 @@ fn a_pill_far_along_an_unscrolled_strip_scrolls_only_the_strip_with_a_keyboard_u
     assert_eq!(adjustments.len(), 1, "{adjustments:?}");
     assert_eq!(adjustments[0].scroll_container_node_id, NodeId::new(INNER));
     assert!(close(adjustments[0].delta.x, 765.5), "{:?}", adjustments[0]);
+}
+
+/// A reveal from inside a view (a document, a code editor): the host of the view scrolls its content by 40, and the lift of the walk, the place the
+/// view's content is drawn at in the host (the host's place 300 plus the content's offset 80 - 40), has that scroll in it already. The page outside
+/// the host shows exactly the 40 px where the target is drawn (440..480 of the layout): it needs nothing. Counting the host's scroll a second time
+/// put the target at 400..440 for the page and scrolled the page by 40 for a target it showed.
+#[test]
+fn the_scroll_of_a_views_host_takes_the_target_out_of_place_once_for_the_containers_outside_it() {
+    let mut sm = ScrollManager::new();
+    register(&mut sm, OUTER, area(0.0, 440.0, 375.0, 40.0), extent(375.0, 1400.0));
+    register(&mut sm, INNER, area(0.0, 300.0, 375.0, 200.0), extent(375.0, 5000.0));
+    scroll_by(&mut sm, INNER, 0.0, 40.0);
+    assert!(close(offset_of(&sm, INNER).y, 40.0), "harness: the host is scrolled");
+    let hop = |dom: DomId| (dom == DomId { inner: 1 }).then_some((DomId::ROOT_ID, NodeId::new(INNER), LogicalPosition::new(0.0, 340.0)));
+    let options = ScrollIntoViewOptions {
+        block: ScrollLogicalPosition::Nearest,
+        inline_axis: ScrollLogicalPosition::Nearest,
+        behavior: ScrollIntoViewBehavior::Instant,
+    };
+    let adjustments = scroll_rect_into_view(
+        area(10.0, 100.0, 100.0, 40.0),
+        DomId { inner: 1 },
+        NodeId::new(TARGET),
+        &window_with_a_view(),
+        &mut sm,
+        options,
+        now(),
+        &hop,
+    );
+    assert!(adjustments.is_empty(), "{adjustments:?}");
 }
