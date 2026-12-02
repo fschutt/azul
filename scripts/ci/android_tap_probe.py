@@ -57,7 +57,11 @@ def swipe_for(y, width, height):
 
 
 def popup_count(answer):
-    """How many popups the engine says are open (the debug server's `list_popups` answer), or None when it did not answer."""
+    """How many popups the engine says are open as boxes over the page (the debug server's `list_popups` answer: `shown` is `overlay`), or None when
+    it did not answer. AzWidgets has a popup of its own that is open all the time (the 'Tools' panel, `shown` is `inline`): it is not what a tap opens."""
+    listed = q.find_key(answer, "popups") if isinstance(answer, (dict, list)) else None
+    if isinstance(listed, list):
+        return sum(1 for popup in listed if isinstance(popup, dict) and popup.get("shown") == "overlay")
     n = q.find_key(answer, "popup_count") if isinstance(answer, (dict, list)) else None
     return n if isinstance(n, int) else None
 
@@ -81,6 +85,25 @@ def classify(now, later, on_screen):
 
 def has_label(xml, wanted):
     return find_label(xml, wanted) is not None
+
+
+def picture_changed(diff):
+    return diff is not None and diff > q.SAME_BELOW
+
+
+def shown_after(xml_before, xml_after, wanted, diff):
+    """Does the screen show what the tap opened? The accessibility dump is the witness when the text it looks for was NOT in the dump before the tap
+    (a closed dialog's text that is in the dump anyway proves nothing): the text is in it now. Else the device picture: it must differ from the one
+    before the tap."""
+    if not has_label(xml_before, wanted):
+        return has_label(xml_after, wanted)
+    return picture_changed(diff)
+
+
+def gone_after(xml_after, wanted, diff):
+    """Does the screen show that a popup closed? Its text is out of the dump, or (the text is in the dump whether the popup is open or not) the
+    picture changed."""
+    return not has_label(xml_after, wanted) or picture_changed(diff)
 
 
 def engine_lines(log, limit=160):
@@ -172,7 +195,6 @@ def main(argv):
         write_steps()
         return 0
     step("install", True, f"{pkg} / {act or '?'}")
-    shot("probe-start")
 
     def start(note):
         """A cold start with the debug server on and the engine's log at `--log`. -> whether the debug server answered."""
@@ -187,12 +209,14 @@ def main(argv):
         step(note, ok, f"the debug server answered after {seconds:.0f} s" if ok else f"the debug server did not answer (process alive: {alive})")
         if ok:
             time.sleep(4.0)
+            shot(f"{note}-page")
         return ok
 
     def tap_and_look(name, hit):
         """A real tap at the node `hit`; what the engine says right after it (a popup that opens and closes again is seen open here) and 3 s later,
-        then what the screen shows. -> (engine count right after, engine count later, dump xml, how much the device picture changed)"""
+        then what the screen shows. -> (engine count right after, engine count later, dump before, dump after, how much the device picture changed)"""
         before = shot(f"{name}-before")
+        xml_before = dump_ui(dev, out, f"{name}-before{tag}")
         dev.adb("logcat", "-c")
         dev.tap(hit[1], hit[2])
         now = engine_popups(f"{name}-right-after")
@@ -201,55 +225,57 @@ def main(argv):
         diff = differs(shot(name), before)
         xml = dump_ui(dev, out, f"{name}{tag}")
         keep_engine_log(name)
-        return now, later, xml, diff
+        return now, later, xml_before, xml, diff
 
     def changed(diff):
         return "the device picture was not taken" if diff is None else f"the device picture differs {diff:.3f} from the one before the tap"
 
     def find_and_tap(button, what):
-        """Real swipes until `button` can be tapped, then a real tap on it. -> (node, count right after, count later, dump after the tap, picture change)
-        or five Nones"""
+        """Real swipes until `button` can be tapped, then a real tap on it. -> (node, count right after, count later, dump before, dump after, picture
+        change) or six Nones"""
         hit = scroll_to(button, f"find-{what}")
         if not hit:
             step(f"find-{what}", False, f"no {button[0]!r} in the dump after 24 real swipes")
-            return None, None, None, None, None
+            return None, None, None, None, None, None
         step(f"find-{what}", True, f"{hit[0]!r} at {hit[1]},{hit[2]} (screen {screen['w']}x{screen['h']})")
-        now, later, xml, diff = tap_and_look(f"{what}-tapped", hit)
-        return hit, now, later, xml, diff
+        now, later, xml_before, xml, diff = tap_and_look(f"{what}-tapped", hit)
+        return hit, now, later, xml_before, xml, diff
 
     # 1. the Popover, opened by a finger
     if start("start"):
         before = engine_popups("popover-before-the-tap")
-        step("nothing-is-open-at-the-start", before == 0, f"the engine says {before} popups")
-        hit, now, later, xml, diff = find_and_tap(POPOVER_BUTTON, "popover-button")
+        step("nothing-is-open-at-the-start", before == 0, f"the engine says {before} overlays are open")
+        hit, now, later, xml0, xml, diff = find_and_tap(POPOVER_BUTTON, "popover-button")
         if hit:
-            code, why = classify(now, later, has_label(xml, POPOVER_BODY))
-            step("popover-opens-on-a-real-tap", code == "open", f"{code}: {why}; {changed(diff)}")
+            code, why = classify(now, later, shown_after(xml0, xml, POPOVER_BODY, diff))
+            witness = "the popover's text was not in the dump before the tap" if not has_label(xml0, POPOVER_BODY) else "the popover's text is in the dump when it is closed too: the picture is the witness"
+            step("popover-opens-on-a-real-tap", code == "open", f"{code}: {why}; {changed(diff)}; {witness}")
             if later:
                 label = find_label(xml, POPOVER_LABEL)
                 if label:
-                    now2, later2, xml2, diff2 = tap_and_look("popover-tapped-outside", label)
-                    gone = not has_label(xml2, POPOVER_BODY)
-                    step("a-real-tap-outside-closes-it", later2 == 0 and gone, f"the engine says {later2} open ({now2} right after); the popover's text is {'gone' if gone else 'still in the dump'}; {changed(diff2)}")
+                    now2, later2, _xml0, xml2, diff2 = tap_and_look("popover-tapped-outside", label)
+                    gone = gone_after(xml2, POPOVER_BODY, diff2)
+                    step("a-real-tap-outside-closes-it", later2 == 0 and gone, f"the engine says {later2} open ({now2} right after); the screen shows it {'closed' if gone else 'still open'}; {changed(diff2)}")
                 else:
                     step("a-real-tap-outside-closes-it", False, "the label above the popover is not in the dump (nothing to tap outside)")
-                hit2, _now3, later3, _xml3, _diff3 = find_and_tap(POPOVER_BUTTON, "popover-button-again")
+                hit2, _now3, later3, _xml30, xml3, _diff3 = find_and_tap(POPOVER_BUTTON, "popover-button-again")
                 if hit2 and later3:
+                    before_back = shot("popover-before-back")
                     dev.adb("logcat", "-c")
                     dev.back()
                     time.sleep(3.0)
                     count4 = engine_popups("popover-after-back")
-                    shot("popover-after-back")
-                    gone = not has_label(dump_ui(dev, out, f"popover-after-back{tag}"), POPOVER_BODY)
+                    diff4 = differs(shot("popover-after-back"), before_back)
+                    gone = gone_after(dump_ui(dev, out, f"popover-after-back{tag}"), POPOVER_BODY, diff4)
                     keep_engine_log("popover-after-back")
-                    step("back-closes-the-popover", count4 == 0 and gone, f"the engine says {count4} open; the popover's text is {'gone' if gone else 'still in the dump'}")
+                    step("back-closes-the-popover", count4 == 0 and gone, f"the engine says {count4} open; the screen shows it {'closed' if gone else 'still open'}; {changed(diff4)}")
     write_steps()
 
     # 2. the modal Dialog with a text field, opened by a finger (a fresh start: the page is where it began)
     if start("start-again"):
-        hit, now, later, xml, diff = find_and_tap(RENAME_BUTTON, "rename-button")
+        hit, now, later, xml0, xml, diff = find_and_tap(RENAME_BUTTON, "rename-button")
         if hit:
-            code, why = classify(now, later, has_label(xml, RENAME_TITLE) and has_label(xml, ("Cancel",)))
+            code, why = classify(now, later, shown_after(xml0, xml, RENAME_TITLE, diff))
             step("dialog-opens-on-a-real-tap", code == "open", f"{code}: {why}; {changed(diff)}")
             if later:
                 dev.adb("logcat", "-c")

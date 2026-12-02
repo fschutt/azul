@@ -100,10 +100,42 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(p.classify(1, None, True)[0], "?")
 
 
+class WitnessTests(unittest.TestCase):
+    OPEN = '<node text="A non-modal dialog below its button." bounds="[40,1710][1040,1790]"/>'
+
+    def test_a_text_that_appears_in_the_dump_after_the_tap_is_shown(self):
+        self.assertTrue(p.shown_after(PAGE, PAGE + self.OPEN, p.POPOVER_BODY, 0.0))
+
+    def test_no_new_text_and_no_new_picture_is_not_shown(self):
+        self.assertFalse(p.shown_after(PAGE, PAGE, p.POPOVER_BODY, 0.0))
+
+    def test_a_text_that_is_in_the_dump_before_the_tap_proves_nothing_the_picture_decides(self):
+        both = PAGE + self.OPEN
+        self.assertFalse(p.shown_after(both, both, p.POPOVER_BODY, 0.0), "the dump has it closed too and the picture did not change")
+        self.assertTrue(p.shown_after(both, both, p.POPOVER_BODY, 0.30), "the picture changed")
+        self.assertFalse(p.shown_after(both, both, p.POPOVER_BODY, None), "no picture, no witness")
+
+    def test_a_closed_popup_is_out_of_the_dump_or_the_picture_changed(self):
+        self.assertTrue(p.gone_after(PAGE, p.POPOVER_BODY, 0.0))
+        self.assertFalse(p.gone_after(PAGE + self.OPEN, p.POPOVER_BODY, 0.0))
+        self.assertTrue(p.gone_after(PAGE + self.OPEN, p.POPOVER_BODY, 0.30), "the text stays in the dump of this page; the picture says it closed")
+
+
 class AnswerTests(unittest.TestCase):
     def test_the_count_is_read_wherever_the_server_nests_it(self):
-        self.assertEqual(p.popup_count({"status": "ok", "data": {"popup_count": 2, "popups": [{}, {}]}}), 2)
+        two = [{"shown": "overlay"}, {"shown": "overlay"}]
+        self.assertEqual(p.popup_count({"status": "ok", "data": {"popup_count": 2, "popups": two}}), 2)
         self.assertEqual(p.popup_count({"popup_count": 0, "popups": []}), 0)
+
+    def test_a_popup_that_is_always_open_is_not_what_a_tap_opened(self):
+        # AzWidgets' 'Tools' panel is an inline popup the whole time: popup_count 1 at the start, nothing opened by any tap
+        answer = {"status": "ok", "data": {"popup_count": 1, "popups": [{"shown": "inline", "title": "Tools"}]}}
+        self.assertEqual(p.popup_count(answer), 0)
+        both = {"data": {"popup_count": 2, "popups": [{"shown": "inline"}, {"shown": "overlay"}]}}
+        self.assertEqual(p.popup_count(both), 1)
+
+    def test_an_answer_without_a_list_falls_back_to_the_number(self):
+        self.assertEqual(p.popup_count({"popup_count": 3}), 3)
 
     def test_no_answer_is_none_not_zero(self):
         self.assertIsNone(p.popup_count({"status": "error"}))
@@ -169,7 +201,8 @@ class FakePhone:
 
     def op(self, op, timeout=0, **_kw):
         if op == "list_popups":
-            return {"status": "ok", "data": {"popup_count": 0 if self.open is None else 1, "popups": []}}
+            popups = [{"shown": "inline", "title": "Tools"}] + ([] if self.open is None else [{"shown": "overlay", "title": self.open}])
+            return {"status": "ok", "data": {"popup_count": len(popups), "popups": popups}}
         return {}
 
     def ready(self, _seconds):
@@ -215,7 +248,8 @@ class WholeRunTests(unittest.TestCase):
                      "find-rename-button", "dialog-opens-on-a-real-tap", "back-closes-the-dialog"):
             self.assertTrue(steps[name]["ok"], f"{name}: {steps[name]['note']}")
         self.assertIn("the first BACK took the keyboard down, the second closed it", steps["back-closes-the-dialog"]["note"])
-        self.assertEqual(popups["popover-button-tapped"]["data"]["popup_count"], 1)
+        self.assertEqual(p.popup_count(popups["popover-button-tapped"]), 1, "the always-open 'Tools' panel is not counted")
+        self.assertEqual(p.popup_count(popups["popover-before-the-tap"]), 0)
 
     def test_a_phone_where_a_tap_opens_nothing_says_a_or_b_and_does_not_go_on(self):
         steps, _popups = self.run_probe(FakePhone(opens=()))
