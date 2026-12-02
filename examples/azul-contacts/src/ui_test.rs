@@ -221,9 +221,10 @@ fn a_contact_that_can_be_called_or_written_to_says_so() {
 }
 
 #[test]
-fn a_window_that_turns_into_a_phone_shuts_the_drawer_and_a_desktop_keeps_its_sidebar() {
+fn a_window_that_turns_into_a_phone_shuts_the_drawer_and_a_widened_one_opens_the_sidebar_again() {
     let mut app = empty_app();
     app.phone = false;
+    app.form_seen = Some(false);
     app.sidebar = SidebarState::Expanded;
     app.set_phone(false);
     assert_eq!(app.sidebar, SidebarState::Expanded, "a desktop keeps its sidebar");
@@ -233,7 +234,8 @@ fn a_window_that_turns_into_a_phone_shuts_the_drawer_and_a_desktop_keeps_its_sid
     app.sidebar = SidebarState::Expanded;
     app.set_phone(true);
     assert_eq!(app.sidebar, SidebarState::Expanded);
-    // and a window that is a desktop again keeps whatever the sidebar was
+    // and a window that is a desktop again has the sidebar of a desktop: open
+    app.sidebar = SidebarState::Rail;
     app.set_phone(false);
     assert!(!app.phone);
     assert_eq!(app.sidebar, SidebarState::Expanded);

@@ -327,6 +327,9 @@ pub struct AppState {
     /// Whether the last layout was a phone's (`azul_appkit::form::phone_of`: the engine's rule, which
     /// sees a desktop window that simulates a phone): what an event handler asks.
     pub phone: bool,
+    /// The form the sidebar's state was decided for (`azul_appkit::shell::follow_form_factor`): a window that becomes a phone's or a
+    /// desktop's again gets the state of that form.
+    pub form_seen: Option<bool>,
     /// The sidebar's state: the rail, expanded, or the handle.
     pub sidebar: SidebarState,
     /// The phone's quick-action sheet, when one is open.
@@ -447,6 +450,7 @@ pub fn start(args: Args) {
         status: Status::Idle,
         form,
         phone: false,
+        form_seen: Some(phone_at_start),
         sidebar: azul_appkit::form::initial_sidebar(form, azul_appkit::form::touch_platform(), false),
         sheet: None,
         ribbon_tab: 1,

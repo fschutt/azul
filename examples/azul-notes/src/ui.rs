@@ -61,6 +61,9 @@ pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // Whether this layout is a phone's: what an event handler asks (the engine's rule reads the window being built).
     if let Some(mut s) = data.downcast_mut::<AppState>() {
         s.phone = azul_appkit::form::phone_of(s.form);
+        // a window that turned into a phone's (or a desktop's again) gets the sidebar of that form
+        let s = &mut *s;
+        azul_appkit::shell::follow_form_factor(&mut s.form_seen, &mut s.sidebar, s.phone);
     }
     let Some(guard) = data.downcast_ref::<AppState>() else {
         return Dom::create_body();

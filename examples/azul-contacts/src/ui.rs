@@ -261,6 +261,9 @@ pub struct ContactsApp {
     /// Whether the last layout was a phone's (`form` answered by the engine): what an event handler
     /// asks.
     pub(crate) phone: bool,
+    /// The form the sidebar's state was decided for (`azul_appkit::shell::follow_form_factor`): a window that becomes a phone's or a desktop's
+    /// again gets the state of that form.
+    pub(crate) form_seen: Option<bool>,
     /// The sidebar's state: the rail, or expanded (a phone's drawer).
     pub(crate) sidebar: SidebarState,
     /// Whether the Preview shows (View > Preview).
@@ -428,6 +431,7 @@ impl ContactsApp {
             photos: BTreeMap::new(),
             form,
             phone: form == FormFactor::Phone,
+            form_seen: Some(form::starts_as_phone(form, touch_platform())),
             sidebar: initial_sidebar(form, touch_platform(), collapsed),
             preview_open,
             preview_size: 0.0,
@@ -497,13 +501,11 @@ impl ContactsApp {
 
     /// What the engine says this window is - a phone's or a desktop's - asked once per layout. A window
     /// that turns into a phone's (resized below the breakpoint, a simulated phone chosen, a foldable
-    /// closed) starts as a phone does: with the drawer shut, not pushing the view aside.
+    /// closed) starts as a phone does: with the drawer shut, not pushing the view aside; one that is
+    /// widened is a desktop's again, with its sidebar open (`azul_appkit::shell::follow_form_factor`).
     pub(crate) fn set_phone(&mut self, phone: bool) {
-        let turned_into_a_phone = phone && !self.phone;
         self.phone = phone;
-        if turned_into_a_phone {
-            self.close_drawer();
-        }
+        azul_appkit::shell::follow_form_factor(&mut self.form_seen, &mut self.sidebar, phone);
     }
 
     /// A phone's drawer gives way to what was chosen in it (a desktop's sidebar stays).
