@@ -232,6 +232,15 @@ fn counters_of(window: &HeadlessWindow) -> String {
         })
 }
 
+/// How many times the window built the display list of its page WHOLESALE so far (`regenerate_display_list_for_dom`: 4 us a node).
+fn lists_built(window: &HeadlessWindow) -> u32 {
+    window
+        .common
+        .layout_window
+        .as_ref()
+        .map_or(0, |lw| lw.frame_report.dl_rebuilds)
+}
+
 /// One rebuild of a page of `rows` rows after `change`, with `steps` of the diff-first pipeline on.
 fn measure(rows: usize, change: Change, steps: &[DiffFirstStep]) -> Pass {
     let (mut window, timeline, state) = rows_window(rows);
@@ -472,10 +481,12 @@ fn the_table_of_what_one_changed_node_costs() {
                 // A composition is a run of steps; the third is the one measured, the first two warm what a start leaves cold.
                 let _ = composing_step(&mut window, "k", how);
                 let _ = composing_step(&mut window, "ka", how);
+                let lists_before = lists_built(&window);
                 let mut step = None;
                 let (_, _, own) = profiled(|| step = Some(composing_step(&mut window, "kai", how)));
                 let (ms, result, built) = step.expect("the step ran");
-                (ms, result, built, own, counters_of(&window))
+                let counters = format!("{}, lists built by the step {}", counters_of(&window), lists_built(&window) - lists_before);
+                (ms, result, built, own, counters)
             })
             .collect();
         runs.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -496,10 +507,12 @@ fn the_table_of_what_one_changed_node_costs() {
         .map(|_| {
             let mut window = typing_window(ROWS);
             let _ = typed_character(&mut window, "k");
+            let lists_before = lists_built(&window);
             let mut step = None;
             let (_, _, own) = profiled(|| step = Some(typed_character(&mut window, "a")));
             let (ms, result) = step.expect("the step ran");
-            (ms, result, own, counters_of(&window))
+            let counters = format!("{}, lists built by the step {}", counters_of(&window), lists_built(&window) - lists_before);
+            (ms, result, own, counters)
         })
         .collect();
     runs.sort_by(|a, b| a.0.total_cmp(&b.0));
