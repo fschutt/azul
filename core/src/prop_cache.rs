@@ -1576,7 +1576,7 @@ impl EnvReaders {
 
     /// Whether no declaration takes its value from the environment.
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.nodes.is_empty() && !self.beyond_nodes && !self.follows_viewport
     }
 }
@@ -1602,7 +1602,7 @@ impl CssPropertyCache {
     /// inset, the title bar area and the desktop's metrics. A custom property defined under a
     /// condition counts as a reader (its conditions are not harvested).
     #[must_use]
-    pub const fn reads_the_environment(&self) -> bool {
+    pub fn reads_the_environment(&self) -> bool {
         self.variables_depend_on_context || !self.env_readers.is_empty()
     }
 
@@ -1615,7 +1615,7 @@ impl CssPropertyCache {
     #[must_use]
     pub fn context_moves_the_cascade(
         &self,
-        context: &azul_css::dynamic_selector::DynamicSelectorContext,
+        context: &DynamicSelectorContext,
     ) -> bool {
         self.dynamic_context.as_deref().is_none_or(|old| {
             if old == context {
@@ -1655,8 +1655,8 @@ impl CssPropertyCache {
     #[must_use]
     pub fn resize_flips_a_condition(
         &self,
-        old: &azul_css::dynamic_selector::DynamicSelectorContext,
-        new: &azul_css::dynamic_selector::DynamicSelectorContext,
+        old: &DynamicSelectorContext,
+        new: &DynamicSelectorContext,
     ) -> bool {
         use azul_css::dynamic_selector::viewport_threshold_crossed;
         if self.variables_depend_on_context {
