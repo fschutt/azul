@@ -1501,6 +1501,36 @@ class FreshAppTests(unittest.TestCase):
         self.assertIn('export AZ_QA_FRESH_APP="${AZ_QA_FRESH_APP:-1}"', self.JOB)
 
 
+class HoverProbeTests(unittest.TestCase):
+    """AZ_QA_PROBES=hover: touch has no hover (TABS 4cd461bdf9): a finger tap and a mouse click through adb on a plain button, three pictures, compared offline"""
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+
+    def test_the_probe_list_is_read_from_the_environment(self):
+        import os
+        import mobile_e2e as e
+        old = os.environ.get("AZ_QA_PROBES")
+        try:
+            os.environ["AZ_QA_PROBES"] = "hover, other ,"
+            self.assertEqual(e.qa_probes(), {"hover", "other"})
+            os.environ.pop("AZ_QA_PROBES")
+            self.assertEqual(e.qa_probes(), set())
+        finally:
+            if old is not None:
+                os.environ["AZ_QA_PROBES"] = old
+
+    def test_the_probe_taps_with_a_finger_and_with_a_mouse_and_keeps_three_pictures(self):
+        body = self.TEXT[self.TEXT.index("def s_probe_hover(s):"):self.TEXT.index("# ---- the server survives the lifecycle")]
+        self.assertIn("dev.tap(cx, cy)", body)                         # the touchscreen source: a finger
+        self.assertIn('input mouse tap', body)                        # the mouse source: its tool type is a mouse
+        for name in ("hover-rest", "hover-after-finger-tap", "hover-after-mouse-tap"):
+            self.assertIn(f'device_shot(s, "{name}")', body)
+        self.assertIn("hover-probe.json", body)
+        self.assertIn('if "hover" in qa_probes() and args.platform == "android":', body)
+
+    def test_the_probe_runs_before_the_lifecycle_and_is_a_full_session_step(self):
+        self.assertLess(self.TEXT.index('full_step("e20-probe-touch-has-no-hover"'), self.TEXT.index("def s_lifecycle(s):"))
+
+
 class CodeScriptTests(unittest.TestCase):
     """The audit script of AzCode (mobile_e2e.py s_script_code, from the AzCode fork, taken over by QA 2026-11-28): real taps, a real swipe, the input method, the key row, the drawer, the
     Problems sheet; it reads the app's AZCODE_* stdout lines"""

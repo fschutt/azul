@@ -888,6 +888,40 @@ def e2e_session(args):
 
         full_step(f"e{10 + i}-scenario-{name}", f"the scenario file {path} through the server", s_scenario)
 
+    # ---- AZ_QA_PROBES=hover: touch has no hover (Android: real taps through adb)
+    def s_probe_hover(s):
+        """TOUCH HAS NO HOVER (TABS' 4cd461bdf9, main's request 2026-11-28): after a FINGER's tap the tapped control must not keep its hover face, a MOUSE keeps it (Lift::is_a_finger_tap).
+        The plain button "A plain button" of AzWidgets' forms section, three pictures of the device: at rest; after a finger tap (`input tap`) and 3 s; after a mouse click (`input mouse tap`,
+        the tool type of a mouse) and 3 s. The button's box (device pixels) and the taps go into logs/hover-probe.json; tools/qa/region_diff.py compares the pictures offline: finger == rest and
+        mouse != rest is the pass (when mouse == rest too the hover face is not visible on this button and the probe says nothing)."""
+        text = "A plain button"
+        srv.op("scroll_into_view", text=text, block="center", behavior="instant")
+        srv.op("wait_frame")
+        dev.settle(1.5)
+        answer = srv.op("get_node_layout", text=text, timeout=30)
+        box = find_key(answer, "screen_rect")
+        s.check("the server names the button's label with a screen box", isinstance(box, dict), str(box))
+        if not isinstance(box, dict):
+            return
+        scale = state.get("scale") or 1.0
+        cx, cy = int((box["x"] + box["width"] / 2) * scale), int((box["y"] + box["height"] / 2) * scale)
+        pad_x, pad_y = int(18 * scale), int(12 * scale)          # the button is the label and its padding
+        region = [int(box["x"] * scale) - pad_x, int(box["y"] * scale) - pad_y, int(box["width"] * scale) + 2 * pad_x, int(box["height"] * scale) + 2 * pad_y]
+        rest = device_shot(s, "hover-rest")
+        dev.tap(cx, cy)
+        dev.settle(3.0)
+        finger = device_shot(s, "hover-after-finger-tap")
+        dev.sh(f"input mouse tap {cx} {cy}")
+        dev.settle(3.0)
+        mouse = device_shot(s, "hover-after-mouse-tap")
+        dev.save_log("hover-probe.json", json.dumps({"label": text, "tap": [cx, cy], "region_x_y_w_h": region, "scale": scale,
+                                                    "pictures": ["hover-rest", "hover-after-finger-tap", "hover-after-mouse-tap"]}, indent=2))
+        s.note(f"tap at ({cx}, {cy}), the button's region (x, y, w, h) {region}; the whole pictures differ: finger from rest {q.sig_diff(finger, rest):.3f}, mouse from rest {q.sig_diff(mouse, rest):.3f}; "
+               "the offline comparison is tools/qa/region_diff.py")
+
+    if "hover" in qa_probes() and args.platform == "android":
+        full_step("e20-probe-touch-has-no-hover", "a finger's tap and a mouse click on a plain button, three pictures (touch has no hover)", s_probe_hover)
+
     # ---- the server survives the lifecycle
     def s_lifecycle(s):
         if args.platform == "android":
@@ -995,6 +1029,11 @@ def e2e_session(args):
     run.step("e70-logs", "the log of the whole session", s_logs)
     run.write()
     return run
+
+
+def qa_probes():
+    """AZ_QA_PROBES="hover,...": the extra probes of the e2e session (Android; scripts/ci/e2e_job.sh passes the variable on). -> a set of names."""
+    return {p.strip() for p in os.environ.get("AZ_QA_PROBES", "").split(",") if p.strip()}
 
 
 def fresh_app_per_scenario():
