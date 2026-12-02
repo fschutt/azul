@@ -62,10 +62,21 @@ workspace() {
 run workspace workspace
 
 clippy() {
-  # CLIPPY_EXTRA: lint flags added after `-D warnings` (the doc lints of the 2026-12-01 docs rewrite, until the crates are clean:
-  # `-A clippy::doc_markdown -A clippy::too_long_first_doc_paragraph -A clippy::missing_safety_doc`)
-  # shellcheck disable=SC2086
-  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings ${CLIPPY_EXTRA:-} 2>&1 | tee clippy.txt
+  # CLIPPY_ALLOW: lints (comma separated, without the clippy:: prefix) that do not fail the step - except on a line this
+  # branch changed - while the rest of the tree is not clean (the doc lints of the 2026-12-01 docs rewrite:
+  # doc_markdown,too_long_first_doc_paragraph,missing_safety_doc). `-A clippy::doc_markdown` on the command line does
+  # nothing here: the crates set `#![warn(clippy::pedantic)]` in their lib.rs and a level in the source outranks the
+  # command line; scripts/ci/clippy_filtered.py caps the lints to warnings and sorts them.
+  if [ -n "${CLIPPY_ALLOW:-}" ]; then
+    local base=()
+    if git fetch -q --depth=1 origin master 2>/dev/null && git rev-parse -q --verify FETCH_HEAD >/dev/null; then
+      base=(--base FETCH_HEAD)
+    fi
+    python3 scripts/ci/clippy_filtered.py --allow "$CLIPPY_ALLOW" "${base[@]}" -- \
+      -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" 2>&1 | tee clippy.txt
+    return "${PIPESTATUS[0]}"
+  fi
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings 2>&1 | tee clippy.txt
   return "${PIPESTATUS[0]}"
 }
 run clippy clippy
