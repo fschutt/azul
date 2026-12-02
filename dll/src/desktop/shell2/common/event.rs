@@ -666,59 +666,14 @@ fn apply_focus_restyle_in_dom(
     }
 }
 
+/// The css diff of a restyle, staged for the next layout pass of `dom_id`: `LayoutWindow::stage_css_dirty`, which the e2e runner
+/// and the content chokepoint call as well (this was a second copy of its body).
 fn stage_css_dirty(
     layout_window: &mut LayoutWindow,
     dom_id: DomId,
     restyle_result: &azul_core::styled_dom::RestyleResult,
 ) {
-    if restyle_result.changed_nodes.is_empty() {
-        return;
-    }
-    let mut dirty = Vec::new();
-    for (node_id, changes) in &restyle_result.changed_nodes {
-        let mut max_scope = azul_css::props::property::RelayoutScope::None;
-        for change in changes {
-            let scope = change.current_prop.get_type().relayout_scope(true);
-            if scope > max_scope {
-                max_scope = scope;
-            }
-        }
-        dirty.push((*node_id, max_scope));
-    }
-    if dirty.is_empty() {
-        return;
-    }
-    let current = layout_window
-        .pending_css_dirty
-        .take()
-        .unwrap_or((dom_id, Vec::new()));
-    if current.0 == dom_id {
-        // Merge dirty nodes per DOM taking the widest `RelayoutScope`: paint-only frames do not
-        // drain this list, so appending would grow it unboundedly on hover moves.
-        let mut merged: BTreeMap<NodeId, azul_css::props::property::RelayoutScope> =
-            current.1.into_iter().collect();
-        for (node_id, scope) in dirty {
-            merged
-                .entry(node_id)
-                .and_modify(|existing| {
-                    if scope > *existing {
-                        *existing = scope;
-                    }
-                })
-                .or_insert(scope);
-        }
-        layout_window.pending_css_dirty = Some((dom_id, merged.into_iter().collect()));
-    } else {
-        // Hold layout-requiring dirt for another DOM until its pass runs; paint-only dirt was already served.
-        let (other_dom, other_dirt) = current;
-        if other_dirt
-            .iter()
-            .any(|(_, scope)| *scope > azul_css::props::property::RelayoutScope::None)
-        {
-            layout_window.hold_css_dirt(other_dom, other_dirt);
-        }
-        layout_window.pending_css_dirty = Some((dom_id, dirty));
-    }
+    layout_window.stage_css_dirty(dom_id, restyle_result);
 }
 
 /// Applies an incremental `:active` restyle for press and release transitions; on release,
@@ -2584,6 +2539,12 @@ pub struct CommonWindowState {
     /// App raised `flags.close_requested` and still owes one [`PlatformWindow::confirm_app_close`]
     /// pass before closing (WM-initiated closes run the protocol immediately).
     close_unconfirmed: bool,
+    /// Whether a callback called `prevent_default()` on the keyboard pass that ran last
+    /// ([`PlatformWindow::press_back`] reads it: the app took the key).
+    pub key_default_prevented: bool,
+    /// The keyboard pass that runs now is the system's BACK ([`PlatformWindow::press_back`] sets it for the
+    /// pass): the app's handlers hear its Escape, the key's own default actions do not run.
+    pub back_pass: bool,
     /// True when an E2E script owns the animation clock so wall-clock animation drivers stay disarmed.
     pub scripted_animation_clock: bool,
     /// An outside press dismissed this window's fallback menus, so its matching release must also be swallowed.
@@ -2863,6 +2824,8 @@ impl CommonWindowState {
             desktop_theme,
             renderer_clear_color: None,
             close_unconfirmed: false,
+            key_default_prevented: false,
+            back_pass: false,
             scripted_animation_clock: super::debug_server::scripted_run_owns_the_clock(),
             menu_release_owed: false,
             menu_picks: crate::desktop::menu::MenuPicks::default(),
@@ -3030,6 +2993,45 @@ impl CommonWindowState {
         self.update_unsynced_state(|ws| ws.mode = mode);
         let held = Arc::clone(&self.system_style);
         self.move_mode_background(&held);
+    }
+
+    /// A second window of the app is pushed over `below` on a shell with one surface: what the system
+    /// told the window on screen about the surface - the bars, the cutout and the keyboard - is the
+    /// surface's, and the new window has it from its first layout. (Its size, density, mode and display
+    /// are the options' the shell fills in before it makes the window: `views.rs` of the shell.)
+    pub fn adopt_surface_of(&mut self, below: &Self) {
+        if let (Some(layout_window), Some(below_window)) =
+            (self.layout_window.as_mut(), below.layout_window.as_ref())
+        {
+            layout_window.safe_area_insets = below_window.safe_area_insets.clone();
+            layout_window.display_features = below_window.display_features.clone();
+        }
+    }
+
+    /// The window that was under a view is on screen again, `closed` being the view that was on top: the
+    /// system told THAT window what happened to the surface meanwhile (a turn of the phone, another
+    /// density, the bars, the night mode, the language), and this window takes it over - the size and
+    /// density, the bars and the cutout, the mode it shows and the style it follows. Returns whether the
+    /// mode or the style moved: the window is then restyled, not only built again.
+    ///
+    /// The caller owns the event baseline (snapshot before, pass after): the new size is an event of
+    /// this window.
+    pub fn take_over_surface_of(&mut self, closed: &Self) -> bool {
+        let (size, mode) = {
+            let state = closed.current_window_state();
+            (state.size, state.mode)
+        };
+        let style_moved = *self.system_style != *closed.system_style;
+        self.update_window_state(WindowStateSource::Os, |state| state.size = size);
+        let mode_moved = self.current_window_state().mode != mode;
+        if mode_moved {
+            self.write_shown_mode(mode);
+        }
+        if style_moved {
+            self.system_style = Arc::clone(&closed.system_style);
+        }
+        self.adopt_surface_of(closed);
+        mode_moved || style_moved
     }
 
     /// Updates `background_color` when it matches a color derived from `derived_from` for
@@ -3487,6 +3489,15 @@ macro_rules! impl_platform_window_getters {
     };
 }
 
+/// What a window did with the system's BACK ([`PlatformWindow::press_back`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackOutcome {
+    /// The app, a popup or a pushed view took it: the shell stays.
+    Consumed,
+    /// Nothing took it: the shell leaves as the system does.
+    Leave,
+}
+
 /// Cross-platform window trait providing default implementations for event processing,
 /// W3C dispatch, and scrollbar press routing over per-backend state getters
 /// (see `impl_platform_window_getters!`).
@@ -3674,6 +3685,58 @@ pub trait PlatformWindow {
         }
         let up = self.process_window_events(0);
         down.max(up)
+    }
+
+    /// The system's BACK (Android's Back key or gesture, a pushed view's back swipe): what the window does with
+    /// it, in this order - the ONE entry every platform and the e2e use:
+    ///
+    /// 1. The key goes to the app first, as an Escape through the ordinary key passes
+    ///    ([`Self::press_shortcut_keys`]): the handlers hear it. Escape's own default action
+    ///    (clear the focus) does not run for BACK: a control or a field that has the focus does not
+    ///    swallow the key, and the window it leaves does not lose its focus. With a popup on top (a
+    ///    window with one surface shows its popups inside itself) the keyboard scoping lets only the
+    ///    top popup hear it, and an `outside` / `escape` popup the engine closes itself.
+    /// 2. It was TAKEN when a popup is open (a dialog that does not close on Escape still holds
+    ///    BACK), when a callback called `prevent_default()` (an app that closes its own page on
+    ///    Escape), or when a callback moved the focus (a page that hands it on).
+    /// 3. Else the top pushed view - a second window of the app on a window with one surface -
+    ///    goes ([`Self::pop_view`]).
+    /// 4. Else [`BackOutcome::Leave`]: nothing in the app took it, the shell leaves as the system
+    ///    does (Android: the task moves to the back).
+    ///
+    /// Returns the outcome and what the key passes asked of the frame (the caller follows it).
+    fn press_back(&mut self) -> (BackOutcome, ProcessEventResult) {
+        let overlays_open = self.get_layout_window().is_some_and(|lw| {
+            lw.transient_windows
+                .open_windows()
+                .iter()
+                .any(|w| w.overlay.is_some())
+        });
+        let focus_before = self
+            .get_layout_window()
+            .and_then(|lw| lw.focus_manager.get_focused_node().copied());
+        self.get_common_mut().key_default_prevented = false;
+        self.get_common_mut().back_pass = true;
+        let result = self.press_shortcut_keys(&[azul_core::window::VirtualKeyCode::Escape], "back");
+        self.get_common_mut().back_pass = false;
+        let prevented = self.get_common_mut().key_default_prevented;
+        let focus_after = self
+            .get_layout_window()
+            .and_then(|lw| lw.focus_manager.get_focused_node().copied());
+        if overlays_open || prevented || focus_before != focus_after {
+            return (BackOutcome::Consumed, result);
+        }
+        if self.pop_view() {
+            return (BackOutcome::Consumed, result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow));
+        }
+        (BackOutcome::Leave, result)
+    }
+
+    /// A window with ONE surface shows a second window of the app as a view pushed over this one: close the top
+    /// one (the app's `CloseRequested` callbacks may veto, as for a window of its own). `false` when there is no
+    /// view above this window. The default: none.
+    fn pop_view(&mut self) -> bool {
+        false
     }
 
     // Resource Access
@@ -4090,12 +4153,16 @@ pub trait PlatformWindow {
             // Popups first: a dismissal queues its `Dismissed` lifecycle event,
             // which the drain below then delivers in this same call.
             self.sync_transient_windows();
+            // The overlay that opened this pass takes the keyboard.
+            self.autofocus_overlays();
             // An inline-docked panel dropped onto another zone (or torn off /
             // docked back) re-grafts the layout tree: that is a layout change
             // of its own, whether or not its `Docked` handler asked for one.
-            let docks_changed = self
-                .get_layout_window()
-                .is_some_and(|lw| lw.transient_docks_changed());
+            // ... and an overlay that opened, closed or moved (a one-surface window shows its
+            // popups inside the page) is a layout change of its own.
+            let docks_changed = self.get_layout_window().is_some_and(|lw| {
+                lw.transient_docks_changed() || lw.transient_overlays_changed()
+            });
             let lifecycle_wants_pass = self.dispatch_pending_lifecycle_events();
             if !lifecycle_wants_pass && !docks_changed {
                 self.refill_a11y_tree_unless_refreshed(a11y_updates_before);
@@ -4404,6 +4471,97 @@ pub trait PlatformWindow {
         }
     }
 
+    /// A window with one surface shows its popups inside itself: a popup you work in (a dialog,
+    /// a picker) takes the keyboard when it appears, as the popup window did in its own window
+    /// ([`LayoutWindow::overlay_autofocus_target`]). Run after the pass that laid the overlay out.
+    fn autofocus_overlays(&mut self) {
+        let Some(target) = self
+            .get_layout_window_mut()
+            .and_then(LayoutWindow::overlay_autofocus_target)
+        else {
+            return;
+        };
+        let (old_focus, visible) = self
+            .get_layout_window()
+            .map(|lw| {
+                (
+                    lw.focus_manager.get_focused_node().copied(),
+                    lw.focus_manager.focus_is_visible,
+                )
+            })
+            .unwrap_or((None, false));
+        let result = self.apply_system_change(&SystemChange::SetFocus {
+            new_focus: Some(target),
+            old_focus,
+            visible,
+        });
+        if !matches!(result, ProcessEventResult::DoNothing) {
+            self.mark_display_list_dirty();
+        }
+    }
+
+    /// Does this window have ONE surface - a phone, or a desktop window put on a phone display
+    /// (`WindowFlags::display_preset`)? Then it cannot open another window: its popups and dialogs
+    /// are shown inside it, over the page ([`LayoutWindow::overlay_bounds`]), so are its menus
+    /// ([`LayoutWindow::open_menu_overlay`]), and a second window of the app is a view pushed over
+    /// it that fills the surface.
+    fn has_one_surface(&self) -> bool {
+        let state = self.get_current_window_state();
+        self.get_layout_window()
+            .is_some_and(|lw| lw.effective_presentation(state).is_one_surface())
+    }
+
+    /// Opens `menu` inside this window if it has one surface ([`Self::has_one_surface`]):
+    /// it hangs from `anchor` (the control's rect), or from `at` when it was opened at a point. The
+    /// menu is part of the page the next regeneration builds, so one is asked for. Returns whether
+    /// the window took the menu; `false` leaves it to the shell.
+    fn open_menu_inside_window(
+        &mut self,
+        menu: &azul_core::menu::Menu,
+        at: LogicalPosition,
+        anchor: Option<azul_core::geom::LogicalRect>,
+    ) -> bool {
+        if !self.has_one_surface() {
+            return false;
+        }
+        let window = self.get_current_window_state().size.dimensions;
+        let anchor = anchor.unwrap_or_else(|| {
+            azul_core::geom::LogicalRect::new(at, azul_core::geom::LogicalSize::zero())
+        });
+        if let Some(lw) = self.get_layout_window_mut() {
+            lw.open_menu_overlay(menu, anchor, window);
+        }
+        self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
+        true
+    }
+
+    /// A window that shows its menus inside itself shows the context menu of the node under the
+    /// pointer there: the secondary press (the `ContextMenu` request the engine makes of a right
+    /// release, the menu key and the accessibility action) and the long press of a finger ask for
+    /// it. `None`: nothing was asked, or the shell shows menus its own way.
+    fn open_context_menu_overlay(
+        &mut self,
+        events: &[azul_core::events::SyntheticEvent],
+    ) -> Option<ProcessEventResult> {
+        use azul_core::events::EventType;
+
+        if !events
+            .iter()
+            .any(|e| matches!(e.event_type, EventType::ContextMenu | EventType::LongPress))
+            || !self.has_one_surface()
+        {
+            return None;
+        }
+        let at = self
+            .get_current_window_state()
+            .mouse_state
+            .cursor_position
+            .get_position()?;
+        let (_owner, menu) = self.get_layout_window()?.context_menu_under_pointer()?;
+        self.open_menu_inside_window(&menu, at, None)
+            .then_some(ProcessEventResult::ShouldRegenerateDomCurrentWindow)
+    }
+
     /// Closes transient popups owned by this window when it closes (idempotent).
     fn close_transient_windows(&mut self) {
         let Some(lw) = self.get_layout_window_mut() else {
@@ -4668,7 +4826,7 @@ pub trait PlatformWindow {
             lw.transient_windows.open_windows().iter().any(|w| {
                 w.placement.anchor == azul_core::transient::TransientAnchor::Dialog
                     && w.torn.is_none()
-                    && !w.is_inline()
+                    && !w.has_no_surface()
             })
         });
         if modal_dialog_open && super::transient::fresh_press(&previous, &current) {
@@ -4697,8 +4855,10 @@ pub trait PlatformWindow {
 
         let (by_press, by_escape, by_deactivation) = match self.get_layout_window_mut() {
             Some(lw) => (
-                dismiss_outside_on_press(&previous, &current, lw),
-                super::transient::dismiss_on_escape(&previous, &current, lw),
+                dismiss_outside_on_press(&previous, &current, lw)
+                    | super::transient::dismiss_overlays_on_press(&previous, &current, lw),
+                super::transient::dismiss_on_escape(&previous, &current, lw)
+                    | super::transient::dismiss_overlay_on_escape(&previous, &current, lw),
                 super::transient::dismiss_list_popups_on_deactivation(&previous, &current, lw),
             ),
             None => (false, false, false),
@@ -5989,8 +6149,14 @@ pub trait PlatformWindow {
                     cursor,
                     *anchor,
                 );
-                self.show_menu_from_callback(menu, pos, *anchor);
-                ProcessEventResult::ShouldReRenderCurrentWindow
+                // A window with one surface has no second window and no native menu for it: the
+                // engine shows the menu over the page, which the regeneration builds.
+                if self.open_menu_inside_window(menu, pos, *anchor) {
+                    ProcessEventResult::ShouldRegenerateDomCurrentWindow
+                } else {
+                    self.show_menu_from_callback(menu, pos, *anchor);
+                    ProcessEventResult::ShouldReRenderCurrentWindow
+                }
             }
 
             CallbackChange::CapturePointer { node, seat_id } => {
@@ -6101,6 +6267,28 @@ pub trait PlatformWindow {
                 }
                 if changed {
                     // The popup set is reconciled after a layout pass.
+                    self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
+                    ProcessEventResult::ShouldRegenerateDomCurrentWindow
+                } else {
+                    ProcessEventResult::DoNothing
+                }
+            }
+
+            // A control INSIDE an overlay (a popup this window shows inside itself) closes "its
+            // window": the user dismissing it, as the OS's close box did for a window of its own.
+            CallbackChange::DismissTransientWindow { node } => {
+                let Some(node_id) = node.node.into_crate_internal() else {
+                    return ProcessEventResult::DoNothing;
+                };
+                if node.dom != DomId::ROOT_ID {
+                    return ProcessEventResult::DoNothing;
+                }
+                let dismissed = self
+                    .get_layout_window_mut()
+                    .is_some_and(|lw| lw.dismiss_transient_window(node_id).is_some());
+                if dismissed {
+                    // The `Dismissed` event is queued and the focus owed back; both are paid by the
+                    // next pass.
                     self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
                     ProcessEventResult::ShouldRegenerateDomCurrentWindow
                 } else {
@@ -8447,9 +8635,27 @@ pub trait PlatformWindow {
                             if !azul_core::events::window_listener_hears(*window_filter, event) {
                                 continue;
                             }
+                            // Keys: on a window with one surface the popups are IN this window,
+                            // and who hears a key is the engine's call (the top overlay holds the
+                            // keyboard; a closed one hears nothing).
+                            let is_key = matches!(
+                                window_filter,
+                                azul_core::events::WindowEventFilter::TextInput
+                                    | azul_core::events::WindowEventFilter::VirtualKeyDown
+                                    | azul_core::events::WindowEventFilter::VirtualKeyUp
+                            );
                             for (dom_id, lr) in &layout_window.layout_results {
                                 let ndc = lr.styled_dom.node_data.as_container();
                                 for node_id in nodes_listening_to_window_events(&lr.styled_dom) {
+                                    if is_key
+                                        && !layout_window.key_listener_hears(
+                                            *dom_id,
+                                            node_id,
+                                            self.get_current_window_state(),
+                                        )
+                                    {
+                                        continue;
+                                    }
                                     if let Some(nd) = ndc.get(node_id) {
                                         for cb in nd.get_callbacks().as_ref().iter() {
                                             if cb.event == *filter {
@@ -9685,7 +9891,13 @@ pub trait PlatformWindow {
                 .get_layout_window()
                 .and_then(|lw| lw.focus_manager.get_focused_node().copied());
             // Restore focus only if the user has not already moved focus elsewhere (matches HTML popover close behavior).
-            let focus_moved_away = old_focus.is_some_and(|f| f != target);
+            // Focus that sat INSIDE an overlay the user closed (a popup shown inside this window) was not moved by
+            // the user: it is lost with the overlay, and goes back.
+            let lost_with_overlay = match (old_focus, self.get_layout_window_mut()) {
+                (Some(f), Some(lw)) => lw.focus_is_inside_dismissed_overlay(f),
+                _ => false,
+            };
+            let focus_moved_away = old_focus.is_some_and(|f| f != target) && !lost_with_overlay;
             if focus_moved_away {
                 focus_trace!(
                     self.focus_trace(),
@@ -10150,51 +10362,11 @@ pub trait PlatformWindow {
             }
         }
 
-        // Route button releases to the node where the button was pressed (`apply_press_target_capture`).
+        // Pointer captures, one body for every shell and the e2e runner (`LayoutWindow::apply_input_captures`): the
+        // capture a node asked for (`capture_pointer`) first, then the press-target capture, so the holder of the
+        // pointer hears the release once.
         if let Some(lw) = self.get_layout_window_mut() {
-            let layout_results = &lw.layout_results;
-            let in_release_path =
-                |press: azul_core::dom::DomNodeId, release: azul_core::dom::DomNodeId| -> bool {
-                    // Is `press` the release target or one of its DOM ancestors
-                    // (i.e. already on the release's propagation path)?
-                    if press.dom != release.dom {
-                        return false;
-                    }
-                    let (Some(press_node), Some(mut current)) = (
-                        press.node.into_crate_internal(),
-                        release.node.into_crate_internal(),
-                    ) else {
-                        return false;
-                    };
-                    let Some(lr) = layout_results.get(&release.dom) else {
-                        return false;
-                    };
-                    let hierarchy = lr.styled_dom.node_hierarchy.as_container();
-                    loop {
-                        if current == press_node {
-                            return true;
-                        }
-                        match hierarchy.get(current).and_then(|n| n.parent_id()) {
-                            Some(parent) => current = parent,
-                            None => return false,
-                        }
-                    }
-                };
-            lw.hover_manager
-                .apply_press_target_capture(&mut synthetic_events, &in_release_path);
-        }
-
-        // Apply per-seat W3C `setPointerCapture` retargeting until that seat's release ends it.
-        if let Some(captured) = self.get_layout_window().and_then(|lw| lw.pointer_capture) {
-            let released = azul_layout::managers::hover::apply_pointer_capture(
-                &mut synthetic_events,
-                captured,
-            );
-            if released {
-                if let Some(lw) = self.get_layout_window_mut() {
-                    lw.pointer_capture = None;
-                }
-            }
+            lw.apply_input_captures(&mut synthetic_events);
         }
 
         // Clear the sensor/gamepad pending-event flags now that this pass has
@@ -10268,6 +10440,9 @@ pub trait PlatformWindow {
         if synthetic_events.is_empty() {
             return accelerator_result;
         }
+
+        // A window with one surface shows a context menu inside itself.
+        let context_menu_result = self.open_context_menu_overlay(&synthetic_events);
 
         // Arm or stop `TOOLTIP_DELAY_TIMER_ID` on hover transitions over nodes with `title` (default 400 ms).
         {
@@ -10762,6 +10937,14 @@ pub trait PlatformWindow {
         let deferring = core::mem::replace(&mut self.get_common_mut().defer_content_layout, true);
         let (changes_result, callback_update, prevent_default, scroll_prevented) =
             self.dispatch_events_propagated(&pre_filter.user_events);
+        // What `press_back` asks after the key pass it ran: did the app take the key?
+        if pre_filter
+            .user_events
+            .iter()
+            .any(|e| e.event_type == azul_core::events::EventType::KeyDown)
+        {
+            self.get_common_mut().key_default_prevented = prevent_default;
+        }
         self.get_common_mut().defer_content_layout = deferring;
         result = result.max(changes_result);
 
@@ -11148,13 +11331,9 @@ pub trait PlatformWindow {
                                 })
                             },
                             |dom_id, nid| {
-                                results.get(&dom_id).and_then(|lr| {
-                                    lr.styled_dom
-                                        .node_hierarchy
-                                        .as_container()
-                                        .get(nid)
-                                        .and_then(|h| h.parent_id())
-                                })
+                                results
+                                    .get(&dom_id)
+                                    .and_then(|lr| lr.styled_dom.event_parent_of(nid))
                             },
                             // Past a VirtualView page's root the walk goes on
                             // at its host (user ruling 2026-10-03).
@@ -11218,7 +11397,10 @@ pub trait PlatformWindow {
         // synthetic click (EVENTS7).
         let mut typing_style_changed_at: Option<azul_core::dom::DomNodeId> = None;
 
-        if !prevent_default {
+        // The Escape of the system's BACK (`press_back`) is heard by the handlers above; its default action (clear
+        // the focus) is not BACK's: it does not run.
+        let back_pass = self.get_common_mut().back_pass;
+        if !prevent_default && !back_pass {
             let has_key_event = pre_filter
                 .user_events
                 .iter()
@@ -11911,6 +12093,9 @@ pub trait PlatformWindow {
             result = result.max(r);
         }
         result = result.max(accelerator_result);
+        if let Some(r) = context_menu_result {
+            result = result.max(r);
+        }
 
         // Top-level housekeeping: re-sync capability pump timer and flush incremental a11y tree updates.
         if depth == 0 {
