@@ -9891,7 +9891,13 @@ impl LayoutWindow {
         full: &LogicalRect,
         insets: &azul_css::system::SafeAreaInsets,
     ) -> LogicalRect {
-        let [top, bottom, left, right] = Self::safe_area_px(insets);
+        Self::inset_by_px(full, Self::safe_area_px(insets))
+    }
+
+    /// `full` shrunk by `[top, bottom, left, right]` logical px, as [`Self::inset_by_safe_area`] does for
+    /// the safe area: the root layout takes [`Self::root_insets`] from the window with it.
+    #[must_use]
+    pub fn inset_by_px(full: &LogicalRect, [top, bottom, left, right]: [f32; 4]) -> LogicalRect {
         LogicalRect {
             origin: LogicalPosition {
                 x: full.origin.x + left,
@@ -10352,11 +10358,8 @@ impl LayoutWindow {
                 origin: LogicalPosition::zero(),
                 size: window_state.size.dimensions,
             };
-            if root_insets == [0.0; 4] {
-                full
-            } else {
-                Self::inset_by_safe_area(&full, &self.effective_safe_area_insets(window_state))
-            }
+            // Exactly what `root_insets` says, the on-screen keyboard of a window that resizes by it included.
+            Self::inset_by_px(&full, root_insets)
         };
         // The canvas background is painted under the WHOLE window, safe area
         // included (CSS 2.2 §14.2 - the inset moves where the root is laid
