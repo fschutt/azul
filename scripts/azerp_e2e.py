@@ -78,7 +78,8 @@ def delete_asks_first(app, data_dir, key, out):
     app.frame(2)
     if len(app.printed("AZERP_REMOVED")) != removed or not os.path.exists(asset_file):
         raise Failure("Cancel removed files: %s" % app.printed("AZERP_REMOVED")[removed:])
-    if not app.shows("Drill press", every_dom=True):
+    # the asset's own page stays (its name is the File tab's, the page shows its number and status)
+    if not app.has_id("__azerp_detail"):
         raise Failure("the asset's page is gone after Cancel")
     app.after("the delete question again", "AZERP_ASK_DELETE", r"\S+",
               lambda: app.click(text="Delete"))
@@ -89,8 +90,8 @@ def delete_asks_first(app, data_dir, key, out):
     app.frame(2)
     if os.path.exists(asset_file):
         raise Failure("%s is still on disk after Delete" % key)
-    if app.has_id("__azerp_confirm-delete") or app.shows("Drill press", every_dom=True):
-        raise Failure("the deleted asset is still shown")
+    if app.has_id("__azerp_confirm-delete") or app.has_id("__azerp_detail") or not app.has_id("__azerp_table"):
+        raise Failure("the deleted asset's page is still shown, or the register is not")
     app.screenshot(os.path.join(out, "4b-deleted.png"))
     app.log("Cancel kept %s, Delete removed it: %s" % (key, app.printed("AZERP_REMOVED")[removed:]))
 

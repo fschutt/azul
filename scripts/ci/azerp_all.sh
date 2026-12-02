@@ -42,6 +42,17 @@ fi
 drivers=0
 if [ "${AZERP_DRIVERS:-}" = "1" ]; then
   mkdir -p demo-out/drivers
+  # The manifest has no QA variant for these two apps (their drivers were run by hand on a developer's machine, scripts/azdashboard_e2e.py): this
+  # job's own checkout - a runner's, never a developer's - says they have, for this build only; nothing is committed.
+  python3 - <<'PY'
+path = "scripts/demo_apps.toml"
+text = open(path, encoding="utf-8").read()
+for package in ("AzDashboard", "AzMonitor"):
+    line = 'package = "%s"\n' % package
+    assert text.count(line) == 1, package
+    text = text.replace(line, line + "e2e = true\n")
+open(path, "w", encoding="utf-8").write(text)
+PY
   # the QA variants of the two apps (the shipped dist features plus the engine's debug server), linked against the QA library
   bash scripts/ci/desktop_e2e_build.sh linux AzDashboard AzMonitor 2>&1 | tee demo-out/drivers/build.txt
   if [ "${PIPESTATUS[0]}" -ne 0 ]; then
