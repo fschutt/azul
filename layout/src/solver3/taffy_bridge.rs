@@ -764,7 +764,17 @@ fn main_axis_is_the_width(styled_dom: &StyledDom, id: NodeId) -> bool {
 /// `width: 36px; flex-basis: 0px` item out as wide as its 18 px column, and the column's `overflow-x: hidden` cut off what stood out
 /// of the item (the rail's hit slop). Where the parent is no flex container the basis has no meaning and the width stays.
 fn definite_basis_takes_the_width(styled_dom: &StyledDom, id: NodeId, basis: Dimension, taffy_style: &mut Style) {
-    if basis != Dimension::auto() && main_axis_is_the_width(styled_dom, id) {
+    // DIAGNOSTIC (temporary, never lands): AZ_NO_BASIS_SHIM turns the shim off, AZ_SHIM_TRACE names where it cleared a width
+    if basis != Dimension::auto() && main_axis_is_the_width(styled_dom, id) && std::env::var_os("AZ_NO_BASIS_SHIM").is_none() {
+        if std::env::var_os("AZ_SHIM_TRACE").is_some() && taffy_style.size.width != Dimension::auto() {
+            eprintln!(
+                "[SHIM] test={} node={} width={:?} basis={:?}",
+                std::thread::current().name().unwrap_or("?"),
+                id.index(),
+                taffy_style.size.width,
+                basis
+            );
+        }
         taffy_style.size.width = Dimension::auto();
     }
 }

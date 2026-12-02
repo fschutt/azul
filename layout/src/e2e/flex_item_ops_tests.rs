@@ -88,3 +88,53 @@ fn an_item_of_a_column_takes_the_basis_over_its_height() {
     );
     assert_passes(&result);
 }
+
+// ---- DIAGNOSTIC (temporary, never lands): a row item with a width AND a flex-basis, by what the item is ----
+
+/// The size of `.item` in a row of 300 x 100 holding it, by what the item is.
+fn diag_row_item(item_css: &str, text: &str) -> String {
+    let mut item = Dom::create_div().with_class(AzString::from("item")).with_css(item_css);
+    if !text.is_empty() {
+        item = item.with_child(Dom::create_span_with_text(text));
+    }
+    let container = Dom::create_div()
+        .with_class(AzString::from("box"))
+        .with_css("display: flex; flex-direction: row; width: 300px; height: 100px;")
+        .with_child(item);
+    let mut dom = Dom::create_body().with_child(container);
+    let (css, _) = azul_css::parser2::new_from_str("* { margin: 0; padding: 0; } body { width: 300px; height: 300px; }");
+    let styled = StyledDom::create(&mut dom, css);
+    let test: E2eTest = serde_json::from_value(serde_json::json!({
+        "name": "diag_row_item",
+        "config": { "continue_on_failure": true },
+        "setup": { "window_width": 300, "window_height": 300, "dpi": 96 },
+        "steps": [ { "op": "wait_frame" }, { "op": "get_node_layout", "selector": ".item" } ],
+    }))
+    .expect("the scenario literal is a valid E2eTest");
+    let result = run_e2e_test_with_dom(&test, Some(styled));
+    let response = result.steps.get(1).and_then(|s| s.response.as_ref()).map(ToString::to_string).unwrap_or_default();
+    response.find("\"size\"").map_or(response.clone(), |i| response[i..].chars().take(60).collect::<String>())
+}
+
+#[test]
+fn diag_row_items_with_a_width_and_a_basis() {
+    let long = "Withdrawalwithdrawalwithdrawalwithdrawal";
+    let cases: [(&str, &str, &str); 10] = [
+        ("A leaf: width 200, basis 50", "width: 200px; height: 40px; flex-basis: 50px; flex-grow: 0; flex-shrink: 0;", ""),
+        ("B flex container: width 200, basis 50", "display: flex; width: 200px; height: 40px; flex-basis: 50px; flex-grow: 0; flex-shrink: 0;", ""),
+        ("C leaf: basis 50 only", "height: 40px; flex-basis: 50px; flex-grow: 0; flex-shrink: 0;", ""),
+        ("D leaf: width 200 only", "width: 200px; height: 40px; flex-grow: 0; flex-shrink: 0;", ""),
+        ("E leaf with text: width 200, basis 50, shrink 1", "width: 200px; height: 40px; flex-basis: 50px; flex-grow: 0; flex-shrink: 1;", "Withdrawal"),
+        ("F leaf: width 200, basis 50, min-width 0", "width: 200px; height: 40px; flex-basis: 50px; flex-grow: 0; flex-shrink: 0; min-width: 0px;", ""),
+        ("G leaf: width 200, basis 50, overflow hidden", "width: 200px; height: 40px; flex-basis: 50px; flex-grow: 0; flex-shrink: 0; overflow: hidden;", ""),
+        ("H leaf: width 200, basis 0, grow 1", "width: 200px; height: 40px; flex-basis: 0px; flex-grow: 1; flex-shrink: 1;", ""),
+        ("I leaf with an unbreakable text wider than its width: width 100, basis 50, shrink 1", "width: 100px; height: 40px; flex-basis: 50px; flex-grow: 0; flex-shrink: 1;", long),
+        ("J the same text, no width: basis 50, shrink 1", "height: 40px; flex-basis: 50px; flex-grow: 0; flex-shrink: 1;", long),
+    ];
+    let off = std::env::var_os("AZ_NO_BASIS_SHIM").is_some();
+    let mut out = format!("DIAG shim off: {off}\n");
+    for (name, css, text) in cases {
+        out.push_str(&format!("DIAG {name}: {}\n", diag_row_item(css, text)));
+    }
+    eprintln!("{out}");
+}
