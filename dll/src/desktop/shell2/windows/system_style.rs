@@ -291,10 +291,9 @@ pub(crate) fn discover_timed(
     startup.mark("style:theme_and_accent_read");
     style.os_version = detect_windows_version();
     startup.mark("style:version_read");
-    style.language = azul_css::system::SystemLanguage::resolve(
-        detect_language_windows().as_str(),
-        known_languages,
-    );
+    style.language = reported_language(known_languages).unwrap_or_else(|| {
+        azul_css::system::SystemLanguage::resolve(detect_language_windows().as_str(), known_languages)
+    });
     startup.mark("style:language_read");
 
     // The registry half of the settings (the text size slider, the transparency effects, the pointer
@@ -338,6 +337,7 @@ pub(crate) fn discover_timed(
 type FnRegGetValueW =
     unsafe extern "system" fn(isize, *const u16, *const u16, u32, *mut u32, *mut c_void, *mut u32) -> i32;
 type FnGetUserDefaultLocaleName = unsafe extern "system" fn(*mut u16, i32) -> i32;
+type FnGetUserPreferredUiLanguages = unsafe extern "system" fn(u32, *mut u32, *mut u16, *mut u32) -> i32;
 
 /// `HKEY_CURRENT_USER` and `HKEY_LOCAL_MACHINE`: predefined handles, sign-extended like the header's casts.
 const HKEY_CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
@@ -348,6 +348,11 @@ const RRF_RT_ANY: u32 = 0x0000_ffff;
 const REG_READ_MAX: usize = 1024;
 /// `LOCALE_NAME_MAX_LENGTH`.
 const LOCALE_NAME_MAX_LENGTH: usize = 85;
+/// `MUI_LANGUAGE_NAME`: the languages of `GetUserPreferredUILanguages` as names (`de-DE`), not as ids.
+const MUI_LANGUAGE_NAME: u32 = 0x8;
+/// The most UTF-16 units of the user's list of languages that are read: a handful of languages of five to ten
+/// letters each; a list that is longer than this is a broken answer.
+const UI_LANGUAGES_MAX: usize = 1024;
 
 /// A library of the system loaded for one read (like [`User32`]), with one function out of it.
 fn load_symbol(library: &[u8], symbol: &[u8]) -> Option<(*mut c_void, *mut c_void)> {
@@ -436,6 +441,56 @@ fn user_locale_name() -> Option<String> {
         FreeLibrary(handle);
     }
     name
+}
+
+/// The first of the user's preferred UI languages (`GetUserPreferredUILanguages`: the list of Settings > Time &
+/// language > Language in the person's order), as a name: `de-DE`. The language the display and the apps'
+/// resources are in, which is not the regional format (`user_locale_name`): a person may read English and have
+/// German dates.
+fn preferred_ui_language() -> Option<String> {
+    let (handle, address) = load_symbol(b"kernel32.dll\0", b"GetUserPreferredUILanguages\0")?;
+    // SAFETY: `address` is GetUserPreferredUILanguages (the signature is Microsoft's): the first call
+    // asks for the size of the list in UTF-16 units (a null buffer), the second fills a buffer of that
+    // size, which is a list of NUL-terminated names ended by one more NUL.
+    let first = unsafe {
+        let get_languages: FnGetUserPreferredUiLanguages = core::mem::transmute(address);
+        let mut count = 0_u32;
+        let mut length = 0_u32;
+        let sized =
+            get_languages(MUI_LANGUAGE_NAME, &mut count, core::ptr::null_mut(), &mut length) != 0;
+        if sized && length > 1 && length as usize <= UI_LANGUAGES_MAX {
+            let mut buffer = vec![0_u16; length as usize];
+            if get_languages(MUI_LANGUAGE_NAME, &mut count, buffer.as_mut_ptr(), &mut length) != 0 {
+                let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(0);
+                (end > 0).then(|| String::from_utf16_lossy(&buffer[..end]))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    // SAFETY: the handle came from LoadLibraryA above.
+    unsafe {
+        FreeLibrary(handle);
+    }
+    first
+}
+
+/// The tag of the language Windows reports now: the first preferred UI language, else the name of the user's
+/// regional format locale. Two cheap system calls, no process, no registry: what the once-a-second read and the
+/// discovery of the style both ask, so that they agree.
+pub(crate) fn read_language_tag() -> Option<String> {
+    preferred_ui_language()
+        .or_else(user_locale_name)
+        .filter(|tag| !tag.is_empty())
+}
+
+/// The language Windows reports, as `known` resolves it (the right-to-left-ness of the app's languages).
+pub(crate) fn reported_language(
+    known: &[azul_css::system::SystemLanguage],
+) -> Option<azul_css::system::SystemLanguage> {
+    azul_css::system::SystemLanguage::from_platform_tag(&read_language_tag()?, known)
 }
 
 /// Enhances `style` with registry-based dark-mode and accent-color settings.
@@ -639,12 +694,11 @@ fn detect_windows_high_contrast() -> BoolCondition {
     BoolCondition::False
 }
 
-/// Detects the Windows display language via `GetUserDefaultLocaleName`, falling back to registry `LocaleName`.
+/// Detects the Windows display language via `GetUserPreferredUILanguages` and then `GetUserDefaultLocaleName`
+/// (`read_language_tag`), falling back to registry `LocaleName`.
 fn detect_language_windows() -> AzString {
-    if let Some(lang) = user_locale_name() {
-        if !lang.is_empty() {
-            return AzString::from(lang);
-        }
+    if let Some(lang) = read_language_tag() {
+        return AzString::from(lang);
     }
 
     // Fallback: registry

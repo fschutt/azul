@@ -369,9 +369,46 @@ and the `simctl` names) or `null`; the other keys are the option names (`bold_te
 `"on"`, `"off"`, `"unknown"`. `reset: true` puts back what the platform says.
 The window's override is its own: it does not change the system.
 
+The language is part of the same style, and has its own pair of steps:
+
+```json
+{ "op": "set_system_language", "locale": "de-DE" }
+{ "op": "get_system_language" }
+{ "op": "set_system_language" }
+```
+
+`set_system_language` says what language the system reports (a BCP 47 tag; `_` and any case are
+read as the platforms read them; a string that names no language is refused), the step without a
+`locale` puts back what the platform says. The window follows it as it follows the person changing
+the phone's language, without a restart (see "The language" below).
+
 For a whole process, the environment pins an option, whatever the platform
 reports: `AZ_A11Y_TEXT_SCALE=1.5`, `AZ_A11Y_BOLD_TEXT=1`, `AZ_A11Y_CONTRAST=more`,
 `AZ_A11Y_REDUCED_MOTION=on`, and so on (one variable per option, named after it).
+
+### The language
+
+The system's language is read at the start and again when it changes, and a running app follows it:
+the window's style carries it (`SystemStyle::language`), a change is the same `SystemStyleChanged`
+event as a text size, and the engine does the rest.
+
+* The text of the DOM that is a translation key (`String::tr`) is translated again in place.
+* `layout()` runs again when it read the locale (`LayoutCallbackInfo::get_locale`, `is_rtl`), or when
+  it declared nothing about the style it reads (the conservative default of an app written before
+  the declarations existed); a `layout()` that declared only what it does read is not run again for a
+  language it did not read.
+* The language the app chose (`CallbackInfo::set_locale`, the "Language" entry of its settings)
+  outranks the system's: while it stands, a change of the system's language changes nothing the
+  window shows. An empty locale follows the system again.
+
+The system's language may be changed under a running app on Android (Settings > System > Languages,
+and the app's own language since Android 13: the activity is not recreated, the configuration
+reaches the window at once and again in the once-a-second read) and, while the process stays, on
+the Simulator. iOS, macOS and Windows end or ask to restart an app for a change of the display
+language (the list of languages the process reads can change under it, and the window follows that
+too: on macOS the poll that already reads the appearance, on Windows the once-a-second read,
+`GetUserPreferredUILanguages`); on Linux the language of a session is its environment, a change applies at the
+next login. In every case the same file of a scenario can say it: `set_system_language`.
 
 ### Where each setting comes from
 
@@ -382,6 +419,16 @@ reports: `AZ_A11Y_TEXT_SCALE=1.5`, `AZ_A11Y_BOLD_TEXT=1`, `AZ_A11Y_CONTRAST=more
 | macOS | `NSWorkspace` display and accessibility flags | the workspace poll |
 | Windows | `SystemParametersInfo`, the registry (`TextScaleFactor`, transparency, pointer size, colour filters) | `WM_SETTINGCHANGE`, and a read once a second |
 | Linux | GNOME `org.gnome.desktop.interface` and `a11y` schemas (text scaling factor, high contrast, `reduced-motion`, `show-status-shapes`, cursor size, screen reader), the settings portal's `contrast` and `reduced-motion`, KDE `kdeglobals` (animation speed) | a thread of each window listens for the portal's, dconf's and KConfig's announcements and reads again; a read every two minutes catches the rest |
+
+The language, where it is read:
+
+| Platform | Source | Change |
+|---|---|---|
+| Android | `Configuration.getLocales()` (JNI; the NDK's language and country as the fallback) | configuration change, resume, and a read once a second |
+| iOS | `NSLocale.preferredLanguages` | read four times a second in the display tick, and when the app becomes active |
+| macOS | `NSLocale.autoupdatingCurrentLocale` | the 2 s poll of the appearance |
+| Windows | `GetUserPreferredUILanguages` (the display language, not the regional format), `GetUserDefaultLocaleName` as the fallback | a read once a second |
+| Linux | `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG` | at the start |
 
 ## Enabling the feature
 

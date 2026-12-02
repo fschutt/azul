@@ -973,8 +973,8 @@ pub enum EventType {
     WindowFocusOut,
     /// System theme changed
     ThemeChange,
-    /// The system's style changed (the accessibility settings, the accent colour, the fonts ...):
-    /// the window was restyled for it. `WindowEventFilter::SystemStyleChanged`.
+    /// The system's style changed (the accessibility settings, the language, the accent colour,
+    /// the fonts ...): the window was restyled for it. `WindowEventFilter::SystemStyleChanged`.
     SystemStyleChange,
     /// Window DPI/scale factor changed (moved to different monitor)
     WindowDpiChanged,
@@ -3312,8 +3312,9 @@ pub enum WindowEventFilter {
     /// System theme changed (light/dark mode)
     ThemeChanged,
     /// The system's style changed: the accessibility settings (text size, bold text, contrast,
-    /// reduced motion, ...), the accent colour, the fonts. The window has been restyled; an app
-    /// that draws or measures on its own reads `CallbackInfo::get_accessibility_preferences`.
+    /// reduced motion, ...), the language, the accent colour, the fonts. The window has been
+    /// restyled; an app that draws or measures on its own reads
+    /// `CallbackInfo::get_accessibility_preferences`.
     SystemStyleChanged,
     /// Window received OS-level focus
     WindowFocusReceived,

@@ -109,6 +109,10 @@ struct Runner {
     /// (`set_system_accessibility`): laid over what the window's style reports, which on this
     /// host is nothing (the runner has no platform to ask).
     accessibility_override: azul_css::accessibility::AccessibilityPreferences,
+    /// The language a scenario told this window the system reports (`set_system_language`): laid
+    /// over the language the window's style reports, which on this host is the default style's
+    /// (the runner has no platform to ask). `None`: the platform's word.
+    system_language_override: Option<azul_css::system::SystemLanguage>,
     /// `CallbackChange`s this host could not apply faithfully (see
     /// [`Runner::unsupported`]). Non-empty ⇒ the scenario FAILS: it asked the
     /// engine to do something the headless runner cannot do, so whatever it
@@ -235,6 +239,7 @@ impl Runner {
             resize_pending: false,
             dpi_pending: false,
             accessibility_override: azul_css::accessibility::AccessibilityPreferences::default(),
+            system_language_override: None,
             unsupported_changes: Vec::new(),
             pending_redraw: false,
             close_unconfirmed: false,
@@ -3872,6 +3877,42 @@ impl Runner {
                     self.layout_window.set_system_style(Arc::new(style));
                     // (The window event `SystemStyleChanged` is told by the pass `service` runs
                     // after this op's frame, as a shell's next turn does.)
+                    ProcessEventResult::ShouldIncrementalRelayout
+                }
+            }
+            CallbackChange::SetSystemLanguageOverride { locale } => {
+                // One window and no platform to ask: the language the style reports is the
+                // override, else the default style's. What a shell does when the system's language
+                // moves, in the shape this host has: the text of the mounted DOM is translated
+                // again in place (the mounted XML has no `layout()` to run), the style is the
+                // window's new one, and the pass `service` runs after this op's frame tells
+                // `SystemStyleChanged`.
+                self.system_language_override = azul_css::system::SystemLanguage::from_platform_tag(
+                    locale.as_str(),
+                    self.layout_window.known_languages.as_ref(),
+                );
+                if self.layout_window.system_style.is_none() {
+                    self.layout_window
+                        .set_system_style(Arc::new(SystemStyle::default()));
+                }
+                let mut style = self
+                    .layout_window
+                    .system_style
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or_default();
+                let wanted = self
+                    .system_language_override
+                    .clone()
+                    .unwrap_or_else(|| SystemStyle::default().language);
+                if style.language == wanted {
+                    ProcessEventResult::DoNothing
+                } else {
+                    style.language = wanted;
+                    self.layout_window.set_system_style(Arc::new(style));
+                    // The runner's text is the mounted document's: whatever it holds that the
+                    // localizer translates is translated into the language the window now has.
+                    let _ = self.layout_window.relocalize_laid_out_text();
                     ProcessEventResult::ShouldIncrementalRelayout
                 }
             }

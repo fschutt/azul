@@ -12,9 +12,43 @@
 //! The same file runs on a desktop, an emulator and a Simulator (the system's settings change under
 //! it; `set_system_accessibility` of the E2E ops says them without touching the system).
 
-use azul::{prelude::*, widgets::*};
+use azul::{
+    prelude::*,
+    str::{String as AzString, StringPair},
+    vec::StringPairVec,
+    widgets::*,
+};
 
 use crate::{captioned, section};
+
+/// The words of the "Language" block, one Fluent resource per language the page speaks
+/// (`AppConfig::fluent_locales`): English first, the engine's fallback.
+pub(crate) fn language_resources() -> StringPairVec {
+    StringPairVec::from_vec(vec![
+        StringPair::create("en", include_str!("../resources/en.ftl")),
+        StringPair::create("de", include_str!("../resources/de.ftl")),
+    ])
+}
+
+/// The language the window speaks: two Fluent keys of the DOM (translated into the system's language by
+/// the layout pass, and again in place when the system's language changes), and the tag the page was built
+/// for (the readout; reading it declares that `layout()` depends on the language).
+fn language_block(locale: &str) -> Dom {
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: column; gap: 4px;")
+        .with_child(
+            Dom::create_span_with_text(AzString::tr("language-greeting"))
+                .with_css("font-size: 16px; font-weight: bold; color: system:text;"),
+        )
+        .with_child(
+            Dom::create_span_with_text(AzString::tr("language-explanation"))
+                .with_css("font-size: 13px; color: system:secondary-text;"),
+        )
+        .with_child(
+            Dom::create_span_with_text(format!("language of this window: {locale}"))
+                .with_css("font-size: 12px; color: system:tertiary-text;"),
+        )
+}
 
 /// A line that is there only while `query` (the inside of `@media (..)`) holds.
 fn read_by(query: &str, words: &str) -> Dom {
@@ -167,7 +201,7 @@ fn status_chips() -> Dom {
 }
 
 /// The section's card.
-pub(crate) fn display_settings_section(theme: UiTheme, readout: &str) -> Dom {
+pub(crate) fn display_settings_section(theme: UiTheme, readout: &str, locale: &str) -> Dom {
     section(
         "Display settings",
         vec![
@@ -181,6 +215,7 @@ pub(crate) fn display_settings_section(theme: UiTheme, readout: &str) -> Dom {
             captioned("A frosted surface: the transparency effects", frosted_panel()),
             captioned("Edges, rings and rules: the contrast", controls(theme)),
             captioned("Status that does not rely on colour: differentiate without colour", status_chips()),
+            captioned("Words: the system's language", language_block(locale)),
         ],
     )
 }

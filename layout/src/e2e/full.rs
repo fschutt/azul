@@ -3241,6 +3241,27 @@ pub enum DebugEvent {
         #[serde(flatten)]
         options: BTreeMap<String, serde_json::Value>,
     },
+    /// The language the system reports for this window and the language its text is in:
+    /// `{"system":"de-DE","system_rtl":false,"active":"de-DE","active_rtl":false,"app_choice":null}`.
+    /// `active` differs from `system` while the app chose its own language
+    /// (`CallbackInfo::set_locale`, shown as `app_choice`).
+    ///
+    /// `curl -s -X POST localhost:8765/ -d '{"op":"get_system_language"}'`
+    GetSystemLanguage,
+    /// Say what language the SYSTEM reports, for this window, whatever the platform says:
+    /// `{"op":"set_system_language","locale":"de-DE"}` (a BCP 47 tag; `_` and any case are read as
+    /// the platforms read them), `{"op":"set_system_language","locale":""}` or the op without a
+    /// `locale` puts back what the platform reports. The window follows it as it follows the user
+    /// changing the phone's language, live and without a restart: the laid-out text is translated
+    /// again in place, `layout()` runs again where it read the locale
+    /// (`LayoutCallbackInfo::get_locale`), `SystemStyleChanged` is told. An app that chose its
+    /// own language keeps it. A `locale` that names no language is refused.
+    ///
+    /// `curl -s -X POST localhost:8765/ -d '{"op":"set_system_language","locale":"de-DE"}'`
+    SetSystemLanguage {
+        #[serde(default)]
+        locale: String,
+    },
     /// Fold the window's tab content away or show it (`WindowFlags::tab_content_hidden`, what the tab
     /// strip's chevron flips): `{"op":"toggle_tab_content"}` flips it, `{"op":"toggle_tab_content",
     /// "hidden":true}` sets it. The layout is built again, and every `TabContent` and ribbon band with
@@ -18280,6 +18301,63 @@ fn serve_debug_event(
                         None,
                     );
                     callback_info.set_accessibility_override(preferences, *reset);
+                    send_ok(request, None, None);
+                }
+            }
+        }
+
+        DebugEvent::GetSystemLanguage => {
+            let window = callback_info.get_layout_window();
+            let system = window
+                .system_style
+                .as_deref()
+                .map(|style| style.language.clone())
+                .unwrap_or_default();
+            let active = window.active_language();
+            let app_choice = window
+                .locale_override
+                .as_ref()
+                .map(|chosen| chosen.id.as_str().to_string());
+            send_ok(
+                request,
+                None,
+                Some(ResponseData::Json(serde_json::json!({
+                    "system": system.id.as_str(),
+                    "system_rtl": system.is_rtl,
+                    "active": active.id.as_str(),
+                    "active_rtl": active.is_rtl,
+                    "app_choice": app_choice,
+                }))),
+            );
+        }
+
+        DebugEvent::SetSystemLanguage { locale } => {
+            let wanted = locale.trim();
+            let tag = if wanted.is_empty() {
+                Some(String::new())
+            } else {
+                azul_css::system::SystemLanguage::from_platform_tag(wanted, &[])
+                    .map(|language| language.id.as_str().to_string())
+            };
+            match tag {
+                None => send_err(
+                    request,
+                    format!(
+                        "set_system_language: \"{wanted}\" names no language - use a BCP 47 tag such as \
+                         \"de\", \"de-DE\" or \"zh-Hans-CN\", or \"\" for what the platform reports"
+                    ),
+                ),
+                Some(tag) => {
+                    log(
+                        LogLevel::Info,
+                        Window,
+                        format!(
+                            "System language override -> {}",
+                            if tag.is_empty() { "(the platform's)" } else { tag.as_str() }
+                        ),
+                        None,
+                    );
+                    callback_info.set_system_language_override(tag.as_str().into());
                     send_ok(request, None, None);
                 }
             }

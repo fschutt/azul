@@ -991,6 +991,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                  transparency {:?}; differentiate without colour {:?}",
                 p.bold_text, p.contrast, p.reduced_motion, p.reduced_transparency, p.differentiate_without_color,
             ),
+            // `get_locale` declares that this `layout()` depends on the language: a change of the
+            // system's language builds the page again, and the Fluent keys come out in the new one.
+            info.get_locale().as_str(),
         )
     };
     let sidebar = sidebar::sidebar_section(&data, &s.sidebar, theme);
@@ -1538,9 +1541,12 @@ pub fn start() {
     // starts pinned passes `OptionDarkLightMode::Some(DarkLightMode::Dark)`.
     // The showcase starts in the Flora theme (the toolbar's Flat / Flora switch stays); the engine's own
     // default is Flat.
-    let config = AppConfig::create()
+    let mut config = AppConfig::create()
         .with_mode(OptionDarkLightMode::None)
         .with_theme("flora");
+    // The words of the "Language" block, in English and German: the window speaks the system's language,
+    // and follows it when it changes.
+    config.fluent_locales = display_settings::language_resources();
     let app = App::create(data, config);
     let mut window = WindowCreateOptions::create(layout);
     window.window_state.title = "Azul Widget Showcase".into();

@@ -1090,7 +1090,11 @@ impl Win32Window {
         let Some(reported) = system_style::read_preferences() else {
             return false;
         };
-        match self.adopt_reported_preferences_and_tell(reported) {
+        // The language too: the person's list of display languages changes under a running app
+        // (Settings > Time & language), and the system broadcasts it as `WM_SETTINGCHANGE` for the
+        // regional format only. One adoption, one `SystemStyleChanged`.
+        let language = system_style::reported_language(&self.common.languages_known());
+        match self.adopt_reported_and_tell(reported, language) {
             Some(result) => {
                 self.route_main_window_result(hwnd, result);
                 true
@@ -6174,12 +6178,12 @@ unsafe extern "system" fn window_proc(
                 return 0;
             }
             window.snapshot_window_state_baseline("windows.wm_settingchange");
-            // The held language as the known list: it carries the RTL-ness the
+            // The app's known languages and the held one: they carry the RTL-ness the
             // app's known languages resolved at startup (see the macOS
             // `adopt_probed_theme`).
-            let held_language = window.common.system_style.language.clone();
+            let known_languages = window.common.languages_known();
             let new_style = std::sync::Arc::new(crate::desktop::app::discover_system_style(
-                core::slice::from_ref(&held_language),
+                &known_languages,
                 &window.common.app.settings().platform,
             ));
             let desktop_theme = new_style.mode;

@@ -89,6 +89,11 @@ mod mode_ops_tests;
 #[cfg(test)]
 mod accessibility_ops_tests;
 
+// The language the system reports (`get_system_language` / `set_system_language`): "the person changed the
+// phone's language" as a step of a scenario, through the real dispatcher.
+#[cfg(test)]
+mod system_language_ops_tests;
+
 // The display preset a window simulates (`set_display_preset`) and what the window has of
 // cutouts, bars and insets (`get_display_features`), through the real dispatcher.
 #[cfg(test)]

@@ -423,9 +423,9 @@ pub struct SystemStyle {
     /// What the user set in the system's accessibility and display settings: text size, bold
     /// text, contrast, reduced motion, ... Every option may be `Unknown`.
     ///
-    /// THE source: the fields `accessibility`, `prefers_reduced_motion` and
+    /// The source of truth: the fields `accessibility`, `prefers_reduced_motion` and
     /// `prefers_high_contrast` above are mirrors of it kept for source compatibility
-    /// ([`SystemStyle::set_preferences`] writes all of them together).
+    /// (`SystemStyle::set_preferences` writes all of them together).
     pub preferences: crate::accessibility::AccessibilityPreferences,
     /// FFI double-drop guard protecting `SystemStyle`'s boxed heap pointers (`app_specific_stylesheet` and `scrollbar`); defaults to `true`.
     ///

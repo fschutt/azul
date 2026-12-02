@@ -71,6 +71,67 @@ pub fn read_raw(_vm: *mut core::ffi::c_void, _activity: *mut core::ffi::c_void) 
     RawAndroid::default()
 }
 
+/// The language the person's list names first, as the BCP 47 tag the framework gives it
+/// (`Configuration.getLocales().get(0).toLanguageTag()`: `de-DE`, `zh-Hans-CN`, `sr-Latn-RS`;
+/// Android 7 and later): the answer of the configuration THE FRAMEWORK holds, which is the one that
+/// a change of the system's languages or of the app's own language (Android 13) updates before it
+/// tells the activity. The NDK's `AConfiguration_getLanguage` gives two letters of language and two of
+/// country, and without a script; this gives the tag. `None` where the list is empty, the call
+/// fails or this Android is older: the caller asks the NDK then.
+#[cfg(feature = "jni")]
+#[must_use]
+pub fn read_language_tag(
+    vm: *mut core::ffi::c_void,
+    activity: *mut core::ffi::c_void,
+) -> Option<String> {
+    if vm.is_null() || activity.is_null() {
+        return None;
+    }
+    // SAFETY: `vm` is the JavaVM of the process (`AndroidApp::vm_as_ptr`), valid for its life.
+    let vm = unsafe { jni::JavaVM::from_raw(vm.cast()) }.ok()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    // Released when this read returns: this thread never returns to Java (see `LocalFrame`).
+    let _frame = crate::desktop::extra::LocalFrame::push(&env, 16);
+    // SAFETY: `activity` is the global reference of the activity object the activity layer keeps
+    // alive for the whole run (`AndroidApp::activity_as_ptr`); `JObject` does not delete it.
+    let activity = unsafe { jni::objects::JObject::from_raw(activity.cast()) };
+    language_tag_of(&mut env, &activity)
+}
+
+/// The reads of [`read_language_tag`], in the thread's attached environment.
+#[cfg(feature = "jni")]
+fn language_tag_of(env: Env<'_, '_>, activity: &jni::objects::JObject<'_>) -> Option<String> {
+    let resources = object(env, activity, "getResources", "()Landroid/content/res/Resources;")?;
+    let configuration = object(
+        env,
+        &resources,
+        "getConfiguration",
+        "()Landroid/content/res/Configuration;",
+    )?;
+    let locales = object(env, &configuration, "getLocales", "()Landroid/os/LocaleList;")?;
+    let first = env
+        .call_method(&locales, "get", "(I)Ljava/util/Locale;", &[jni::objects::JValue::Int(0)])
+        .and_then(|v| v.l());
+    let first = ok(env, first).filter(|o| !o.is_null())?;
+    let tag = env
+        .call_method(&first, "toLanguageTag", "()Ljava/lang/String;", &[])
+        .and_then(|v| v.l());
+    let tag = ok(env, tag).filter(|o| !o.is_null())?;
+    let tag = jni::objects::JString::from(tag);
+    let text = env.get_string(&tag);
+    ok(env, text).map(String::from)
+}
+
+/// Without JNI nothing can be read.
+#[cfg(not(feature = "jni"))]
+#[must_use]
+pub fn read_language_tag(
+    _vm: *mut core::ffi::c_void,
+    _activity: *mut core::ffi::c_void,
+) -> Option<String> {
+    None
+}
+
 #[cfg(feature = "jni")]
 type Env<'a, 'b> = &'a mut jni::JNIEnv<'b>;
 

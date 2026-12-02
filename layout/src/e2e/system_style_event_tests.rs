@@ -104,3 +104,29 @@ fn each_change_of_the_systems_style_is_one_event_and_a_repeat_is_none() {
     steps.push(serde_json::json!({ "op": "wait_frame" }));
     assert_eq!(told_by(&serde_json::Value::Array(steps)), 3);
 }
+
+/// The system's LANGUAGE is part of the style the window lays out under: a change of it is the same
+/// event as a text size (the app that draws its own words re-reads them there), once per change - the
+/// same language again is none, and the platform's language back is one.
+///
+/// Mutation: leaving the language out of the style's comparison (or out of the style at all) counts
+/// none of the three.
+#[test]
+fn a_change_of_the_systems_language_is_one_event_and_the_same_language_again_is_none() {
+    let language = |locale: &str| {
+        vec![
+            serde_json::json!({ "op": "set_system_language", "locale": locale }),
+            serde_json::json!({ "op": "wait_frame" }),
+        ]
+    };
+    let mut steps = vec![serde_json::json!({ "op": "wait_frame" })];
+    steps.extend(language("de-DE"));
+    steps.push(serde_json::json!({ "op": "wait_frame" }));
+    // the same language, written another way: the style is the one it was
+    steps.extend(language("de_DE.UTF-8"));
+    // another language, and the platform's back
+    steps.extend(language("fr-FR"));
+    steps.extend(language(""));
+    steps.push(serde_json::json!({ "op": "wait_frame" }));
+    assert_eq!(told_by(&serde_json::Value::Array(steps)), 3);
+}

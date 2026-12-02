@@ -152,7 +152,7 @@ impl From<bool> for SettingState {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum ContrastPreference {
-    /// Not known (see [`SettingState::Unknown`]).
+    /// Not known (see `SettingState::Unknown`).
     #[default]
     Unknown,
     /// The platform answered and the user asks for nothing special.
@@ -203,7 +203,7 @@ impl ContrastPreference {
 }
 
 /// The text size the user chose, in the categories of iOS's Dynamic Type (the other platforms
-/// derive the nearest one from their factor: [`Self::nearest`]).
+/// derive the nearest one from their factor: `TextSizeCategory::nearest`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum TextSizeCategory {
@@ -402,7 +402,7 @@ pub const fn clamp_text_scale(factor: f32) -> Option<(f32, bool)> {
 /// What the user set in the accessibility and display settings of the system. `Default` knows
 /// nothing: every option `Unknown`.
 ///
-/// Fields are APPENDED, never reordered. A field a platform cannot read stays `Unknown`.
+/// Fields are only appended, never reordered. A field a platform cannot read stays `Unknown`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct AccessibilityPreferences {
@@ -416,7 +416,7 @@ pub struct AccessibilityPreferences {
     /// "Bold text" (iOS, Android 12+): heavier weights for all text.
     pub bold_text: SettingState,
     /// The weight Android adds to text (`Configuration.fontWeightAdjustment`, 300 with Bold
-    /// text on, 0 off); unknown elsewhere (the engine then uses [`BOLD_TEXT_WEIGHT_STEP`]).
+    /// text on, 0 off); unknown elsewhere (the engine then uses `BOLD_TEXT_WEIGHT_STEP`).
     pub bold_weight_adjustment: OptionI16,
     // ---- contrast and colour ----
     /// "Increase contrast" and its siblings.
@@ -455,7 +455,7 @@ pub struct AccessibilityPreferences {
     /// "Dim flashing lights" (iOS 17+), Android "Reduce bright colors".
     pub dim_flashing_lights: SettingState,
     // ---- assistive technology that is running ----
-    /// A screen reader runs: `VoiceOver`, `TalkBack`, Narrator, NVDA, JAWS, Orca.
+    /// A screen reader runs: `VoiceOver`, `TalkBack`, Narrator, `NVDA`, `JAWS`, Orca.
     pub screen_reader: SettingState,
     /// Switch Control (iOS), Switch Access (Android).
     pub switch_access: SettingState,

@@ -311,6 +311,36 @@ pub(crate) fn probe_preferences() -> Option<AccessibilityPreferences> {
     with_probe_lib(|lib| Some(read_workspace_flags(lib).into_preferences()))
 }
 
+/// The language of the user's locale as `NSLocale` names it now: `autoupdatingCurrentLocale`, whose
+/// `localeIdentifier` follows the settings of a running process (`currentLocale` is the one object
+/// the process made at its start), resolved by the engine's own function with the app's `known`
+/// languages (their right-to-left-ness). `None` where AppKit or the locale is not there.
+fn language_of_lib(
+    lib: &ObjcLib,
+    known: &[azul_css::system::SystemLanguage],
+) -> Option<azul_css::system::SystemLanguage> {
+    // SAFETY: Foundation's `NSLocale` class method and the `localeIdentifier` of what it answers,
+    // each checked for nil before the next message; the string is copied before this returns.
+    let ident = unsafe {
+        let nslocale = lib.cls(b"NSLocale\0");
+        let current = lib.send_id(nslocale, lib.sel(b"autoupdatingCurrentLocale\0"));
+        if current.is_null() {
+            return None;
+        }
+        nsstring_to_string(lib, lib.send_id(current, lib.sel(b"localeIdentifier\0")))?
+    };
+    azul_css::system::SystemLanguage::from_platform_tag(&ident, known)
+        .or_else(|| Some(azul_css::system::SystemLanguage::resolve(&ident, known)))
+}
+
+/// The language the user's locale names now (see [`language_of_lib`]), for the poll that notices a
+/// change. MAIN THREAD, like the other probes: a handful of messages on the handle they share.
+pub(crate) fn probe_language(
+    known: &[azul_css::system::SystemLanguage],
+) -> Option<azul_css::system::SystemLanguage> {
+    with_probe_lib(|lib| language_of_lib(lib, known))
+}
+
 // ── Public entry point ───────────────────────────────────────────────────
 
 /// Discover the macOS system style by loading AppKit via dlopen.
@@ -552,17 +582,10 @@ pub(crate) fn discover_timed(
         }
 
         // ── 8. System language from NSLocale ─────────────────────────
-        let nslocale = lib.cls(b"NSLocale\0");
-        let cur_locale = lib.send_id(nslocale, lib.sel(b"currentLocale\0"));
-        if !cur_locale.is_null() {
-            if let Some(ident) = nsstring_to_string(
-                &lib,
-                lib.send_id(cur_locale, lib.sel(b"localeIdentifier\0")),
-            ) {
-                // "en_US" → "en-US", RTL-ness from the app's known languages
-                style.language =
-                    azul_css::system::SystemLanguage::resolve(&ident, known_languages);
-            }
+        // "en_US" → "en-US", RTL-ness from the app's known languages: the same reading the
+        // poll that notices a change makes (`probe_language`), so the two agree.
+        if let Some(language) = language_of_lib(&lib, known_languages) {
+            style.language = language;
         }
     }
 
@@ -932,18 +955,23 @@ fn adopt_probed_theme(
         DarkLightMode::Light => DarkLightMode::Light,
     });
     let reported = probe_preferences();
+    let known = common.languages_known();
+    // The language the user's locale names now, against what the platform reported the last time.
+    // (A person changes the system's languages in System Settings > General > Language & Region; the
+    // process sees the new list at once, though the system asks to restart apps to change theirs.)
+    let language_moved =
+        probe_language(&known).is_some_and(|language| language != common.detected_language);
     let theme_moved = theme.is_some_and(|theme| common.desktop_theme() != theme);
     let preferences_moved = reported.is_some_and(|reported| reported != common.detected_preferences);
-    if !theme_moved && !preferences_moved {
+    if !theme_moved && !preferences_moved && !language_moved {
         return None;
     }
-    let held_language = common.system_style.language.clone();
     let Some(theme) = theme.filter(|_| theme_moved) else {
-        // Only the accessibility settings moved: the style is discovered again (an increased
-        // contrast and a reduced transparency change the system colours too), nothing of the
-        // window's theme is touched.
+        // Only the accessibility settings or the language moved: the style is discovered again (an
+        // increased contrast and a reduced transparency change the system colours too), nothing of
+        // the window's theme is touched.
         common.snapshot_window_state_baseline("macos.adopt_observed_preferences");
-        return Some(alloc::sync::Arc::new(discover(core::slice::from_ref(&held_language))));
+        return Some(alloc::sync::Arc::new(discover(&known)));
     };
     // Track desktop appearance separately from pinned window themes so switching back to
     // system-following mode restores the current desktop theme immediately.
@@ -959,11 +987,9 @@ fn adopt_probed_theme(
     }
 
     // Re-discover the full `SystemStyle` (matching Windows `WM_THEMECHANGED`) so dynamic colors
-    // and metrics update, preserving the resolved startup language for RTL detection.
-    Some(rediscovered_style_for(
-        theme,
-        core::slice::from_ref(&held_language),
-    ))
+    // and metrics update; the app's known languages and the held one keep the right-to-left-ness
+    // of the resolved language.
+    Some(rediscovered_style_for(theme, &known))
 }
 
 /// Caches the re-discovered `SystemStyle` per theme switch so multiple windows on the same

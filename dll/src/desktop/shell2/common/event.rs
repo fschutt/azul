@@ -2438,6 +2438,15 @@ pub struct CommonWindowState {
     /// platform reports (`CallbackInfo::set_accessibility_override`, the `set_system_accessibility`
     /// e2e op): every field it knows replaces the detected one. Empty: the platform's word.
     pub accessibility_override: azul_css::accessibility::AccessibilityPreferences,
+    /// The language the platform reported the last time the style was adopted, BEFORE this
+    /// window's override was laid over it: the base a changed override is applied to again, and
+    /// what a shell's next read of the language is compared with.
+    pub detected_language: azul_css::system::SystemLanguage,
+    /// What this window was told to take for the language the system reports, whatever the
+    /// platform says (`CallbackChange::SetSystemLanguageOverride`, the `set_system_language` e2e
+    /// op). `None`: the platform's word. Not the app's own choice of language
+    /// (`LayoutWindow::locale_override`), which outranks both.
+    pub language_override: Option<azul_css::system::SystemLanguage>,
     /// Shared application data (used by callbacks, shared across windows)
     pub app_data: Arc<RefCell<RefAny>>,
     /// App-global undo/redo manager, shared across all windows (owned by the App).
@@ -2696,6 +2705,7 @@ impl CommonWindowState {
         // What the app's start discovered (and pinned from the environment): the base the
         // window's own override is laid over.
         let detected_preferences = system_style.preferences;
+        let detected_language = system_style.language.clone();
         // Newer than every window the App has made, never focused.
         let app_order = azul_layout::managers::app_target::WindowActivationOrder::for_new_window(
             &undo_manager.services().activation_clock,
@@ -2713,6 +2723,8 @@ impl CommonWindowState {
             system_style,
             detected_preferences,
             accessibility_override: azul_css::accessibility::AccessibilityPreferences::default(),
+            detected_language,
+            language_override: None,
             app_data,
             undo_manager,
             app,
@@ -2788,10 +2800,12 @@ impl CommonWindowState {
         style: Arc<azul_css::system::SystemStyle>,
     ) -> Arc<azul_css::system::SystemStyle> {
         self.detected_preferences = style.preferences;
+        self.detected_language = style.language.clone();
         self.pinned_style(style)
     }
 
-    /// `style` with the pins laid over its preferences (the base is NOT updated).
+    /// `style` with the pins laid over its preferences and this window's language override over
+    /// its language (the base is NOT updated).
     fn pinned_style(
         &self,
         style: Arc<azul_css::system::SystemStyle>,
@@ -2802,7 +2816,47 @@ impl CommonWindowState {
             .css
             .accessibility
             .overlaid(&self.accessibility_override);
-        azul_css::system::SystemStyle::with_preferences_overlaid(style, &pin)
+        let pinned = azul_css::system::SystemStyle::with_preferences_overlaid(style, &pin);
+        match &self.language_override {
+            Some(language) if pinned.language != *language => {
+                let mut said = (*pinned).clone();
+                said.language = language.clone();
+                Arc::new(said)
+            }
+            _ => pinned,
+        }
+    }
+
+    /// The languages that give a language the platform reports its right-to-left-ness: the app's
+    /// own (`AppConfig::localization.known_languages`), and the language the window has now (a
+    /// window that has no layout yet still keeps the direction it started with). What a shell
+    /// resolves a tag against ([`azul_css::system::SystemLanguage::from_platform_tag`]) and what a
+    /// re-discovery of the style is handed.
+    #[must_use]
+    pub fn languages_known(&self) -> Vec<azul_css::system::SystemLanguage> {
+        let mut known: Vec<azul_css::system::SystemLanguage> = self
+            .layout_window
+            .as_ref()
+            .map(|lw| lw.known_languages.as_ref().to_vec())
+            .unwrap_or_default();
+        let held = &self.system_style.language;
+        if !held.id.as_str().is_empty() && !known.iter().any(|language| language.id == held.id) {
+            known.push(held.clone());
+        }
+        known
+    }
+
+    /// The held style with what the PLATFORM last reported where the pins and the override are laid
+    /// over it (the accessibility preferences and the language): the style a shell changes ONE
+    /// thing of and hands to [`PlatformWindow::adopt_system_style`]. Taking the held style as it
+    /// stands would record the pinned values as the platform's own, and a dropped override would
+    /// leave them behind.
+    #[must_use]
+    pub fn platform_style(&self) -> azul_css::system::SystemStyle {
+        let mut style = (*self.system_style).clone();
+        style.set_preferences(self.detected_preferences);
+        style.language = self.detected_language.clone();
+        style
     }
 
     /// Replaces (or, with `reset`, first drops) this window's accessibility override and answers
@@ -2819,9 +2873,22 @@ impl CommonWindowState {
         } else {
             self.accessibility_override.overlaid(preferences)
         };
-        let mut base = (*self.system_style).clone();
-        base.set_preferences(self.detected_preferences);
-        self.pinned_style(Arc::new(base))
+        self.pinned_style(Arc::new(self.platform_style()))
+    }
+
+    /// Replaces (or, with an empty `locale`, drops) this window's override of the language the
+    /// system reports and answers the style the window shows under it: the held style with the
+    /// platform's last report as its preferences and language, the environment's pins and the
+    /// overrides laid over it. `locale` is resolved against the app's `known` languages (their
+    /// right-to-left-ness); one that names no language drops the override, like an empty one. The
+    /// caller adopts the style ([`PlatformWindow::adopt_effective_style`]).
+    pub fn restyled_for_language_override(
+        &mut self,
+        locale: &str,
+        known: &[azul_css::system::SystemLanguage],
+    ) -> Arc<azul_css::system::SystemStyle> {
+        self.language_override = azul_css::system::SystemLanguage::from_platform_tag(locale, known);
+        self.pinned_style(Arc::new(self.platform_style()))
     }
 
     /// The window background material a window gets when `requested` is what the app asked for: the
@@ -6900,6 +6967,14 @@ pub trait PlatformWindow {
                     ProcessEventResult::ShouldIncrementalRelayout
                 }
             }
+            CallbackChange::SetSystemLanguageOverride { locale } => {
+                // This window's own: the platform's report stays the base
+                // (`CommonWindowState::detected_language`), the override is laid over it, and the
+                // window adopts the result like any other change of the system's style - the text
+                // translated again in place, a rebuild only where `layout()` read the locale, and
+                // nothing at all while the app chose its own language (`set_locale`).
+                self.adopt_language_override(locale.as_str())
+            }
             CallbackChange::SetTheme { theme } => {
                 // App theme changes can alter widget structure, so publish globally and flag every
                 // window for DOM rebuild (`common::layout::regenerate_layout` adopts the new theme).
@@ -9032,8 +9107,23 @@ pub trait PlatformWindow {
         if self.get_common_mut().detected_preferences == reported {
             return false;
         }
-        let mut style = (*self.get_common_mut().system_style).clone();
+        let mut style = self.get_common_mut().platform_style();
         style.set_preferences(reported);
+        self.adopt_system_style(Arc::new(style))
+    }
+
+    /// The platform reported this language (a shell's read of the phone's configuration, of
+    /// `NSLocale`, of the user's locale name): when it is not the one it reported the last time,
+    /// the window adopts the style that carries it ([`Self::adopt_system_style`]). The engine
+    /// does the rest: the laid-out text is translated again in place, or `layout()` runs again
+    /// where it read the locale, unless the app chose its own language. Returns whether
+    /// anything changed.
+    fn adopt_reported_language(&mut self, reported: azul_css::system::SystemLanguage) -> bool {
+        if self.get_common_mut().detected_language == reported {
+            return false;
+        }
+        let mut style = self.get_common_mut().platform_style();
+        style.language = reported;
         self.adopt_system_style(Arc::new(style))
     }
 
@@ -9050,16 +9140,78 @@ pub trait PlatformWindow {
         &mut self,
         reported: azul_css::accessibility::AccessibilityPreferences,
     ) -> Option<ProcessEventResult> {
+        self.adopt_reported_and_tell(reported, None)
+    }
+
+    /// [`Self::adopt_reported_preferences_and_tell`] for a shell that reads the language as well
+    /// (`language`: `None` where this read did not look at it, or the platform names none): the
+    /// two reports are adopted as ONE change of the style and ONE pass tells it - the phone's
+    /// language and its text size moving together is one `SystemStyleChanged`, not two.
+    fn adopt_reported_and_tell(
+        &mut self,
+        preferences: azul_css::accessibility::AccessibilityPreferences,
+        language: Option<azul_css::system::SystemLanguage>,
+    ) -> Option<ProcessEventResult> {
         // Contract shape (snapshot -> mutate -> pass): the adoption is the mutation. Only when the
         // platform's report moved - a poll that finds nothing costs nothing.
-        if self.get_common_mut().detected_preferences == reported {
+        let common = self.get_common_mut();
+        let preferences_moved = common.detected_preferences != preferences;
+        let language_moved = language
+            .as_ref()
+            .is_some_and(|reported| common.detected_language != *reported);
+        if !preferences_moved && !language_moved {
             return None;
         }
-        self.snapshot_window_state_baseline("adopt_reported_preferences");
-        if !self.adopt_reported_preferences(reported) {
+        let mut style = common.platform_style();
+        style.set_preferences(preferences);
+        if let Some(language) = language {
+            style.language = language;
+        }
+        self.snapshot_window_state_baseline("adopt_reported");
+        if !self.adopt_system_style(Arc::new(style)) {
             return None;
         }
         Some(self.process_window_events(0))
+    }
+
+    /// [`Self::adopt_reported_language`] from a shell's own schedule, at TOP level, with the pass
+    /// that tells the window's `SystemStyleChanged` listeners (see
+    /// [`Self::adopt_reported_preferences_and_tell`]). `None` when the language did not move.
+    fn adopt_reported_language_and_tell(
+        &mut self,
+        reported: azul_css::system::SystemLanguage,
+    ) -> Option<ProcessEventResult> {
+        let preferences = self.get_common_mut().detected_preferences;
+        self.adopt_reported_and_tell(preferences, Some(reported))
+    }
+
+    /// The window takes the system's language to be `locale` (a tag), whatever the platform
+    /// reports (`CallbackChange::SetSystemLanguageOverride`), and answers what the pass that
+    /// called must do about it: nothing, a restyle, or a rebuild of the DOM where `layout()` read
+    /// the locale. An empty `locale` puts the platform's language back.
+    fn adopt_language_override(&mut self, locale: &str) -> ProcessEventResult {
+        let known: Vec<azul_css::system::SystemLanguage> = self
+            .get_layout_window()
+            .map(|lw| lw.known_languages.as_ref().to_vec())
+            .unwrap_or_default();
+        if !locale.trim().is_empty()
+            && azul_css::system::SystemLanguage::from_platform_tag(locale, &known).is_none()
+        {
+            log_warn!(
+                crate::desktop::shell2::common::debug_server::LogCategory::Layout,
+                "[system_language] \"{locale}\" names no language: the override is dropped"
+            );
+        }
+        let style = self
+            .get_common_mut()
+            .restyled_for_language_override(locale, &known);
+        if !self.adopt_effective_style(style) {
+            ProcessEventResult::DoNothing
+        } else if self.get_common_mut().regeneration_pending() {
+            ProcessEventResult::ShouldRegenerateDomCurrentWindow
+        } else {
+            ProcessEventResult::ShouldIncrementalRelayout
+        }
     }
 
     /// The window background material has to be applied again: the user switched the transparency

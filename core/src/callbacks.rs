@@ -1817,12 +1817,13 @@ impl LayoutCallbackInfo {
         unsafe { (*self.ref_data).system_style.clone() }
     }
 
-    /// The settings the user made in the system's accessibility and display options: text size, bold text, contrast,
-    /// reduced motion and so on. Every option may be `Unknown` when the platform has no such option or gave no answer.
+    /// Returns the user's accessibility and display settings (text size, contrast, reduced motion, ...) and declares that `layout()` depends on them.
     ///
-    /// Declares [`SystemStyleDependency::Accessibility`]: when one of them changes, this window's `layout()` runs
-    /// again. An app that only styles itself with `@media (prefers-contrast: more)` and its siblings needs no call,
-    /// because the cascade reads them.
+    /// An option the platform does not report is `Unknown`. When one changes, `layout()` runs again; an app that only styles itself with `@media (prefers-contrast: more)` and its siblings needs no call, because the cascade reads them.
+    ///
+    /// # Returns
+    ///
+    /// The typed `AccessibilityPreferences` the window lays out under.
     #[must_use]
     pub fn get_accessibility_preferences(&self) -> azul_css::accessibility::AccessibilityPreferences {
         self.depends_on_system_style(SystemStyleDependency::Accessibility);

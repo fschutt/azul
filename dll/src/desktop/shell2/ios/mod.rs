@@ -1320,7 +1320,10 @@ extern "C" fn display_tick(_this: &Object, _cmd: Sel, _link: *mut Object) {
         // change through the one funnel (a restyle, or `layout()` again where it read them).
         if window.preference_watch.due() {
             let reported = window.preference_reader.read().into_preferences();
-            if window.adopt_reported_preferences_and_tell(reported).is_some() {
+            // The language the person may have changed under the running app (the Simulator and an
+            // app that is not ended by the change do not restart): one adoption with the settings.
+            let language = locale::reported_language(window);
+            if window.adopt_reported_and_tell(reported, language).is_some() {
                 window.needs_rerender = true;
             }
         }
