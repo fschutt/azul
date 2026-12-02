@@ -15,7 +15,10 @@ use azul::{
     time::{Duration, SystemTimeDiff},
     vec::U8VecRef,
 };
-use azul_appkit::l10n::{t_args, t_phrase, Arg};
+use azul_appkit::{
+    arrive::file_label,
+    l10n::{t_args, t_phrase, Arg},
+};
 use azul_storage::Drive;
 
 use crate::{
@@ -341,7 +344,7 @@ pub fn open_text_files(info: &mut CallbackInfo, app: &RefAny, state: &mut AppSta
     let mut made: Vec<String> = Vec::new();
     let mut said: Vec<String> = Vec::new();
     for path in paths.iter().take(arrive::MAX_FILES) {
-        let name = arrive::file_label(path);
+        let name = file_label(path);
         match arrive::read_page(path) {
             Ok(page) => {
                 let id = new_note_id();
