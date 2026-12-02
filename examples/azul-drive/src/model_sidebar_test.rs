@@ -1,4 +1,7 @@
-use crate::model::{clamped_preview_size, Density, Settings, SidebarMode, PREVIEW_SIZE_MAX, TOUCH_ROW_PX};
+use crate::model::{
+    box_scale, clamped_preview_size, grown, Density, Settings, SidebarMode, MAX_BOX_SCALE, PREVIEW_SIZE_MAX,
+    TOUCH_ROW_PX,
+};
 
 /// Every app starts as the rail: a settings file that says nothing about the sidebar (the files of
 /// the builds before it, which kept a yes or no for the navigation pane) opens the rail.
@@ -64,7 +67,39 @@ fn a_preview_size_from_the_file_is_capped() {
 fn a_touch_screens_rows_are_a_fingers_size_whatever_the_density() {
     assert_eq!(TOUCH_ROW_PX, 48.0);
     for density in [Density::Compact, Density::Normal, Density::Comfortable] {
-        assert_eq!(density.row_px_for(true), 48.0);
-        assert_eq!(density.row_px_for(false), density.row_px());
+        assert_eq!(density.row_px_for(true, 1.0), 48.0);
+        assert_eq!(density.row_px_for(false, 1.0), density.row_px());
     }
+}
+
+/// At the default text size a box keeps its height; every step above it grows a box by the lines of text it holds
+/// (a text of 1.3 times the size is 5.25 px taller a line, 2.0 times 17.5 px), and a smaller text, a number that is no
+/// scale and a scale beyond the cap leave the lines where they were or stop at the cap.
+#[test]
+fn a_box_grows_with_the_text_it_holds() {
+    assert_eq!(grown(25.0, 1.0, 1.0), 25.0);
+    assert!((grown(25.0, 1.0, 1.3) - 30.25).abs() < 1.0e-3, "{}", grown(25.0, 1.0, 1.3));
+    assert_eq!(grown(25.0, 1.0, 2.0), 42.5);
+    assert_eq!(grown(56.0, 2.0, 2.0), 56.0 + 35.0, "two lines of text grow twice as much");
+    assert_eq!(grown(25.0, 1.0, 0.8), 25.0, "a smaller text keeps its lines");
+    assert_eq!(grown(25.0, 1.0, f32::NAN), 25.0);
+    assert_eq!(grown(25.0, 1.0, f32::INFINITY), 25.0);
+    assert_eq!(grown(25.0, 1.0, 4.0), grown(25.0, 1.0, MAX_BOX_SCALE));
+    assert_eq!(box_scale(0.5), 1.0);
+    assert_eq!(box_scale(1.3), 1.3);
+    assert_eq!(box_scale(4.0), MAX_BOX_SCALE);
+}
+
+/// A desktop's row follows its density and the text; a touch row is at least a finger's size and the text outgrows it
+/// only past that (a 48 px row holds a text of twice the size).
+#[test]
+fn a_row_grows_with_the_text_and_a_touch_row_is_never_smaller_than_a_finger() {
+    assert_eq!(Density::Normal.row_px_for(false, 2.0), 42.5);
+    assert_eq!(Density::Compact.row_px_for(false, 2.0), 38.5);
+    assert!((Density::Comfortable.row_px_for(false, 1.3) - 36.25).abs() < 1.0e-3);
+    for scale in [1.0, 1.3, 2.0] {
+        assert_eq!(Density::Normal.row_px_for(true, scale), 48.0, "at {scale}");
+    }
+    assert_eq!(Density::Comfortable.row_px_for(true, 3.0), 31.0 + 35.0, "past a finger's size the text decides");
+    assert_eq!(Density::Normal.row_px_for(false, 0.5), Density::Normal.row_px());
 }

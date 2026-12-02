@@ -61,7 +61,7 @@ pub(crate) const CLIP: &str =
 
 /// A row: a place, a drive, a folder, "Add S3 drive".
 pub(crate) const ROW: &str = themed!(
-    "display: flex; flex-direction: row; align-items: center; height: 24px; \
+    "display: flex; flex-direction: row; align-items: center; min-height: 24px; \
      margin: 0px 6px 1px 6px; padding-right: 4px; border-radius: 5px; cursor: default;",
     ":hover { background: #F2F5F9; }",
     ":hover { background: #3A3D43; }",
@@ -196,7 +196,7 @@ pub(crate) const DETAILS_FILL: &str = "flex-grow: 1;";
 
 /// The column headers: a raised face in a hairline.
 pub(crate) const DETAILS_HEADER: &str = themed!(
-    "display: flex; flex-direction: row; flex-shrink: 0; height: 24px; font-size: 12px;",
+    "display: flex; flex-direction: row; flex-shrink: 0; min-height: 24px; font-size: 12px;",
     "background: linear-gradient(to bottom, #FFFFFF, #EDF1F5); border-bottom: 1px solid #C2C9D2; \
      color: #4C607A;",
     "background: linear-gradient(to bottom, #474747, #3A3A3A); border-bottom: 1px solid #1E1E1E; \
@@ -285,7 +285,7 @@ pub(crate) const FIND_BAR_SEPARATOR: &str = themed!(
 
 /// A chip: a small rounded button of the search's bar and its empty states.
 pub(crate) const CHIP: &str = themed!(
-    "display: flex; flex-direction: row; align-items: center; flex-shrink: 0; height: 24px; \
+    "display: flex; flex-direction: row; align-items: center; flex-shrink: 0; min-height: 24px; \
      box-sizing: border-box; padding: 0px 10px; border-radius: 12px; font-size: 12.5px; \
      white-space: nowrap; cursor: default;",
     "border: 1px solid #C2C9D2; background: linear-gradient(to bottom, #FFFFFF, #EDF1F5); \
@@ -341,7 +341,7 @@ pub(crate) const FIND_STATUS: &str = themed!(
 
 /// A quiet text button (Save search): its words in the accent, a face only under the pointer.
 pub(crate) const QUIET_BUTTON: &str = themed!(
-    "display: flex; flex-direction: row; align-items: center; height: 24px; padding: 0px 8px; \
+    "display: flex; flex-direction: row; align-items: center; min-height: 24px; padding: 0px 8px; \
      border-radius: 3px; font-size: 12.5px; cursor: default;",
     "color: #2B579A; :hover { background: #DDE4EC; }",
     "color: #7AA7E0; :hover { background: #3A3A3A; }",
@@ -558,7 +558,7 @@ pub(crate) const PALETTE_SECTION: &str = themed!(
 
 /// A row of the palette.
 pub(crate) const PALETTE_ROW: &str = themed!(
-    "display: flex; flex-direction: row; align-items: center; height: 30px; \
+    "display: flex; flex-direction: row; align-items: center; min-height: 30px; \
      padding: 0px 14px; cursor: default;",
     ":hover { background: #EEF3F9; }",
     ":hover { background: #333333; }",

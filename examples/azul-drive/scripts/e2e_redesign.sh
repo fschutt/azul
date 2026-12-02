@@ -19,7 +19,7 @@ bin=${1:-${AZDRIVE_BIN:-demo-out/apps/AzDrive-e2e-linux}}
 if [ $# -gt 0 ]; then
     files=$*
 else
-    files="redesign.json redesign_phone.json redesign_diag.json redesign_diag_phone.json"
+    files="redesign.json redesign_phone.json redesign_sizes.json redesign_phone_sizes.json redesign_diag.json redesign_diag_phone.json"
 fi
 shots=${AZ_E2E_SHOT_DIR:-$PWD/demo-out/azdrive-shots}
 logs=${AZDRIVE_E2E_LOGS:-$PWD/demo-out/azdrive-e2e}

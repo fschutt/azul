@@ -1269,9 +1269,11 @@ fn icon_cell(s: &DriveState, app: &RefAny, entry: &Entry, layout: ViewLayout) ->
 /// A cell of the List and Small icons layouts: a small icon beside the name.
 fn inline_cell(s: &DriveState, app: &RefAny, entry: &Entry, layout: ViewLayout) -> Dom {
     let width = layout.cell_width() + 8.0;
+    // One px short of the line, as the 24 px of the 25 px line were: the cell's margin is the rest.
+    let height = (line_px(s, layout) - 1.0).max(1.0);
     let mut cell = Dom::create_div().with_css(format!(
         "display: flex; flex-direction: row; align-items: center; box-sizing: border-box; \
-         width: {width}px; height: 24px; padding: 0px 4px; margin: 1px; border-radius: 4px; \
+         width: {width}px; height: {height}px; padding: 0px 4px; margin: 1px; border-radius: 4px; \
          flex-shrink: 0; {}",
         item_paint(s, entry)
     ));
@@ -1288,7 +1290,9 @@ const TILE_BOX: (f32, f32) = (250.0, 72.0);
 /// A tile of the Tiles layout (the Tile widget: icon, name, type and size) in a box of the
 /// layout's fixed size.
 fn tile_cell(s: &DriveState, app: &RefAny, entry: &Entry) -> Dom {
-    let (width, height) = TILE_BOX;
+    let width = TILE_BOX.0;
+    // The line is the box and the margin under it (8 px): the box grows with the system's text size.
+    let height = line_px(s, ViewLayout::Tiles) - 8.0;
     let selected = s.selection.contains(&entry.key);
     let mut frame = Dom::create_div().with_css(format!(
         "display: flex; flex-direction: row; align-items: center; box-sizing: border-box; \
@@ -1340,11 +1344,13 @@ pub(crate) fn line_px(s: &DriveState, layout: ViewLayout) -> f32 {
     }
     match layout {
         ViewLayout::Details | ViewLayout::List | ViewLayout::SmallIcons => s.row_px(),
-        ViewLayout::Content => 56.0,
-        ViewLayout::Tiles => TILE_BOX.1 + 8.0,
+        // Two lines of text (the name and what there is to say of it) sit in these, so they grow
+        // twice as much with the system's text size.
+        ViewLayout::Content => model::grown(56.0, 2.0, s.text_scale),
+        ViewLayout::Tiles => model::grown(TILE_BOX.1 + 8.0, 2.0, s.text_scale),
         ViewLayout::ExtraLargeIcons | ViewLayout::LargeIcons | ViewLayout::MediumIcons => {
             let checks = if s.settings.item_checkboxes { 22.0 } else { 0.0 };
-            layout.icon_px() + 62.0 + checks
+            model::grown(layout.icon_px() + 62.0 + checks, 2.0, s.text_scale)
         }
     }
 }
@@ -1415,7 +1421,7 @@ pub(crate) fn folder_model(s: &DriveState, width: f32) -> FolderModel<'_> {
     let columns = columns_in(layout, width);
     let lines = listing::lines_of(&sizes, &open, columns, grouped);
     let line_px = line_px(s, layout);
-    let (tops, total) = listing::line_tops(&lines, line_px);
+    let (tops, total) = listing::line_tops(&lines, line_px, s.header_px());
     FolderModel {
         order,
         groups,
@@ -1454,7 +1460,7 @@ pub(crate) fn items_in_view(s: &DriveState) -> Range<usize> {
         let (width, height) = s.content_estimate();
         let layout = s.view_layout();
         let columns = ((width / layout.cell_width()).floor().max(1.0)) as usize;
-        let rows = ((height / (layout.icon_px() + 40.0)).ceil() as usize)
+        let rows = ((height / model::grown(layout.icon_px() + 40.0, 2.0, s.text_scale)).ceil() as usize)
             .max(1)
             .saturating_add(1);
         let start = s.grid_view.top_row.saturating_mul(columns);
@@ -1554,7 +1560,7 @@ fn line_dom(s: &DriveState, app: &RefAny, model: &FolderModel<'_>, index: usize)
         Line::Header { group } => {
             let (label, count) = model.groups.get(group).cloned().unwrap_or_default();
             if s.find.is_some() {
-                ui_find::group_header(&label, count)
+                ui_find::group_header(&label, count, s.header_px())
             } else {
                 group_header(s, app, &label, count)
             }
@@ -1609,7 +1615,7 @@ fn group_header(s: &DriveState, app: &RefAny, label: &str, count: usize) -> Dom 
             "display: flex; flex-direction: row; align-items: center; box-sizing: border-box; \
              height: {}px; padding: 0px 8px; flex-shrink: 0; font-size: 13px; font-weight: 600; \
              cursor: default; {}",
-            listing::HEADER_PX,
+            s.header_px(),
             look::ITEM
         ))
         .with_accessibility_name(azul_appkit::l10n::label(label))
@@ -1967,7 +1973,11 @@ fn icon_grid(s: &DriveState, app: &RefAny, size: (f32, f32)) -> Dom {
             IconGrid::create(count, size.0, size.1)
                 .with_id(ids::ICON_GRID)
                 .with_accessibility_name(s.place_name())
-                .with_cell_size(layout.cell_width(), icon + 40.0, icon)
+                .with_cell_size(
+                    layout.cell_width(),
+                    model::grown(icon + 40.0, 2.0, s.text_scale),
+                    icon,
+                )
                 .with_view(view)
                 .with_data_source(
                     RefAny::new(GridItems {

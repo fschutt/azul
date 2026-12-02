@@ -1342,6 +1342,9 @@ pub(crate) struct DriveState {
     /// What the folder view's scroll remembers: a phone's selection and preview follow the row at
     /// its top edge (`follow`).
     pub follow: follow::Follow,
+    /// The system's text scale as the last build read it (1.0 the default): the lists whose lines are
+    /// fixed boxes grow their lines with it (`model::grown`), the text itself the engine scales.
+    pub text_scale: f32,
     pub renaming: Option<Renaming>,
     pub column_drag: Option<ColumnDrag>,
     /// The items being dragged in the window (their drive, their items).
@@ -1777,9 +1780,15 @@ impl DriveState {
     }
 
     /// The height of a row of the folder view, px: the user's density on a desktop, a touch
-    /// target (48 px) on a phone.
+    /// target (48 px) on a phone, either one grown for the system's text size (`text_scale`).
     pub fn row_px(&self) -> f32 {
-        self.settings.density.row_px_for(self.phone)
+        self.settings.density.row_px_for(self.phone, self.text_scale)
+    }
+
+    /// The height of a group's header line in the folder view, px: [`listing::HEADER_PX`] grown for the
+    /// system's text size.
+    pub fn header_px(&self) -> f32 {
+        model::grown(listing::HEADER_PX, 1.0, self.text_scale)
     }
 
     /// How wide the left sidebar's column is, px: what the main view lies beside. 0 where the
@@ -3952,6 +3961,23 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         let phone = ui_frame::is_phone(guard.form, window.0, ui_frame::touch_platform());
         guard.phone = phone;
         guard.controls = (insets.left, insets.height);
+        // The user's text size: the text the engine scales by itself, the lines of the lists that are
+        // fixed boxes follow it here (reading it makes a change of the system's text size rebuild).
+        let asked = info
+            .get_accessibility_preferences()
+            .text_scale
+            .into_option()
+            .unwrap_or(1.0);
+        let scale = model::box_scale(asked);
+        if (scale - guard.text_scale).abs() > f32::EPSILON {
+            if asked.is_finite() && asked > model::MAX_BOX_SCALE {
+                eprintln!(
+                    "[azdrive] the system's text scale {asked} is read as {} for the lines of the lists",
+                    model::MAX_BOX_SCALE
+                );
+            }
+            guard.text_scale = scale;
+        }
     }
     let app = data.clone();
     let Some(guard) = data.downcast_ref::<DriveState>() else {
@@ -4543,6 +4569,7 @@ pub fn start() {
         sheet: None,
         can_share: false,
         follow: follow::Follow::default(),
+        text_scale: 1.0,
         renaming: None,
         column_drag: None,
         dragging: None,

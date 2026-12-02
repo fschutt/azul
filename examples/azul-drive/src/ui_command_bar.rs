@@ -127,7 +127,7 @@ const OUTPUT: &str = themed!(
     "border-bottom: 1px solid #2C2C2C;",
 );
 const OUTPUT_HEAD: &str = "display: flex; flex-direction: row; align-items: center; \
-                           padding: 0px 8px; height: 24px; font-size: 11px; opacity: 0.85;";
+                           padding: 0px 8px; min-height: 24px; font-size: 11px; opacity: 0.85;";
 /// A sentence over the line (a refusal, a hint).
 const NOTICE: &str = themed!(
     "display: flex; flex-direction: row; align-items: center; padding: 4px 10px; \

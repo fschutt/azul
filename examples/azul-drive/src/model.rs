@@ -742,6 +742,34 @@ pub enum Density {
 /// whatever density the user chose for the pointer of a desktop.
 pub const TOUCH_ROW_PX: f32 = 48.0;
 
+/// How tall one line of text is at the default text size, px: what a box that holds a line of text
+/// grows by for every step the user's text size is above the default (the engine scales the text, a
+/// box sized in px keeps its size, so the lists of fixed lines grow their lines themselves).
+pub const TEXT_LINE_PX: f32 = 17.5;
+
+/// The text scale the boxes follow, at most: the engine reads a scale up to 4.0, and a list whose
+/// lines are four times as tall shows next to no line. A larger scale is read as this one.
+pub const MAX_BOX_SCALE: f32 = 3.0;
+
+/// The text scale as the boxes read it: the system's, within 1.0 (a smaller text keeps its lines) and
+/// [`MAX_BOX_SCALE`]; a number that is no scale is the default.
+#[must_use]
+pub fn box_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(1.0, MAX_BOX_SCALE)
+    } else {
+        1.0
+    }
+}
+
+/// `base` px, the height of a box that holds `lines` lines of text at the default text size, grown
+/// for the user's text scale `scale`: the text of the box is `scale` times as tall, its padding is
+/// the same.
+#[must_use]
+pub fn grown(base: f32, lines: f32, scale: f32) -> f32 {
+    base + (box_scale(scale) - 1.0) * TEXT_LINE_PX * lines
+}
+
 impl Density {
     /// The height of a row of the folder view (Details, List, Small icons), px.
     #[must_use]
@@ -753,13 +781,15 @@ impl Density {
         }
     }
 
-    /// [`Self::row_px`], or [`TOUCH_ROW_PX`] where `touch` says a finger points.
+    /// [`Self::row_px`] grown for the text scale `scale` ([`grown`]), or - where `touch` says a finger
+    /// points - at least [`TOUCH_ROW_PX`] (a touch target that the text may outgrow).
     #[must_use]
-    pub fn row_px_for(self, touch: bool) -> f32 {
+    pub fn row_px_for(self, touch: bool, scale: f32) -> f32 {
+        let row = grown(self.row_px(), 1.0, scale);
         if touch {
-            TOUCH_ROW_PX
+            row.max(TOUCH_ROW_PX)
         } else {
-            self.row_px()
+            row
         }
     }
 
