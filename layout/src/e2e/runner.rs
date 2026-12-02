@@ -1897,13 +1897,13 @@ impl Runner {
                             // The shell's plan (core's, one for both): along the
                             // path that goes on past a `VirtualView` page's root
                             // at its host; a key along the hovered node's path
-                            // too (`key_event_pointer_target`).
+                            // too (`event_pointer_target`).
                             let layout_results = &lw.layout_results;
                             let virtual_views = &lw.virtual_view_manager;
                             let reached = azul_core::events::hover_callbacks_along_paths(
                                 event,
                                 *filter,
-                                lw.key_event_pointer_target(event),
+                                lw.event_pointer_target(event),
                                 &|dom| layout_results.get(&dom).map(|lr| &lr.styled_dom),
                                 &|dom| virtual_views.host_of_nested_dom(dom),
                             );

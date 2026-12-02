@@ -19168,7 +19168,7 @@ impl LayoutWindow {
     /// (the mouse is its pointer), and only while the pointer is over a node
     /// (the shells clear the hover hit test when it leaves the window).
     #[must_use]
-    pub fn key_event_pointer_target(
+    pub fn event_pointer_target(
         &self,
         event: &azul_core::events::SyntheticEvent,
     ) -> Option<DomNodeId> {

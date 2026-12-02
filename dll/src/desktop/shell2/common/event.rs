@@ -8675,7 +8675,7 @@ pub trait PlatformWindow {
                             let reached = azul_core::events::hover_callbacks_along_paths(
                                 event,
                                 *filter,
-                                layout_window.key_event_pointer_target(event),
+                                layout_window.event_pointer_target(event),
                                 &|dom| layout_results.get(&dom).map(|lr| &lr.styled_dom),
                                 &|dom| virtual_views.host_of_nested_dom(dom),
                             );
