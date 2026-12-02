@@ -139,23 +139,36 @@ def not_applicable_here(test, platform):
     return bool(only) and platform not in only
 
 
-def layout_overflow(layout_answer, width, scroll_answer=None, height=None):
+def layout_overflow(layout_answer, width, scroll_answer=None, height=None, html_answer=None):
     """The nodes of `get_all_nodes_layout` whose rect crosses the window's right edge: the page does not fit a phone's width
     (a toolbar that cannot wrap, a card or video of a fixed 480 px). -> (count, [(tag, id, classes, x, y, w, h), ...] the
     widest first, without the nodes inside an offender that starts at the same place). With the answer of `get_scroll_states`:
     not the nodes inside a scroll container that scrolls sideways and fits the window itself (a chips row: its content is
     reached by scrolling): the nodes that start inside such a container, and the nodes inside those. With `height` (the window's): only a ROW counts as such a container (at most
-    half the window's height, scripts/ci/layout_audit.py SIDEWAYS_ROW_MAX_SHARE): a tall scroller that scrolls sideways is the page, whose overflow is the finding."""
+    half the window's height, scripts/ci/layout_audit.py SIDEWAYS_ROW_MAX_SHARE): a tall scroller that scrolls sideways is the page, whose overflow is the finding.
+    With the answer of `get_html_string` the DOM itself says what lies inside such a scroller (a tab of the ribbon's row that stands past the row's box, 2 Dec 2026):
+    a node it knows is excused when an ancestor is one, wherever the node stands, and not otherwise; without it the geometry alone decides (what starts inside the box)."""
     data = (layout_answer or {}).get("data") or {}
     nodes = ((data.get("value") or {}).get("nodes") if isinstance(data, dict) else None) or []
     by_id = {n.get("node_id"): n for n in nodes}
-    scrollers = []
+    scrollers, scroller_ids = [], set()
+    parents = la.html_parents(html_answer) if html_answer else {}
     sdata = (scroll_answer or {}).get("data") or {}
     for st in ((sdata.get("value") or {}).get("scroll_states") if isinstance(sdata, dict) else None) or []:
         r = (by_id.get(st.get("node_id")) or {}).get("rect")
         if st.get("max_scroll_x", 0.0) > 1.0 and r and r.get("width", 0) > 0 and r["x"] >= -1.0 and r["x"] + r["width"] <= width + 1.0 \
                 and (not height or r.get("height", 0) <= la.SIDEWAYS_ROW_MAX_SHARE * height):
             scrollers.append((r["x"], r["y"], r["x"] + r["width"], r["y"] + r["height"]))
+            scroller_ids.add(st.get("node_id"))
+
+    def inside_a_scroller(node_id):
+        cur, hops = parents.get(node_id), 0
+        while cur is not None and hops < 500:
+            if cur in scroller_ids:
+                return True
+            cur, hops = parents.get(cur), hops + 1
+        return False
+
     over, scrolled = [], []
     for n in nodes:
         r = n.get("rect")
@@ -163,7 +176,11 @@ def layout_overflow(layout_answer, width, scroll_answer=None, height=None):
             continue
         if r["x"] < width and r["x"] + r["width"] > width + 1.0:
             box = (r["x"], r["y"], r["x"] + r["width"], r["y"] + r["height"])
-            if any(box[0] >= l - 1.0 and box[0] < rr and box[1] >= t - 1.0 and box[3] <= b + 1.0 for l, t, rr, b in scrollers):
+            if n.get("node_id") in parents:
+                excused = inside_a_scroller(n.get("node_id"))
+            else:
+                excused = any(box[0] >= l - 1.0 and box[0] < rr and box[1] >= t - 1.0 and box[3] <= b + 1.0 for l, t, rr, b in scrollers)
+            if excused:
                 scrolled.append(box)
                 continue
             over.append((n.get("tag"), n.get("id"), n.get("classes") or [], r["x"], r["y"], r["width"], r["height"]))
@@ -284,7 +301,11 @@ def e2e_session(args):
                     scrolls = json.loads((run.logs_dir / "scroll-states.json").read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     scrolls = None
-                count, top = layout_overflow(layout, float(width), scrolls, float(find_key(state.get("get_state"), "logical_height") or 0) or None)
+                try:
+                    dom_answer = json.loads((run.logs_dir / "dom.html.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    dom_answer = None
+                count, top = layout_overflow(layout, float(width), scrolls, float(find_key(state.get("get_state"), "logical_height") or 0) or None, dom_answer)
                 first = ", ".join(f"{t[0]}{'#' + t[1] if t[1] else ''} x {t[3]:.0f}..{t[3] + t[5]:.0f} at y {t[4]:.0f}" for t in top[:4])
                 s.check(f"the page fits the window's width ({float(width):.0f} logical px): no node crosses the right edge", count == 0,
                         f"{count} nodes cross it; widest: {first}", required=False)
