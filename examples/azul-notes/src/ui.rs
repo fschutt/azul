@@ -1099,8 +1099,10 @@ fn history_screen(s: &AppState, app: &RefAny, look: &Look) -> Dom {
             .dom();
     };
     let offset = AppState::utc_offset();
+    // a phone's window is one column: the versions above the version, the header's buttons wrap
+    let phone = ui_frame::phone_now(s);
     let header = Dom::create_div()
-        .with_css("display: flex; flex-direction: row; align-items: center; padding: 6px 12px; flex-shrink: 0;")
+        .with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; flex-shrink: 0;")
         .with_child(
             Button::create(label("aznotes-back-note"))
                 .with_icon("arrow_back")
@@ -1110,7 +1112,7 @@ fn history_screen(s: &AppState, app: &RefAny, look: &Look) -> Dom {
         )
         .with_child(text_line(
             &t_args("aznotes-history-of", &[("title", Arg::from(note.display_title()))]),
-            "flex-grow: 1; font-size: 15px; font-weight: bold; margin-left: 12px;",
+            "flex-grow: 1; min-width: 8rem; font-size: 15px; font-weight: bold; margin-left: 12px;",
         ))
         .with_child(
             Button::create(label("aznotes-restore-version"))
@@ -1122,11 +1124,19 @@ fn history_screen(s: &AppState, app: &RefAny, look: &Look) -> Dom {
         );
 
     // The versions, newest first.
-    let mut list = Dom::create_div().with_id(ids::HISTORY_VERSIONS).with_css(format!(
-        "display: flex; flex-direction: column; width: 240px; flex-shrink: 0; overflow-y: auto; \
-         border-right: 1px solid {}; padding: 6px;",
-        look.line
-    ));
+    let mut list = Dom::create_div().with_id(ids::HISTORY_VERSIONS).with_css(if phone {
+        format!(
+            "display: flex; flex-direction: column; width: 100%; max-height: 12rem; flex-shrink: 0; overflow-y: auto; \
+             border-bottom: 1px solid {}; padding: 6px; box-sizing: border-box;",
+            look.line
+        )
+    } else {
+        format!(
+            "display: flex; flex-direction: column; width: 240px; flex-shrink: 0; overflow-y: auto; \
+             border-right: 1px solid {}; padding: 6px;",
+            look.line
+        )
+    });
     if view.loading {
         list.add_child(text_line("aznotes-loading-versions", "font-size: 13px; padding: 6px;"));
     } else if view.versions.is_empty() {
@@ -1222,7 +1232,11 @@ fn history_screen(s: &AppState, app: &RefAny, look: &Look) -> Dom {
         .with_child(header)
         .with_child(
             Dom::create_div()
-                .with_css("display: flex; flex-direction: row; flex-grow: 1; min-height: 0px;")
+                .with_css(if phone {
+                    "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;"
+                } else {
+                    "display: flex; flex-direction: row; flex-grow: 1; min-height: 0px;"
+                })
                 .with_child(list)
                 .with_child(detail),
         )
