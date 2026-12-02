@@ -510,7 +510,7 @@ pub fn clamp_preview_width(wanted: f32, container_w: f32) -> f32 {
 }
 
 /// The four detents of the bottom pane in a container `container_h` tall: the rules are the shared ones of
-/// `detents.rs` (the BottomSheet's, WP-E2), the wireframe's numbers (30 px, 130 px, half, 85 %). `None` where the
+/// `detents.rs` (the `BottomSheet`'s, WP-E2), the wireframe's numbers (30 px, 130 px, half, 85 %). `None` where the
 /// container is not known: no number (the DOM is being built, no layout has run) or no room (0 and below).
 fn heights(container_h: f32) -> Option<Heights> {
     (container_h.is_finite() && container_h > 0.0)

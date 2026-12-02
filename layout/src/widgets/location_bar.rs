@@ -464,7 +464,7 @@ struct PartRef {
 
 /// What a key in the field reports: Enter commits what was typed (an empty field cancels where it opened empty),
 /// Escape gives the edit up, any other key nothing.
-fn key_kind(key: Option<VirtualKeyCode>, empty: bool, empty_cancels: bool) -> Option<LocationEventKind> {
+const fn key_kind(key: Option<VirtualKeyCode>, empty: bool, empty_cancels: bool) -> Option<LocationEventKind> {
     match key {
         Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) => {
             Some(if empty && empty_cancels { LocationEventKind::EditCancelled } else { LocationEventKind::EditCommitted })
