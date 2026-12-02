@@ -1,6 +1,9 @@
 [
   {
     "name": "azul_maps_layers_key_opens_the_styles_inside_the_window_phone_device",
+    "config": {
+      "continue_on_failure": true
+    },
     "description": "On the phone itself a tap on the layers key opens the map styles' popover inside the window and a style row picks a style and closes it. Pictures, in order: 1 the popover over the map, 2 the map in the colourful style.",
     "only_on": [
       "android",
@@ -30,8 +33,11 @@
         "selector": "#__azmaps_layers"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#__azmaps_layers-menu"
+        "op": "list_popups"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"popup_count\":0"
       },
       {
         "op": "click",
@@ -51,8 +57,11 @@
         "contains": "\"popup_count\":1"
       },
       {
-        "op": "assert_exists",
-        "selector": "#__azmaps_layers-menu"
+        "op": "assert_layout",
+        "selector": "#__azmaps_layers-menu",
+        "property": "width",
+        "expected": 180.0,
+        "tolerance": 12.0
       },
       {
         "op": "assert_exists",
@@ -86,10 +95,6 @@
       {
         "op": "assert_response",
         "contains": "\"popup_count\":0"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#__azmaps_layers-menu"
       },
       {
         "op": "wait",

@@ -313,15 +313,16 @@ def pin_steps():
 
 def layers_steps():
     """The layers key opens the map styles' popover; a phone has ONE surface, so the engine shows it inside the window, over the map (QA's real
-    touch on the key of the Android emulator opened nothing: picture and window unchanged). The popup count is the engine's own record, the
-    menu is a node of the window's DOM; a style row picks a style and closes the popover."""
+    touch on the key of the Android emulator opened nothing: picture and window unchanged). The popup count is the engine's own record: the
+    menu's nodes are in the window's DOM open or not (a closed popup is a node nobody lays out), so open is `popup_count` 1 and a menu that
+    has a box; a style row picks a style and closes the popover."""
     s = [op("set_mode", mode="light")] + tiles()
-    s += [op("assert_exists", selector="#__azmaps_layers"), op("assert_not_exists", selector="#__azmaps_layers-menu")]
+    s += [op("assert_exists", selector="#__azmaps_layers"), op("list_popups"), op("assert_response", contains='"popup_count":0')]
     s += click("#__azmaps_layers") + [op("list_popups"), op("assert_response", contains='"popup_count":1'),
-                                       op("assert_exists", selector="#__azmaps_layers-menu"), op("assert_exists", selector="#__azmaps_style-2")]
+                                       op("assert_layout", selector="#__azmaps_layers-menu", property="width", expected=180.0, tolerance=12.0),
+                                       op("assert_exists", selector="#__azmaps_style-2")]
     s += shot()                                                                                      # 1 the styles' popover over the map
-    s += click("#__azmaps_style-2") + [op("list_popups"), op("assert_response", contains='"popup_count":0'),
-                                        op("assert_not_exists", selector="#__azmaps_layers-menu")]
+    s += click("#__azmaps_style-2") + [op("list_popups"), op("assert_response", contains='"popup_count":0')]
     s += map_redrawn() + shot()                                                                      # 2 the map in the colourful style
     return s
 
@@ -433,6 +434,7 @@ def files():
     }]
     out["maps_layers_phone.json"] = [{
         "name": "azul_maps_layers_key_opens_the_styles_inside_the_window_phone_host",
+        "config": {"continue_on_failure": True},
         "description": "In a Pixel 8 sized window (one surface) a tap on the layers key opens the map styles' popover inside the window and a style "
                        "row picks a style and closes it. Pictures, in order: 1 the popover over the map, 2 the map in the colourful style.",
         "only_on": DESKTOPS,
@@ -440,6 +442,7 @@ def files():
     }]
     out["maps_layers_device.json"] = [{
         "name": "azul_maps_layers_key_opens_the_styles_inside_the_window_phone_device",
+        "config": {"continue_on_failure": True},
         "description": "On the phone itself a tap on the layers key opens the map styles' popover inside the window and a style row picks a style "
                        "and closes it. Pictures, in order: 1 the popover over the map, 2 the map in the colourful style.",
         "only_on": PHONES,
