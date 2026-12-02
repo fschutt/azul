@@ -4025,6 +4025,24 @@ mod an_environment_nothing_reads_is_no_change_of_context {
         assert!(page(true).context_moves_the_cascade(&resized), "the reader moves it");
     }
 
+    /// A resize moves the cascade across a breakpoint of the page and only there: the rule the predicate already held before the
+    /// environment joined it.
+    #[test]
+    fn a_resize_moves_the_cascade_only_across_a_breakpoint_of_the_page() {
+        let mut dom = Dom::create_body().with_child(Dom::create_div().with_class("bar".into()));
+        let sheet = ".bar { padding-top: 4px; } @media (min-width: 600px) { .bar { padding-top: 8px; } }";
+        let sd = StyledDom::create_with_context(
+            &mut dom,
+            Css::from_string(sheet.into()),
+            Some(light().with_viewport(500.0, 400.0)),
+        );
+        assert!(!sd.context_moves_the_cascade(&light().with_viewport(550.0, 400.0)), "500 -> 550 crosses no breakpoint");
+        assert!(sd.context_moves_the_cascade(&light().with_viewport(700.0, 400.0)), "500 -> 700 crosses the 600 of the page");
+        // The bars on top of a resize that crosses none: no change; of one that crosses the breakpoint: a change.
+        assert!(!sd.context_moves_the_cascade(&with_bars(&light()).with_viewport(550.0, 400.0)));
+        assert!(sd.context_moves_the_cascade(&with_bars(&light()).with_viewport(700.0, 400.0)));
+    }
+
     /// Two cascades under such contexts are alike (what the reconciliation and the CSS diff ask); one under a context and one
     /// under none are not.
     #[test]
