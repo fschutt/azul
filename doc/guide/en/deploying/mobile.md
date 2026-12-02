@@ -525,7 +525,8 @@ does not shrink the root, the engine scrolls the focused text field into view ab
 `DropDown`, the tools of a `Toolbar`, the choices of a `Segmented`, the arrows and the AM/PM toggle of a `TimePicker` and the rows of a `Backstage`'s navigation and of a popup menu (a drop-down's choices, a context menu) are at least that big in each direction (a link keeps the
 height of its line, a desktop window keeps the desktop's sizes); the application button of a `Ribbon` is a row of
 its tab picker. Check boxes, switches and radio buttons
-have no such floor yet, and a node of your own with a click callback is as big as you made it: give it 48 dp.
+have no such floor yet, and a node of your own with a click callback is as big as you made it: give it 48 dp. A `Slider`
+is 200 dp wide; give its root `width: 100%` for a scrubber as wide as its row (the thumb follows the track's width).
 
 **Language.** The phone's language is the system style's language: on Android the activity's configuration (language
 and country, read before the window is made and again when it changes while the app runs), on iOS
