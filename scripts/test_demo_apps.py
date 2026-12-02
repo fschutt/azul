@@ -372,6 +372,7 @@ class E2eVariantTest(unittest.TestCase):
         # (sorted, one per line: an app that joins the audit is one line more, whoever adds it)
         self.assertEqual(sorted(a["package"] for a in self.m["app"] if a.get("e2e")),
                          ["AzCalendar",
+                          "AzClock",
                           "AzCode",
                           "AzCompanion",
                           "AzMail",
@@ -1872,6 +1873,7 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
         self.assertEqual(libs, ["mobile", "mobile-e2e", "mobile-e2e-iroh", "mobile-iroh"])
         builds = {e["variant"]: sorted(e["apps"].split()) for e in plan["apps_android"] if e["leg"] == "android-x86_64"}
         self.assertEqual(builds[""], ["AzCalendar",
+                                      "AzClock",
                                       "AzCompanion",
                                       "AzMail",
                                       "AzMaps",
@@ -1880,6 +1882,7 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
                                       "AzWidgets",
                                       "AzWriter"])
         self.assertEqual(builds["mobile-e2e"], ["AzCalendar",
+                                                "AzClock",
                                                 "AzMail",
                                                 "AzMaps",
                                                 "AzPaint",
