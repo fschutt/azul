@@ -191,6 +191,59 @@ class IosTabsJobDevicesTests(unittest.TestCase):
         self.assertEqual(out, "iPhone 16 Pro|iPhone SE (3rd generation)|")
 
 
+class IosStartupJobTests(unittest.TestCase):
+    """ios_startup_job.sh: the plain app's cold starts on the Simulator with the engine's timeline, and the layout_begin lines of every start in one file (E76)"""
+    TEXT = (HERE / "ios_startup_job.sh").read_text(encoding="utf-8")
+
+    def test_the_job_builds_the_plain_app_runs_the_startup_session_and_collects_the_passes(self):
+        for needle in ("libs_ios mobile ios-sim", 'AZ_QA_STARTS="${AZ_QA_STARTS:-6}"', "ios_qa.sh demo-out/qa-startup", "AzWidgets startup", "layout_begin", "layout-begin.txt"):
+            self.assertIn(needle, self.TEXT)
+        self.assertNotIn("mobile-e2e", self.TEXT)             # the plain app: no debug server, no QA hooks
+
+    def test_the_script_is_valid_shell(self):
+        import subprocess
+        self.assertEqual(subprocess.run(["bash", "-n", str(HERE / "ios_startup_job.sh")]).returncode, 0)
+
+
+class IdbProbeTests(unittest.TestCase):
+    """ios_idb_probe.sh: one macOS job that asks whether idb gives the Simulator a REAL touch (a tap and a swipe) on a runner"""
+    TEXT = (HERE / "ios_idb_probe.sh").read_text(encoding="utf-8")
+
+    def test_the_job_installs_idb_taps_swipes_and_says_the_verdict(self):
+        for needle in ("brew install idb-companion", "fb-idb", "idb ui tap", "idb ui swipe", "IDB WORKS", "verdict.txt"):
+            self.assertIn(needle, self.TEXT)
+
+    def test_the_script_is_valid_shell(self):
+        import subprocess
+        self.assertEqual(subprocess.run(["bash", "-n", str(HERE / "ios_idb_probe.sh")]).returncode, 0)
+
+
+class QaScenarioFilesTests(unittest.TestCase):
+    """scripts/ci/scenarios/*.json: QA's own probe scenarios (run through e2e_job.sh like any scenario file): valid JSON, a list of tests, every step an op"""
+
+    def test_every_probe_file_is_a_list_of_tests_with_named_steps(self):
+        import json
+        files = sorted((HERE / "scenarios").glob("*.json"))
+        self.assertTrue(files)
+        for f in files:
+            tests = json.loads(f.read_text(encoding="utf-8"))
+            self.assertIsInstance(tests, list, f.name)
+            for t in tests:
+                self.assertTrue(t.get("name"), f.name)
+                self.assertTrue(t.get("steps"), f.name)
+                for step in t["steps"]:
+                    self.assertIn("op", step, f"{f.name}: {step}")
+
+    def test_the_review_probe_reads_the_scroll_offsets_before_and_after_the_click_and_asserts_nothing(self):
+        import json
+        steps = json.loads((HERE / "scenarios" / "qa_probe_review_click_scroll_offsets.json").read_text(encoding="utf-8"))[0]["steps"]
+        ops = [s["op"] for s in steps]
+        click = ops.index("click")
+        self.assertIn("get_scroll_states", ops[:click])
+        self.assertIn("get_scroll_states", ops[click:])
+        self.assertFalse([o for o in ops if o.startswith("assert")])
+
+
 class E2eJobTests(unittest.TestCase):
     """e2e_job.sh: ONE runner job of the e2e session for the scenario files named: the step responses (the debug server's run_e2e_tests answer) are kept"""
     TEXT = (HERE / "e2e_job.sh").read_text(encoding="utf-8")
