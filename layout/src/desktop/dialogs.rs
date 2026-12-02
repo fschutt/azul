@@ -1284,7 +1284,7 @@ impl FileDialog {
                         Box::new(move || folder_result_from_status(handle.poll()).map(RefAny::new)),
                     )
                 }
-                None => request::complete(data, on_result, FolderPickResult::new(OptionString::None)),
+                None => request::complete(data, on_result, folder_without_backend()),
             }
         }
     }
@@ -1341,11 +1341,7 @@ impl FileDialog {
                         Box::new(move || export_result_from_status(handle.poll()).map(RefAny::new)),
                     )
                 }
-                None => request::complete(
-                    data,
-                    on_result,
-                    ExportResult::failed(AzString::from("this build has no export dialog (no file picker backend is installed)")),
-                ),
+                None => request::complete(data, on_result, export_without_backend()),
             }
         }
     }
@@ -1585,6 +1581,19 @@ impl FileDialog {
             false
         }
     }
+}
+
+/// The answer of a folder request on a phone where no picker backend is installed: a failure that says so, never a cancel (a cancel is
+/// what a person does; a build without the backend did not ask anyone).
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) fn folder_without_backend() -> FolderPickResult {
+    FolderPickResult::failed(AzString::from("this build has no folder dialog (no file picker backend is installed)"))
+}
+
+/// The answer of an export request on a phone where no picker backend is installed: a failure that says so, never a cancel.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) fn export_without_backend() -> ExportResult {
+    ExportResult::failed(AzString::from("this build has no export dialog (no file picker backend is installed)"))
 }
 
 /// Why [`FileDialog::save_bytes`] answers `false` on a phone: nothing was written, because there is no dialog yet that

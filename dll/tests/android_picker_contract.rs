@@ -70,6 +70,26 @@ fn the_pickers_on_the_screen_are_the_apps_own_and_not_a_process_wide_map() {
 /// The intent is Rust's; the Java side and the Rust side name the same request-code window.
 ///
 /// Mutation: the base changed on one side only (the result of a picker would be taken for someone else's).
+/// The dispatchers are installed with the App's services, before the first window: a callback of the very first tick (an app that
+/// restores its last folder, the self-test's rows) asks before the first layout pass, which is where the other backends are installed.
+///
+/// Mutation: the call out of `start_app_services` (the state of the first emulator proof, run 46909837191: `files.folder_grant`
+/// answered "cancelled" 315 ms after the start, `files.export` said "no file picker backend is installed").
+#[test]
+fn the_picker_backend_is_installed_with_the_apps_services_and_not_only_by_the_first_layout() {
+    let app = code("dll/src/desktop/app.rs");
+    let start = body(&app, "fn start_app_services");
+    assert!(
+        start.contains("file_picker::ensure_file_picker_backend()"),
+        "App::run installs the picker's dispatchers with the other services, before any window exists"
+    );
+    // and a request that finds none is a failure that says so, in both dialogs
+    let dialogs = code("layout/src/desktop/dialogs.rs");
+    for call in ["on_result, folder_without_backend()", "on_result, export_without_backend()"] {
+        assert!(dialogs.contains(call), "`{call}` answers a request nobody could show");
+    }
+}
+
 #[test]
 fn the_intent_is_built_in_rust_and_both_sides_name_the_same_request_codes() {
     let rust = code(RUST);

@@ -160,7 +160,7 @@ class Proof:
         """What the system knows of the two apps before any step: which activities resolve each intent (a filter that is missing is seen
         here, not guessed from a step that timed out), and the filters the built manifest holds."""
         lines = []
-        for action, extra in (("android.intent.action.SEND", "-t */*"), ("android.intent.action.SEND_MULTIPLE", "-t */*"),
+        for action, extra in (("android.intent.action.SEND", "-t '*/*'"), ("android.intent.action.SEND_MULTIPLE", "-t '*/*'"),
                               ("android.intent.action.VIEW", "-t text/markdown -d content://com.azul.sharelab.docs/hello.md"),
                               ("android.intent.action.EDIT", "-t text/markdown -d content://com.azul.sharelab.docs/edit.md")):
             lines.append(f"$ cmd package query-activities --brief -a {action} {extra}")
@@ -301,7 +301,9 @@ class Proof:
 
     def send(self, action, docs, mime=None):
         """ShareLab's SendActivity starts the app with `docs` (its own provider's files), WITHOUT FLAG_ACTIVITY_NEW_TASK."""
-        extra = f" --es mime {mime}" if mime else ""
+        # quoted: the device's shell takes the command as one string, and an unquoted `*/*` is a glob it expands to names of its current
+        # folder (the SEND_MULTIPLE step, the only send with `*/*`, found no request in the first run of this proof)
+        extra = f" --es mime '{mime}'" if mime else ""
         return self.dev.sh(f"am start -n {LAB_PACKAGE}/.SendActivity --es to {self.package} --es action {action} --es docs {docs}{extra}")
 
     def log(self):
@@ -383,9 +385,9 @@ class Proof:
             self.expect(names == ["hello.md", "plain.txt"], "both files, in order", str(names))
             plain = self.item_of(got[-1], "plain.txt")
             self.expect(plain.get("fnv") == hex(fnv1a64(PLAIN)), "each with its own bytes", json.dumps(plain)[:160])
-        self.dev.adb("logcat", "-c")
+        # the log is not cleared here: the request for the two files stays in the step's log (logs/send_many.txt), and the big file is the second
         self.send("SEND", "big.bin", "application/octet-stream")
-        big = self.opened(seconds=60)
+        big = self.opened(seconds=60, count=2)[1:]
         self.shot("09-open-big")
         if big:
             item = self.item_of(big[-1], "big.bin")
