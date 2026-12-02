@@ -474,6 +474,15 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     ("notification_event",        Some("delivered by the dll's notification service \
                                         (AZ_BACKEND=headless); the in-crate runner has none, \
                                         so its callback never runs - red on arrival")),
+    // DENY: hands files to the system's share sheet. A generated scenario has no file of its own to hand over, and the
+    // in-crate runner shows no sheet (it records the request for `assert_shared`); hand-written AZ_E2E scenarios use it.
+    ("share",                     Some("needs a file on disk to hand over; the in-crate runner only records it - \
+                                        hand-written scenarios use it with `assert_shared`")),
+    // DENY: what the system asks the app to open (a file shared to it, "Open with"), queued into the app's open queue. Only the dll's
+    // event pass runs the app's handler (`CallbackInfo::set_open_handler`) and the op needs files on disk; hand-written AZ_E2E scenarios
+    // use it.
+    ("simulate_open",             Some("delivered by the dll's event pass and needs files on disk; the in-crate runner has none, \
+                                        so the app's handler never runs - red on arrival")),
     // DENY: the app's lifecycle event (paused, resumed, ...) queued into the mailbox. Only the dll's event
     // pass runs the app's handler (`CallbackInfo::set_lifecycle_handler`); the in-crate runner generated tests run
     // in has none, so nothing a generated scenario asserts afterwards can see it. Hand-written AZ_E2E scenarios use
@@ -599,6 +608,7 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     // way to learn the `window_id`s it then addresses.
     ("list_windows",              None),
     ("list_popups",               None),
+    ("back",                      None),
     ("get_node_hierarchy",        None),
     ("get_html_string",           None),
     ("get_node_css_properties",   None),
@@ -607,6 +617,8 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     ("get_cursor_state",          None),
     // ALLOW: read-only, the accessibility tree the platform adapter holds.
     ("get_accessibility_tree",    None),
+    // ALLOW: read-only, one node's entry of that tree (the effective name and role), by selector, id or text.
+    ("get_node_accessibility",    None),
     // The app's mode choice and what the window shows; the app theme.
     ("get_mode",                  None),
     ("get_theme",                 None),

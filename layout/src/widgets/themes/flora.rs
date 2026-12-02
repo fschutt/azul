@@ -3559,6 +3559,7 @@ pub fn drop_down(dd: crate::widgets::drop_down::DropDown) -> Dom {
 pub fn avatar(a: crate::widgets::avatar::Avatar) -> Dom {
     use azul_core::dom::{Dom, IdOrClassVec};
     let size = a.size;
+    let initials = matches!(a.image, azul_core::resources::OptionImageRef::None);
     let child = match a.image.into_option() {
         Some(image) => Dom::create_image(image)
             .with_ids_and_classes(IdOrClassVec::from_const_slice(
@@ -3570,7 +3571,7 @@ pub fn avatar(a: crate::widgets::avatar::Avatar) -> Dom {
         ),
     };
 
-    Dom::create_div()
+    let mut dom = Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_const_slice(
             crate::widgets::avatar::AVATAR_CLASS,
         ))
@@ -3587,7 +3588,12 @@ pub fn avatar(a: crate::widgets::avatar::Avatar) -> Dom {
             }
             .into(),
         )
-        .with_children(alloc::vec![child].into())
+        .with_children(alloc::vec![child].into());
+    if initials {
+        // after `with_css_props`, which replaces the node's inline rules, and so the cap with them
+        dom.root.set_css(crate::widgets::avatar::INITIALS_TEXT_SCALE_CAP_CSS);
+    }
+    dom
 }
 
 // ---------------------------------------------------------------------------
@@ -4746,6 +4752,8 @@ fn segmented_segment(selected: bool, is_first: bool, is_last: bool) -> CssProper
     type P = CssPropertyWithConditions;
 
     let mut v = crate::widgets::segmented::SEGMENT_BASE.to_vec();
+    // A segment is a choice a finger makes: 48 dp / 44 pt on a phone, nothing on a desktop.
+    v.extend(decl::touch_target_floor());
     // A segment is a command: flora's capitals, as every button and tab.
     v.extend(caps(CAPS_COMMAND));
     v.push(P::simple(CssProperty::const_text_align(StyleTextAlign::Center)));
@@ -9844,7 +9852,10 @@ pub(crate) fn dialog_kit_look() -> crate::widgets::dialog_kit::DialogKitLook {
     let mut recorder_recording = decl::themed_border_color(LIGHT_ACC, DARK_GLOW);
     recorder_recording.extend(decl::themed_fill(RADIO_GROUP_HOVER_LIGHT, RADIO_GROUP_HOVER_DARK));
 
-    let mut dialog = vec![px(CssProperty::const_min_width(LayoutMinWidth::const_px(360)))];
+    let mut dialog = vec![
+        px(CssProperty::const_min_width(LayoutMinWidth::const_px(360))),
+        crate::widgets::dialog_kit::phone_window_drops_the_minimum_width(),
+    ];
     dialog.extend(decl::padding(16, 20, 16, 20));
 
     let mut icon_question = vec![decl::font_size(32)];
@@ -10217,6 +10228,7 @@ pub(crate) fn cell_grid_look() -> crate::widgets::cell_grid::CellGridLook {
         grid_line_bottom,
         no_line_right,
         no_line_bottom,
+        dot: decl::corner_dot(LIGHT_BD, DARK_BD),
         selected: decl::themed_fill(LIGHT_TRACK, DARK_TRACK).to_vec(),
         freeze_line: decl::themed_fill(LIGHT_BD3, DARK_BD3).to_vec(),
         outline,

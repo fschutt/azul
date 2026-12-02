@@ -1013,12 +1013,12 @@ impl HeadlessWindow {
             // A window with one surface shows a second window of the app as a view that fills
             // the surface: its size, its density and the display it is on are the surface's,
             // whatever the app asked for a window of its own.
-            if PlatformWindow::has_one_surface(self)
+            let is_view = PlatformWindow::has_one_surface(self)
                 && matches!(
                     pending_create.window_state.flags.window_type,
                     azul_core::window::WindowType::Normal | azul_core::window::WindowType::Dialog
-                )
-            {
+                );
+            if is_view {
                 let surface = self.common.current_window_state();
                 pending_create.window_state.size = surface.size;
                 pending_create.window_state.monitor_id = surface.monitor_id;
@@ -1050,6 +1050,13 @@ impl HeadlessWindow {
                 Ok(mut child) => {
                     if let Some(registered_fonts) = &registered_fonts {
                         child.share_registered_fonts(registered_fonts);
+                    }
+                    // A view over a window with one surface: the engine draws its app bar when its
+                    // window decorations ask for one (`azul_layout::view_bar`).
+                    if is_view {
+                        if let Some(layout_window) = child.common.layout_window.as_mut() {
+                            layout_window.transient_windows.set_pushed_view(true);
+                        }
                     }
                     child.common.owner_window_id = owner;
                     child.regenerate_all = self.regenerate_all.clone();

@@ -372,7 +372,10 @@ pub(super) fn layout_flex_grid<T: ParsedFontTrait>(
     output.baseline = first_line_baseline(node_index, tree, 0)
         .map(|from_border_top| from_border_top - border_top - padding_top);
 
-    Ok(BfcLayoutResult::from_output(output))
+    // the gutter of a scrollbar the children were laid out inside: a node that needs exactly this much asks for no other pass
+    let mut result = BfcLayoutResult::from_output(output);
+    result.reserved_scrollbar_width = taffy_bridge::container_gutter(ctx, tree, node_index);
+    Ok(result)
 }
 
 /// Resolves explicit CSS width to pixel value for Taffy layout.

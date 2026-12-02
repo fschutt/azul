@@ -847,6 +847,13 @@ pub enum CallbackChange {
         node_id: NodeId,
         extend_selection: bool,
     },
+    /// Select all the text of the editing host that contains the node (Ctrl+A).
+    SelectAllText {
+        dom_id: DomId,
+        node_id: NodeId,
+    },
+    /// The system's BACK, as the shell's `PlatformWindow::press_back` handles it (the e2e op `back`).
+    PressBack,
 
     // Multi-Cursor Operations
     /// Add an additional cursor at the specified position (Ctrl+Click from C API)
@@ -6817,6 +6824,34 @@ impl CallbackInfo {
         }
     }
 
+    /// Hands files, a text or a link to another app through the system's share sheet.
+    ///
+    /// Android shows the chooser, iOS the activity view; with `request.open_with` the one file goes only to apps that can open it.
+    /// Call it from the callback of the person's tap. The answer is `Shown` when the sheet is up, `Unsupported` with the reason
+    /// where the platform has none, `Failed` when it could not be shown and `Refused` when the request is not valid (no item, too
+    /// many, a name or size over the limit). What the person then does in the sheet is not reported.
+    ///
+    /// Files are copied for the receiver under the names the request gives them; the copies are removed after a day.
+    pub fn share(&mut self, request: azul_core::share::ShareRequest) -> azul_core::share::ShareStatus {
+        self.get_layout_window().app_services.share.share(&request)
+    }
+
+    /// Returns a handle on the app's `Documents`: the files and folders the person owns, by locator.
+    ///
+    /// A locator is a path on a desktop, an Android `content://` URI or an iOS bookmarked folder. Failures say what to do next
+    /// (`Denied`: ask for the folder again, `NotFound`: forget it, `TimedOut`: retry). The handle is `Clone + Send + Sync`; every
+    /// call blocks until the platform answers, so take it here and call from a worker thread.
+    #[must_use]
+    pub fn documents(&self) -> crate::documents::Documents {
+        self.get_layout_window().app_services.documents.handle()
+    }
+
+    /// Returns whether this app can show a share sheet now; ask before a Share button is shown.
+    #[must_use]
+    pub fn can_share(&self) -> bool {
+        self.get_layout_window().app_services.share.can_share()
+    }
+
     /// Requests OS permission to post notifications; results arrive via `PermissionChanged` and `get_permission_status(Capability::Notifications)`.
     pub fn request_notification_permission(&mut self) {
         self.get_layout_window()
@@ -6902,6 +6937,32 @@ impl CallbackInfo {
                 refany: data,
                 callback: callback.into(),
             });
+    }
+
+    /// Installs the app's open handler, replacing any earlier one.
+    ///
+    /// `callback` runs with `data` whenever the system asks the app to open something: a file another app shared to it or opened
+    /// with it, a link of a scheme the app declared, or a shared text. Read what with `get_open_request`. A request that
+    /// arrives before the handler is installed (the one that started the app) is kept, at most 16, and delivered when the handler
+    /// is set. An app without a handler never hears of the requests; the types it opens are declared in `[[app.documents]]` of
+    /// `scripts/demo_apps.toml`.
+    pub fn set_open_handler<I: Into<CoreCallback>>(&self, data: RefAny, callback: I) {
+        self.get_layout_window()
+            .app_services
+            .open
+            .set_handler(azul_core::menu::CoreMenuCallback {
+                refany: data,
+                callback: callback.into(),
+            });
+    }
+
+    /// Returns what the system asks the app to open, inside the open handler; `None` in any other callback.
+    ///
+    /// The items are files (a working copy in the app's folder with the name, type and size the sender gave), links or texts;
+    /// `action` says what the sender wants done: `View`, `Edit` or `Send`.
+    #[must_use]
+    pub fn get_open_request(&self) -> Option<azul_core::open_files::OpenRequest> {
+        self.get_layout_window().app_services.open.current()
     }
 
     /// Returns the most recently observed `PermissionState` for `capability` (subscribed via probe nodes in the DOM).
@@ -7388,6 +7449,20 @@ impl CallbackInfo {
             OptionPixelValue::Some(p) => p.to_pixels_internal(0.0, 0.0, 0.0),
             OptionPixelValue::None => 0.0,
         }
+    }
+
+    /// Returns whether the key event being handled is the system's BACK (Android's Back key or gesture, a pushed view's
+    /// back swipe, the e2e op `back`), which reaches the app as an Escape.
+    ///
+    /// A widget that gives Escape a meaning of its own (a terminal's ESC byte, a field that clears itself) leaves a BACK
+    /// alone, so the app's handlers and the window's BACK handling (a popup closes, a pushed view pops) see it.
+    ///
+    /// # Returns
+    ///
+    /// `true` during the key pass of a BACK, `false` for a keyboard's Escape and outside a key callback.
+    #[must_use]
+    pub const fn is_system_back(&self) -> bool {
+        self.get_layout_window().is_back_key_pass()
     }
 
     /// Returns intermediate high-rate touch samples captured since the previous frame, ordered oldest first.
@@ -9013,6 +9088,30 @@ impl CallbackInfo {
             node_id: target.node.into_crate_internal().unwrap_or(NodeId::ZERO),
             extend_selection,
         });
+    }
+
+    /// The system's BACK after the callback returns: the app's key handlers, a popup, a pushed view, in that order
+    /// (`PlatformWindow::press_back`). What the e2e op `back` asks for; the shell never leaves the app for it.
+    pub(crate) fn press_back(&mut self) {
+        self.push_change(CallbackChange::PressBack);
+    }
+
+    /// Selects all the text of the editing host that contains `target` after the callback returns (Ctrl+A).
+    ///
+    /// Typing then replaces the text of an editable field. A `target` outside any editing host selects the
+    /// selectable text inside `target` itself. To open a field with its text selected, focus it first and select
+    /// in the same callback: the changes are applied in order.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Node inside the text to select (`DomNodeId`, passed as `DomNodeId`).
+    pub fn select_all_text(&mut self, target: DomNodeId) {
+        if let Some(node_id) = target.node.into_crate_internal() {
+            self.push_change(CallbackChange::SelectAllText {
+                dom_id: target.dom,
+                node_id,
+            });
+        }
     }
 
     /// Queues a backward character deletion (Backspace) on `target` after the callback returns.

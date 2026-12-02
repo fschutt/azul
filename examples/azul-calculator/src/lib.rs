@@ -21,6 +21,8 @@
 
 pub mod calc;
 pub mod datecalc;
+/// The ops of the scenario files and the debug server (typed calculations, the sample history).
+pub mod e2e_ops;
 pub mod expr;
 pub mod graph;
 pub mod history;
@@ -48,4 +50,11 @@ pub mod ui;
 /// Starts AzCalculator (the switches are read from the command line).
 pub fn start() {
     ui::start();
+}
+
+/// The Android entry: the loaded library's constructor starts the app (the other phone apps do the same).
+#[cfg(target_os = "android")]
+#[ctor::ctor]
+fn azul_android_init() {
+    start();
 }

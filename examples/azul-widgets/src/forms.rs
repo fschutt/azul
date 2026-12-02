@@ -52,11 +52,15 @@ const BROWSERS: &[&str] = &["Firefox", "Chrome", "Safari", "Edge"];
 const NOTE_CSS: &str = "font-size: 12px; color: system:secondary-text; margin: 0px;";
 /// A row of controls.
 const ROW_CSS: &str = "display: flex; flex-direction: row; align-items: center; gap: 8px;";
-/// One of the two side-by-side columns of fields.
+/// One of the two side-by-side columns of fields: each wants 260 px.
 const COLUMN_CSS: &str =
+    "display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; flex-basis: 260px; min-width: 0px;";
+/// The wrapper of the XML half: one column that takes what the box around it gives.
+const XML_COLUMN_CSS: &str =
     "display: flex; flex-direction: column; flex-grow: 1; flex-basis: 0px; min-width: 0px;";
-/// The two columns.
-const COLUMNS_CSS: &str = "display: flex; flex-direction: row; gap: 32px;";
+/// The two columns, side by side where there is room for both and one under the other where there is not: on a phone (411 dp) the
+/// second column stood 274 dp from the left and crossed the window's edge.
+const COLUMNS_CSS: &str = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 32px;";
 /// The box the submitted form data is printed in.
 const OUTPUT_CSS: &str =
     "display: flex; flex-direction: column; gap: 2px; padding: 10px; border-radius: 6px; \
@@ -856,7 +860,7 @@ fn xml_controls() -> Dom {
         .map(|body| body.children.clone());
     match body_content {
         Some(children) => Dom::create_div()
-            .with_css(COLUMN_CSS)
+            .with_css(XML_COLUMN_CSS)
             .with_children(children),
         None => document,
     }

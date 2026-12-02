@@ -85,7 +85,7 @@ use azul_core::{
     a11y::{AccessibilityInfo, AccessibilityRole, AccessibilityState, AccessibilityStateVec},
     callbacks::{CoreCallback, CoreCallbackData, Update},
     dom::{Dom, DomVec, EventFilter, HoverEventFilter, IdOrClass, IdOrClassVec, OptionDom, TabIndex},
-    events::FocusEventFilter,
+    events::{FocusEventFilter, WindowEventFilter},
     refany::{OptionRefAny, RefAny},
     transient::TransientAnchor,
     window::VirtualKeyCode,
@@ -100,6 +100,7 @@ pub use super::sidebar_layout::{FormFactor, SidebarState};
 use super::{
     dialog::{Dialog, DialogClosedBy},
     pie_marker::{disc_dom, PieTone},
+    pointer::window_point,
     roving,
     sidebar_layout::{
         chrome_text_cap, column_width, controls_height, sidebar_edge, swipe_opens_at, Edge, SidebarColumnWidth,
@@ -147,6 +148,8 @@ pub const SIDEBAR_BADGE_CLASS: &str = "__azul-native-sidebar-badge";
 pub const SIDEBAR_ROW_PIE_CLASS: &str = "__azul-native-sidebar-row-pie";
 /// A document row's collaboration icon.
 pub const SIDEBAR_COLLAB_CLASS: &str = "__azul-native-sidebar-collab";
+/// A row's state glyph at its end.
+pub const SIDEBAR_STATUS_ICON_CLASS: &str = "__azul-native-sidebar-status-icon";
 /// A button of the rail.
 pub const SIDEBAR_BUTTON_CLASS: &str = "__azul-native-sidebar-button";
 /// The hairline between the sections of the rail and over the foot.
@@ -169,9 +172,6 @@ pub const SIDEBAR_GRAB_CLASS: &str = "__azul-native-sidebar-grab";
 /// The pie of a document row, and the small one at the corner of a document's rail button, px.
 const ROW_PIE_PX: f32 = 14.0;
 const RAIL_PIE_PX: f32 = 8.0;
-/// What a finger or a pointer must have moved along the rail, px, before a press on it is
-/// taken for a swipe (the pointer is then captured, and a click no longer follows).
-const SWIPE_CAPTURE_PX: f32 = 6.0;
 
 // ---------------------------------------------------------------------------
 // The surface
@@ -312,6 +312,14 @@ pub struct SidebarRow {
     pub badge: AzString,
     /// What the rail's button says under the pointer and on a long press; empty: the label.
     pub tooltip: AzString,
+    /// A glyph at the row's end that says the row's own state (a cloud drive's: syncing, locked,
+    /// connected; a Material name); empty for none.
+    pub status_icon: AzString,
+    /// What the status glyph says: its accessible name.
+    pub status_tip: AzString,
+    /// The DOM id of the row's node (of its rail button while the sidebar is the rail): what a
+    /// scenario or a test addresses the row by (`#id`); empty for none.
+    pub dom_id: AzString,
     /// What the app calls this row: handed back in every event about it.
     pub tag: usize,
     /// How deep a tree row is, 0 at the top (held to `MAX_DEPTH`).
@@ -335,6 +343,9 @@ pub struct SidebarRow {
     pub selected: bool,
     /// Whether the row is a button of the rail (a row with an icon is by default).
     pub in_rail: bool,
+    /// Whether items dragged from elsewhere in the window can be dropped on the row: it accepts
+    /// the drag and reports [`SidebarEventKind::RowDropped`].
+    pub accepts_drops: bool,
 }
 
 impl_option!(SidebarRow, OptionSidebarRow, copy = false, [Debug, Clone, PartialEq]);
@@ -379,6 +390,10 @@ impl SidebarRow {
             pie_fraction: -1.0,
             pie_tone: PieTone::Accent,
             collab: SidebarCollab::None,
+            status_icon: AzString::from_const_str(""),
+            status_tip: AzString::from_const_str(""),
+            dom_id: AzString::from_const_str(""),
+            accepts_drops: false,
         }
     }
 
@@ -525,6 +540,44 @@ impl SidebarRow {
     #[must_use]
     pub const fn with_collab(mut self, collab: SidebarCollab) -> Self {
         self.set_collab(collab);
+        self
+    }
+
+    /// A glyph at the row's end that says its state, with what it says.
+    pub fn set_status(&mut self, icon: AzString, tip: AzString) {
+        self.status_icon = icon;
+        self.status_tip = tip;
+    }
+
+    /// [`Self::set_status`] for the builder chain.
+    #[must_use]
+    pub fn with_status(mut self, icon: AzString, tip: AzString) -> Self {
+        self.set_status(icon, tip);
+        self
+    }
+
+    /// The DOM id of the row's node (of its rail button while the sidebar is the rail): what a
+    /// scenario or a test addresses the row by.
+    pub fn set_dom_id(&mut self, dom_id: AzString) {
+        self.dom_id = dom_id;
+    }
+
+    /// [`Self::set_dom_id`] for the builder chain.
+    #[must_use]
+    pub fn with_dom_id(mut self, dom_id: AzString) -> Self {
+        self.set_dom_id(dom_id);
+        self
+    }
+
+    /// Whether items dragged over the row can be dropped on it.
+    pub const fn set_accepts_drops(&mut self, accepts: bool) {
+        self.accepts_drops = accepts;
+    }
+
+    /// [`Self::set_accepts_drops`] for the builder chain.
+    #[must_use]
+    pub const fn with_accepts_drops(mut self, accepts: bool) -> Self {
+        self.set_accepts_drops(accepts);
         self
     }
 
@@ -935,6 +988,12 @@ pub enum SidebarEventKind {
     /// A quick-access button of the rail: `index` is its place in the list the app gave, `tag` its
     /// tag, `expand` says whether a toggle should be on now (a plain button: false).
     QuickAction,
+    /// A right click on a row (or its rail button): the app opens the row's menu there
+    /// (`CallbackInfo::open_menu_for_hit_node`).
+    RowMenuRequested,
+    /// Items dragged in the window were dropped on a row that accepts drops
+    /// ([`SidebarRow::accepts_drops`]); `CallbackInfo::get_key_modifiers` says copy or move.
+    RowDropped,
 }
 
 /// One report of the sidebar.
@@ -1429,6 +1488,18 @@ extern "C" fn on_inner_click(mut data: RefAny, mut info: CallbackInfo) -> Update
     report(&mut data, info)
 }
 
+/// Items dragged over a row that takes them: the drag is accepted, so the drop reaches the row.
+extern "C" fn on_row_drag_over(_data: RefAny, mut info: CallbackInfo) -> Update {
+    info.accept_drop();
+    Update::DoNothing
+}
+
+/// A drop on a row: only that row's, not an ancestor's.
+extern "C" fn on_row_drop(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    info.stop_propagation();
+    report(&mut data, info)
+}
+
 /// The rail's tooltip: the name under the pointer.
 struct Tip(AzString);
 
@@ -1444,44 +1515,37 @@ extern "C" fn on_tip_hide(_data: RefAny, mut info: CallbackInfo) -> Update {
     Update::DoNothing
 }
 
-/// What the rail's swipe handlers share: the app's callback, where the press began, whether the
-/// pointer is captured and whether the drawer was asked for already in this gesture.
+/// What the rail's swipe handlers share: the app's callback, where the press began (window coordinates) and whether the drawer was
+/// asked for already in this gesture.
 struct SwipeRef {
     on_event: OptionSidebarOnEvent,
     edge: Edge,
     anchor: Option<(f32, f32)>,
-    captured: bool,
     fired: bool,
 }
 
 extern "C" fn on_swipe_press(mut data: RefAny, info: CallbackInfo) -> Update {
     if let Some(mut s) = data.downcast_mut::<SwipeRef>() {
-        s.anchor = info.get_cursor_position().map(|p| (p.x, p.y));
-        s.captured = false;
+        s.anchor = window_point(&info);
         s.fired = false;
     }
     Update::DoNothing
 }
 
-/// The swipe in flight moved: inward by the swipe's length it asks for the drawer (once); a drag
-/// that is clearly inward captures the pointer, so that it goes on over the main view.
-fn swipe_moved(data: &mut RefAny, mut info: CallbackInfo) -> Update {
+/// The swipe in flight moved: inward by the swipe's length it asks for the drawer (once). The press is a hover event of the rail,
+/// the moves are window-level ones (see `build`): the pointer is over the main view by then, and a finger is delivered to the node
+/// under it only.
+fn swipe_moved(data: &mut RefAny, info: CallbackInfo) -> Update {
     let Some(mut s) = data.downcast_mut::<SwipeRef>() else {
         return Update::DoNothing;
     };
     if s.fired {
         return Update::DoNothing;
     }
-    let (Some((x0, y0)), Some(p)) = (s.anchor, info.get_cursor_position()) else {
+    let (Some((x0, y0)), Some((x, y))) = (s.anchor, window_point(&info)) else {
         return Update::DoNothing;
     };
-    let (dx, dy) = (p.x - x0, p.y - y0);
-    if !s.captured && dx * s.edge.inward() >= SWIPE_CAPTURE_PX && (dx * s.edge.inward()) > 2.0 * dy.abs() {
-        s.captured = true;
-        let me = info.get_hit_node();
-        info.capture_pointer(me);
-    }
-    if !swipe_opens_at(s.edge, dx, dy) {
+    if !swipe_opens_at(s.edge, x - x0, y - y0) {
         return Update::DoNothing;
     }
     s.fired = true;
@@ -1493,7 +1557,7 @@ fn swipe_moved(data: &mut RefAny, mut info: CallbackInfo) -> Update {
     }
 }
 
-/// A move of the mouse counts only with the left button down: a press that ended outside the rail
+/// A move of the mouse counts only with the left button down: a press that ended outside the window
 /// leaves its anchor behind.
 extern "C" fn on_swipe_mouse_move(mut data: RefAny, info: CallbackInfo) -> Update {
     if !info.get_current_mouse_state().left_down {
@@ -1509,7 +1573,6 @@ extern "C" fn on_swipe_touch_move(mut data: RefAny, info: CallbackInfo) -> Updat
 extern "C" fn on_swipe_end(mut data: RefAny, _info: CallbackInfo) -> Update {
     if let Some(mut s) = data.downcast_mut::<SwipeRef>() {
         s.anchor = None;
-        s.captured = false;
     }
     Update::DoNothing
 }
@@ -1788,6 +1851,17 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
         );
     }
 
+    // the row's own state, a glyph at its end (a cloud drive's)
+    if !row.status_icon.as_str().is_empty() {
+        children.push(
+            icon(row.status_icon.as_str(), 16.0, ctx.look.quiet)
+                .with_ids_and_classes(classes(SIDEBAR_STATUS_ICON_CLASS, &[]))
+                .with_accessibility_info(AccessibilityInfo::named(
+                    row.status_tip.clone(),
+                    AccessibilityRole::Graphic,
+                )),
+        );
+    }
     // an open document: its own pie (sync) and its collaboration switch
     if row.has_pie() {
         let pie = styled(
@@ -1906,14 +1980,41 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
             ..Default::default()
         })
         .with_tab_index(roving::item_tab_index(index, ctx.stop));
-    on_all(
-        node,
-        alloc::vec![
-            callback(EventFilter::Hover(HoverEventFilter::Click), click, on_part_click),
-            callback(EventFilter::Hover(HoverEventFilter::LongPress), press, on_part_click),
-            callback(EventFilter::Focus(FocusEventFilter::VirtualKeyDown), keys, on_row_key),
-        ],
-    )
+    let node = with_dom_id(node, &row.dom_id);
+    let mut list = alloc::vec![
+        callback(EventFilter::Hover(HoverEventFilter::Click), click, on_part_click),
+        callback(EventFilter::Hover(HoverEventFilter::LongPress), press, on_part_click),
+        callback(EventFilter::Focus(FocusEventFilter::VirtualKeyDown), keys, on_row_key),
+        callback(
+            EventFilter::Hover(HoverEventFilter::RightMouseUp),
+            ctx.part(row_event(ctx, SidebarEventKind::RowMenuRequested, row, index)),
+            on_part_click,
+        ),
+    ];
+    if row.accepts_drops {
+        list.push(callback(
+            EventFilter::Hover(HoverEventFilter::DragOver),
+            RefAny::new(()),
+            on_row_drag_over,
+        ));
+        list.push(callback(
+            EventFilter::Hover(HoverEventFilter::Drop),
+            ctx.part(row_event(ctx, SidebarEventKind::RowDropped, row, index)),
+            on_row_drop,
+        ));
+    }
+    on_all(node, list)
+}
+
+/// The event `kind` about row `row` at place `index`.
+const fn row_event(ctx: &Ctx, kind: SidebarEventKind, row: &SidebarRow, index: usize) -> SidebarEvent {
+    SidebarEvent {
+        kind,
+        index,
+        tag: row.tag,
+        expand: false,
+        state: ctx.state,
+    }
 }
 
 /// A section's title row.
@@ -1967,12 +2068,14 @@ fn section_dom(ctx: &Ctx, section: &SidebarSection, index: usize) -> Option<Dom>
 /// The slop of one button of the rail: a transparent child of the button's face, `RAIL_WIDTH` +
 /// `RAIL_SLOP` wide and a whole slot tall, so a finger that lands beside the 16 px face still
 /// hits it. It is the face's own descendant (a press on it is the face's, and so is `:hover`) and
-/// it is positioned, so it lies over the main view beside the rail.
+/// it is positioned, so it lies over the main view beside the rail. It carries the face's cursor:
+/// a node with no callback, cursor or state of its own is not in the hit test at all, and a press
+/// on it would fall through to the main view under it.
 fn slop(ctx: &Ctx) -> Dom {
     styled(
         Dom::create_div(),
         &format!(
-            "position: absolute; {}: -1px; top: -3px; width: {}px; height: {}px; z-index: 1;",
+            "position: absolute; {}: -1px; top: -3px; width: {}px; height: {}px; z-index: 1; cursor: pointer;",
             ctx.edge.offset(),
             RAIL_WIDTH + RAIL_SLOP,
             ctx.slot_h()
@@ -2058,6 +2161,7 @@ fn rail_button(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
         ..Default::default()
     })
     .with_tab_index(roving::item_tab_index(index, ctx.stop));
+    let node = with_dom_id(node, &row.dom_id);
     let click = ctx.part(SidebarEvent {
         kind: SidebarEventKind::RowClicked,
         index,
@@ -2080,6 +2184,24 @@ fn rail_button(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     let mut list = alloc::vec![callback(EventFilter::Hover(HoverEventFilter::Click), click, on_part_click)];
     list.extend(tip_callbacks(&name, true));
     list.push(callback(EventFilter::Focus(FocusEventFilter::VirtualKeyDown), keys, on_row_key));
+    // A right click asks the app for the row's menu; a row that takes drops listens to them.
+    list.push(callback(
+        EventFilter::Hover(HoverEventFilter::RightMouseUp),
+        ctx.part(row_event(ctx, SidebarEventKind::RowMenuRequested, row, index)),
+        on_part_click,
+    ));
+    if row.accepts_drops {
+        list.push(callback(
+            EventFilter::Hover(HoverEventFilter::DragOver),
+            RefAny::new(()),
+            on_row_drag_over,
+        ));
+        list.push(callback(
+            EventFilter::Hover(HoverEventFilter::Drop),
+            ctx.part(row_event(ctx, SidebarEventKind::RowDropped, row, index)),
+            on_row_drop,
+        ));
+    }
     on_all(node, list)
 }
 
@@ -2163,10 +2285,9 @@ fn popover_content(status: &SidebarStatus) -> Dom {
     if let Some(dom) = status.popover.as_ref() {
         return dom.clone();
     }
-    let mut lines: Vec<Dom> = alloc::vec![styled(
-        widget_p_with_text(AzString::from(status.spoken())),
-        "margin: 0px; font-weight: 700;"
-    )];
+    // the heading is the dialog's own title (`status_dom`: it names the popover for assistive technology too), the
+    // content is the line of detail
+    let mut lines: Vec<Dom> = Vec::new();
     if !status.detail.as_str().is_empty() {
         lines.push(styled(
             widget_p_with_text(status.detail.clone()),
@@ -2280,6 +2401,7 @@ fn status_dom(ctx: &Ctx, status: &SidebarStatus, expanded: bool, theme: OptionUi
         on_all(invoker, tip_callbacks(&AzString::from(spoken.as_str()), false))
     };
     let mut dialog = Dialog::create(popover_content(status))
+        .with_title(AzString::from(spoken.as_str()))
         .with_invoker(invoker)
         .with_modal(false)
         .with_anchor(TransientAnchor::Right)
@@ -2647,7 +2769,6 @@ fn build(sb: Sidebar) -> Dom {
             on_event: ctx.on_event,
             edge,
             anchor: None,
-            captured: false,
             fired: false,
         });
         let mut root = with_dom_id(
@@ -2661,12 +2782,14 @@ fn build(sb: Sidebar) -> Dom {
             root = on_all(
                 root,
                 alloc::vec![
+                    // the press must land on the rail; the moves and the end are followed wherever the pointer goes
                     callback(EventFilter::Hover(HoverEventFilter::MouseDown), swipe.clone(), on_swipe_press),
-                    callback(EventFilter::Hover(HoverEventFilter::MouseOver), swipe.clone(), on_swipe_mouse_move),
-                    callback(EventFilter::Hover(HoverEventFilter::MouseUp), swipe.clone(), on_swipe_end),
                     callback(EventFilter::Hover(HoverEventFilter::TouchStart), swipe.clone(), on_swipe_press),
-                    callback(EventFilter::Hover(HoverEventFilter::TouchMove), swipe.clone(), on_swipe_touch_move),
-                    callback(EventFilter::Hover(HoverEventFilter::TouchEnd), swipe, on_swipe_end),
+                    callback(EventFilter::Window(WindowEventFilter::MouseMove), swipe.clone(), on_swipe_mouse_move),
+                    callback(EventFilter::Window(WindowEventFilter::TouchMove), swipe.clone(), on_swipe_touch_move),
+                    callback(EventFilter::Window(WindowEventFilter::MouseUp), swipe.clone(), on_swipe_end),
+                    callback(EventFilter::Window(WindowEventFilter::TouchEnd), swipe.clone(), on_swipe_end),
+                    callback(EventFilter::Window(WindowEventFilter::TouchCancel), swipe, on_swipe_end),
                 ],
             );
         }
@@ -2751,3 +2874,7 @@ fn with_dom_id(dom: Dom, dom_id: &AzString) -> Dom {
 #[cfg(test)]
 #[path = "sidebar_test.rs"]
 mod sidebar_test;
+
+#[cfg(test)]
+#[path = "sidebar_row_extras_test.rs"]
+mod sidebar_row_extras_test;

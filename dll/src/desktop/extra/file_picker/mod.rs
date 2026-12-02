@@ -31,6 +31,8 @@ pub fn ensure_file_picker_backend() {
                     open_file: apply_open_file,
                     save_file: apply_save_file,
                     open_directory: apply_open_directory,
+                    open_folder: apply_open_folder,
+                    export_bytes: apply_export_bytes,
                 },
             );
         });
@@ -101,6 +103,38 @@ pub fn apply_open_directory(title: AzString, default_path: OptionString) -> File
     handle
 }
 
+/// Folder request (`FileDialog::open_folder`): a folder the person grants and the app can use again, answered as the locator
+/// `Documents` takes. Android: the system's tree picker with a persisted grant; iOS: the document picker's security-scoped folder.
+#[allow(unused_variables)]
+pub fn apply_open_folder(title: AzString, default_path: OptionString) -> FilePickerHandle {
+    let handle = FilePickerHandle::new_pending();
+    #[cfg(target_os = "ios")]
+    ios::dispatch_open_directory(handle.clone(), title, default_path);
+    #[cfg(target_os = "android")]
+    android::dispatch_open_folder(handle.clone(), title, default_path);
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        handle.set_status(FilePickerStatus::Cancelled);
+    }
+    handle
+}
+
+/// Export request (`FileDialog::export_bytes`): the system's "save as"; the answer is the name the bytes were saved under, given
+/// after the write. Android: `ACTION_CREATE_DOCUMENT` and a write through the document it creates; iOS: the export picker.
+#[allow(unused_variables)]
+pub fn apply_export_bytes(suggested_name: AzString, mime: AzString, bytes: azul_css::U8Vec) -> FilePickerHandle {
+    let handle = FilePickerHandle::new_pending();
+    #[cfg(target_os = "ios")]
+    ios::dispatch_export(handle.clone(), suggested_name, mime, bytes);
+    #[cfg(target_os = "android")]
+    android::dispatch_export(handle.clone(), suggested_name, mime, bytes);
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        handle.set_status(FilePickerStatus::Cancelled);
+    }
+    handle
+}
+
 /// Marks `handle` failed with `reason` and logs a warning so callers receive an explicit error.
 #[cfg(any(target_os = "ios", target_os = "android"))]
 fn fail(handle: &FilePickerHandle, reason: &str) {
@@ -116,4 +150,4 @@ pub const ANDROID_SAVE_UNAVAILABLE: &str =
     "saving to a place the user chooses is not available on Android yet (the request was not shown and nothing was written)";
 /// Why Android answers a folder request with an error.
 pub const ANDROID_FOLDER_UNAVAILABLE: &str =
-    "choosing a folder is not available on Android yet (a folder there is a permission grant, not a path; the request was not shown)";
+    "a folder on Android is a permission grant, not a path: ask for it with FileDialog::open_folder (the request was not shown)";

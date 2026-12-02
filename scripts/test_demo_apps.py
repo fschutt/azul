@@ -7,6 +7,7 @@
 import argparse
 import contextlib
 import io
+import copy
 import json
 import os
 import pathlib
@@ -371,13 +372,16 @@ class E2eVariantTest(unittest.TestCase):
         # the phone apps whose QA variant the layout audit and the scripted checks of the phone QA drive
         # (sorted, one per line: an app that joins the audit is one line more, whoever adds it)
         self.assertEqual(sorted(a["package"] for a in self.m["app"] if a.get("e2e")),
-                         ["AzCalendar",
+                         ["AzCalculator",
+                          "AzCalendar",
+                          "AzClock",
                           "AzCode",
                           "AzCompanion",
                           "AzMail",
                           "AzMaps",
                           "AzMeet",
                           "AzPaint",
+                          "AzReader",
                           "AzWidgets",
                           "AzWriter"])
         self.assertTrue(self.m["lib"]["mobile-e2e-iroh"]["artifact_only"])
@@ -1871,24 +1875,61 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
         libs = sorted(e["variant"] for e in plan["libs_android"] if e["leg"] == "android-x86_64")
         self.assertEqual(libs, ["mobile", "mobile-e2e", "mobile-e2e-iroh", "mobile-iroh"])
         builds = {e["variant"]: sorted(e["apps"].split()) for e in plan["apps_android"] if e["leg"] == "android-x86_64"}
-        self.assertEqual(builds[""], ["AzCalendar",
+        self.assertEqual(builds[""], ["AzCalculator",
+                                      "AzCalendar",
+                                      "AzClock",
+                                      "AzCode",
                                       "AzCompanion",
                                       "AzMail",
                                       "AzMaps",
                                       "AzMeet",
                                       "AzPaint",
+                                      "AzReader",
                                       "AzWidgets",
                                       "AzWriter"])
-        self.assertEqual(builds["mobile-e2e"], ["AzCalendar",
+        self.assertEqual(builds["mobile-e2e"], ["AzCalculator",
+                                                "AzCalendar",
+                                                "AzClock",
+                                                "AzCode",
                                                 "AzMail",
                                                 "AzMaps",
                                                 "AzPaint",
+                                                "AzReader",
                                                 "AzWidgets",
                                                 "AzWriter"])
         self.assertEqual(builds["mobile-e2e-iroh"], ["AzCompanion", "AzMeet", "AzSelfTest"])   # AzSelfTest: QA only, and its LAN row uses iroh
         self.assertIn("plan --e2e", self.text)
         for name in ("mobile-e2e", "mobile-iroh"):
             self.assertNotIn(name, "\n".join(l for l in self.text.splitlines() if not l.lstrip().startswith("#")))
+
+    def legs_of(self, only):
+        """The lines the script's plan reader writes (kind, variant, apps...) for android-x86_64, with AZ_ONLY_APPS=`only`: the
+        reader itself, cut out of the script and run for real on the real plan."""
+        start = self.text.index("python3 - \"$col\" > demo-out/plan-legs.txt <<'PY'\n")
+        body_start = self.text.index("\n", start) + 1
+        body = self.text[body_start:self.text.index("\nPY\n", body_start)]
+        plan = subprocess.run([sys.executable, str(HERE / "demo_apps.py"), "plan", "--e2e"], capture_output=True, text=True, check=True)
+        with tempfile.TemporaryDirectory() as d:
+            (pathlib.Path(d) / "demo-out").mkdir()
+            (pathlib.Path(d) / "demo-out" / "plan.txt").write_text(plan.stdout, encoding="utf-8")
+            (pathlib.Path(d) / "scripts").symlink_to(HERE)
+            out = subprocess.run([sys.executable, "-c", body, "android-x86_64"], cwd=d, env=dict(os.environ, AZ_ONLY_APPS=only),
+                                 capture_output=True, text=True, check=True)
+        return [line.split("\t") for line in out.stdout.splitlines()]
+
+    def test_a_run_for_a_few_apps_builds_only_their_libraries_and_their_builds(self):
+        # no AZ_ONLY_APPS: every library and every build of the plan, as it was
+        everything = self.legs_of("")
+        self.assertEqual([l[1] for l in everything if l[0] == "lib"], ["mobile", "mobile-iroh", "mobile-e2e", "mobile-e2e-iroh"])
+        # three apps without iroh: the plain library and the QA one, the shipped build and the QA build of those apps, nothing else
+        few = self.legs_of("AzMaps AzPaint AzWriter")
+        self.assertEqual(few, [["lib", "mobile"], ["lib", "mobile-e2e"],
+                               ["apps", "-", "AzMaps AzPaint AzWriter"],
+                               ["apps", "mobile-e2e", "AzMaps AzPaint AzWriter"]])
+        # an app that uses iroh brings the iroh libraries of its builds
+        meet = self.legs_of("AzMeet")
+        self.assertEqual(meet, [["lib", "mobile-iroh"], ["lib", "mobile-e2e-iroh"],
+                                ["apps", "-", "AzMeet"], ["apps", "mobile-e2e-iroh", "AzMeet"]])
 
     def test_it_deletes_only_on_a_runner(self):
         lines = self.text.splitlines()
@@ -1951,6 +1992,45 @@ class IosPlistTest(unittest.TestCase):
         # the texts are escaped: a quote, an ampersand and a tag are text, not markup
         env = demo_build.ios_plist_env({"ios": {"usage": {"NSCameraUsageDescription": 'Tom & "Jerry" <b>look</b>.'}}})
         self.assertEqual(env["AZ_IOS_USAGE"], 'NSCameraUsageDescription=Tom & "Jerry" <b>look</b>.')
+
+
+
+class DocumentsDeclarationTest(unittest.TestCase):
+    """The files and links an app opens ([[app.documents]], [app.links]): ONE place, read by both phone builds."""
+
+    def test_an_app_that_declares_nothing_gets_no_environment(self):
+        self.assertEqual(demo_build.documents_env({"package": "AzX"}, pathlib.Path(tempfile.mkdtemp())), {})
+
+    def test_the_declarations_reach_the_build_scripts_as_a_json_file(self):
+        work = pathlib.Path(tempfile.mkdtemp())
+        app = {"documents": [{"name": "E-book", "extensions": ["epub"], "mime": ["application/epub+zip"]}],
+               "links": {"schemes": ["azreader"]}, "ios": {"file_sharing": True}}
+        env = demo_build.documents_env(app, work)
+        data = json.loads(pathlib.Path(env["AZ_DOCUMENTS"]).read_text(encoding="utf-8"))
+        self.assertEqual(data["documents"][0]["name"], "E-book")
+        self.assertEqual(data["links"], {"schemes": ["azreader"]})
+        self.assertEqual(env["AZ_IOS_FILE_SHARING"], "1")
+
+    def test_the_shipped_manifest_declares_valid_types_for_the_qa_app(self):
+        manifest = demo_apps.load()
+        self_test = next(a for a in manifest["qa_app"] if a["package"] == "AzSelfTest")
+        self.assertTrue(self_test.get("documents"), "AzSelfTest declares what it opens: the rows files.open_in / files.share_in need it")
+        import documents_manifest
+        self.assertEqual(documents_manifest.validate(self_test["documents"], self_test.get("links")), [])
+
+    def test_a_hostile_declaration_fails_the_check_with_its_reason(self):
+        manifest = copy.deepcopy(demo_apps.load())
+        app = next(a for a in manifest["app"] if "android" in a["platforms"])
+        app["documents"] = [{"name": "x", "extensions": ["a\"><evil/>"], "mime": []}]
+        errors = demo_apps.check(manifest)
+        self.assertTrue(any(app["package"] in e and "extensions" in e for e in errors), errors)
+
+    def test_declaring_types_for_an_app_with_no_phone_build_is_an_error(self):
+        manifest = copy.deepcopy(demo_apps.load())
+        app = next(a for a in manifest["app"] if not any(p in a["platforms"] for p in ("android", "ios")))
+        app["documents"] = [{"name": "x", "extensions": ["a"], "mime": []}]
+        errors = demo_apps.check(manifest)
+        self.assertTrue(any(app["package"] in e and "no phone" in e for e in errors), errors)
 
 
 ANDROID_DUMP = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>

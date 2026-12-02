@@ -1000,6 +1000,22 @@ mod focusing_a_search_field_by_its_id_focuses_its_text;
 mod a_button_fades_into_its_hover_face;
 #[path = "a_button_is_a_touch_target_on_a_phone.rs"]
 mod a_button_is_a_touch_target_on_a_phone;
+#[path = "a_break_of_the_reading_policy_falls_between_two_lines.rs"]
+mod a_break_of_the_reading_policy_falls_between_two_lines;
+#[path = "a_slider_thumb_follows_the_width_of_its_track.rs"]
+mod a_slider_thumb_follows_the_width_of_its_track;
+#[path = "an_apps_css_beats_a_widgets_layout_defaults.rs"]
+mod an_apps_css_beats_a_widgets_layout_defaults;
+#[path = "a_time_pickers_arrows_are_touch_targets_on_a_phone.rs"]
+mod a_time_pickers_arrows_are_touch_targets_on_a_phone;
+#[path = "a_date_pickers_cells_are_touch_targets_on_a_phone.rs"]
+mod a_date_pickers_cells_are_touch_targets_on_a_phone;
+#[path = "a_touch_beside_a_small_control_presses_it.rs"]
+mod a_touch_beside_a_small_control_presses_it;
+#[path = "a_segmented_item_is_a_touch_target_on_a_phone.rs"]
+mod a_segmented_item_is_a_touch_target_on_a_phone;
+#[path = "a_toolbar_tool_is_a_touch_target_on_a_phone.rs"]
+mod a_toolbar_tool_is_a_touch_target_on_a_phone;
 #[path = "a_buttons_label_never_loses_its_contrast_while_its_face_changes.rs"]
 mod a_buttons_label_never_loses_its_contrast_while_its_face_changes;
 #[path = "a_hovered_button_passes_through_the_faces_in_between.rs"]
@@ -1145,6 +1161,8 @@ mod a_screen_reader_reads_only_what_is_rendered;
 mod an_assistive_technology_never_sees_a_stale_tree;
 #[path = "the_accessibility_tree_speaks_the_apps_language.rs"]
 mod the_accessibility_tree_speaks_the_apps_language;
+#[path = "the_engines_own_words_name_its_controls.rs"]
+mod the_engines_own_words_name_its_controls;
 #[path = "a_screen_reader_announces_a_controls_declared_name.rs"]
 mod a_screen_reader_announces_a_controls_declared_name;
 #[path = "tab_and_shift_tab_walk_the_rendered_stops_in_reading_order.rs"]
@@ -1159,6 +1177,8 @@ mod a_popover_fits_the_room_it_has;
 mod a_window_with_one_surface_shows_its_popups_inside_itself;
 #[path = "a_menu_of_a_window_with_one_surface_opens_inside_it.rs"]
 mod a_menu_of_a_window_with_one_surface_opens_inside_it;
+#[path = "a_view_pushed_over_a_window_has_its_app_bar.rs"]
+mod a_view_pushed_over_a_window_has_its_app_bar;
 #[path = "a_rebuild_whose_view_shows_the_same_keeps_its_child.rs"]
 mod a_rebuild_whose_view_shows_the_same_keeps_its_child;
 #[path = "a_frame_does_not_hand_freed_memory_back_to_the_system.rs"]

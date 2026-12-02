@@ -17,6 +17,7 @@ dependencies = [
  "azul-appkit",
  "azul-dll",
  "bigdecimal",
+ "ctor",
  "serde",
  "serde_json",
 ]
@@ -49,6 +50,7 @@ dependencies = [
  "azul-storage",
  "chrono",
  "chrono-tz",
+ "ctor",
  "iana-time-zone",
  "serde",
  "serde_json",
@@ -63,6 +65,7 @@ dependencies = [
  "azul-search",
  "azul-storage",
  "azul-termkit",
+ "ctor",
  "serde",
  "serde_json",
  "syntect",
@@ -319,6 +322,7 @@ dependencies = [
  "azul-appkit",
  "azul-dll",
  "azul-storage",
+ "ctor",
  "serde",
  "serde_json",
 ]

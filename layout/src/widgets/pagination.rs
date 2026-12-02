@@ -37,8 +37,8 @@ use azul_css::{
         basic::{color::ColorU, StyleFontSize},
         layout::{
             LayoutAlignItems, LayoutAlignSelf, LayoutBoxSizing, LayoutDisplay, LayoutFlexDirection,
-            LayoutFlexGrow, LayoutJustifyContent, LayoutMinWidth, LayoutPaddingBottom,
-            LayoutPaddingLeft, LayoutPaddingRight, LayoutPaddingTop,
+            LayoutFlexGrow, LayoutFlexWrap, LayoutJustifyContent, LayoutMaxWidth, LayoutMinWidth,
+            LayoutPaddingBottom, LayoutPaddingLeft, LayoutPaddingRight, LayoutPaddingTop,
         },
         property::{CssProperty, *},
         style::{
@@ -197,9 +197,14 @@ const NEUTRAL_BG: StyleBackgroundContentVec =
 const PAGE_RADIUS: isize = 6;
 
 /// Row container: a horizontal flex row that hugs its content.
+///
+/// It is never wider than the room it stands in: a bar of ten pages is 460 dp wide, and on a phone it crossed the
+/// window's edge (the Android audit of the `AzWidgets` page, 2026-12-02), so its buttons wrap onto a second line.
 static PAGINATION_CONTAINER_STYLE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
+    CssPropertyWithConditions::simple(CssProperty::const_flex_wrap(LayoutFlexWrap::Wrap)),
+    CssPropertyWithConditions::simple(CssProperty::const_max_width(LayoutMaxWidth::const_percent(100))),
     CssPropertyWithConditions::simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
     CssPropertyWithConditions::simple(CssProperty::align_self(LayoutAlignSelf::Start)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),
@@ -586,10 +591,10 @@ impl Pagination {
     /// Resulting `Dom` value from `Pagination::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
-        match crate::widgets::themes::theme_blocks::live_theme(self.theme) {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match crate::widgets::themes::theme_blocks::live_theme(self.theme) {
             UiTheme::Flora => crate::widgets::themes::flora::pagination(self),
             UiTheme::Flat => crate::widgets::themes::flat::pagination(self),
-        }
+        })
     }
 
     /// Renders the bar with `skin` styling its buttons - what

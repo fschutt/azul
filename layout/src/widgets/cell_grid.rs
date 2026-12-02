@@ -798,6 +798,10 @@ pub struct CellGrid {
     /// A grid that is looked at, not edited: no edits, no fill, no paste,
     /// no delete (selection, copy and resizing still work).
     pub read_only: bool,
+    /// Draw a DOT in the corner of every cell instead of lines (where the grid lines are off:
+    /// [`CellGrid::show_grid_lines`] wins when it is on). A cell with a fill of its own and a selected
+    /// cell show their fill and no dot. APPENDED for ABI stability.
+    pub grid_dots: bool,
 }
 
 /// Excel's sheet size: 1,048,576 rows.
@@ -854,6 +858,7 @@ impl CellGrid {
             show_grid_lines: true,
             fill_handle: true,
             read_only: false,
+            grid_dots: false,
         }
     }
 
@@ -1181,6 +1186,18 @@ impl CellGrid {
         self
     }
 
+    /// Draws a dot in the corner of every cell where the grid lines are off (or none).
+    pub const fn set_grid_dots(&mut self, dots: bool) {
+        self.grid_dots = dots;
+    }
+
+    /// Builder method for `set_grid_dots`.
+    #[must_use]
+    pub const fn with_grid_dots(mut self, dots: bool) -> Self {
+        self.set_grid_dots(dots);
+        self
+    }
+
     /// Shows or hides the fill handle.
     pub const fn set_fill_handle(&mut self, show: bool) {
         self.fill_handle = show;
@@ -1220,10 +1237,15 @@ impl CellGrid {
     /// Resulting `Dom` value from `CellGrid::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(self.dom_with_defaults())
+    }
+
+    /// [`Self::dom`] before the layout defaults of its root move below the app's css.
+    fn dom_with_defaults(self) -> Dom {
         use crate::widgets::themes::UiTheme;
         let theme = self.theme.into_option();
         let resolved = resolve(self);
-        match theme {
+        let dom = match theme {
             Some(UiTheme::Flora) => crate::widgets::themes::flora::cell_grid(resolved),
             Some(UiTheme::Flat) => crate::widgets::themes::flat::cell_grid(resolved),
             None => crate::widgets::themes::theme_blocks::follow_app_theme(
@@ -1231,7 +1253,11 @@ impl CellGrid {
                 crate::widgets::themes::flat::cell_grid,
                 crate::widgets::themes::flora::cell_grid,
             ),
-        }
+        };
+        // The rows are boxes of a fixed px height and the columns a fixed px wide (a view laid out on a px grid, as CodeView and TerminalView
+        // are): text the system's text size made twice as tall would overlap the rows around it. The grid's size is the app's own setting
+        // (`with_zoom`, `with_font_size`: an app that follows the system's text size multiplies its zoom by it).
+        dom.pin_text_scale()
     }
 }
 
@@ -2128,6 +2154,9 @@ pub(crate) struct CellGridLook {
     pub no_line_right: Vec<CssPropertyWithConditions>,
     /// The bottom edge without grid lines.
     pub no_line_bottom: Vec<CssPropertyWithConditions>,
+    /// A cell's dot in its bottom-right corner ([`CellGrid::grid_dots`]): the layer, its place and its
+    /// repeat (`decl::corner_dot`).
+    pub dot: Vec<CssPropertyWithConditions>,
     /// Added to a selected cell (the active one stays clear).
     pub selected: Vec<CssPropertyWithConditions>,
     /// The freeze line.
@@ -2484,16 +2513,21 @@ const fn edge(which: Dir, color: ColorU) -> [CssPropertyWithConditions; 3] {
 }
 
 /// The declarations a cell's own style adds: font, fill, ink, alignment,
-/// custom borders (in place of the grid line on that edge).
+/// custom borders (in place of the grid line on that edge), and the dot of a grid without lines
+/// (`dots`: not for a cell with a fill of its own, and not for a selected one: they show their colour).
 fn cell_style_props(
     style: &CellGridCellStyle,
     kind: CellGridCellKind,
     zoom: f32,
     look: &CellGridLook,
     grid_lines: bool,
+    dots: bool,
     selected: bool,
 ) -> Vec<CssPropertyWithConditions> {
     let mut v = Vec::new();
+    if dots && !grid_lines && !selected && style.fill.is_none() {
+        v.extend(look.dot.iter().cloned());
+    }
     v.extend(match style.border_right.into_option() {
         Some(c) => edge(Dir::Right, c).to_vec(),
         None if grid_lines => look.grid_line_right.clone(),
@@ -2743,6 +2777,7 @@ pub(crate) fn build(resolved: CellGridResolved, look: &CellGridLook) -> Dom {
                 zoom,
                 look,
                 grid.show_grid_lines,
+                grid.grid_dots,
                 shaded,
             ));
             let mut states = Vec::new();
@@ -2816,6 +2851,7 @@ pub(crate) fn build(resolved: CellGridResolved, look: &CellGridLook) -> Dom {
             zoom,
             look,
             grid.show_grid_lines,
+            grid.grid_dots,
             view.is_selected(first) && first != view.active,
         ));
         let text = if view.is_editing() && view.active == first {
@@ -4570,3 +4606,11 @@ mod cell_grid_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "cell_grid_dots_test.rs"]
+mod cell_grid_dots_test;
+
+#[cfg(test)]
+#[path = "cell_grid_text_scale_test.rs"]
+mod cell_grid_text_scale_test;

@@ -85,3 +85,38 @@ fn a_strip_is_what_it_was_built_from() {
     let phone = Strip { phone: true, band: Some(band()), ..strip.clone() };
     assert_ne!(phone, strip);
 }
+
+#[test]
+fn the_sidebar_goes_back_to_its_start_when_the_window_crosses_between_a_desktop_and_a_phone() {
+    let mut seen = None;
+    let mut sidebar = SidebarState::Rail;
+    // the first layout of a desktop opens it, whatever the state was built with
+    assert!(follow_form_factor(&mut seen, &mut sidebar, false));
+    assert_eq!(sidebar, SidebarState::Expanded);
+    // the person folds it to the rail: that stays while the window is a desktop's
+    sidebar = SidebarState::Rail;
+    assert!(!follow_form_factor(&mut seen, &mut sidebar, false));
+    assert_eq!(sidebar, SidebarState::Rail);
+    // opened again, and the window becomes a phone's (a resize across 600 dp, a window simulating a phone): the drawer is shut, it must not
+    // push the document off the screen
+    sidebar = SidebarState::Expanded;
+    assert!(follow_form_factor(&mut seen, &mut sidebar, true));
+    assert_eq!(sidebar, SidebarState::Rail);
+    // the drawer opened on the phone stays while it is a phone
+    sidebar = SidebarState::Expanded;
+    assert!(!follow_form_factor(&mut seen, &mut sidebar, true));
+    assert_eq!(sidebar, SidebarState::Expanded);
+    // widened again: a desktop's open sidebar
+    sidebar = SidebarState::Rail;
+    assert!(follow_form_factor(&mut seen, &mut sidebar, false));
+    assert_eq!(sidebar, SidebarState::Expanded);
+}
+
+#[test]
+fn a_phone_that_starts_a_phone_starts_with_the_drawer_shut() {
+    let mut seen = None;
+    let mut sidebar = SidebarState::Expanded;
+    assert!(follow_form_factor(&mut seen, &mut sidebar, true));
+    assert_eq!(sidebar, SidebarState::Rail);
+    assert_eq!(seen, Some(true));
+}

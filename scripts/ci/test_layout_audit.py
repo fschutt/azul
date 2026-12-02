@@ -144,6 +144,20 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(r["edge_right"]["count"], 0)
         self.assertEqual(r["edge_right"]["in_sideways_scrollers"], 1)
 
+    def test_a_chips_row_that_scrolls_sideways_is_a_row_by_design_and_a_tall_scroller_is_the_page(self):
+        # AzMaps (2 Dec 2026): the chips row (38 dp, content 456 dp in a 387 dp container) was reported as 'the page scrolls sideways'
+        layout = [node(1, "div", 12, 120, 387.4, 38, ident="__azmaps_chips"), node(2, "div", 0, 160, 411.4, 700)]
+        sc = {"status": "ok", "data": {"type": "x", "value": {"scroll_states": [
+            {"node_id": 1, "scroll_x": 0.0, "scroll_y": 0.0, "max_scroll_x": 68.5, "max_scroll_y": 0.0, "container_width": 387.4, "container_height": 38.0, "content_width": 455.9},
+            {"node_id": 2, "scroll_x": 0.0, "scroll_y": 0.0, "max_scroll_x": 195.3, "max_scroll_y": 5000.0, "container_width": 411.4, "container_height": 700.0, "content_width": 606.7}]}}}
+        r = la.audit(answer(layout), answer([a11y(1, 1, "Group", None, 12, 120, 387.4, 38, clips=True)]), STATE, self.bars, "portrait", sc)
+        sw = r["sideways_scroll"]
+        self.assertEqual((sw["count"], sw["page_level"], sw["rows"]), (2, 1, 1))
+        self.assertIn("1 page-level", la.report_markdown([r]))
+        only_row = {"status": "ok", "data": {"type": "x", "value": {"scroll_states": sc["data"]["value"]["scroll_states"][:1]}}}
+        r2 = la.audit(answer(layout), answer([]), STATE, self.bars, "portrait", only_row)
+        self.assertEqual((r2["sideways_scroll"]["page_level"], r2["sideways_scroll"]["rows"]), (0, 1))
+
     def test_every_crossing_box_names_the_section_of_the_page_it_sits_in(self):
         # root group > the page's scroll container (clips) > cards, each named by its first heading
         layout = [node(1, "div", 0, 100, 411.4, 700), node(2, "div", 43, 300, 400, 231, classes=("__azul-native-message-box",)), node(3, "div", 42, 600, 460, 31, classes=("__azul-native-pagination",))]
@@ -310,6 +324,24 @@ class AuditTests(unittest.TestCase):
         layout = [node(1, "button", 100, 800, 30, 30)]
         tree = [a11y(1, 1, "Button", "Tiny", 106, 803, 16, 24, clickable=True)]
         r = self.run_audit(layout, tree)
+        self.assertEqual([(e["w"], e["h"]) for e in r["small_targets"]["top"]], [(30.0, 30.0)])
+
+    def test_a_key_the_engines_hit_slop_grew_to_48_dp_is_not_small(self):
+        # a landscape calculator key: 108.4 x 47.24 dp drawn; the engine publishes it at the floor's height round its centre (48.0), the
+        # accessibility content box is narrower than the border box (padding, border) and does not count
+        layout = [node(1, "button", 361.0, 95.0, 108.4, 47.24)]
+        tree = [a11y(1, 1, "Button", "Percent", 362.0, 94.62, 106.4, 48.0, clickable=True)]
+        r = self.run_audit(layout, tree)
+        self.assertEqual(r["small_targets"]["small"], 0)
+        self.assertEqual(r["small_targets"]["tappable"], 1)
+
+    def test_a_small_control_the_engine_grew_is_not_small_and_one_it_did_not_is(self):
+        # a 36 x 20 dp switch track published at 48 x 48 (the hit-slop), and a 30 x 30 key whose box was NOT grown (an engine without it)
+        layout = [node(1, "switch", 300.0, 500.0, 36.0, 20.0), node(2, "button", 100.0, 800.0, 30.0, 30.0)]
+        tree = [a11y(1, 1, "Switch", "Alarm at 7:00", 294.0, 486.0, 48.0, 48.0, clickable=True),
+                a11y(2, 2, "Button", "Tiny", 106.0, 803.0, 16.0, 24.0, clickable=True)]
+        r = self.run_audit(layout, tree)
+        self.assertEqual(r["small_targets"]["small"], 1)
         self.assertEqual([(e["w"], e["h"]) for e in r["small_targets"]["top"]], [(30.0, 30.0)])
 
     def test_the_border_box_is_used_for_the_bars_too(self):

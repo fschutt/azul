@@ -317,13 +317,13 @@ impl MediaControls {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks};
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flat) => flat::media_controls(self),
             Some(UiTheme::Flora) => flora::media_controls(self),
             None => {
                 theme_blocks::follow_app_theme(self, flat::media_controls, flora::media_controls)
             }
-        }
+        })
     }
 }
 
