@@ -66,7 +66,8 @@ use azul_appkit::{
     about::AboutInfo,
     args::{AppArgs, AppSpec, LanguagePref},
     phone::phone_window,
-    l10n::{begin_layout, t_args, Arg},
+    l10n::begin_layout,
+    share,
     shortcuts::Shortcut,
     ui as kit,
 };
@@ -304,9 +305,9 @@ extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     let st = &mut *guard;
-    let (paths, error) = exports::books_of(request.items.as_ref());
-    if let Some(why) = error {
-        st.notice = t_args("azreader-not-opened", &[("why", Arg::from(why))]);
+    let (paths, failure) = exports::books_of(share::arrived_files(&request));
+    if let Some(sentence) = failure {
+        st.notice = sentence;
     }
     commands::import_files(st, &mut info, &app, paths);
     Update::RefreshDom

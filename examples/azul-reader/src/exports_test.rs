@@ -1,4 +1,4 @@
-//! What the exports folder does: names that stay in it, the newest copies kept, the size a file may have.
+//! What the exports folder does: names that stay in it, the newest copies kept, and what the library takes from an open request.
 
 use std::time::{Duration, SystemTime};
 
@@ -28,15 +28,6 @@ fn a_name_with_no_extension_or_a_strange_one_is_all_stem() {
     // a long extension is part of the stem, and the stem is cut at 80 characters
     let long = file_name(&format!("{}.pdf", "x".repeat(300)));
     assert!(long.chars().count() <= 80 + ".pdf".len(), "{}", long.chars().count());
-}
-
-#[test]
-fn a_book_over_the_limit_is_too_large_one_at_it_is_not() {
-    assert!(!too_large(0));
-    assert!(!too_large(3 * 1024 * 1024), "the 3 MiB of the limits' rows");
-    assert!(!too_large(MAX_BOOK_BYTES));
-    assert!(too_large(MAX_BOOK_BYTES + 1));
-    assert!(too_large(u64::MAX));
 }
 
 #[test]
@@ -96,59 +87,33 @@ fn pruning_a_folder_that_is_not_there_does_nothing() {
     prune(&root.path().join("no-such-folder"), 1);
 }
 
-fn opened(kind: OpenedKind, path: Option<&str>, error: Option<&str>) -> OpenedItem {
-    OpenedItem {
-        name: "a book".into(),
-        mime: "application/epub+zip".into(),
-        uri: "".into(),
-        text: "".into(),
-        path: path.map(azul::str::String::from).into(),
-        error: error.map(azul::str::String::from).into(),
-        size: None.into(),
-        kind,
-        writable: false,
-    }
+fn arrived(path: &str) -> Arrived {
+    Arrived::File { name: "a book".into(), path: PathBuf::from(path) }
+}
+
+fn failed(sentence: &str) -> Arrived {
+    Arrived::Failed { sentence: sentence.into() }
 }
 
 #[test]
 fn the_files_of_an_open_request_that_arrived_go_to_the_library_in_order() {
-    let items = [
-        opened(OpenedKind::File, Some("/app/open/one.epub"), None),
-        opened(OpenedKind::File, Some("/app/open/two.txt"), None),
-    ];
-    let (paths, error) = books_of(&items);
+    let (paths, failure) = books_of(vec![arrived("/app/open/one.epub"), arrived("/app/open/two.txt")]);
     assert_eq!(paths, vec![PathBuf::from("/app/open/one.epub"), PathBuf::from("/app/open/two.txt")]);
-    assert_eq!(error, None);
+    assert_eq!(failure, None);
 }
 
 #[test]
-fn a_link_or_a_text_is_no_book_and_is_left_alone() {
-    let items = [
-        opened(OpenedKind::Url, Some("/never"), None),
-        opened(OpenedKind::Text, None, Some("never")),
-        opened(OpenedKind::File, Some("/app/open/one.epub"), None),
-    ];
-    let (paths, error) = books_of(&items);
-    assert_eq!(paths, vec![PathBuf::from("/app/open/one.epub")]);
-    assert_eq!(error, None, "the text's error is not a file's");
-}
-
-#[test]
-fn a_file_that_arrived_with_an_error_is_not_imported_and_the_first_reason_is_kept() {
-    let items = [
-        opened(OpenedKind::File, None, Some("the copy was cut short")),
-        opened(OpenedKind::File, Some("/app/open/good.epub"), None),
-        opened(OpenedKind::File, Some("/app/open/never.epub"), Some("a second reason")),
-    ];
-    let (paths, error) = books_of(&items);
+fn a_file_that_did_not_arrive_is_not_imported_and_the_first_sentence_is_kept() {
+    let (paths, failure) = books_of(vec![
+        failed("one.epub could not be opened: the copy was cut short"),
+        arrived("/app/open/good.epub"),
+        failed("never.epub could not be opened: a second reason"),
+    ]);
     assert_eq!(paths, vec![PathBuf::from("/app/open/good.epub")], "the good one still goes in");
-    assert_eq!(error.as_deref(), Some("the copy was cut short"));
+    assert_eq!(failure.as_deref(), Some("one.epub could not be opened: the copy was cut short"));
 }
 
 #[test]
-fn a_file_with_neither_a_path_nor_an_error_is_skipped_and_an_empty_request_has_nothing() {
-    let (paths, error) = books_of(&[opened(OpenedKind::File, None, None)]);
-    assert!(paths.is_empty());
-    assert_eq!(error, None);
-    assert_eq!(books_of(&[]), (Vec::new(), None));
+fn an_empty_request_has_nothing_for_the_library() {
+    assert_eq!(books_of(Vec::new()), (Vec::new(), None));
 }

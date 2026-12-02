@@ -21,8 +21,10 @@ use azul::{
     vec::U8Vec,
 };
 use azul_appkit::{
+    docs,
     l10n::{t, t_args, Arg},
     settings::AppSettings,
+    share,
     ui as kit, FileJob,
 };
 
@@ -309,10 +311,12 @@ fn export_file(st: &AppState, info: &mut CallbackInfo, name: &str, mime: &str, b
     if exports::by_share_sheet(st.phone, info.can_share()) {
         return match exports::write(&st.data_root, name, &bytes) {
             Ok(path) => {
-                let request = ShareRequest::file(AzString::from(path.display().to_string())).with_title(AzString::from(name));
-                match info.share(request) {
+                let path = path.display().to_string();
+                match info.share(ShareRequest::file(AzString::from(path.as_str())).with_title(AzString::from(name))) {
+                    // the sheet is the answer: nothing more to say
                     ShareStatus::Shown => String::new(),
-                    _ => t("azreader-copy-not-saved"),
+                    // the kit's sentence: where the file is and why it could not be shared
+                    other => share::share_notice(&path, Some(&other)),
                 }
             }
             Err(e) => t_args("azreader-copy-failed", &[("why", Arg::from(e.to_string()))]),
@@ -361,18 +365,12 @@ pub fn scan_library(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     jobs::spawn(info, app, &st.data_root, Job::Scan, on_job_done);
 }
 
-/// Adds `paths` to the library (each its own job). A file over [`exports::MAX_BOOK_BYTES`] is left out, and the notice says so: the reader reads the whole
-/// file into memory.
+/// Adds `paths` to the library (each its own job). A file over the kit's cap ([`docs::MAX_OPEN_BYTES`]) is left out, and the notice says so (the kit's
+/// sentence, which names both sizes): the reader reads the whole file into memory.
 pub fn import_files(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, paths: Vec<PathBuf>) {
     for path in paths {
-        if std::fs::metadata(&path).is_ok_and(|meta| exports::too_large(meta.len())) {
-            st.notice = t_args(
-                "azreader-too-large",
-                &[
-                    ("file", Arg::from(path.display().to_string())),
-                    ("mb", Arg::from((exports::MAX_BOOK_BYTES / (1024 * 1024)).to_string())),
-                ],
-            );
+        if let Some(sentence) = share::open_refusal_at(&path, docs::MAX_OPEN_BYTES) {
+            st.notice = sentence;
             continue;
         }
         st.notice = t_args(
