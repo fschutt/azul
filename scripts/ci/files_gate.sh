@@ -8,8 +8,7 @@
 #
 # Steps (FILES_ONLY names them; none named = all of them):
 #   tests      the unit tests of the work by name, in azul-core and azul-layout, with the CI's feature list
-#   clippy     the CI's clippy line of the three crates, the test targets included (scripts/ci/clippy_filtered.py): the doc lints master is red
-#              for, in code nobody of this work wrote, fail only on a line this work changed; every other lint fails wherever it fires
+#   clippy     the CI's clippy job of the three crates, as it runs (-D warnings): the default features, then the feature set the tests compile
 #   autofix    api.json through azul-doc: `autofix add` for the new functions, patches until there are none, normalize; the
 #              result is api.json (upload it) and api.diff (what it changed); then a SECOND round that must change nothing
 #   doc_check  azul-doc check (the double-drop invariant, the guide links) and azul-doc check layout
@@ -18,7 +17,8 @@
 #   selftest_check  AzSelfTest against the bindings of this api.json: cargo check (its lib, binary and tests)
 #   selftest_tests  the host tests of AzSelfTest, linked against the real library (a debug build of azul-dll)
 #   selftest_clippy  clippy -D warnings of AzSelfTest alone (--no-deps)
-#   storage    SafDrive (examples/azul-storage/src/saf.rs): its unit tests and the drive census, the adapter over azul's Documents, clippy
+#   storage    SafDrive (examples/azul-storage/src/saf.rs): its unit tests and the drive census, the CI's clippy line of the storage crates,
+#              the adapter over azul's Documents against the bindings
 #   contracts  the dll/tests source contracts of the work (they read the Java and Rust sources as text; cargo builds the crate first)
 #   python     scripts/test_documents_manifest.py (the filters and the plist generated from the app declarations) and the demo manifest checks
 # The workspace tests of css / core / layout / webrender in full (the gate before a push) and the Android / iOS compile checks
@@ -63,14 +63,15 @@ tests() {
 run tests tests
 
 clippy() {
-  # The CI's clippy line of the three crates, the test targets included, as scripts/ci/clippy_filtered.py runs it: master is red for
-  # the doc lints in code nobody of this work wrote (the rewrite of the docs of every crate, being fixed crate by crate), so those lints
-  # fail only on a line this work changed (FILES_BASE: the commit of master it was merged with; the default is master's tip), and every
-  # other lint fails wherever it fires.
-  git fetch -q --depth=1 origin "${FILES_BASE:-master}" || { echo "no base to diff against"; return 1; }
-  python3 scripts/ci/clippy_filtered.py --allow doc_markdown,too_long_first_doc_paragraph,missing_safety_doc,missing_errors_doc --base FETCH_HEAD -- \
-    -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" 2>&1 | tee clippy.txt
-  return "${PIPESTATUS[0]}"
+  # The CI's clippy job as it runs (.github/workflows/rust.yml, job clippy): the default features, then the feature set the tests
+  # compile, every lint of the three crates an error, the test targets included. Master is green for both: a finding is on a line
+  # this work wrote.
+  local code=0
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings 2>&1 | tee clippy.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings 2>&1 | tee clippy-features.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  return "$code"
 }
 run clippy clippy
 
@@ -240,16 +241,20 @@ run selftest_tests selftest_tests
 
 storage() {
   # SafDrive (a Drive over a granted tree of documents) and its adapter over azul's Documents: the unit tests against a tree in memory,
-  # the classification of every shipped Drive (drive_coverage), the adapter against the bindings of this api.json, the crate's lints
+  # the classification of every shipped Drive (drive_coverage), the CI's third clippy invocation (rustc's warnings are errors in the
+  # storage crates, the panic family denied where bytes of others are read), the adapter against the bindings of this api.json
   local code=0
   cargo test -p azul-storage --lib --no-fail-fast -- saf drive_coverage 2>&1 | tee storage-tests.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  cargo clippy -p azul-storage -p azlin-compress -p azlin-preflate -p azcloud-kit \
+    --features azul-storage/encryption,azcloud-kit/encryption,azcloud-kit/state-db \
+    --all-targets -- -A clippy::all -D warnings 2>&1 | tee storage-clippy.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   cargo run -r -p azul-doc -- codegen all || return 1
   local stub
   stub="$(mktemp -d)"
   : > "$stub/libazul.so"
-  AZ_LINK_PATH="$stub/libazul.so" cargo check -p azul-storage --features azul || code=1
-  AZ_LINK_PATH="$stub/libazul.so" cargo clippy -p azul-storage --features azul --all-targets --no-deps -- -D warnings 2>&1 | tee storage-clippy.txt
+  AZ_LINK_PATH="$stub/libazul.so" cargo clippy -p azul-storage --features azul --all-targets -- -A clippy::all -D warnings 2>&1 | tee storage-azul-clippy.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   return "$code"
 }
@@ -283,7 +288,6 @@ python() {
   python3 scripts/demo_apps.py check || code=1
   # the pure parts of the two emulator / Simulator proofs (the bytes the self-test rows write, the lines the apps log)
   python3 -B -I scripts/ci/test_files_proofs.py || code=1
-  python3 -B -I scripts/ci/test_clippy_filtered.py || code=1
   return "$code"
 }
 run python python
