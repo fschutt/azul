@@ -586,10 +586,10 @@ impl Pagination {
     /// Resulting `Dom` value from `Pagination::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
-        match crate::widgets::themes::theme_blocks::live_theme(self.theme) {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match crate::widgets::themes::theme_blocks::live_theme(self.theme) {
             UiTheme::Flora => crate::widgets::themes::flora::pagination(self),
             UiTheme::Flat => crate::widgets::themes::flat::pagination(self),
-        }
+        })
     }
 
     /// Renders the bar with `skin` styling its buttons - what
