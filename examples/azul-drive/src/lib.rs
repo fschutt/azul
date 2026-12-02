@@ -1794,11 +1794,13 @@ impl DriveState {
     /// How wide the left sidebar's column is, px: what the main view lies beside. 0 where the
     /// sidebar pushes the main view aside instead of narrowing it (a phone's open drawer).
     pub fn sidebar_px(&self) -> f32 {
-        let column = azul::widgets::Sidebar::create()
-            .with_state(self.sidebar_state())
-            .with_form(self.form_now())
-            .with_window_controls(self.controls.0, self.controls.1)
-            .column();
+        let column = ui_sidebar::with_controls(
+            azul::widgets::Sidebar::create()
+                .with_state(self.sidebar_state())
+                .with_form(self.form_now()),
+            self.controls,
+        )
+        .column();
         if column.percent > 0.0 {
             0.0
         } else {

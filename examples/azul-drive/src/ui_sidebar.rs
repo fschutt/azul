@@ -858,6 +858,20 @@ fn widget_row(spec: &RowSpec) -> SidebarRow {
     row
 }
 
+/// The OS's window controls at the sidebar's top, as far as the window has any at its left (macOS's
+/// traffic lights overhang the rail): how much room they take and how tall they are. A window with
+/// none there - a phone's, or a Linux one whose controls are at the right - tells the sidebar
+/// nothing (`azul_appkit::frame::sidebar_in_window` does the same for the apps that have the layout
+/// callback's info at hand).
+#[must_use]
+pub(crate) fn with_controls(sidebar: Sidebar, controls: (f32, f32)) -> Sidebar {
+    if controls.0 > 0.0 {
+        sidebar.with_window_controls(controls.0, controls.1)
+    } else {
+        sidebar
+    }
+}
+
 /// The left sidebar: the source list in its sections, the status pies above its toggle
 /// (`ui_pies::statuses`), the help row, the cash orders still waiting for their letters in the
 /// slot over the rows. It is the rail until the user opens it.
@@ -872,16 +886,18 @@ pub(crate) fn sidebar(s: &DriveState, app: &RefAny, frame_width: f32) -> Sidebar
             .map(|(index, slot)| (!slot.is_local()).then(|| cloud_state(s, index)))
             .collect(),
     };
-    let mut sidebar = Sidebar::create()
-        .with_state(s.sidebar_state())
-        .with_surface(SidebarSurface::Theme)
-        .with_form(s.form)
-        .with_label(l10n::label("azdrive-side-sources"))
-        .with_help(l10n::label("azdrive-side-help"))
-        .with_window_controls(s.controls.0, s.controls.1)
-        // With the frame's width the column slides between its states instead of jumping.
-        .with_frame_width(frame_width)
-        .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
+    let mut sidebar = with_controls(
+        Sidebar::create()
+            .with_state(s.sidebar_state())
+            .with_surface(SidebarSurface::Theme)
+            .with_form(s.form)
+            .with_label(l10n::label("azdrive-side-sources"))
+            .with_help(l10n::label("azdrive-side-help")),
+        s.controls,
+    )
+    // With the frame's width the column slides between its states instead of jumping.
+    .with_frame_width(frame_width)
+    .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
     for section in sections_of(&rows, &facts) {
         sidebar = sidebar.with_section(widget_section(&section));
     }

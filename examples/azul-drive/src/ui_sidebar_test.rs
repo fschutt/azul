@@ -245,3 +245,17 @@ fn the_sheet_icons_say_what_an_entry_does() {
     };
     assert_eq!(label("azdrive-side-unpin"), "Remove from Favorites");
 }
+
+/// A window whose controls are not at its left (a phone's, a Linux window's) tells the sidebar nothing of them; a
+/// window with the traffic lights there tells it how much room they take, and the tab row clears what is left.
+#[test]
+fn a_window_with_no_controls_at_the_left_tells_the_sidebar_nothing() {
+    let bare = Sidebar::create();
+    let none = with_controls(Sidebar::create(), (0.0, 30.0));
+    assert_eq!(none.header_left_pad(), bare.header_left_pad());
+    let traffic_lights = with_controls(Sidebar::create(), (78.0, 28.0));
+    assert!(
+        traffic_lights.header_left_pad() > bare.header_left_pad(),
+        "the traffic lights overhang the 18 px rail: the tab row keeps clear of them"
+    );
+}
