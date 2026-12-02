@@ -494,6 +494,17 @@ impl ContactsApp {
         }
     }
 
+    /// What the engine says this window is - a phone's or a desktop's - asked once per layout. A window
+    /// that turns into a phone's (resized below the breakpoint, a simulated phone chosen, a foldable
+    /// closed) starts as a phone does: with the drawer shut, not pushing the view aside.
+    pub(crate) fn set_phone(&mut self, phone: bool) {
+        let turned_into_a_phone = phone && !self.phone;
+        self.phone = phone;
+        if turned_into_a_phone {
+            self.close_drawer();
+        }
+    }
+
     /// A phone's drawer gives way to what was chosen in it (a desktop's sidebar stays).
     pub(crate) fn close_drawer(&mut self) {
         self.sidebar = form::after_choice(self.sidebar, self.phone);
@@ -1326,7 +1337,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // asked once per layout and kept for what an event handler asks.
     if let Some(mut s) = data.downcast_mut::<ContactsApp>() {
         let phone = s.form.resolved() == FormFactor::Phone;
-        s.phone = phone;
+        s.set_phone(phone);
     }
     let Some(guard) = data.downcast_ref::<ContactsApp>() else {
         return Dom::create_body();

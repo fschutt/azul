@@ -219,3 +219,22 @@ fn a_contact_that_can_be_called_or_written_to_says_so() {
     app.selected = Some("x".to_string());
     assert_eq!(app.reachable(), (true, false));
 }
+
+#[test]
+fn a_window_that_turns_into_a_phone_shuts_the_drawer_and_a_desktop_keeps_its_sidebar() {
+    let mut app = empty_app();
+    app.phone = false;
+    app.sidebar = SidebarState::Expanded;
+    app.set_phone(false);
+    assert_eq!(app.sidebar, SidebarState::Expanded, "a desktop keeps its sidebar");
+    app.set_phone(true);
+    assert_eq!(app.sidebar, SidebarState::Rail, "a window that became a phone starts with the drawer shut");
+    // the drawer opened by hand stays open through the layouts that follow
+    app.sidebar = SidebarState::Expanded;
+    app.set_phone(true);
+    assert_eq!(app.sidebar, SidebarState::Expanded);
+    // and a window that is a desktop again keeps whatever the sidebar was
+    app.set_phone(false);
+    assert!(!app.phone);
+    assert_eq!(app.sidebar, SidebarState::Expanded);
+}

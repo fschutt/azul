@@ -213,25 +213,36 @@ def contacts_walk(w, app, label):
     mode(app, "light")
 
     def first_contact():
-        if label == "after":
-            app.click(selector=".__azcontacts_contact-row", every_dom=True)
-        else:
-            app.click(selector=".__azcontacts_contact-row", every_dom=True)
+        # the first row of the list (the class is the old window's too); the selection is printed whichever way it came
+        app.click(selector=".__azcontacts_contact-row", every_dom=True)
         app.until("a contact selected", lambda: app.printed("AZCONTACTS_SELECTED", r".*"))
         app.frame(3)
 
     w.step("desktop a contact selected", lambda: (first_contact(), w.shot(d, "contact-selected")))
     if label == "after":
+        # the Preview's first (?) opens its popover over the window; Escape closes it
+        w.step("desktop preview details", lambda: (app.click(selector=".__azul-native-preview-help"), app.frame(3), w.shot(d, "preview-details"), app.key("escape"), app.frame(2)))
         w.step("desktop rail", lambda: (app.click(selector=".__azul-native-sidebar-toggle"), app.frame(3), w.shot(d, "rail"), app.click(selector=".__azul-native-sidebar-toggle"), app.frame(3)))
+        w.step("desktop favourites", lambda: (app.click(text="Favourites"), app.frame(3), w.shot(d, "favourites"), app.click(text="All contacts"), app.frame(3)))
         w.step("desktop file tab is the location", lambda: (app.click(text="File"), app.frame(3), w.shot(d, "file-location")))
+        w.step("desktop home ribbon", lambda: (app.click(text="Home"), app.frame(3), w.shot(d, "home-ribbon")))
+        w.step("desktop share ribbon", lambda: (app.click(text="Share"), app.frame(3), w.shot(d, "share-ribbon")))
+        w.step("desktop view ribbon", lambda: (app.click(text="View"), app.frame(3), w.shot(d, "view-ribbon"), app.click(text="Home"), app.frame(2)))
+        w.step("desktop merge screen", lambda: (app.click(text="Merge duplicates"), app.frame(3), w.shot(d, "merge"), app.key("escape"), app.frame(2)))
     else:
         w.step("desktop duplicates", lambda: (app.click(selector="#__azcontacts_toolbar-duplicates"), app.frame(3), w.shot(d, "duplicates")))
     for form in (PIXEL8, IPHONE, SMALL, PIXEL8_LANDSCAPE, TABLET):
         w.window(form)
         mode(app, "light")
+        if label == "after" and form in (PIXEL8, IPHONE, SMALL):
+            w.step("%s drawer shut" % form[0], lambda: phone_rail(app))
         w.step("%s first look" % form[0], lambda f=form: w.shot(f, "first-look", audit=True))
         if form is PIXEL8:
             w.step("phone dark", lambda f=form: (mode(app, "dark"), w.shot(f, "dark", audit=True), mode(app, "light")))
+            if label == "after":
+                # the drawer pushes the view aside; a contact's sheet is what a long press opens (the app's own op stands in for the finger)
+                w.step("phone drawer", lambda f=form: (app.click(selector=".__azul-native-sidebar-toggle"), app.frame(3), w.shot(f, "drawer", audit=True), app.click(selector=".__azul-native-sidebar-toggle"), app.frame(3)))
+                w.step("phone contact sheet", lambda f=form: (app.must("azcontacts_open_sheet", index=1), app.frame(3), w.shot(f, "contact-sheet", audit=True), app.key("escape"), app.frame(2)))
             text_scale_steps(w, app, form, "first-look")
     w.window(DESKTOP)
 
