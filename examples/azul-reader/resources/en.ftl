@@ -145,7 +145,6 @@ azreader-shortcut-library = The library
 
 azreader-book-files = Books (EPUB, text, HTML)
 azreader-adding = Adding { $file }...
-azreader-too-large = { $file } is larger than { $mb } MB and was not added.
 azreader-opening = Opening { $title }...
 azreader-position-not-saved = The reading position could not be saved: { $why }
 azreader-books-unreadable = Some books could not be read: { $why }
