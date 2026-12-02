@@ -207,14 +207,17 @@ def e2e_session(args):
     run.step("e00-baseline", "the launcher before the app starts", s_baseline)
 
     # ---- start the app with the server on
-    def s_start(s):
+    def launch_app():
+        """(Re)start the app with the debug server on and the knobs of AZ_QA_EXTRA_ENV: Android forwards the port and sets the property `debug.az.env`, iOS passes the environment. -> the launch answer"""
         if args.platform == "android":
             dev.adb("forward", f"tcp:{args.port}", f"tcp:{args.port}")
             dev.sh(f"setprop debug.az.env '{android_env_property(args.port, qa_extra_env())}'")
-            out = dev.launch(cold=True)
-        else:
-            out = dev.launch(extra_env=dict({"AZ_DEBUG": str(args.port), "AZ_DUMP_PRESENT": "1"}, **qa_extra_env()), cold=True)
-            out = json.dumps({k: v for k, v in out.items() if k != "console"})
+            return dev.launch(cold=True)
+        out = dev.launch(extra_env=dict({"AZ_DEBUG": str(args.port), "AZ_DUMP_PRESENT": "1"}, **qa_extra_env()), cold=True)
+        return json.dumps({k: v for k, v in out.items() if k != "console"})
+
+    def s_start(s):
+        out = launch_app()
         s.note(f"launch: {str(out).strip()[:160]}")
         t = dev.wait_for_front(timeout=args.first_frame_timeout)
         s.check("the app shows a first frame", t is not None, f"after {t:.1f} s" if t is not None else "no frame")
@@ -702,7 +705,74 @@ def e2e_session(args):
         s.check("the lobby no longer shows the 'loading this device's key' line (the create callback ran load_identity)", not showing,
                 f"still on the screen: {showing}" if showing else f"not in the {len(xml)} bytes of the accessibility tree")
 
-    scripts = {"paint": s_script_paint, "writer": s_script_writer, "maps": s_script_maps, "meet": s_script_meet}
+    def s_script_code(s):
+        """AzCode on a phone: the first start opened the sample's main.rs; a REAL tap into the code raises the keyboard and places the caret on
+        the lift, a REAL swipe scrolls and selects nothing, the input method types into the editor, the key row's keys press, the drawer opens
+        over the editor and takes the keyboard down, the status bar's Problems opens the sheet. The app prints AZCODE_* lines (its stdout)."""
+        dev.settle(12.0)        # the sample is written, listed and src/main.rs read by the first start
+        log0 = dev.adb("logcat", "-d", "-v", "threadtime", timeout=60)
+        device_shot(s, "code-first-look")
+        engine_frame(s, "code-engine-first-look")
+        opened = q.marker_values(log0, "AZCODE_OPENED")
+        s.check("the first start opened the sample's src/main.rs (AZCODE_OPENED)", any(o.startswith("src/main.rs") for o in opened), f"printed {opened[-3:]}")
+        s.check("the keyboard is down at the first look", not dev.ime_shown(), "")
+        mark = dev.now_mark()
+        at = tap_node(s, "#__azcode_editor")
+        s.check("the server names the editor with a box", bool(at), str(at))
+        dev.settle(2.0)
+        up = dev.ime_shown()
+        device_shot(s, "code-keyboard-up")
+        carets = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZCODE_CARET", since=mark)
+        s.check("a real tap into the code raises the soft keyboard", up, "the window system says " + ("shown" if up else "hidden"))
+        s.check("the tap placed the caret on its lift (AZCODE_CARET)", bool(carets), f"printed {carets}")
+        # looked at, not tapped: the middle of the row is a key
+        row_answer = srv.op("get_node_layout", selector="#__azcode_key-row", timeout=30)
+        row_box = find_key(row_answer, "screen_rect") or find_key(row_answer, "rect")
+        s.check("the key row stands over the keyboard (the server names it with a box)", isinstance(row_box, dict) and row_box.get("height", 0) > 0, str(row_box))
+        # a real pan over the code: the view scrolls, nothing is selected, the caret stays
+        w, h = dev.dims
+        mark = dev.now_mark()
+        dev.swipe(int(w * 0.5), int(h * 0.45), int(w * 0.5), int(h * 0.25), 300)
+        dev.settle(1.5)
+        log = dev.adb("logcat", "-d", "-v", "threadtime", timeout=60)
+        scrolled, moved = q.marker_values(log, "AZCODE_SCROLLED", since=mark), q.marker_values(log, "AZCODE_CARET", since=mark)
+        device_shot(s, "code-swiped")
+        s.check("a swipe over the code scrolls it (AZCODE_SCROLLED)", bool(scrolled), f"printed {scrolled}", required=False)
+        s.check("a swipe over the code selects nothing and leaves the caret (no AZCODE_CARET)", not moved, f"printed {moved}")
+        # the input method types into the editor
+        # the keys `adb shell input text` injects reach the engine as IME commits (a letter at a time)
+        mark = dev.now_mark()
+        dev.sh("input text hello")
+        dev.settle(2.0)
+        device_shot(s, "code-typed")
+        edited = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZCODE_EDITED", since=mark)
+        s.check("text typed reaches the editor: five letters, five edits (AZCODE_EDITED)", len(edited) >= 5, f"printed {edited}")
+        # a real tap on a key of the row
+        mark = dev.now_mark()
+        key = tap_node(s, "#__azcode_key-2")
+        dev.settle(1.5)
+        pressed = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZCODE_KEY", since=mark)
+        device_shot(s, "code-key-row")
+        s.check("a tap on the braces key of the row presses it (AZCODE_KEY azcode-key-braces)", bool(key) and "azcode-key-braces" in pressed, f"at {key}, printed {pressed}")
+        # the drawer over the editor: the keyboard goes down
+        mark = dev.now_mark()
+        button = tap_node(s, "#__azcode_drawer-button")
+        dev.settle(2.0)
+        drawer = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZCODE_DRAWER", since=mark)
+        device_shot(s, "code-drawer")
+        s.check("the top bar's button opens the drawer (AZCODE_DRAWER open)", bool(button) and drawer[-1:] == ["open"], f"at {button}, printed {drawer}")
+        s.check("the keyboard goes down under the drawer", not dev.ime_shown(), "")
+        dev.tap(int(w * 0.96), int(h * 0.5))        # the scrim's strip beside the drawer: its middle is under the drawer
+        dev.settle(1.5)
+        # the status bar's Problems: the panel as a sheet
+        mark = dev.now_mark()
+        problems = tap_node(s, "#__azcode_status-problems")
+        dev.settle(2.0)
+        panel = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZCODE_PANEL_TAB", since=mark)
+        device_shot(s, "code-sheet")
+        s.check("the status bar's Problems opens the panel at Problems (AZCODE_PANEL_TAB problems)", bool(problems) and "problems" in panel, f"at {problems}, printed {panel}")
+
+    scripts = {"paint": s_script_paint, "writer": s_script_writer, "maps": s_script_maps, "meet": s_script_meet, "code": s_script_code}
     if args.script and args.platform == "android":
         run.step(f"e40-script-{args.script}", f"the scripted check of the {args.script} app", scripts[args.script])
 
@@ -774,7 +844,20 @@ def e2e_session(args):
     for i, path in enumerate(args.scenario or []):
         name = Path(path).stem
 
-        def s_scenario(s, path=path, name=name):
+        def s_scenario(s, path=path, name=name, i=i):
+            if i > 0 and fresh_app_per_scenario():
+                # the file before left its state in the page (tab_touch_phone.json ends with Pixel 8 selected: the click of tab_label_frames.json on "Pixel 8" then changed nothing): a fresh process
+                # per file, as the matrix harness gives every file
+                if args.platform == "android":
+                    dev.sh(f"am force-stop {args.package}")
+                    dev.home()
+                    time.sleep(2.0)
+                launch_app()
+                t_front = dev.wait_for_front(timeout=args.first_frame_timeout)
+                s.check("a fresh start of the app for this scenario file shows a frame", t_front is not None, f"after {t_front:.1f} s" if t_front is not None else "no frame")
+                took, answer0 = srv.ready(args.server_timeout)
+                s.check("the debug server answers after the fresh start", took is not None, f"after {took:.1f} s" if took is not None else f"never: {answer0}")
+                dev.settle(2.0)
             tests = json.loads(Path(path).read_text(encoding="utf-8"))
             if isinstance(tests, dict):
                 tests = tests.get("tests", [tests])
@@ -914,6 +997,12 @@ def e2e_session(args):
     return run
 
 
+def fresh_app_per_scenario():
+    """AZ_QA_FRESH_APP=1: every scenario file after the first runs in a FRESH process of the app (the files of a run share one page otherwise and see what the file before left behind).
+    scripts/ci/e2e_job.sh sets it."""
+    return os.environ.get("AZ_QA_FRESH_APP", "") not in ("", "0")
+
+
 def qa_extra_env(text=None):
     """AZ_QA_EXTRA_ENV="KEY=VALUE;KEY=VALUE": more knobs for the app under test, handed to it at its start (TABS: AZ_RECONCILE_DEBUG=1 for the [reconcile] lines). -> a dict."""
     text = os.environ.get("AZ_QA_EXTRA_ENV", "") if text is None else text
@@ -989,7 +1078,7 @@ def main(argv):
     ap.add_argument("--server-timeout", type=int, default=60)
     ap.add_argument("--logical-scale", type=float, default=0.0, help="device pixels per logical pixel of the window (the touch ops take logical pixels)")
     ap.add_argument("--audit-only", action="store_true", help="the phone-fit session of any app: frames, the layout audit in both orientations, the dark mode, --script")
-    ap.add_argument("--script", choices=["", "paint", "writer", "maps", "meet"], default="", help="the scripted check of one app (Android)")
+    ap.add_argument("--script", choices=["", "paint", "writer", "maps", "meet", "code"], default="", help="the scripted check of one app (Android)")
     args = ap.parse_args(argv)
     run = e2e_session(args)
     failed = [s.name for s in run.steps if not s.ok]
