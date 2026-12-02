@@ -638,53 +638,110 @@ extern "C" fn plain_click(mut data: RefAny, _info: CallbackInfo) -> Update {
     Update::DoNothing
 }
 
-/// A face with a transparent child that reaches out of it (the rail button's slop), the click on the face only; `scroller`: the
-/// face's group clips as the rail's nav group does (`overflow-y: auto; overflow-x: hidden`).
-fn overhang_page(told: &RefAny, scroller: bool) -> StyledDom {
+/// The tooltip handlers of a rail button.
+extern "C" fn tip_show(_data: RefAny, mut info: CallbackInfo) -> Update {
+    info.show_tooltip(AzString::from("tip"));
+    Update::DoNothing
+}
+
+extern "C" fn tip_hide(_data: RefAny, mut info: CallbackInfo) -> Update {
+    info.hide_tooltip();
+    Update::DoNothing
+}
+
+extern "C" fn nothing(_data: RefAny, _info: CallbackInfo) -> Update {
+    Update::DoNothing
+}
+
+fn cb(filter: azul_core::dom::EventFilter, data: &RefAny, f: extern "C" fn(RefAny, CallbackInfo) -> Update) -> azul_core::callbacks::CoreCallbackData {
+    use azul_core::{callbacks::{CoreCallback, CoreCallbackData}, refany::OptionRefAny};
+    CoreCallbackData { event: filter, callback: CoreCallback { cb: f as usize, ctx: OptionRefAny::None }, refany: data.clone() }
+}
+
+/// A face with a transparent child that reaches out of it (the rail button's slop), the click on the face only. `flags` switch the
+/// ingredients of the real rail on: 1 the face's look (flex, radius, :hover / :active / :focus-visible), 2 a tab stop and a name,
+/// 4 the tooltip handlers (enter, long press, leave), 8 the rail root (18 px, z-index 6, overflow visible, the swipe handlers on it,
+/// the group inside it 36 px and scrolling), 16 a main view beside it that clips.
+fn overhang_page(told: &RefAny, flags: u32) -> StyledDom {
     use azul_core::{
-        callbacks::{CoreCallback, CoreCallbackData},
-        dom::{EventFilter, HoverEventFilter},
-        refany::OptionRefAny,
+        a11y::{AccessibilityInfo, AccessibilityRole},
+        dom::{EventFilter, HoverEventFilter, TabIndex},
+        events::WindowEventFilter,
     };
     let slop = Dom::create_div()
         .with_css("position: absolute; left: -1px; top: -3px; width: 36px; height: 30px; z-index: 1; cursor: pointer;");
-    let face = Dom::create_div()
-        .with_css("position: relative; width: 16px; height: 24px; margin: 3px 0px 3px 1px; cursor: pointer;")
-        .with_callbacks(
-            alloc::vec![CoreCallbackData {
-                event: EventFilter::Hover(HoverEventFilter::Click),
-                callback: CoreCallback { cb: plain_click as usize, ctx: OptionRefAny::None },
-                refany: told.clone(),
-            }]
-            .into(),
-        )
+    let mut callbacks = vec![cb(EventFilter::Hover(HoverEventFilter::Click), told, plain_click)];
+    if flags & 4 != 0 {
+        callbacks.push(cb(EventFilter::Hover(HoverEventFilter::MouseEnter), told, tip_show));
+        callbacks.push(cb(EventFilter::Hover(HoverEventFilter::LongPress), told, tip_show));
+        callbacks.push(cb(EventFilter::Hover(HoverEventFilter::MouseLeave), told, tip_hide));
+    }
+    let look = if flags & 1 != 0 {
+        "display: flex; align-items: center; justify-content: center; box-sizing: border-box; flex-shrink: 0; border-radius: 6px; \
+         :hover { background: rgba(0, 0, 0, 0.1); } :active { background: rgba(0, 0, 0, 0.2); } \
+         :focus-visible { box-shadow: inset 0px 0px 0px 2px #4a8be8; }"
+    } else {
+        ""
+    };
+    let mut face = Dom::create_div()
+        .with_css(&format!("position: relative; width: 16px; height: 24px; margin: 3px 0px 3px 1px; cursor: pointer; {look}"))
+        .with_callbacks(callbacks.into())
         .with_child(slop);
-    let group_css = if scroller {
-        "display: flex; flex-direction: column; width: 36px; height: 200px; overflow-y: auto; overflow-x: hidden; padding: 4px 0px;"
+    if flags & 2 != 0 {
+        face = face
+            .with_tab_index(TabIndex::Auto)
+            .with_accessibility_info(AccessibilityInfo::named("Computer", AccessibilityRole::PushButton));
+    }
+    let group_css = if flags & 8 != 0 {
+        "display: flex; flex-direction: column; align-items: flex-start; flex-grow: 1; width: 36px; overflow-y: auto; overflow-x: hidden; padding: 4px 0px;"
     } else {
         "display: flex; flex-direction: column; width: 36px; height: 200px; padding: 4px 0px;"
     };
-    let root = Dom::create_div()
-        .with_css("position: relative; width: 300px; height: 300px;")
-        .with_child(Dom::create_div().with_css(group_css).with_child(face));
-    let mut dom = Dom::create_body().with_child(root);
+    let group = Dom::create_div().with_css(group_css).with_child(face);
+    let rail = if flags & 8 != 0 {
+        let swipe = vec![
+            cb(EventFilter::Hover(HoverEventFilter::MouseDown), told, nothing),
+            cb(EventFilter::Hover(HoverEventFilter::TouchStart), told, nothing),
+            cb(EventFilter::Window(WindowEventFilter::MouseMove), told, nothing),
+            cb(EventFilter::Window(WindowEventFilter::TouchMove), told, nothing),
+            cb(EventFilter::Window(WindowEventFilter::MouseUp), told, nothing),
+            cb(EventFilter::Window(WindowEventFilter::TouchEnd), told, nothing),
+        ];
+        Dom::create_div()
+            .with_css("display: flex; flex-direction: column; flex-shrink: 0; width: 18px; height: 100%; box-sizing: border-box; overflow: visible; position: relative; z-index: 6; user-select: none; border-right: 1px solid #888;")
+            .with_callbacks(swipe.into())
+            .with_child(group)
+    } else {
+        group
+    };
+    let mut row = Dom::create_div()
+        .with_css("display: flex; flex-direction: row; position: relative; width: 300px; height: 300px;")
+        .with_child(rail);
+    if flags & 16 != 0 {
+        row = row.with_child(
+            Dom::create_div()
+                .with_css("display: flex; flex-direction: column; flex-grow: 1; height: 100%; position: relative; overflow: hidden;")
+                .with_child(Dom::create_div().with_css("height: 40px;")),
+        );
+    }
+    let mut dom = Dom::create_body().with_child(row);
     let (css, _) = azul_css::parser2::new_from_str("* { margin: 0; padding: 0; } body { width: 300px; height: 300px; }");
     StyledDom::create(&mut dom, css)
 }
 
-fn diag_overhang(scroller: bool, x: f32) -> u32 {
+fn diag_overhang(flags: u32, x: f32) -> u32 {
     let steps = vec![frame(), mouse("mouse_move", x, 19.0), frame(), mouse("mouse_down", x, 19.0), frame(), mouse("mouse_up", x, 19.0), frame()];
-    let (_, told) = run_page("diag_overhang", (300, 300), &steps, |t| overhang_page(t, scroller));
+    let (result, told) = run_page("diag_overhang", (300, 300), &steps, |t| overhang_page(t, flags));
+    let _ = result;
     told.plain
 }
 
 #[test]
 fn diag_overhang_clicks() {
     let mut out = String::new();
-    for scroller in [false, true] {
-        for x in [8.0, 18.0, 30.0] {
-            out.push_str(&format!("scroller={scroller} x={x}: {} click(s)\n", diag_overhang(scroller, x)));
-        }
+    for flags in [0u32, 1, 2, 4, 8, 16, 8 | 16, 31] {
+        let counts: Vec<String> = [8.0, 18.0, 30.0].iter().map(|x| format!("x={x}: {}", diag_overhang(flags, *x))).collect();
+        out.push_str(&format!("flags={flags:2}: {}\n", counts.join("  ")));
     }
     panic!("DIAG overhang\n{out}");
 }
