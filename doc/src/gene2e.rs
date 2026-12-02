@@ -40,6 +40,10 @@
 //!   2. RESUME: a 13k-line run *will* be interrupted. Keep a done-list.
 //!   3. `--dry-run` prints the work list and launches nothing.
 //!   4. Only mark a line done when the artifact actually landed AND validated.
+//!   5. Spend until the credit runs out: the first error every later line would
+//!      hit too (credit or spend limit used up, key rejected, disk full) stops the
+//!      run, and re-running the same command continues it. Artifacts are written
+//!      atomically and synced, so a crash or power cut never costs a paid line.
 //!
 //! INCREMENTAL, and CONTENT-ADDRESSED
 //! ---------------------------------
@@ -3398,6 +3402,7 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
     let schema_txt = schema_doc(&schema);
     let corpus_name = txt.display().to_string();
     let tracker = ApiCostTracker::default();
+    let halt = std::sync::OnceLock::new();
     let g = Generator {
         project_root,
         opts,
@@ -3408,6 +3413,7 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
         example: &example,
         corpus: &corpus_name,
         out_dir: &out_dir,
+        halt: &halt,
     };
 
     let done_out = Mutex::new(
@@ -3443,14 +3449,21 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
     outcomes.extend(rest_outcomes);
 
     let elapsed = run_start.elapsed();
-    let fail = outcomes.iter().filter(|o| o.is_some()).count();
-    let ok = outcomes.len() - fail;
+    let not_sent = outcomes.iter().filter(|o| o.as_deref() == Some(HALTED)).count();
+    let fail = outcomes.iter().filter(|o| o.is_some()).count() - not_sent;
+    let ok = outcomes.len() - fail - not_sent;
     println!(
         "\n[gen-e2e] {ok} generated, {fail} failed in {:.2}s -> {}",
         elapsed.as_secs_f64(),
         out_dir.display()
     );
     tracker.print_summary(ok, fail, p.todo_total, p.total, elapsed);
+    if let Some(why) = halt.get() {
+        println!(
+            "[gen-e2e] stopped early ({why}); {not_sent} line(s) not sent. Re-run the same \
+             command once the API accepts calls again: it resumes from what is on disk."
+        );
+    }
     if fail > 0 {
         println!("[gen-e2e] re-run the same command to retry the failures (resume is automatic).");
     }
@@ -3463,6 +3476,9 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
 }
 
 fn run_work_item(g: &Generator<'_>, w: &Work, done_out: &Mutex<fs::File>) -> Option<String> {
+    if g.halt.get().is_some() {
+        return Some(HALTED.to_string());
+    }
     match generate_one(g, w) {
         Ok(stats) => {
             // ONLY now is the line done: the artifact landed and validated.
@@ -3481,6 +3497,16 @@ fn run_work_item(g: &Generator<'_>, w: &Work, done_out: &Mutex<fs::File>) -> Opt
         }
         Err(e) => {
             let _ = fs::remove_file(&w.out); // never leave an invalid artifact
+            let msg = format!("{e:#}");
+            if halts_the_run(&msg) {
+                if g.halt.set(msg.clone()).is_ok() {
+                    println!(
+                        "!! [gen-e2e] stopping: every further line would fail the same way — {msg}\n   \
+                         Lines already generated are kept; re-run the same command to continue."
+                    );
+                }
+                return Some(HALTED.to_string());
+            }
             println!(
                 "[fail] {:05} [{}] — {e:#}  (not marked done)",
                 w.index, w.tag
@@ -3488,6 +3514,29 @@ fn run_work_item(g: &Generator<'_>, w: &Work, done_out: &Mutex<fs::File>) -> Opt
             Some(format!("{e:#}"))
         }
     }
+}
+
+/// The outcome of a line that was never sent because the run had stopped.
+const HALTED: &str = "not sent: the run stopped";
+
+/// An error that every later line would hit too, so the run stops rather than
+/// sending the rest of the corpus into it: the credit balance or spend limit is
+/// used up, the key is not accepted, or the artifact cannot be written. A 429 rate limit is not one of
+/// these; the HTTP client already waits it out.
+fn halts_the_run(err: &str) -> bool {
+    if err.starts_with(WRITE_FAILED) {
+        return true;
+    }
+    let low = err.to_lowercase();
+    let api_refusal = low.contains("http 4") || low.contains("claude api error");
+    api_refusal
+        && (low.contains("http 401")
+            || low.contains("http 403")
+            || low.contains("credit balance")
+            || low.contains("usage limit")
+            || low.contains("billing")
+            || low.contains("authentication_error")
+            || low.contains("permission_error"))
 }
 
 fn generate_one(g: &Generator<'_>, w: &Work) -> Result<CallMetrics> {
@@ -3534,8 +3583,34 @@ fn generate_one(g: &Generator<'_>, w: &Work) -> Result<CallMetrics> {
     // self-contained resume record — the done-list is only a cache.
     let stamped = artifact_text(json, w);
     debug_assert!(validate(g.schema, &stamped).is_ok());
-    fs::write(&w.out, stamped).with_context(|| format!("cannot write {}", w.out.display()))?;
+    write_durably(&w.out, stamped.as_bytes())
+        .with_context(|| format!("{WRITE_FAILED} {}", w.out.display()))?;
     Ok(reply.metrics)
+}
+
+/// Prefix of the error a failed artifact write carries. Disk full, an I/O
+/// error or a vanished volume fails every later write too, after its call was
+/// already paid for, so the run stops on it.
+const WRITE_FAILED: &str = "cannot write artifact";
+
+/// Write `path` so that a crash or power cut leaves either the old state or the
+/// whole new file, never a torn one, and the file is on disk once this returns
+/// (a generated artifact is paid for; losing it to the page cache pays twice).
+/// The temp name does not end in `.json`, so the resume scan never reads one
+/// left behind.
+fn write_durably(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("json.partial");
+    {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, path)?;
+    if let Some(dir) = path.parent() {
+        // makes the rename itself durable; not every platform can open a dir
+        let _ = fs::File::open(dir).and_then(|d| d.sync_all());
+    }
+    Ok(())
 }
 
 // ===========================================================================
@@ -4275,6 +4350,10 @@ struct Generator<'a> {
     /// Corpus path, for the report header.
     corpus: &'a str,
     out_dir: &'a Path,
+    /// Set by the first error that no further call can get past (credit used
+    /// up, spend limit hit, key rejected): every later line is left for the
+    /// next run instead of being sent.
+    halt: &'a std::sync::OnceLock<String>,
 }
 
 /// Give every entry the result of ITS OWN test.
@@ -6307,6 +6386,36 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
         ] {
             assert!(!doc.contains(bad), "prompt must not offer `{bad}`");
         }
+    }
+
+    #[test]
+    fn a_used_up_credit_balance_stops_the_run_but_a_bad_reply_does_not() {
+        assert!(halts_the_run(
+            "HTTP 400: Claude API error (invalid_request_error): Your credit balance is too low \
+             to access the Anthropic API."
+        ));
+        assert!(halts_the_run(
+            "HTTP 400: Claude API error (invalid_request_error): You have reached your specified \
+             API usage limits."
+        ));
+        assert!(halts_the_run("HTTP 401: Claude API error (authentication_error): invalid x-api-key"));
+        assert!(!halts_the_run("Claude API returned HTTP 529: overloaded"));
+        assert!(!halts_the_run("step 3: op `key_down` is missing required param `key`"));
+        assert!(!halts_the_run("the reply mentions a usage limit but is not an API error"));
+        assert!(halts_the_run(&format!("{WRITE_FAILED} out/00001-x.json: No space left on device")));
+    }
+
+    #[test]
+    fn a_durable_write_leaves_only_the_finished_file() {
+        let dir = std::env::temp_dir().join(format!("gene2e-durable-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("00001-x.json");
+        write_durably(&p, b"{}").unwrap();
+        write_durably(&p, b"{\"a\":1}").unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "{\"a\":1}");
+        let names: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(names.len(), 1, "temp file left behind: {names:?}");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
