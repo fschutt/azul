@@ -48,6 +48,7 @@ use alloc::{
 };
 
 use azul_core::{
+    a11y::{AccessibilityInfo, AccessibilityRole},
     callbacks::{FocusTarget, Update},
     dom::{AttributeType, Dom, DomId, DomNodeId, EventFilter, HoverEventFilter},
     events::{FocusEventFilter, TextFormat},
@@ -1078,7 +1079,13 @@ fn host_dom(editor: &RichTextEditor, data: Option<&RefAny>, range: Option<PageRa
     let mut host = Dom::create_div()
         .with_id(id)
         .with_class(AzString::from_const_str(RICH_TEXT_HOST_CLASS))
-        .with_accessibility_name(editor.accessibility_name.clone())
+        // The host is editable text to a screen reader (AccessKit's text input, Android's EditText): a name alone left its role Unknown,
+        // and the engine's own accessibility lint said so at every launch of an app with an editor.
+        .with_accessibility_assign(AccessibilityInfo {
+            role: AccessibilityRole::Text,
+            accessibility_name: Some(editor.accessibility_name.clone()).into(),
+            ..AccessibilityInfo::default()
+        })
         .with_css(&format!(
             "display: block; flex-grow: 1; padding: {}; font-size: {}px; cursor: text;",
             // A page's host fills its sheet's text area: the sheet is the
@@ -3842,3 +3849,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "rich_text_editor_a11y_test.rs"]
+mod a11y_test;
