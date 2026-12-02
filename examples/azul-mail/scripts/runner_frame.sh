@@ -22,7 +22,7 @@
 set +e
 out=target/pictures/azmail
 mkdir -p "$out/e2e"
-cargo build -p azul-dll --features build-dll,test-hooks 2>&1 | tail -3
+cargo build -p azul-dll --features "${AZ_DLL_FEATURES:-build-dll,test-hooks}" 2>&1 | tail -3
 link=$(mktemp -d)
 cp target/debug/libazul.so "$link/"
 export AZ_LINK_PATH="$link"

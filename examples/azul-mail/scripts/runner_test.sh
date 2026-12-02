@@ -7,7 +7,8 @@
 # build script refuses a library in the cargo profile directory, and a test binary needs a real
 # one to link), then `cargo test -p AzMail --lib`.
 set +e
-cargo build -p azul-dll --features build-dll 2>&1 | tail -3
+# AZ_DLL_FEATURES: runner_all.sh builds ONE libazul (with the test hooks) for the tests and the frame run
+cargo build -p azul-dll --features "${AZ_DLL_FEATURES:-build-dll}" 2>&1 | tail -3
 link=$(mktemp -d)
 cp target/debug/libazul.so "$link/"
 nm -D "$link/libazul.so" | grep -q " T AzU8Vec_delete" && echo CABI_OK
