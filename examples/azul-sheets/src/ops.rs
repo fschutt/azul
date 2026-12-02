@@ -177,7 +177,7 @@ pub fn remove_duplicates(
         return Ok(0);
     }
     let width = clipped.width.max(0) as usize;
-    out.extend(std::iter::repeat(vec![String::new(); width]).take(removed));
+    out.extend(std::iter::repeat_n(vec![String::new(); width], removed));
     engine.set_inputs(CellAddr::new(area.sheet, first, clipped.column), &out)?;
     Ok(removed)
 }

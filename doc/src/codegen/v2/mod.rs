@@ -556,6 +556,15 @@ pub fn generate_dll_api_v2(api_data: &ApiData, project_root: &Path) -> Result<()
 /// - Public Rust API
 /// - Python extension
 pub fn generate_all_v2(api_data: &ApiData, project_root: &Path) -> Result<()> {
+    generate_all_v2_with(api_data, project_root, &CodegenOptions::default())
+}
+
+/// [`generate_all_v2`] with the options of the command line (`codegen [all] [--only rust] [--out <dir>]`): the folder the files go
+/// into, and whether it is the Rust group alone. A folder a full run must not replace is refused before the IR is built.
+pub fn generate_all_v2_with(api_data: &ApiData, project_root: &Path, options: &CodegenOptions) -> Result<()> {
+    let codegen_dir = options.dir(project_root);
+    options.check_folder(&codegen_dir).map_err(anyhow::Error::msg)?;
+
     println!("Building IR from api.json...");
     let ir = build_ir_from_api(api_data)?;
 
@@ -567,13 +576,18 @@ pub fn generate_all_v2(api_data: &ApiData, project_root: &Path) -> Result<()> {
     );
 
     // Generate all targets
-    GenerationTargets::generate_all(&ir, project_root)?;
+    GenerationTargets::generate_all_with(&ir, project_root, options)?;
+
+    if options.rust_only {
+        println!("\n[OK] The Rust files are in {}", codegen_dir.display());
+        return Ok(());
+    }
 
     // Generate minified + brotli-compressed api.json for web backend embedding
-    generate_compressed_api_json(project_root)?;
+    generate_compressed_api_json(project_root, &codegen_dir)?;
 
     // Brotli-compress the Material Icons font for embedding
-    compress_material_icons_font(project_root)?;
+    compress_material_icons_font(&codegen_dir)?;
 
     println!("\n[OK] All outputs generated successfully!");
 
@@ -586,8 +600,8 @@ pub fn generate_all_v2(api_data: &ApiData, project_root: &Path) -> Result<()> {
 /// classification (framework vs callback vs server-entry-point). Storing it
 /// compressed reduces binary size from ~3.7 MB to ~150 KB.
 ///
-/// Output: target/codegen/api.json.gz
-fn generate_compressed_api_json(project_root: &Path) -> Result<()> {
+/// Output: `api.json.br` in `codegen_dir` (target/codegen unless `--out` says otherwise)
+fn generate_compressed_api_json(project_root: &Path, codegen_dir: &Path) -> Result<()> {
     let api_path = project_root.join("api.json");
     if !api_path.exists() {
         anyhow::bail!("api.json not found at {}", api_path.display());
@@ -604,10 +618,7 @@ fn generate_compressed_api_json(project_root: &Path) -> Result<()> {
     };
     brotli::BrotliCompress(&mut minified.as_bytes(), &mut compressed, &params)?;
 
-    let output_path = project_root
-        .join("target")
-        .join("codegen")
-        .join("api.json.br");
+    let output_path = codegen_dir.join("api.json.br");
     std::fs::write(&output_path, &compressed)?;
 
     println!(
@@ -623,11 +634,12 @@ fn generate_compressed_api_json(project_root: &Path) -> Result<()> {
 
 /// Brotli-compress the Material Icons font for embedding.
 ///
-/// The compressed font is written to target/codegen/material_icons.ttf.br
+/// The compressed font is written to `material_icons.ttf.br` in `output_dir`
+/// (target/codegen unless `--out` says otherwise)
 /// and included via include_bytes! in azul-layout's icon module.
 /// This lets the linker DCE the raw 348KB `material_icons::FONT` constant
 /// since nothing references it directly.
-fn compress_material_icons_font(project_root: &Path) -> Result<()> {
+fn compress_material_icons_font(output_dir: &Path) -> Result<()> {
     // Pull the font bytes straight from the `material-icons` crate's `FONT`
     // const (a build-time `include_bytes!` of `MaterialIcons-Regular.ttf`).
     // The previous filesystem search for `material-icons-0.3.0/assets/...` in
@@ -642,8 +654,7 @@ fn compress_material_icons_font(project_root: &Path) -> Result<()> {
     };
     brotli::BrotliCompress(&mut &raw[..], &mut compressed, &params)?;
 
-    let output_dir = project_root.join("target").join("codegen");
-    std::fs::create_dir_all(&output_dir)?;
+    std::fs::create_dir_all(output_dir)?;
     let output_path = output_dir.join("material_icons.ttf.br");
     std::fs::write(&output_path, &compressed)?;
 

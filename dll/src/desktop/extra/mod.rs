@@ -21,6 +21,9 @@ pub mod capture_slot;
 /// What the platform services read from the environment (typed; the one place that names the
 /// variables).
 pub mod extra_settings;
+/// The files and folders the user owns, wherever the platform keeps them (`CallbackInfo::documents`): Android's storage framework
+/// over JNI, the desktop's backend over paths elsewhere. See `documents/mod.rs`.
+pub mod documents;
 pub mod file_picker;
 /// Gamepad input polled each frame via [`gamepad::poll`] (gilrs on desktop; pending on mobile) into `GamepadManager`.
 pub mod gamepad;
@@ -37,6 +40,9 @@ pub mod keyring;
 pub mod map;
 pub mod media_keys;
 pub mod natural_scroll;
+/// What the system asks the app to open (a file shared to it, "Open with", a link of a declared scheme): the pump of the app's
+/// handler and the platform entry points. See `open_files/mod.rs`.
+pub mod open_files;
 /// PDF export (`Pdf`); the handle is always compiled, while the `printpdf` backend requires the `pdf` feature.
 pub mod pdf;
 pub mod permission;
@@ -44,6 +50,9 @@ pub mod permission;
 /// behind the `capture_common::register_frame_resampler` seam.
 pub mod resample;
 pub mod screencap;
+/// The share sheet of the platform (`CallbackInfo::share`): Android's chooser, iOS's activity view, "unsupported" on a
+/// desktop. See `share/mod.rs`.
+pub mod share;
 /// Device sensors and state probes (`sensors::ensure_started` for motion events, plus cached `power`, `battery`, and `network` queries).
 pub mod sensors;
 /// Polled desktop state (`DesktopState::query`): foreground app, cursor position, lock state, and display sleep.
@@ -73,6 +82,22 @@ pub mod zip;
 
 /// Non-destructive cross-subsystem capability probes ([`capability::Capability`]).
 pub mod capability;
+
+/// Installs every platform backend that `azul-layout` looks for at run time (the microphone, the camera, the screen capture, the frame
+/// scaler, the phones' file picker, the map tile fetcher, the video decoder), once per process: each installer is idempotent.
+///
+/// `App::run` calls it with the App's services, before the first window exists, so a callback of the very first tick (a timer, the
+/// window's create callback) finds every backend. The layout pass installs none: it comes after those callbacks, and a request they
+/// made before it met no backend. A new installer is named here, or the contract test of `dll/tests/` fails.
+pub fn ensure_platform_backends() {
+    audio::ensure_mic_backend();
+    camera::ensure_camera_backend();
+    screencap::ensure_screen_backend();
+    resample::ensure_frame_resampler();
+    file_picker::ensure_file_picker_backend();
+    map::ensure_map_tile_fetcher();
+    video_codec::ensure_video_decoder();
+}
 
 /// Scoped JNI local-reference frame popped on drop.
 ///

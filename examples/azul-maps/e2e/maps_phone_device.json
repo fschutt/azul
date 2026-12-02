@@ -1,7 +1,7 @@
 [
   {
     "name": "azul_maps_phone_search_place_way_device",
-    "description": "AzMaps on the phone itself (the window is the phone's, upright: no resize, no display preset). Pictures, in order: 1 first look, 2 the results of 'Stuttgart', 3 the place at the sheet's peek, 4 half, 5 full, 6 the way, 7 a chip's search, 8 dark, 9 the settings page (the gear).",
+    "description": "AzMaps on the phone itself (the window is the phone's, upright: no resize, no display preset). Pictures, in order: 1 first look, 2 the results of 'Stuttgart', 3 the place at the sheet's peek, 4 half, 5 full, 6 the way, 7 a chip's search, 8 dark, 9 the settings page (the gear). The field keeps the focus while the results are picked, so the system's keyboard is up in pictures 2 to 5: the sheet stands on it (the layout lifts it by the keyboard's inset) and the engine's frame does not contain the system's keyboard, so the map shows in its place; the screen of the device shows the keyboard there.",
     "only_on": [
       "android",
       "ios"
