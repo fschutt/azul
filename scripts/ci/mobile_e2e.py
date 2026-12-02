@@ -584,6 +584,14 @@ def e2e_session(args):
                 "this build has no get_system_accessibility" if not has_op else f"effective_text_scale {scale}", required=hard)
         s.check("the page changes with the system text size", diff > q.SAME_BELOW, f"the picture differs {diff:.3f}" + ("" if diff > q.SAME_BELOW else "; " + q.TEXT_SIZE_IGNORED.format(what="font scale 2.0", diff=diff)),
                 required=hard)
+        # the whole page at the largest ordinary text size, audited like e03 (boxes across an edge, text across an edge, touch targets, with the section of every finding), labelled `portrait-text-2.0`:
+        # the widgets' sweeps for large text sizes (InfoBar, Avatar, DatePicker, the ribbon, the sidebar: 2 Dec 2026) show in the page's lower sections, which one frame of its top does not
+        if scale is not None and scale >= TEXT_SCALE_AT_FONT_SCALE_2:
+            try:
+                audits.append(audit_moment(s, "portrait-text-2.0"))
+                write_audit_report()
+            except Exception as ex:  # noqa: BLE001
+                s.note(f"the layout audit at font scale 2.0: {str(ex)[:160]}")
         dev.sh("settings put system font_scale 1.0")
         dev.settle(3.0)
 

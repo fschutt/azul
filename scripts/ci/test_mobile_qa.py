@@ -1610,7 +1610,7 @@ class TextSizeHardTests(unittest.TestCase):
         self.assertEqual(e.TEXT_SCALE_AT_FONT_SCALE_2, 1.5)        # the WP-A11Y branch reports 1.75 at font scale 2.0
         body = self.E2E[self.E2E.index("def s_text_size(s):"):self.E2E.index('run.step("e31-system-text-size"')]
         self.assertNotIn(">= 1.9", body)
-        self.assertEqual(body.count("TEXT_SCALE_AT_FONT_SCALE_2"), 3)
+        self.assertEqual(body.count("TEXT_SCALE_AT_FONT_SCALE_2"), 4)      # the wait loop, the two checks, and the audit at font scale 2.0 (only when the engine followed the size)
 
     def test_the_step_is_an_android_audit_step_like_the_dark_mode_one(self):
         self.assertIn('if args.platform == "android" and args.audit_only:\n        run.step("e31-system-text-size"', self.E2E)
@@ -1687,6 +1687,18 @@ class FoldedTabContentAuditTests(unittest.TestCase):
         import layout_audit as la
         with tempfile.TemporaryDirectory() as td:
             self.assertIsNone(la.load_dir(td, "landscape-unfolded"))                                                      # no dump: no audit, no error
+            self.assertIsNone(la.load_dir(td, "portrait-text-2.0"))
+
+
+class TextSizeAuditTests(unittest.TestCase):
+    """2 Dec 2026: the widgets' sweeps for large text sizes (InfoBar, Avatar, DatePicker, ribbon, sidebar) show in the lower sections of the AzWidgets page: e31 audits the whole page at font scale 2.0"""
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+
+    def test_the_page_is_audited_at_font_scale_2_before_the_scale_goes_back(self):
+        body = self.TEXT[self.TEXT.index("def s_text_size(s):"):self.TEXT.index('run.step("e31-system-text-size"')]
+        self.assertLess(body.index('settings put system font_scale 2.0'), body.index('audit_moment(s, "portrait-text-2.0")'))
+        self.assertLess(body.index('audit_moment(s, "portrait-text-2.0")'), body.index('settings put system font_scale 1.0'))
+        self.assertIn("scale is not None and scale >= TEXT_SCALE_AT_FONT_SCALE_2", body)                                  # only when the engine followed the size
 
 
 class CodePanTests(unittest.TestCase):
