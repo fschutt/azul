@@ -902,6 +902,8 @@ impl IOSWindow {
         };
         if done {
             gpu.warm = WarmUp::Done;
+            // the CPU raster of the ticks may have taken in layout updates (`rerender_cpu` drains the VirtualViews' queue): the first GPU frame gets the display list again
+            gpu.resend = true;
             log_info!(
                 LogCategory::Rendering,
                 "[iOS GPU] warm-up done: the programs of the first frame were compiled in {} ms over {} display ticks (the last took {} ms)",
