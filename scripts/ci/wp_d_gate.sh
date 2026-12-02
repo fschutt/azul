@@ -9,6 +9,8 @@
 # Steps (WPD_GATE names them, comma separated; none named = all of them):
 #   srcgate      the repository's source rules alone (cargo test -p azul-srcgate): no libazul
 #   demo_apps    scripts/demo_apps.py check and scripts/test_demo_apps.py (python only)
+#   engine_tests the DataTable's tests of this branch (the long press, the text size) in azul-layout, with the CI's feature list
+#   engine_clippy the CI's clippy line over azul-core / azul-css / azul-layout (--all-targets, -D warnings), default features and the test set
 #   check        codegen, then `cargo check --lib --tests` and clippy -D warnings of the app over the bindings: no libazul is built, so this is the
 #                fast loop (the step `apps` below links the app's tests against a built libazul and runs them)
 #   apps         the app over the bindings: cargo check --lib --tests and the app's own unit tests; libazul is built once in a
@@ -68,6 +70,28 @@ demo_apps() {
   return "$code"
 }
 run demo_apps demo_apps
+
+# the engine pieces of this branch (layout/src/widgets/data_table.rs): their tests by name, and the CI's strict clippy over the three crates
+engine_features="azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/updater"
+engine_tests() {
+  sudo apt-get update -qq || true
+  sudo apt-get install -y fonts-liberation fonts-dejavu-core || true
+  AZ_REQUIRE_TEST_FONTS=1 cargo test -p azul-layout --lib --features "$engine_features" --no-fail-fast -- data_table 2>&1 | tee engine-tests.txt
+  local code=${PIPESTATUS[0]}
+  ./scripts/zero_test_guard.sh --strict engine-tests.txt || code=1
+  return "$code"
+}
+run engine_tests engine_tests
+
+engine_clippy() {
+  local code=0
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings 2>&1 | tee engine-clippy.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$engine_features" -- -D warnings 2>&1 | tee engine-clippy-features.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  return "$code"
+}
+run engine_clippy engine_clippy
 
 # api.json: the functions this branch adds to the API are staged with `autofix add` (a plain `autofix` syncs TYPES only), the
 # patches are applied until the scan finds none, and the tree is normalized. It runs BEFORE the steps that compile the app: they
