@@ -681,7 +681,7 @@ impl CGenerator {
         if config.generate_docs && !struct_def.doc.is_empty() {
             builder.line("/**");
             for line in &struct_def.doc {
-                builder.line(&format!(" * {}", line));
+                builder.line(&format!(" * {}", c_doc_escape(line)));
             }
             builder.line(" */");
         }
@@ -732,7 +732,7 @@ impl CGenerator {
         if config.generate_docs && !enum_def.doc.is_empty() {
             builder.line("/**");
             for line in &enum_def.doc {
-                builder.line(&format!(" * {}", line));
+                builder.line(&format!(" * {}", c_doc_escape(line)));
             }
             builder.line(" */");
         }
@@ -2150,3 +2150,16 @@ mod field_helper_tests {
         ));
     }
 }
+
+/// A doc line as the inside of a C block comment (`/** ... */`).
+///
+/// Doc text is written for Rust and may contain code examples with their own block comments
+/// (`{ /* Ready, Partial, Final */ }`): the `*/` of one closes the header's comment early and the rest of the
+/// doc is C source (the generated `azul.h` stopped compiling that way). `*/` and `/*` get a space inside.
+pub(crate) fn c_doc_escape(line: &str) -> String {
+    line.replace("*/", "* /").replace("/*", "/ *")
+}
+
+#[cfg(test)]
+#[path = "lang_c_doc_test.rs"]
+mod lang_c_doc_test;
