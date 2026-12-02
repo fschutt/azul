@@ -165114,7 +165114,7 @@
                                 "text": {
                                     "type": "String",
                                     "doc": [
-                                        "The text of the field while `editing`; empty: the name."
+                                        "The text of the field while `editing`; empty: the name (or an empty field, see `name_as_placeholder`)."
                                     ]
                                 },
                                 "placeholder": {
@@ -165157,6 +165157,14 @@
                                     "type": "bool",
                                     "doc": [
                                         "Whether to display a `\"...\"` overflow button beside the edit icon, emitting `LocationEventKind::MoreClicked` for secondary actions (e.g. new window, preferences, switch workspace, export, exit)."
+                                    ]
+                                },
+                                "name_as_placeholder": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Whether the field OPENS EMPTY with the name as its placeholder, so that typing replaces the name (a",
+                                        "location the user types where to go to, the list below narrowing as they type) instead of",
+                                        "appending to it; Enter on an empty field is [`LocationEventKind::EditCancelled`] then."
                                     ]
                                 }
                             }
@@ -165233,7 +165241,8 @@
                             },
                             "set_editing": {
                                 "doc": [
-                                    "The name is a text field holding `text` (empty: the name)."
+                                    "The name is a text field holding `text` (empty: the name, or an empty field with the name as its",
+                                    "placeholder where [`Self::name_as_placeholder`] is set)."
                                 ],
                                 "fn_args": [
                                     {
@@ -165543,6 +165552,37 @@
                                     "type": "LocationBar"
                                 },
                                 "fn_body": "object.with_theme(theme)"
+                            },
+                            "set_name_as_placeholder": {
+                                "doc": [
+                                    "Whether the field opens empty with the name as its placeholder (typing replaces the name)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "name_as_placeholder": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_name_as_placeholder(name_as_placeholder)"
+                            },
+                            "with_name_as_placeholder": {
+                                "doc": [
+                                    "[`Self::set_name_as_placeholder`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "name_as_placeholder": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "LocationBar"
+                                },
+                                "fn_body": "object.with_name_as_placeholder(name_as_placeholder)"
                             }
                         },
                         "repr": "C"
