@@ -54,8 +54,22 @@ pub const BAND_BG: &str = "system:window-background";
 pub const QUIET_TEXT: &str = "system:secondary-text";
 /// The header line's icon.
 pub const HEADER_ICON: &str = "system:accent";
-/// The width of the category list (it gives way down to 100 px in a narrow window).
+/// The least width of the category list: it is as wide as its longest name needs (the names grow with the system's text size, a fixed
+/// width cut 'Navigation' to 'Navigati' at twice the size) up to 45 % of the dialog.
 pub const CATEGORY_WIDTH: &str = "180px";
+/// The window width below which the settings dialog stacks: the categories on top as a row that wraps, the options pane under them
+/// across the window, each row's label over its control (a 360 dp phone has no room for a list beside a pane, and a segmented
+/// control of four choices does not fit in what is left of it).
+pub const NARROW: &str = "@media (max-width: 599px)";
+/// The width below which a window is narrow ([`NARROW`]'s other half, for the code that chooses what to build).
+pub const NARROW_WIDTH: f32 = 600.0;
+
+/// Whether a window `width` px wide is narrow: the settings dialog stacks. A width that is not a number is narrow (the layout that
+/// fits every screen).
+#[must_use]
+pub fn narrow(width: f32) -> bool {
+    !(width.is_finite() && width >= NARROW_WIDTH)
+}
 /// The width of a row's label column (it gives way down to 72 px).
 pub const LABEL_WIDTH: &str = "160px";
 
@@ -72,17 +86,15 @@ pub fn row(label_text: &str, control: Dom) -> Dom {
     };
     Dom::create_div()
         .with_class("appkit-row")
-        // A control that does not fit beside its label goes under it (a phone's pane is 250 px wide
-        // and a three-choice `Segmented` is 180 px at the least: it was cut at the pane's edge).
-        .with_css(
-            "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; row-gap: 2px; \
-             padding: 4px 0px; min-width: 0px;",
-        )
+        .with_css(format!(
+            "display: flex; flex-direction: row; align-items: center; padding: 4px 0px; \
+             min-width: 0px; {NARROW} {{ flex-direction: column; align-items: flex-start; }}"
+        ))
         .with_child(
             Dom::create_div()
                 .with_css(format!(
                     "width: {LABEL_WIDTH}; flex-shrink: 1; min-width: 72px; padding-right: 8px; \
-                     font-size: 13px;"
+                     font-size: 13px; {NARROW} {{ width: auto; padding-bottom: 2px; }}"
                 ))
                 .with_child(text(label(label_text))),
         )
@@ -163,6 +175,18 @@ pub struct CategoryItem<'a> {
     pub rule_before: bool,
 }
 
+/// The category list's style: at least [`CATEGORY_WIDTH`] wide, as wide as its longest name needs up to 45 % of the dialog; in a narrow
+/// window ([`NARROW`]) the row of the stacked form.
+fn category_list_css() -> String {
+    format!(
+        "width: auto; min-width: {CATEGORY_WIDTH}; max-width: 45%; flex-shrink: 0; min-height: 0px; \
+         padding: 4px 0px; background: {PANE_BG}; border: 1px solid {PANE_EDGE}; \
+         overflow-y: auto; overflow-x: hidden; @theme(flora) {{ background: \
+         system:window-background; }} {NARROW} {{ width: auto; min-width: 0px; max-width: 100%; flex-shrink: 0; \
+         flex-direction: row; flex-wrap: wrap; }}"
+    )
+}
+
 /// The category list: `items` top to bottom, the `chosen` one on the selection's colour. A
 /// click on an item - or Enter / Space on it focused - calls `on_pick` with `data(index)`. A
 /// screen reader hears the items as tabs, the chosen one selected.
@@ -179,8 +203,9 @@ pub fn category_list(
     let mut children = Vec::with_capacity(items.len() + 2);
     for (index, item) in items.iter().enumerate() {
         if item.rule_before {
+            // (a divider between the groups of a list; in the wrapping row of a narrow window it is not drawn)
             children.push(Dom::create_div().with_css(format!(
-                "height: 1px; margin: 5px 8px; background: {PANE_EDGE}; flex-shrink: 0;"
+                "height: 1px; margin: 5px 8px; background: {PANE_EDGE}; flex-shrink: 0; {NARROW} {{ display: none; }}"
             )));
         }
         let css = if index == chosen {
@@ -206,16 +231,7 @@ pub fn category_list(
             on_pick,
         ));
     }
-    column(
-        &format!(
-            "width: {CATEGORY_WIDTH}; flex-shrink: 1; min-width: 100px; min-height: 0px; \
-             padding: 4px 0px; background: {PANE_BG}; border: 1px solid {PANE_EDGE}; \
-             overflow-y: auto; overflow-x: hidden; @theme(flora) {{ background: \
-             system:window-background; }}"
-        ),
-        children,
-    )
-    .with_id(id)
+    column(&category_list_css(), children).with_id(id)
 }
 
 /// The options pane right of the list: it scrolls, and holds `children` in one column that
@@ -228,7 +244,7 @@ pub fn options_pane(id: &str, children: Vec<Dom>) -> Dom {
             "display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; min-width: \
              0px; min-height: 0px; margin-left: 8px; background: {PANE_BG}; border: 1px solid \
              {PANE_EDGE}; overflow-y: auto; overflow-x: hidden; @theme(flora) {{ background: \
-             system:window-background; }}"
+             system:window-background; }} {NARROW} {{ margin-left: 0px; margin-top: 8px; }}"
         ))
         .with_child(column(
             "flex-shrink: 0; min-width: 0px; padding: 12px 18px 18px 18px;",
@@ -300,12 +316,16 @@ pub fn dialog(id: &str, categories: Dom, pane: Dom, buttons: Dom) -> Dom {
         ))
         .with_child(
             Dom::create_div()
-                .with_css(
+                .with_css(format!(
                     "display: flex; flex-direction: row; flex-grow: 1; min-height: 0px; \
-                     min-width: 0px; padding: 10px 10px 0px 10px;",
-                )
+                     min-width: 0px; padding: 10px 10px 0px 10px; {NARROW} {{ flex-direction: column; }}"
+                ))
                 .with_child(categories)
                 .with_child(pane),
         )
         .with_child(buttons)
 }
+
+#[cfg(test)]
+#[path = "look_test.rs"]
+mod look_test;
