@@ -244,7 +244,8 @@ extern "C" fn on_day_drop(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 // ==== The planned month on a phone ====
 
-const PHONE_MONTH: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;";
+// The month scrolls as a whole (a short window, a large text size): the grid keeps its height, the day's rows follow it.
+const PHONE_MONTH: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto;";
 const PHONE_GRID: &str = "display: flex; flex-direction: column; flex-shrink: 0; padding: 0px 8px 4px 8px;";
 const PHONE_WEEKDAYS: &str = "display: flex; flex-direction: row; flex-shrink: 0;";
 const PHONE_WEEKDAY: &str = "flex-grow: 1; flex-basis: 0px; min-width: 0px; padding: 2px 0px; text-align: center; \
@@ -268,7 +269,7 @@ const DOTS_MORE: &str = "font-size: 0.625rem; line-height: 8px; color: system:se
 const DAY_HEAD: &str = "display: flex; flex-direction: row; align-items: center; gap: 8px; flex-shrink: 0; \
                         padding: 8px 16px 4px 16px; border-top: 1px solid system:separator;";
 const DAY_TITLE: &str = "font-size: 0.9375rem; font-weight: bold; flex-grow: 1; min-width: 0px;";
-const DAY_LIST: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto;";
+const DAY_LIST: &str = "display: flex; flex-direction: column; flex-shrink: 0;";
 const DAY_NOTHING: &str = "font-size: 0.8125rem; color: system:tertiary-text; padding: 8px 16px;";
 
 /// The planned month for a finger: the bar, the weekdays, the weeks with a day's number over a dot per planned
@@ -382,7 +383,7 @@ fn day_list(s: &Tasks, app: &RefAny, day: NaiveDate, now: NaiveDateTime) -> Dom 
         rows.add_child(list::row(s, app, &s.tasks[i], now, true));
     }
     Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
+        .with_css("display: flex; flex-direction: column; flex-shrink: 0;")
         .with_child(head)
         .with_child(rows)
 }

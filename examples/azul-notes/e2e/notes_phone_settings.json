@@ -1,7 +1,7 @@
 [
   {
     "name": "aznotes_phone_settings_open_from_the_file_sheet_and_close_with_escape",
-    "description": "On a phone (AZNOTES_FORM=phone, 411 x 760) File's ... sheet opens the kit's settings page in the window, and Escape comes back to the frame: the page itself is azul-appkit's and the picture is the evidence of how it fits a phone.",
+    "description": "On a phone (AZNOTES_FORM=phone, 411 x 760) File's ... sheet opens the kit's settings page in the window, and Escape comes back to the frame: the page itself is azul-appkit's (stacked under 600 px since WP-E2's change) and the picture is the evidence of how it fits a phone.",
     "only_on": [
       "linux",
       "windows",
@@ -120,7 +120,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Settings from File's sheet on a phone: the kit's settings page (categories and the page) in the same 411 dp window - the kit's own layout, which has no phone form yet"
+        "text": "SHOT Settings from File's sheet on a phone: the kit's settings page in the same 411 dp window, stacked under 600 px (the categories as a row on top, the page under them, each label over its control)"
       },
       {
         "op": "take_screenshot"
