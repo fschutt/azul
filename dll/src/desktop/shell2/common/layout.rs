@@ -1778,7 +1778,14 @@ pub fn regenerate_layout(
                 retained.styled_dom.rebuild_derived_node_lists();
             }
 
-            if !window_size_changed && !safe_area_moved_precheck && !overlay_retires {
+            // The popups too: one that opened, closed or moved since the root was laid out has to be laid out
+            // (an overlay) or grafted (a dock) although the DOM reads alike. A build that is not the one
+            // before node for node - an icon that resolves to several nodes, a frame the engine draws - never
+            // takes the pre-cascade exit above, so this exit is the one such an app takes on every pass: with
+            // no check here the box the open asked for was never laid out and the popup stayed invisible.
+            let popups_moved = layout_window.transient_overlays_changed()
+                || layout_window.transient_docks_changed();
+            if !window_size_changed && !safe_area_moved_precheck && !overlay_retires && !popups_moved {
                 // Queue `VirtualView` re-invocations whose backing data changed despite equivalent DOM.
                 layout_window.queue_virtual_view_reinvoke_after_rebuild();
                 // And the caret an app asked for with this rebuild (the pre-cascade
