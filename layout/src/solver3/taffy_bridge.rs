@@ -764,17 +764,7 @@ fn main_axis_is_the_width(styled_dom: &StyledDom, id: NodeId) -> bool {
 /// `width: 36px; flex-basis: 0px` item out as wide as its 18 px column, and the column's `overflow-x: hidden` cut off what stood out
 /// of the item (the rail's hit slop). Where the parent is no flex container the basis has no meaning and the width stays.
 fn definite_basis_takes_the_width(styled_dom: &StyledDom, id: NodeId, basis: Dimension, taffy_style: &mut Style) {
-    // DIAGNOSTIC (temporary, never lands): AZ_NO_BASIS_SHIM turns the shim off, AZ_SHIM_TRACE names where it cleared a width
-    if basis != Dimension::auto() && main_axis_is_the_width(styled_dom, id) && std::env::var_os("AZ_NO_BASIS_SHIM").is_none() {
-        if std::env::var_os("AZ_SHIM_TRACE").is_some() && taffy_style.size.width != Dimension::auto() {
-            eprintln!(
-                "[SHIM] test={} node={} width={:?} basis={:?}",
-                std::thread::current().name().unwrap_or("?"),
-                id.index(),
-                taffy_style.size.width,
-                basis
-            );
-        }
+    if basis != Dimension::auto() && main_axis_is_the_width(styled_dom, id) {
         taffy_style.size.width = Dimension::auto();
     }
 }
@@ -3674,6 +3664,22 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
                     // stored min-content is that width (its css-sizing
                     // contribution); the content's own is what this layout
                     // at min-content just measured.
+                    //
+                    // KNOWN DEVIATION (SIDEBAR ledger S27, the open-items
+                    // ledger "Flex: automatic minimum of an EMPTY box with its
+                    // own width"): the automatic minimum size of a flex item is
+                    // min(content size suggestion, specified size suggestion)
+                    // (CSS Flexbox 4.5), and the content size suggestion of a
+                    // box with no content is 0. `content_width > 0.0` sends an
+                    // EMPTY box to the next arm, `intrinsic.min_content_width`,
+                    // which `calculate_intrinsic_sizes` set to the box's OWN
+                    // width (its min-content CONTRIBUTION, not its content): a
+                    // row item `width: 200px; flex-basis: 50px` is 200 wide
+                    // here, 50 in Chrome (the two `#[ignore]`d tests of
+                    // `e2e/flex_item_ops_tests.rs` carry the numbers). Allowing
+                    // 0 here changes the minimum of every empty box with its
+                    // own width in every flex row (spacers, swatches): its own
+                    // commit behind the golden corpus, WPT and the reftests.
                     AvailableSpace::MinContent
                         if content_size_query
                             && content_width > 0.0
