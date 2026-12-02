@@ -74,6 +74,11 @@ fn strip_of(header: &Dom) -> &Dom {
         .expect("a touch header holds its strip")
 }
 
+/// The node type of the text a text pill shows: the pill holds its label in a block of its own, the text is that block's child.
+fn label_text_of(pill: &Dom) -> &NodeType {
+    pill.children.as_ref()[0].children.as_ref()[0].root.get_node_type()
+}
+
 fn pills_of(strip: &Dom) -> Vec<&Dom> {
     strip
         .children
@@ -233,7 +238,7 @@ fn a_strip_with_a_tab_that_names_no_icon_stays_on_text_unless_icons_are_asked_fo
     let text = phone(4).with_icons(named.clone()).dom();
     for pill in pills_of(strip_of(&text)) {
         assert!(!classes_of(pill).contains(&ICON_PILL_CLASS.to_string()));
-        assert!(matches!(pill.children.as_ref()[0].root.get_node_type(), NodeType::Text(_)));
+        assert!(matches!(label_text_of(pill), NodeType::Text(_)));
     }
     // `Icons`: every pill an icon, the placeholder where the name is missing.
     let squares = phone(4).with_icons(named).with_labels(TabLabels::Icons).dom();
@@ -251,7 +256,7 @@ fn a_tab_bar_with_no_icons_at_all_is_the_text_it_always_was() {
         .with_status_bar(band_of(DisplayPreset::Pixel8, 411.0, 914.0))
         .dom();
     for pill in pills_of(strip_of(&dom)) {
-        assert!(matches!(pill.children.as_ref()[0].root.get_node_type(), NodeType::Text(_)));
+        assert!(matches!(label_text_of(pill), NodeType::Text(_)));
     }
 }
 
@@ -262,7 +267,7 @@ fn text_is_the_text_even_where_every_tab_has_an_icon() {
     assert_eq!(pills.len(), 4);
     for pill in pills {
         assert!(!classes_of(pill).contains(&ICON_PILL_CLASS.to_string()));
-        assert!(matches!(pill.children.as_ref()[0].root.get_node_type(), NodeType::Text(_)));
+        assert!(matches!(label_text_of(pill), NodeType::Text(_)));
     }
 }
 

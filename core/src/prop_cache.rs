@@ -3708,6 +3708,20 @@ impl CssPropertyCache {
             let conditions = conds.as_slice();
             if conditions.is_empty() {
                 state == PseudoStateType::Normal
+            } else if state != PseudoStateType::Normal
+                && !conditions
+                    .iter()
+                    .any(|c| matches!(c, DynamicSelector::PseudoState(_)))
+            {
+                // A declaration that is conditional on the theme, the viewport or the OS and names no
+                // pseudo-state is the declaration of the Normal state under a gate, as an unconditional
+                // one is (the inheritance gives it the same state: `decl_state`). It matched in EVERY
+                // state tier before, so a node under the pointer, a finger or the focus took it over an
+                // unconditional declaration written after it: the ribbon's desktop chrome pins
+                // `display: flex` over its viewport-conditional `display: none`, and its tab bar was
+                // `display: none` while the pointer was over one of its tabs, in a window of 720 px or
+                // less.
+                false
             } else if state == PseudoStateType::Placeholder
                 && !conditions.iter().any(|c| {
                     matches!(
