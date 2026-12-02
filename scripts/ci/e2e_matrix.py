@@ -214,6 +214,21 @@ def android_shot_dir(package, stem):
     return base + stem[:max(room, 1)]
 
 
+# The runtime permissions an app asks for while a scenario file runs, granted once after the install. A system permission dialog is a task of
+# its own and STAYS in front of the app's next cold start: the notification right that AzClock asks for when its first alarm is armed left the
+# permission controller's dialog on top, `am start` answered "delivered to the running top-most instance" and the next three files of the clock
+# were "the app never started" (run 46947688844, the system's lines in raw/android/clock_pages.txt). A package that did not declare a permission
+# answers `pm grant` with an error, which is ignored.
+RUNTIME_PERMISSIONS = ("android.permission.POST_NOTIFICATIONS",)
+# the package that shows the dialogs: stopped before every start, so that a dialog an earlier file left (an app's other rights) is gone
+PERMISSION_DIALOG_PACKAGE = "com.android.permissioncontroller"
+
+
+def grant_commands(package):
+    """The shell commands that grant `package` the runtime permissions a scenario file may make it ask for."""
+    return [f"pm grant {package} {permission}" for permission in RUNTIME_PERMISSIONS]
+
+
 def run_android(scns, apks, out, serial="", timeout=240, shots=""):
     """The Android run: per host app its APK is installed once; per file the scenario is pushed, its path becomes `debug.az.e2e`, the app
     is started cold and the file's report is read from logcat when the process has exited. `shots`: a folder on this machine; the engine's
@@ -243,6 +258,9 @@ def run_android(scns, apks, out, serial="", timeout=240, shots=""):
             devices[host] = dev if "Success" in install else None
             if devices[host] is None:
                 print(f"install of {host} failed: {install.strip()[-160:]}")
+            else:
+                for command in grant_commands(dev.package):
+                    dev.sh(command)
         dev = devices[host]
         if dev is None:
             records += not_applicable(scn, "android", f"the e2e APK of {host} did not install")
@@ -256,6 +274,7 @@ def run_android(scns, apks, out, serial="", timeout=240, shots=""):
         shot_dev = android_shot_dir(dev.package, stem) if shots else ""
         dev.sh(f"setprop debug.az.env 'AZ_E2E_SHOT_DIR={shot_dev or '/data/user/0/' + dev.package + '/cache'}'")
         dev.sh(f"am force-stop {dev.package}")
+        dev.sh(f"am force-stop {PERMISSION_DIALOG_PACKAGE}")
         dev.adb("logcat", "-c")
         started = time.time()
         launched = dev.launch(cold=True)
