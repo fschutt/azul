@@ -280,15 +280,20 @@ impl AndroidWindow {
     /// Drains queued TalkBack accessibility actions on the event-loop thread and dispatches them
     /// through `LayoutWindow::process_accessibility_action` (Java UI thread `performAction` cannot
     /// mutate `LayoutWindow` directly).
+    ///
+    /// Answers whether an action ran: the caller then runs an event pass, which sees what the actions
+    /// moved (the focus, the scroll offsets, the selection) and reports the weight of it.
     #[cfg(feature = "a11y")]
-    pub fn process_accessibility_actions(&mut self) {
+    pub fn process_accessibility_actions(&mut self) -> bool {
         let mut actions = Vec::new();
         while let Some(action) = self.bridge.accessibility.poll_action() {
             actions.push(action);
         }
         if actions.is_empty() {
-            return;
+            return false;
         }
+        // Snapshot -> mutate -> pass, as every shell's change of the window's state.
+        self.snapshot_window_state_baseline("android.a11y_actions");
         // The callbacks an action maps to run inside (and ask for a new DOM themselves when
         // the app must rebuild: `dispatch_accessibility_actions`), the display list and the
         // accessibility tree are marked dirty.
@@ -298,6 +303,7 @@ impl AndroidWindow {
         // set while having genuinely changed the screen. Not the app's whole `layout()`
         // (E77: it ran after every TalkBack action).
         self.needs_rerender = true;
+        true
     }
 
     /// Rebuilds the virtual-view tree snapshot and invalidates the Java accessibility provider.
@@ -757,7 +763,12 @@ pub fn android_main(app: AndroidApp) {
 
         // Apply TalkBack accessibility actions queued from the Java UI thread.
         #[cfg(feature = "a11y")]
-        window.process_accessibility_actions();
+        if window.process_accessibility_actions() {
+            // The pass sees what the actions moved (a focus that needs its `:focus` look, a selection) and
+            // reports it at the weight it has; the app's `layout()` runs only when a callback asked for it.
+            let r = window.process_window_events(0);
+            follow_ui_result(&mut window, r);
+        }
 
         // Drain queued Java-thread theme changes via snapshot -> mutate -> pass.
         drain_pending_theme(&mut window);

@@ -153,4 +153,16 @@ fn the_android_accessibility_actions_repaint_and_do_not_rebuild_the_dom_unasked(
         "an accessibility action asks for a new DOM whatever it did"
     );
     assert!(actions.contains("needs_rerender"), "the action's change is shown: a repaint");
+
+    // The loop follows the actions with an event pass at the weight it has: a focus the action moved is restyled by it.
+    let site = code_of(between(
+        ANDROID_MOD_RS,
+        "if window.process_accessibility_actions()",
+        "drain_pending_theme(&mut window);",
+    ));
+    assert!(
+        site.contains("process_window_events") && site.contains("follow_ui_result"),
+        "the actions are followed by an event pass and its result at its weight"
+    );
+    assert!(!site.contains("request_regeneration"), "the loop asks for no new DOM either");
 }
