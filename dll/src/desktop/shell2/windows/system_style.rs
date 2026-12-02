@@ -9,6 +9,7 @@ use alloc::string::String;
 use core::ffi::c_void;
 
 use azul_css::{
+    accessibility_raw::RawWindows,
     corety::AzString,
     dynamic_selector::{BoolCondition, OsVersion},
     props::basic::color::{ColorU, OptionColorU},
@@ -37,6 +38,11 @@ const SPI_GETFONTSMOOTHINGTYPE: u32 = 0x200A;
 const SPI_GETWHEELSCROLLLINES: u32 = 0x0068;
 const SPI_GETMOUSEHOVERTIME: u32 = 0x0066;
 const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+const SPI_GETHIGHCONTRAST: u32 = 0x0042;
+const SPI_GETSCREENREADER: u32 = 0x0046;
+const SPI_GETMESSAGEDURATION: u32 = 0x2016;
+/// `HCF_HIGHCONTRASTON`: a high contrast (contrast) theme is in force.
+const HCF_HIGHCONTRASTON: u32 = 0x0000_0001;
 const SPI_GETKEYBOARDCUES: u32 = 0x100A;
 const SPI_GETBEEP: u32 = 0x0001;
 const SPI_GETCARETWIDTH: u32 = 0x2006;
@@ -137,6 +143,9 @@ pub(crate) fn discover_timed(
     startup.mark("style:user32_loaded");
 
     let mut style = defaults::windows_11_light();
+    // What Windows says of the user's accessibility settings (the registry and
+    // `SystemParametersInfo`), filled below and turned into the typed preferences at the end.
+    let mut raw = RawWindows::default();
 
     unsafe {
         // Input metrics
@@ -242,33 +251,20 @@ pub(crate) fn discover_timed(
 
         // Animation metrics
         {
-            let mut anim: i32 = 1;
-            (u32_lib.SystemParametersInfoW)(
-                SPI_GETCLIENTAREAANIMATION,
-                0,
-                &mut anim as *mut i32 as *mut c_void,
-                0,
-            );
-            let mut kb_cues: i32 = 0;
-            (u32_lib.SystemParametersInfoW)(
-                SPI_GETKEYBOARDCUES,
-                0,
-                &mut kb_cues as *mut i32 as *mut c_void,
-                0,
-            );
+            // What `SystemParametersInfo` says of the user's accessibility settings; an option
+            // whose call failed is one nobody answered, and the style keeps its default.
+            read_spi_preferences(&u32_lib, &mut raw);
+            let anim = raw.client_area_animation.unwrap_or(true);
+            let kb_cues = raw.keyboard_cues.unwrap_or(false);
             style.animation = azul_css::system::AnimationMetrics {
-                animations_enabled: anim != 0,
+                animations_enabled: anim,
                 animation_duration_factor: 1.0,
-                focus_indicator_behavior: if kb_cues != 0 {
+                focus_indicator_behavior: if kb_cues {
                     azul_css::system::FocusBehavior::AlwaysVisible
                 } else {
                     azul_css::system::FocusBehavior::KeyboardOnly
                 },
             };
-            if anim == 0 {
-                style.prefers_reduced_motion = azul_css::dynamic_selector::BoolCondition::True;
-                style.accessibility.prefers_reduced_motion = true;
-            }
         }
 
         // Audio metrics
@@ -295,25 +291,23 @@ pub(crate) fn discover_timed(
     startup.mark("style:theme_and_accent_read");
     style.os_version = detect_windows_version();
     startup.mark("style:version_read");
-    style.language = azul_css::system::SystemLanguage::resolve(
-        detect_language_windows().as_str(),
-        known_languages,
-    );
+    style.language = reported_language(known_languages).unwrap_or_else(|| {
+        azul_css::system::SystemLanguage::resolve(detect_language_windows().as_str(), known_languages)
+    });
     startup.mark("style:language_read");
 
-    let rm = detect_windows_reduced_motion();
-    if rm == BoolCondition::True {
-        style.prefers_reduced_motion = BoolCondition::True;
-        style.accessibility.prefers_reduced_motion = true;
-    }
-    let hc = detect_windows_high_contrast();
-    if hc == BoolCondition::True {
-        style.prefers_high_contrast = BoolCondition::True;
-        style.accessibility.prefers_high_contrast = true;
+    // The registry half of the settings (the text size slider, the transparency effects, the pointer
+    // size, the colour filters, mono audio) and the fallbacks of the two `SystemParametersInfo`
+    // answers that did not come.
+    read_windows_registry_preferences(&mut raw);
+    let high_contrast = raw.high_contrast == Some(true);
+    style.set_preferences(raw.into_preferences());
+    if raw.dynamic_scrollbars == Some(false) {
+        style.scrollbar_preferences.visibility = azul_css::system::ScrollbarVisibility::Always;
     }
 
     // GetSysColor stays light in dark mode; use the palette of the discovered theme (not under high contrast).
-    if hc != BoolCondition::True {
+    if !high_contrast {
         let theme = style.mode;
         azul_css::system::adopt_theme_palette(
             &mut style,
@@ -343,6 +337,7 @@ pub(crate) fn discover_timed(
 type FnRegGetValueW =
     unsafe extern "system" fn(isize, *const u16, *const u16, u32, *mut u32, *mut c_void, *mut u32) -> i32;
 type FnGetUserDefaultLocaleName = unsafe extern "system" fn(*mut u16, i32) -> i32;
+type FnGetUserPreferredUiLanguages = unsafe extern "system" fn(u32, *mut u32, *mut u16, *mut u32) -> i32;
 
 /// `HKEY_CURRENT_USER` and `HKEY_LOCAL_MACHINE`: predefined handles, sign-extended like the header's casts.
 const HKEY_CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
@@ -353,6 +348,11 @@ const RRF_RT_ANY: u32 = 0x0000_ffff;
 const REG_READ_MAX: usize = 1024;
 /// `LOCALE_NAME_MAX_LENGTH`.
 const LOCALE_NAME_MAX_LENGTH: usize = 85;
+/// `MUI_LANGUAGE_NAME`: the languages of `GetUserPreferredUILanguages` as names (`de-DE`), not as ids.
+const MUI_LANGUAGE_NAME: u32 = 0x8;
+/// The most UTF-16 units of the user's list of languages that are read: a handful of languages of five to ten
+/// letters each; a list that is longer than this is a broken answer.
+const UI_LANGUAGES_MAX: usize = 1024;
 
 /// A library of the system loaded for one read (like [`User32`]), with one function out of it.
 fn load_symbol(library: &[u8], symbol: &[u8]) -> Option<(*mut c_void, *mut c_void)> {
@@ -443,6 +443,56 @@ fn user_locale_name() -> Option<String> {
     name
 }
 
+/// The first of the user's preferred UI languages (`GetUserPreferredUILanguages`: the list of Settings > Time &
+/// language > Language in the person's order), as a name: `de-DE`. The language the display and the apps'
+/// resources are in, which is not the regional format (`user_locale_name`): a person may read English and have
+/// German dates.
+fn preferred_ui_language() -> Option<String> {
+    let (handle, address) = load_symbol(b"kernel32.dll\0", b"GetUserPreferredUILanguages\0")?;
+    // SAFETY: `address` is GetUserPreferredUILanguages (the signature is Microsoft's): the first call
+    // asks for the size of the list in UTF-16 units (a null buffer), the second fills a buffer of that
+    // size, which is a list of NUL-terminated names ended by one more NUL.
+    let first = unsafe {
+        let get_languages: FnGetUserPreferredUiLanguages = core::mem::transmute(address);
+        let mut count = 0_u32;
+        let mut length = 0_u32;
+        let sized =
+            get_languages(MUI_LANGUAGE_NAME, &mut count, core::ptr::null_mut(), &mut length) != 0;
+        if sized && length > 1 && length as usize <= UI_LANGUAGES_MAX {
+            let mut buffer = vec![0_u16; length as usize];
+            if get_languages(MUI_LANGUAGE_NAME, &mut count, buffer.as_mut_ptr(), &mut length) != 0 {
+                let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(0);
+                (end > 0).then(|| String::from_utf16_lossy(&buffer[..end]))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    // SAFETY: the handle came from LoadLibraryA above.
+    unsafe {
+        FreeLibrary(handle);
+    }
+    first
+}
+
+/// The tag of the language Windows reports now: the first preferred UI language, else the name of the user's
+/// regional format locale. Two cheap system calls, no process, no registry: what the once-a-second read and the
+/// discovery of the style both ask, so that they agree.
+pub(crate) fn read_language_tag() -> Option<String> {
+    preferred_ui_language()
+        .or_else(user_locale_name)
+        .filter(|tag| !tag.is_empty())
+}
+
+/// The language Windows reports, as `known` resolves it (the right-to-left-ness of the app's languages).
+pub(crate) fn reported_language(
+    known: &[azul_css::system::SystemLanguage],
+) -> Option<azul_css::system::SystemLanguage> {
+    azul_css::system::SystemLanguage::from_platform_tag(&read_language_tag()?, known)
+}
+
 /// Enhances `style` with registry-based dark-mode and accent-color settings.
 fn discover_windows_cli_extras(style: &mut azul_css::system::SystemStyle) {
     // Dark mode detection via registry
@@ -472,6 +522,111 @@ fn discover_windows_cli_extras(style: &mut azul_css::system::SystemStyle) {
     });
     if let Some(accent) = accent {
         windows_accent::apply_accent(style, accent);
+    }
+}
+
+/// One `REG_DWORD` of the current user's hive, `None` when the key or the value is not there.
+fn registry_dword(subkey: &str, name: &str) -> Option<u32> {
+    let (value_type, bytes) = registry_value(HKEY_CURRENT_USER, subkey, name)?;
+    // 4 is REG_DWORD
+    if value_type != 4 {
+        return None;
+    }
+    Some(u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?))
+}
+
+/// What `SystemParametersInfo` says of the user's accessibility settings: the client-area animation
+/// switch, the keyboard cues, the high-contrast scheme, the screen-reader flag and how long a
+/// notification stays. A call that fails leaves its option `None`: nobody answered.
+fn read_spi_preferences(user32: &User32, raw: &mut RawWindows) {
+    /// The `HIGHCONTRASTW` the system fills (`cbSize`, `dwFlags`, the name of the scheme, which is
+    /// not asked for: a null pointer).
+    #[repr(C)]
+    struct HighContrastW {
+        cb_size: u32,
+        flags: u32,
+        default_scheme: *mut u16,
+    }
+    let ask = |action: u32, size: u32, out: *mut c_void| -> bool {
+        // SAFETY: `out` points to a live value of the type `action` fills, `size` is what the
+        // action takes in `uiParam`.
+        unsafe { (user32.SystemParametersInfoW)(action, size, out, 0) != 0 }
+    };
+    let mut anim: i32 = 0;
+    if ask(SPI_GETCLIENTAREAANIMATION, 0, (&mut anim as *mut i32).cast()) {
+        raw.client_area_animation = Some(anim != 0);
+    }
+    let mut kb_cues: i32 = 0;
+    if ask(SPI_GETKEYBOARDCUES, 0, (&mut kb_cues as *mut i32).cast()) {
+        raw.keyboard_cues = Some(kb_cues != 0);
+    }
+    let mut contrast = HighContrastW {
+        cb_size: core::mem::size_of::<HighContrastW>() as u32,
+        flags: 0,
+        default_scheme: core::ptr::null_mut(),
+    };
+    if ask(
+        SPI_GETHIGHCONTRAST,
+        contrast.cb_size,
+        (&mut contrast as *mut HighContrastW).cast(),
+    ) {
+        raw.high_contrast = Some(contrast.flags & HCF_HIGHCONTRASTON != 0);
+    }
+    // A screen reader that told the system (Narrator, NVDA and JAWS set it).
+    let mut reader: i32 = 0;
+    if ask(SPI_GETSCREENREADER, 0, (&mut reader as *mut i32).cast()) {
+        raw.screen_reader = Some(reader != 0);
+    }
+    // "Show notifications for": the seconds a notification stays.
+    let mut seconds: u32 = 0;
+    if ask(SPI_GETMESSAGEDURATION, 0, (&mut seconds as *mut u32).cast()) {
+        raw.message_duration_s = Some(seconds);
+    }
+}
+
+/// The user's accessibility settings alone, as the typed preferences: the `SystemParametersInfo`
+/// answers and the registry values, nothing else of the style (no theme, no fonts, no colours).
+/// What the window's once-a-second poll asks; the system broadcasts none of the text size, the
+/// transparency switch or the pointer size reliably, and this is a dozen registry reads.
+pub(crate) fn read_preferences() -> Option<azul_css::accessibility::AccessibilityPreferences> {
+    let user32 = User32::load()?;
+    let mut raw = RawWindows::default();
+    read_spi_preferences(&user32, &mut raw);
+    read_windows_registry_preferences(&mut raw);
+    Some(raw.into_preferences())
+}
+
+/// The settings Windows keeps in the registry, for the preferences: the "Text size" slider of
+/// Settings > Accessibility (`TextScaleFactor`, a percentage that is absent while the slider is at its
+/// default), "Transparency effects", the pointer size, the colour filters, mono audio. The two
+/// `SystemParametersInfo` answers (high contrast, screen reader) are asked first by the caller; a
+/// high contrast it could not ask is read from the registry value the system keeps.
+fn read_windows_registry_preferences(raw: &mut RawWindows) {
+    raw.text_scale_percent = registry_dword(r"SOFTWARE\Microsoft\Accessibility", "TextScaleFactor");
+    raw.transparency_effects = registry_dword(
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        "EnableTransparency",
+    )
+    .map(|value| value != 0);
+    raw.cursor_base_size = registry_dword(r"Control Panel\Cursors", "CursorBaseSize");
+    raw.color_filter_active =
+        registry_dword(r"Software\Microsoft\ColorFiltering", "Active").map(|value| value != 0);
+    raw.color_filter_type = registry_dword(r"Software\Microsoft\ColorFiltering", "FilterType");
+    raw.mono_audio = registry_dword(
+        r"Software\Microsoft\Multimedia\Audio",
+        "AccessibilityMonoMixState",
+    )
+    .map(|value| value != 0);
+    // Narrator does not set the screen reader flag: its own running state does
+    raw.narrator_running =
+        registry_dword(r"Software\Microsoft\Narrator\NoRoam", "RunningState").map(|value| value != 0);
+    raw.magnifier_running =
+        registry_dword(r"Software\Microsoft\ScreenMagnifier", "RunningState").map(|value| value != 0);
+    // "Always show scroll bars" (Visual effects): 0 turns the overlay bars off
+    raw.dynamic_scrollbars =
+        registry_dword(r"Control Panel\Accessibility", "DynamicScrollbars").map(|value| value != 0);
+    if raw.high_contrast.is_none() {
+        raw.high_contrast = Some(detect_windows_high_contrast() == BoolCondition::True);
     }
 }
 
@@ -522,17 +677,6 @@ fn detect_windows_version() -> OsVersion {
     }
 }
 
-/// Check the `MinAnimate` registry key to detect reduced-motion preference.
-fn detect_windows_reduced_motion() -> BoolCondition {
-    if let Ok(output) = native_reg_query(r"HKCU\Control Panel\Desktop\WindowMetrics", &["MinAnimate"]) {
-        // MinAnimate = "0" means animations are disabled
-        if output.contains("\"0\"") || output.contains("    0") {
-            return BoolCondition::True;
-        }
-    }
-    BoolCondition::False
-}
-
 /// Check the `HighContrast` Flags registry value (bit 0 = HCF_HIGHCONTRASTON).
 fn detect_windows_high_contrast() -> BoolCondition {
     if let Ok(output) = native_reg_query(r"HKCU\Control Panel\Accessibility\HighContrast", &["Flags"]) {
@@ -550,12 +694,11 @@ fn detect_windows_high_contrast() -> BoolCondition {
     BoolCondition::False
 }
 
-/// Detects the Windows display language via `GetUserDefaultLocaleName`, falling back to registry `LocaleName`.
+/// Detects the Windows display language via `GetUserPreferredUILanguages` and then `GetUserDefaultLocaleName`
+/// (`read_language_tag`), falling back to registry `LocaleName`.
 fn detect_language_windows() -> AzString {
-    if let Some(lang) = user_locale_name() {
-        if !lang.is_empty() {
-            return AzString::from(lang);
-        }
+    if let Some(lang) = read_language_tag() {
+        return AzString::from(lang);
     }
 
     // Fallback: registry
