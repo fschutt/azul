@@ -1,0 +1,19 @@
+[
+  {
+    "name": "azul_widgets_the_soft_keyboard_does_not_cover_the_field_it_is_typed_in",
+    "description": "A phone's soft keyboard comes up over the 'Full name' field of the 'Every input type' form. The field is scrolled to the lower edge of the screen, where the keyboard will be; a click focuses it, the system raises its keyboard, and the engine, told the keyboard's height by the shell (Android's window insets, iOS's keyboard notification), scrolls the page until the field ends above the keyboard's top edge. assert_above_keyboard without a selector is about the focused field and fails while no keyboard is up, so it holds only for the real keyboard. A desktop has no soft keyboard: the test is for the phones.",
+    "only_on": ["android", "ios"],
+    "steps": [
+      { "op": "scroll_into_view", "selector": "#form-full-name", "block": "end", "behavior": "instant" },
+      { "op": "wait_frame" },
+      { "op": "wait_settled" },
+      { "op": "take_screenshot" },
+      { "op": "click", "selector": "#form-full-name" },
+      { "op": "wait", "ms": 1500, "real": true },
+      { "op": "wait_frame" },
+      { "op": "wait_settled" },
+      { "op": "assert_above_keyboard" },
+      { "op": "take_screenshot" }
+    ]
+  }
+]
