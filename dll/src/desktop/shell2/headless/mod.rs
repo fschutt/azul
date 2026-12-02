@@ -940,6 +940,15 @@ impl HeadlessWindow {
             ) {
                 self.service_frame(hotkey_result);
             }
+
+            // Phase 1c: what the system asked the app to open (a link, a file or a text sent to it:
+            // `simulate_open` of the e2e scripting, a phone's shell): the app's open handler runs
+            // here, as the phone shells' loops run it (`extra::open_files::pump`). Without this
+            // turn a request waited in the queue for ever in a headless window.
+            let open_result = crate::desktop::extra::open_files::pump(self);
+            if !matches!(open_result, azul_core::events::ProcessEventResult::DoNothing) {
+                self.service_frame(open_result);
+            }
         }
 
         // Phase 2: tick timers and threads

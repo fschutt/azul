@@ -16,7 +16,10 @@
 #      one under each system text size), and examples/azul-mail/e2e_sample/list_scroll.json and
 #      list_scroll_phone_text_2.json (a long sample mailbox, AZMAIL_SAMPLE_MESSAGES=2000 of a test
 #      build: the list scrolled by the mouse wheel to rows far past its window of 200, at the text
-#      size 1.0 on a desktop and 2.0 on a phone: the top row, the Preview and the offset exact);
+#      size 1.0 on a desktop and 2.0 on a phone: the top row, the Preview and the offset exact),
+#      and examples/azul-mail/e2e_sample/open_requests.json (the system's open requests, played
+#      with `simulate_open`: a mailto link, a link that is none, a file and a text reach the open
+#      handler and are answered);
 #   2. `scripts/azmail_e2e.py --phase frame` for the desktop and for the phone preset
 #      (`--form phone`, a 411 x 760 window): its checks, and the PNGs of the run (flora, light and
 #      dark, the sidebar expanded and as the rail, the Preview with its (?), File's location, the
@@ -36,7 +39,7 @@ export LD_LIBRARY_PATH="$link${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 status=0
 
 # 1. the scenario files: <file>:<form>:<window size>
-for scenario in e2e_sample/frame:desktop:1280x860 e2e_sample/frame_phone:phone:411x760 e2e_sample/text_size_phone_preset:phone:360x640 e2e_sample/text_size_scales:phone:360x640 e2e_sample/list_scroll:desktop:1280x860 e2e_sample/list_scroll_phone_text_2:phone:360x640; do
+for scenario in e2e_sample/frame:desktop:1280x860 e2e_sample/frame_phone:phone:411x760 e2e_sample/text_size_phone_preset:phone:360x640 e2e_sample/text_size_scales:phone:360x640 e2e_sample/list_scroll:desktop:1280x860 e2e_sample/list_scroll_phone_text_2:phone:360x640 e2e_sample/open_requests:desktop:1280x860; do
   IFS=: read -r path form size <<< "$scenario"
   file=$(basename "$path")
   # the long mailbox: 2000 synthetic messages (a test build only), the others have the sample's four

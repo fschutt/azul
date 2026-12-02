@@ -586,7 +586,47 @@ def audit(layout_answer, a11y_answer, state_answer, bars, orientation, scroll_an
         elif raw[at]["w"] == 0 and entry["w"] > 0:
             raw[at] = entry
     result["raw_keys"] = {"count": len(raw), "top": raw}
+    result["a11y_units"] = a11y_units(a11y, layout_by_id, scale, width_dp, bars)
     return result
+
+
+def a11y_units(a11y, layout_by_id, scale, width_dp, bars):
+    """WP-A11Y's E16 (master 3d2c8beee4, 3 Dec 2026): the accessibility tree is published at the density the layout was made with, in DEVICE pixels. Two questions: (1) the root group's
+    bounds equal the window's (the system's app bounds): portrait [0, 128, 1080, 2274] on the Pixel 8 image for every app (before the fix an empty AzReader library was published at 1.0:
+    [0, 48.8, 411.4, 866.3]); (2) a node's accessibility box divided by the density lies inside its layout node's BORDER box (the export is the content box inside it, inset by padding and
+    border; a hit-slop grown box would lie outside it by the slop): the count of nodes that do not is the mixed-units count. -> {"root_bounds": [...] | None, "app_bounds": [...] | None,
+    "root_matches_app": bool | None, "published_in_dp": bool, "compared": n, "outside": m, "outside_top": [...]}"""
+    out = {"root_bounds": None, "app_bounds": None, "root_matches_app": None, "published_in_dp": False, "compared": 0, "outside": 0, "outside_top": []}
+    by_id = {n.get("id"): n for n in a11y}
+    roots = []
+    for n in a11y:
+        up = by_id.get(n.get("parent"))
+        if (up is None or up.get("role") == "Window") and n.get("bounds") and n.get("dom_id") in (0, None):
+            roots.append(n)
+    if roots:
+        root = max(roots, key=lambda n: (n["bounds"][2] - n["bounds"][0]) * (n["bounds"][3] - n["bounds"][1]))
+        out["root_bounds"] = [round(float(v), 1) for v in root["bounds"]]
+        out["published_in_dp"] = bool(width_dp) and abs(float(root["bounds"][2]) - float(root["bounds"][0]) - width_dp) < 2.0 and scale > 1.01
+    app = (bars or {}).get("app")
+    if app:
+        out["app_bounds"] = [round(float(v), 1) for v in app]
+        if out["root_bounds"]:
+            out["root_matches_app"] = all(abs(a - b) <= 2.0 for a, b in zip(out["root_bounds"], out["app_bounds"]))
+    outside = []
+    for a in a11y:
+        b, lay = a.get("bounds"), layout_by_id.get(a.get("node_id"))
+        r = lay.get("rect") if lay else None
+        if not b or not r or a.get("hidden") or a.get("dom_id") not in (0, None) or r.get("width", 0) <= 0 or r.get("height", 0) <= 0:
+            continue
+        if (b[2] - b[0]) <= 0 or (b[3] - b[1]) <= 0:
+            continue
+        out["compared"] += 1
+        content = tuple(float(v) / scale for v in b)           # both are in SCREEN coordinates: the layout rects in dp (the body starts at y 48.8 under the status bar), the accessibility boxes in px
+        if not _inside(content, _rect_dp(r), slack=2.0):
+            outside.append(_entry(lay, a, content, f"accessibility box {[round(float(v), 1) for v in b]} px is not inside the layout box ({scale} px per dp)"))
+    out["outside"] = len(outside)
+    out["outside_top"] = outside[:8]
+    return out
 
 
 # ---- the report -------------------------------------------------------------------------------------------------------------------
@@ -654,6 +694,13 @@ def report_markdown(audits, label=""):
         rk = a["raw_keys"]
         out += [f"### Text that is a localisation key instead of words: {rk['count']}", ""]
         out += _table(rk["top"], ["node", "role", "text", "x", "y", "w", "h"])
+        au = a.get("a11y_units")
+        if au:
+            verdict = "matches" if au["root_matches_app"] else ("DOES NOT match" if au["root_matches_app"] is False else "cannot be compared with")
+            out += [f"### Accessibility tree units (device pixels, the window's own density): the root group {au['root_bounds']} {verdict} the app bounds {au['app_bounds']}"
+                    + ("; it is published in dp (width = the window's dp width)" if au["published_in_dp"] else "")
+                    + f"; {au['outside']} of {au['compared']} nodes have an accessibility box outside their layout box", ""]
+            out += _table(au["outside_top"], ["node", "role", "text", "x", "y", "w", "h", "why"])
         sw = a["sideways_scroll"]
         out += [f"### Scroll containers whose content is wider than the container: {sw['count']} of {sw['scrollers']} ({sw.get('page_level', sw['count'])} page-level: the page scrolls sideways; {sw.get('rows', 0)} rows by design)", ""]
         if sw["top"]:
