@@ -134,7 +134,6 @@ pub(crate) enum Action {
     Back,
     Forward,
     Up,
-    CloseBackstage,
     CloseWindow,
     ShowTransfers,
     // File (Windows 8's File menu)
@@ -640,7 +639,6 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         Action::Undo => undo(info, app, s),
         Action::RestoreFromTrash => restore_from_trash(info, app, s),
         Action::Go(place) => go(info, app, s, place, true),
-        Action::CloseBackstage => s.backstage = None,
         Action::CloseWindow => info.close_window(),
         Action::ShowTransfers => {
             s.popups_opened += 1;
@@ -2795,7 +2793,6 @@ fn start_rename(s: &mut DriveState) {
     println!("AZDRIVE_RENAMING {}", entry.key);
     s.renaming = Some(Renaming {
         text: entry.display_name(s.settings.show_extensions),
-        is_folder: entry.is_folder,
         key: entry.key,
     });
 }

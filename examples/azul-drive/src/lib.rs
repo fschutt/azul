@@ -1017,7 +1017,6 @@ pub(crate) struct ClipboardItems {
 pub(crate) struct Renaming {
     pub key: String,
     pub text: String,
-    pub is_folder: bool,
 }
 
 /// What Ctrl+Z takes back.
@@ -3540,7 +3539,6 @@ pub(crate) extern "C" fn on_job_done(
                 println!("AZDRIVE_RENAMING {key}");
                 s.renaming = Some(Renaming {
                     text: key::last_segment(&key).to_string(),
-                    is_folder: key.ends_with('/'),
                     key,
                 });
                 let prefix = s.prefix().to_string();

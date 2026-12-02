@@ -1377,7 +1377,6 @@ pub(crate) struct FolderModel<'a> {
     pub order: Vec<&'a Entry>,
     /// Grouped: every group's header and how many items it holds.
     pub groups: Vec<(String, usize)>,
-    pub columns: usize,
     pub line_px: f32,
     pub lines: Vec<Line>,
     pub tops: Vec<f32>,
@@ -1425,7 +1424,6 @@ pub(crate) fn folder_model(s: &DriveState, width: f32) -> FolderModel<'_> {
     FolderModel {
         order,
         groups,
-        columns,
         line_px,
         lines,
         tops,
@@ -2039,11 +2037,10 @@ extern "C" fn on_grid_event(
             // Enter in that field: the file is renamed as Rename in Details renames it.
             IconGridEventKind::Renamed => {
                 let item = index.and_then(|i| keys.get(i)).cloned();
-                if let Some((key, entry)) = item.and_then(|key| s.entry(&key).cloned().map(|e| (key, e))) {
+                if let Some(key) = item.filter(|key| s.entry(key).is_some()) {
                     s.renaming = Some(crate::Renaming {
                         key,
                         text: typed.clone(),
-                        is_folder: entry.is_folder,
                     });
                     actions::commit_rename(info, app, s);
                 }

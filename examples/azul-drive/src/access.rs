@@ -159,6 +159,7 @@ pub(crate) fn refuses(s: &DriveState, action: &Action) -> Option<String> {
 }
 
 /// Why `action` does not run on a drive in `access` (`encrypted` or not); `None` when it does.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn refusal(action: &Action, access: DriveAccess, encrypted: bool) -> Option<String> {
     let op = op_of(action)?;

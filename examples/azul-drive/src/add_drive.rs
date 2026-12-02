@@ -1002,6 +1002,7 @@ impl AddDialog {
 
     /// The details the chosen method's provider wants from the app (none where its own page
     /// asks, or the method needs nothing): the fields under the pills.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn asked_fields(&self) -> Vec<PayerField> {
         self.choice()

@@ -42,6 +42,7 @@ fn resources() -> Vec<(&'static str, String)> {
 }
 
 /// Every resource the engine gets, per language: appkit's, AzDrive's, the error table.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn sources() -> Vec<(String, String)> {
     let own = resources();

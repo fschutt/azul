@@ -171,6 +171,7 @@ pub(crate) fn space_due(usage: Option<&DriveUsage>, now: u64) -> bool {
 
 /// The status line's part: "38 GB available" (of the quota, in stored bytes; an estimate:
 /// "about 38 GB available"), in the window's language.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn available_part(usage: &DriveUsage) -> Option<String> {
     let usage = usage.usage();
