@@ -12,6 +12,7 @@ use azul::desktop::shell2::{
 };
 use azul_core::{
     callbacks::{LayoutCallback, LayoutCallbackInfo},
+    display_features::DisplayPreset,
     dom::{Dom, DomId, NodeId},
     geom::{LogicalRect, LogicalSize},
     icon::{IconProviderHandle, SharedIconProvider},
@@ -22,7 +23,10 @@ use azul_css::{
     props::basic::pixel::{OptionPixelValue, PixelValue},
     system::SafeAreaInsets,
 };
-use azul_layout::window_state::WindowCreateOptions;
+use azul_layout::{
+    callbacks::CallbackChange,
+    window_state::{FullWindowState, WindowCreateOptions},
+};
 use rust_fontconfig::FcFontCache;
 
 struct AppState;
@@ -198,4 +202,78 @@ fn a_window_that_draws_under_the_bars_ignores_their_arrival() {
     assert_eq!(result, LayoutRegenerateResult::LayoutUnchanged);
     let root = root_rect(&window);
     assert_eq!((root.origin.y, root.size.height), (0.0, height));
+}
+
+/// What the e2e op `set_display_preset` does, and an app that flips `extend_into_safe_area`: push a window state whose FLAGS differ,
+/// through the arm every window-state change of a callback goes through.
+fn pushed(window: &mut HeadlessWindow, change: impl FnOnce(&mut FullWindowState)) {
+    let mut state = window.get_current_window_state().clone();
+    change(&mut state);
+    let _ = window.apply_user_change(&CallbackChange::ModifyWindowState { state });
+}
+
+/// A window whose passes are all served: the request it was born with is spent.
+fn settled(window: &mut HeadlessWindow) {
+    warm_up(window);
+    let _ = window.common.take_regeneration();
+}
+
+#[test]
+fn a_simulated_device_owes_the_layout_pass_that_puts_the_root_under_its_bars() {
+    // The preset is a window FLAG; the size does not change. A flag alone used to ask for no pass at all, so the root stayed where
+    // the last pass had put it until something else - a resize - asked for one.
+    let mut window = phone(360.0, 720.0, false);
+    settled(&mut window);
+    assert_eq!(root_rect(&window).origin.y, 0.0, "no bars known: the root fills the window");
+    assert!(!window.common.regeneration_pending(), "nothing is owed");
+
+    pushed(&mut window, |state| state.flags.display_preset = DisplayPreset::Pixel8);
+    assert!(
+        window.common.regeneration_pending(),
+        "the Pixel 8's bars are not the insets the root was laid out for: the pass is owed"
+    );
+    window.regenerate_layout().expect("the pass the preset asks for");
+    let on_the_pixel = root_rect(&window);
+    assert_eq!(on_the_pixel.origin.y, 48.0, "below the status bar");
+    assert_eq!(on_the_pixel.size.height, 720.0 - 48.0 - 24.0, "above the navigation bar");
+
+    let _ = window.common.take_regeneration();
+    pushed(&mut window, |state| state.flags.display_preset = DisplayPreset::Off);
+    assert!(window.common.regeneration_pending(), "the bars go away again: the root is laid out again");
+    window.regenerate_layout().expect("the pass the end of the simulation asks for");
+    assert_eq!((root_rect(&window).origin.y, root_rect(&window).size.height), (0.0, 720.0));
+}
+
+#[test]
+fn a_flag_that_moves_no_insets_owes_no_pass() {
+    // The preset of a window that draws under the bars moves nothing: its root fills the surface with or without a device.
+    let mut window = phone(360.0, 720.0, true);
+    settled(&mut window);
+    pushed(&mut window, |state| state.flags.display_preset = DisplayPreset::Pixel8);
+    assert!(
+        !window.common.regeneration_pending(),
+        "the root of a window that draws under the bars stands where it did: no pass"
+    );
+    // and the same state pushed again (what every repaint request of a scenario does) asks for nothing either
+    pushed(&mut window, |_| {});
+    assert!(!window.common.regeneration_pending());
+}
+
+#[test]
+fn a_window_that_starts_and_stops_drawing_under_the_bars_owes_the_pass_for_it() {
+    let mut window = phone(360.0, 720.0, false);
+    pushed(&mut window, |state| state.flags.display_preset = DisplayPreset::Pixel8);
+    settled(&mut window);
+    assert_eq!(root_rect(&window).origin.y, 48.0, "inside the bars of the device");
+
+    pushed(&mut window, |state| state.flags.extend_into_safe_area = true);
+    assert!(window.common.regeneration_pending(), "the root is to fill the surface now: the pass is owed");
+    window.regenerate_layout().expect("the pass the opt-in asks for");
+    assert_eq!((root_rect(&window).origin.y, root_rect(&window).size.height), (0.0, 720.0));
+
+    let _ = window.common.take_regeneration();
+    pushed(&mut window, |state| state.flags.extend_into_safe_area = false);
+    assert!(window.common.regeneration_pending(), "and inside them again");
+    window.regenerate_layout().expect("the pass the opt-out asks for");
+    assert_eq!(root_rect(&window).origin.y, 48.0);
 }

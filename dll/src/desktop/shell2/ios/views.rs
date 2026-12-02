@@ -119,6 +119,11 @@ impl IOSWindow {
         if let Some(below) = self.views_below.last() {
             self.common.adopt_surface_of(below);
         }
+        // It is a view pushed over another window: the engine draws its app bar when its window
+        // decorations ask for one (`azul_layout::view_bar`), and the page is laid out below it.
+        if let Some(layout_window) = self.common.layout_window.as_mut() {
+            layout_window.transient_windows.set_pushed_view(true);
+        }
         log_debug!(
             LogCategory::Window,
             "[iOS] a window of the app is pushed over the one on screen ({} below)",

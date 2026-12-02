@@ -447,3 +447,94 @@ fn a_phone_turned_over_from_one_landscape_to_the_other_moves_a_root_that_kept_it
     );
     nothing_lies_in_a_bar(&w, "852x393 turned over", (852.0, 393.0), (0.0, 21.0, 0.0, 59.0));
 }
+
+// ---------------------------------------------------------------------------------------------
+// A page that SCROLLS inside the root (the AzWidgets page on the Pixel 6 emulator, QA's baseline of
+// 2026-12-02: 411.43 x 914.29 dp, status bar 48.76, navigation bar 48). The root is inset by the
+// bars, the scroll container fills the root, so its viewport ends where the navigation bar begins:
+// the last content scrolls up to that edge and nothing needs a bottom padding of the bar's height. A
+// window that draws under the bars (`extend_into_safe_area`) has the whole surface for its page and
+// pads it itself.
+// ---------------------------------------------------------------------------------------------
+
+/// Cards in the scrolling page: `body(0) > page(1) > card(2) .. card(1 + CARDS)`.
+const CARDS: usize = 6;
+/// The bottom margin of every card.
+const CARD_MARGIN: f32 = 20.0;
+
+/// The page laid out in a `width` x `height` window under `insets`.
+fn lay_out_scrolling_page(width: f32, height: f32, insets: SafeAreaInsets, extend: bool) -> LayoutWindow {
+    let (css, _) = azul_css::parser2::new_from_str(
+        "body { margin: 0; width: 100%; height: 100%; } \
+         .page { height: 100%; overflow-y: auto; } \
+         .card { height: 300px; margin-bottom: 20px; }",
+    );
+    let mut page = Dom::create_div().with_class("page".into());
+    for _ in 0..CARDS {
+        page = page.with_child(Dom::create_div().with_class("card".into()));
+    }
+    let mut dom = Dom::create_body().with_child(page);
+    let styled_dom = StyledDom::create(&mut dom, css);
+    let mut layout_window = LayoutWindow::new(FcFontCache::build()).unwrap();
+    layout_window.safe_area_insets = insets;
+    let window_state = phone_state(width, height, extend);
+    let mut debug_messages = Some(Vec::new());
+    layout_window
+        .layout_and_generate_display_list(
+            styled_dom,
+            &window_state,
+            &RendererResources::default(),
+            &ExternalSystemCallbacks::rust_internal(),
+            &mut debug_messages,
+        )
+        .unwrap();
+    layout_window
+}
+
+/// `(the page's viewport, the bottom edge of the last card with the page scrolled to its end)`, window coordinates.
+fn viewport_and_last_card_at_the_end(w: &LayoutWindow) -> (LogicalRect, f32) {
+    let rects = every_rect(w);
+    let rect_of = |node: usize| rects.iter().find(|(n, _)| *n == node).map(|(_, r)| *r).expect("the node is laid out");
+    let page = rect_of(1);
+    let last = rect_of(1 + CARDS);
+    let max_scroll = w
+        .scroll_manager
+        .get_scroll_state(DomId::ROOT_ID, NodeId::new(1))
+        .expect("the page overflows, so it is a registered scroll container")
+        .max_scroll_offsets()
+        .1;
+    assert!(max_scroll > 0.0, "the page scrolls: {max_scroll}");
+    (page, last.origin.y + last.size.height - max_scroll)
+}
+
+#[test]
+fn a_page_scrolled_to_its_end_stops_above_the_navigation_bar() {
+    let (width, height, top, bottom) = (411.43_f32, 914.29_f32, 48.76_f32, 48.0_f32);
+    let w = lay_out_scrolling_page(width, height, side_insets(top, bottom, 0.0, 0.0), false);
+    let (viewport, last_bottom) = viewport_and_last_card_at_the_end(&w);
+    let eps = 0.05;
+    assert!(viewport.origin.y >= top - eps, "the page starts below the status bar: {}", viewport.origin.y);
+    assert!(
+        viewport.origin.y + viewport.size.height <= height - bottom + eps,
+        "the page's viewport ends where the navigation bar begins ({}): {}",
+        height - bottom,
+        viewport.origin.y + viewport.size.height
+    );
+    assert!(
+        last_bottom <= height - bottom + eps,
+        "scrolled to its end the last card's bottom edge is above the bar: {last_bottom} against {}",
+        height - bottom
+    );
+    // and it is the END: the card's bottom margin is all that is left below it, no padding of the bar's height is needed
+    let gap = viewport.origin.y + viewport.size.height - last_bottom;
+    assert!((gap - CARD_MARGIN).abs() < 0.5, "the last card ends {gap} px above the viewport's bottom edge, its margin is {CARD_MARGIN}");
+}
+
+#[test]
+fn a_window_that_draws_under_the_bars_scrolls_its_page_to_the_bottom_of_the_surface() {
+    let (width, height, top, bottom) = (411.43_f32, 914.29_f32, 48.76_f32, 48.0_f32);
+    let w = lay_out_scrolling_page(width, height, side_insets(top, bottom, 0.0, 0.0), true);
+    let (viewport, last_bottom) = viewport_and_last_card_at_the_end(&w);
+    assert_eq!((viewport.origin.y, viewport.size.height), (0.0, height), "the page is the whole surface: the app pads it itself");
+    assert!(last_bottom > height - bottom, "its last card reaches under the navigation bar: {last_bottom}");
+}

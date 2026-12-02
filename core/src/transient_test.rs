@@ -238,6 +238,27 @@ mod baked_style_tests {
         assert!((in_copy - 3.0).abs() < 0.01, "the copy: {in_copy}");
     }
 
+    /// The app's own `*` rules reach the copy: what `* { margin-bottom: 9px }` gives a block in the page it gives in the
+    /// popup window (they are no node's matched properties, so the copy of a node never carried them).
+    #[test]
+    fn the_apps_star_rule_is_in_the_copy_too() {
+        let (css, _) = azul_css::parser2::new_from_str("* { margin-bottom: 9px; }");
+        let popup = Dom::create_from_data(NodeData::create_node(NodeType::TransientWindow(
+            TransientWindowConfig::opened(),
+        )))
+        .with_child(Dom::create_div());
+        let mut body = Dom::create_body().with_child(popup);
+        let page = StyledDom::create(&mut body, css);
+        // body = 0, popup = 1, div = 2
+        let in_page = margin_bottom(&page, 2);
+        let copy = extract_subtree_as_dom(&page, NodeId::new(1)).expect("the popup's content");
+        let copy = StyledDom::create_from_dom(copy);
+        // the root (the popup, a block now) = 0, div = 1
+        let in_copy = margin_bottom(&copy, 1);
+        assert!((in_page - 9.0).abs() < 0.01, "the page: {in_page}");
+        assert!((in_copy - 9.0).abs() < 0.01, "the copy: {in_copy}");
+    }
+
     /// A node that declares nothing itself has what the sheet says, as before.
     #[test]
     fn a_sheet_rule_is_what_the_copy_has_of_a_node_that_declares_nothing() {

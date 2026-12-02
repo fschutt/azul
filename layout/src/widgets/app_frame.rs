@@ -61,6 +61,11 @@
 //! 7. TOUCH SIZES: a row, a slot of the rail and a button of the location block are 48 px tall on
 //!    a touch platform (Android's 48 dp, iOS's 44 pt); the rail's WIDTH is the one deliberate
 //!    exception (18 px drawn, 36 px hit): the user's design.
+//! 8. BACK AND ESCAPE: while a phone's drawer is open (the view pushed aside, the catcher over what is left of it) the Escape key,
+//!    which is what the engine's BACK runs after the popups and overlays, asks the app for the rail as a tap on the catcher does
+//!    (`SidebarEventKind::StateChanged`, `SidebarState::Rail`): the app needs no code of its own for it. A text field that has the
+//!    focus keeps its Escape (it clears itself or drops the focus first), so the next Escape closes the drawer. A closed drawer, a
+//!    rail, a handle and a desktop frame do nothing with it.
 //!
 //! Key types: [`AppFrame`].
 
@@ -69,7 +74,9 @@ use alloc::{format, string::String, vec::Vec};
 use azul_core::{
     callbacks::{CoreCallback, CoreCallbackData, Update},
     dom::{Dom, DomVec, EventFilter, HoverEventFilter, IdOrClass, IdOrClassVec, OptionDom},
+    events::WindowEventFilter,
     refany::{OptionRefAny, RefAny},
+    window::{VirtualKeyCode, PRIMARY_POINTER_SEAT},
 };
 use azul_css::AzString;
 
@@ -301,6 +308,25 @@ extern "C" fn on_catcher_click(mut data: RefAny, info: CallbackInfo) -> Update {
     }
 }
 
+/// Whether a text field (a `contenteditable` node) has the keyboard: Escape is its own, it clears the field or drops the focus.
+fn a_text_field_has_the_focus(info: &CallbackInfo) -> bool {
+    info.get_focused_node_for_seat(PRIMARY_POINTER_SEAT)
+        .into_option()
+        .and_then(|node| info.get_node_attribute(node, "contenteditable"))
+        .is_some_and(|value| value.as_str() != "false")
+}
+
+/// Escape (what the engine's BACK runs after the popups and overlays) closes the open drawer as a tap on the catcher does.
+extern "C" fn on_drawer_key(data: RefAny, mut info: CallbackInfo) -> Update {
+    let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
+    if key != Some(VirtualKeyCode::Escape) || a_text_field_has_the_focus(&info) {
+        return Update::DoNothing;
+    }
+    // the Escape was the drawer's: no default action (dropping the focus) on it
+    info.prevent_default();
+    on_catcher_click(data, info)
+}
+
 fn build(frame: AppFrame) -> Dom {
     let AppFrame {
         sidebar,
@@ -379,14 +405,25 @@ fn build(frame: AppFrame) -> Dom {
         // pushed view from taking the tap
         if let Some(on_event) = catcher_on_event.filter(OptionSidebarOnEvent::is_some) {
             catcher = catcher.with_callbacks(
-                alloc::vec![CoreCallbackData {
-                    event: EventFilter::Hover(HoverEventFilter::Click),
-                    callback: CoreCallback {
-                        cb: on_catcher_click as usize,
-                        ctx: OptionRefAny::None,
+                alloc::vec![
+                    CoreCallbackData {
+                        event: EventFilter::Hover(HoverEventFilter::Click),
+                        callback: CoreCallback {
+                            cb: on_catcher_click as usize,
+                            ctx: OptionRefAny::None,
+                        },
+                        refany: RefAny::new(CatcherRef { on_event: on_event.clone() }),
                     },
-                    refany: RefAny::new(CatcherRef { on_event }),
-                }]
+                    // Escape and BACK, whatever has the focus and wherever the pointer is
+                    CoreCallbackData {
+                        event: EventFilter::Window(WindowEventFilter::VirtualKeyDown),
+                        callback: CoreCallback {
+                            cb: on_drawer_key as usize,
+                            ctx: OptionRefAny::None,
+                        },
+                        refany: RefAny::new(CatcherRef { on_event }),
+                    },
+                ]
                 .into(),
             );
         }

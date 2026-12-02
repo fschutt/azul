@@ -27,8 +27,8 @@ use azul_css::{
         basic::{color::ColorU, StyleFontSize},
         layout::{
             LayoutAlignItems, LayoutAlignSelf, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
-            LayoutJustifyContent, LayoutPaddingBottom, LayoutPaddingLeft, LayoutPaddingRight,
-            LayoutPaddingTop,
+            LayoutFlexWrap, LayoutJustifyContent, LayoutMaxWidth, LayoutPaddingBottom,
+            LayoutPaddingLeft, LayoutPaddingRight, LayoutPaddingTop,
         },
         property::{CssProperty, *},
         style::{
@@ -173,9 +173,15 @@ const SEG_UNSELECTED_BG: StyleBackgroundContentVec =
 const SEG_RADIUS: isize = 6;
 
 /// Row container: a horizontal flex row that hugs its content.
+///
+/// It is never wider than the room it stands in: at the largest accessibility text size the three segments of a toolbar's mode
+/// control are wider than a phone (the iOS text size matrix, 2026-12-02: the last one was cut to its first letters and the page
+/// scrolled sideways), so the segments wrap onto a second line.
 static SEGMENTED_CONTAINER_STYLE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
+    CssPropertyWithConditions::simple(CssProperty::const_flex_wrap(LayoutFlexWrap::Wrap)),
+    CssPropertyWithConditions::simple(CssProperty::const_max_width(LayoutMaxWidth::const_percent(100))),
     CssPropertyWithConditions::simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
     CssPropertyWithConditions::simple(CssProperty::align_self(LayoutAlignSelf::Start)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),

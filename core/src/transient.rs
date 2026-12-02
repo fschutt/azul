@@ -551,6 +551,11 @@ pub fn extract_subtree_as_dom(
     let mut dom = build_subtree(styled_dom, root, true, 0)?;
     // The container inside its own window is just a block.
     dom.root.set_node_type(NodeType::Div);
+    // The app's unscoped `*` rules are in no node's matched properties (`CssPropertyCache::global_css_props`): they go
+    // along as one sheet on the copy's root, below everything baked into the nodes, as they rank in the page.
+    if let Some(sheet) = global_rules_sheet(styled_dom) {
+        dom.add_component_css(sheet);
+    }
     // Content the node builds when it is shown: asked for now.
     if let Some(content) = dom.root.take_transient_content() {
         dom.add_child(content.callback.invoke(content.refany));
@@ -702,6 +707,34 @@ mod audit_a3_solver_tests {
         assert!(held.get_transient_content().is_some());
         assert!(!field.holds_value(&NodeData::create_div()));
     }
+}
+
+/// The properties of the app's unscoped `*` rules as one stylesheet (author priority, `*` path), or `None` when there
+/// are none.
+fn global_rules_sheet(styled_dom: &crate::styled_dom::StyledDom) -> Option<azul_css::css::Css> {
+    use azul_css::css::{rule_priority, Css, CssDeclaration, CssPath, CssPathSelector, CssRuleBlock};
+
+    let global = &styled_dom.get_css_property_cache().global_css_props;
+    if global.is_empty() {
+        return None;
+    }
+    Some(Css {
+        rules: vec![CssRuleBlock {
+            path: CssPath {
+                selectors: vec![CssPathSelector::Global].into(),
+            },
+            declarations: global
+                .iter()
+                .cloned()
+                .map(CssDeclaration::Static)
+                .collect::<Vec<_>>()
+                .into(),
+            conditions: Vec::new().into(),
+            priority: rule_priority::AUTHOR,
+        }]
+        .into(),
+        ..Css::default()
+    })
 }
 
 /// Clones `id` and its descendants into a fresh `Dom`, styles baked in.

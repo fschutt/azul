@@ -596,6 +596,7 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     // way to learn the `window_id`s it then addresses.
     ("list_windows",              None),
     ("list_popups",               None),
+    ("back",                      None),
     ("get_node_hierarchy",        None),
     ("get_html_string",           None),
     ("get_node_css_properties",   None),
