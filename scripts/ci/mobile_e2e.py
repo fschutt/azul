@@ -278,6 +278,11 @@ def e2e_session(args):
         took, answer = srv.ready(args.server_timeout)
         s.check("the debug server answers get_state", took is not None, f"after {took:.1f} s" if took is not None else f"never: {answer}")
         state["ready"] = took is not None
+        if args.platform == "android" and (t is None or took is None):
+            # a start that showed no frame or never opened the server says why in the system log (a crash, a panic, a missing symbol): keep it,
+            # the crash buffer first (the session ends here and the emulator goes away with it)
+            crash = dev.adb("logcat", "-d", "-b", "crash", "-v", "threadtime", timeout=60)
+            dev.save_log("logcat-start-failed.txt", crash + "\n---- the whole log ----\n" + dev.adb("logcat", "-d", "-v", "threadtime", timeout=60))
         if took is not None:
             (run.logs_dir / "get_state.json").write_text(json.dumps(answer, indent=2), encoding="utf-8")
             state["get_state"] = answer
