@@ -19,7 +19,7 @@ echo "=== runner: $(uname -a)"
 case "$os" in
   Linux)
     echo "=== cpu: $(grep -m1 'model name' /proc/cpuinfo), cores $(nproc), memory $(grep MemTotal /proc/meminfo)"
-    if [ "$heavy" = heavy ]; then
+    if [ "$heavy" = heavy ] && sudo -n true 2>/dev/null; then
       sudo apt-get install -y -qq fonts-noto-core fonts-noto-extra fonts-noto-cjk fonts-noto-color-emoji fonts-noto-ui-core \
         fonts-freefont-ttf fonts-dejavu-core fonts-liberation > /dev/null 2>&1
     fi
@@ -43,7 +43,11 @@ cd - > /dev/null || exit 3
 
 tag="$os${heavy:+-heavy}"
 echo "##### $tag: COLD (page cache dropped), the default thread count"
-if [ "$os" = Linux ]; then sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null; fi
+if [ "$os" = Linux ] && sudo -n true 2>/dev/null; then
+  sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+else
+  echo "(no root here: the page cache is as it is, so the first scan is cold only for files nothing has read lately)"
+fi
 "$bin" --top 15 2>&1 | tee "out/scan-$tag-cold.txt"
 echo "##### $tag: WARM, a sweep of the builder threads, two scans each"
 "$bin" --threads 1 --threads 2 --threads 3 --threads 4 --threads 8 --repeat 2 --top 4 2>&1 | tee "out/scan-$tag-sweep.txt"
