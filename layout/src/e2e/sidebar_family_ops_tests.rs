@@ -17,6 +17,7 @@ use crate::{
     callbacks::CallbackInfo,
     widgets::{
         app_frame::AppFrame,
+        location_bar::{LocationBar, LocationEvent, LocationEventKind, LocationOnEventCallbackType},
         preview::{Preview, PreviewEvent, PreviewEventKind, PreviewOnEventCallbackType},
         sidebar::{
             Sidebar, SidebarEvent, SidebarEventKind, SidebarOnEventCallbackType, SidebarRow, SidebarSection,
@@ -26,16 +27,25 @@ use crate::{
 };
 
 /// What the app was told, in order.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Told {
     sidebar: Vec<SidebarEvent>,
     preview: Vec<PreviewEvent>,
+    location: Vec<LocationEvent>,
 }
 
 /// The app's sidebar callback, as an app writes it: it notes the event and does not rebuild.
 extern "C" fn sidebar_record(mut data: RefAny, _info: CallbackInfo, event: SidebarEvent) -> Update {
     if let Some(mut told) = data.downcast_mut::<Told>() {
         told.sidebar.push(event);
+    }
+    Update::DoNothing
+}
+
+/// The app's location callback.
+extern "C" fn location_record(mut data: RefAny, _info: CallbackInfo, event: LocationEvent) -> Update {
+    if let Some(mut told) = data.downcast_mut::<Told>() {
+        told.location.push(event);
     }
     Update::DoNothing
 }
@@ -78,6 +88,22 @@ fn page(told: &RefAny, form: FormFactor, state: SidebarState, width: f32, height
     StyledDom::create(&mut dom, css)
 }
 
+/// The window: the location block alone, its field open (`name_as_placeholder`: it opens empty and says the name).
+fn location_page(told: &RefAny, name_as_placeholder: bool) -> StyledDom {
+    let bar = LocationBar::create(AzString::from("Fonts"))
+        .with_editing(true, AzString::from(""))
+        .with_name_as_placeholder(name_as_placeholder)
+        .with_form(FormFactor::Desktop)
+        .with_on_event(told.clone(), location_record as LocationOnEventCallbackType);
+    let root = Dom::create_div()
+        .with_css("position: relative; width: 600px; height: 120px;")
+        .with_child(bar.dom());
+    let mut dom = Dom::create_body().with_child(root);
+    let (css, _) =
+        azul_css::parser2::new_from_str("* { margin: 0; padding: 0; } body { width: 600px; height: 120px; }");
+    StyledDom::create(&mut dom, css)
+}
+
 fn frame() -> serde_json::Value {
     serde_json::json!({ "op": "wait_frame" })
 }
@@ -108,12 +134,12 @@ fn layout_is(selector: &str, property: &str, px: f64) -> serde_json::Value {
     })
 }
 
-/// Run `steps` on the page for `form` and `state` in a `width` x `height` window; say what the app was told.
-fn run(
+/// Run `steps` on the page `build` makes, in a `width` x `height` window; say what the app was told.
+fn run_page(
     name: &str,
-    (form, state): (FormFactor, SidebarState),
     (width, height): (u16, u16),
     steps: &[serde_json::Value],
+    build: impl FnOnce(&RefAny) -> StyledDom,
 ) -> (E2eTestResult, Told) {
     let mut told = RefAny::new(Told::default());
     let test: E2eTest = serde_json::from_value(serde_json::json!({
@@ -123,12 +149,19 @@ fn run(
         "steps": steps,
     }))
     .expect("the scenario literal is a valid E2eTest");
-    let result = run_e2e_test_with_dom(&test, Some(page(&told, form, state, f32::from(width), f32::from(height))));
-    let seen = told
-        .downcast_ref::<Told>()
-        .map(|t| Told { sidebar: t.sidebar.clone(), preview: t.preview.clone() })
-        .unwrap_or_default();
+    let result = run_e2e_test_with_dom(&test, Some(build(&told)));
+    let seen = told.downcast_ref::<Told>().map(|t| t.clone()).unwrap_or_default();
     (result, seen)
+}
+
+/// Run `steps` on the family's page for `form` and `state` in a `width` x `height` window.
+fn run(
+    name: &str,
+    (form, state): (FormFactor, SidebarState),
+    window: (u16, u16),
+    steps: &[serde_json::Value],
+) -> (E2eTestResult, Told) {
+    run_page(name, window, steps, |told| page(told, form, state, f32::from(window.0), f32::from(window.1)))
 }
 
 /// Every failing step, one line each: the assertion message a red run prints.
@@ -143,7 +176,10 @@ fn failures(result: &E2eTestResult) -> String {
 }
 
 fn told_text(told: &Told) -> String {
-    format!("the sidebar was told {:?}, the preview {:?}", told.sidebar, told.preview)
+    format!(
+        "the sidebar was told {:?}, the preview {:?}, the location {:?}",
+        told.sidebar, told.preview, told.location
+    )
 }
 
 fn assert_passes(result: &E2eTestResult, told: &Told) {
@@ -457,4 +493,78 @@ fn the_bottom_panes_grip_dragged_by_the_mouse_follows_it_past_the_pane() {
         ],
     );
     assert_passes(&result, &told);
+}
+
+// ---- the location block's field ----
+
+fn type_key(key: &str) -> Vec<serde_json::Value> {
+    vec![
+        serde_json::json!({ "op": "key_down", "key": key, "text": key }),
+        serde_json::json!({ "op": "key_up", "key": key }),
+        frame(),
+        frame(),
+    ]
+}
+
+fn press(key: &str) -> Vec<serde_json::Value> {
+    vec![
+        serde_json::json!({ "op": "key_down", "key": key }),
+        serde_json::json!({ "op": "key_up", "key": key }),
+        frame(),
+        frame(),
+    ]
+}
+
+fn location_kinds(told: &Told) -> Vec<(LocationEventKind, String)> {
+    told.location.iter().map(|e| (e.kind, e.text.as_str().to_string())).collect()
+}
+
+#[test]
+fn a_field_that_opens_empty_takes_the_first_key_as_the_text() {
+    // The field takes the keyboard when it appears (no click): a key is what the user typed, the list below follows it.
+    let mut steps = vec![frame(), frame()];
+    steps.extend(type_key("x"));
+    let (result, told) = run_page("field_empty", (600, 120), &steps, |t| location_page(t, true));
+    assert_passes(&result, &told);
+    assert_eq!(location_kinds(&told), vec![(LocationEventKind::EditChanged, "x".to_string())], "{}", told_text(&told));
+}
+
+#[test]
+fn a_field_that_opens_with_the_name_appends_the_first_key_to_it() {
+    // The default: the name is in the field, the caret behind it (a rename).
+    let mut steps = vec![frame(), frame()];
+    steps.extend(type_key("x"));
+    let (result, told) = run_page("field_named", (600, 120), &steps, |t| location_page(t, false));
+    assert_passes(&result, &told);
+    assert_eq!(location_kinds(&told), vec![(LocationEventKind::EditChanged, "Fontsx".to_string())], "{}", told_text(&told));
+}
+
+#[test]
+fn enter_commits_what_was_typed_and_on_an_empty_field_it_gives_the_edit_up() {
+    let mut typed = vec![frame(), frame()];
+    typed.extend(type_key("x"));
+    typed.extend(press("Return"));
+    let (result, told) = run_page("field_enter", (600, 120), &typed, |t| location_page(t, true));
+    assert_passes(&result, &told);
+    assert_eq!(
+        location_kinds(&told),
+        vec![(LocationEventKind::EditChanged, "x".to_string()), (LocationEventKind::EditCommitted, "x".to_string())],
+        "{}",
+        told_text(&told)
+    );
+
+    let mut empty = vec![frame(), frame()];
+    empty.extend(press("Return"));
+    let (result, told) = run_page("field_enter_empty", (600, 120), &empty, |t| location_page(t, true));
+    assert_passes(&result, &told);
+    assert_eq!(location_kinds(&told), vec![(LocationEventKind::EditCancelled, String::new())], "{}", told_text(&told));
+}
+
+#[test]
+fn escape_gives_the_edit_up() {
+    let mut steps = vec![frame(), frame()];
+    steps.extend(press("Escape"));
+    let (result, told) = run_page("field_escape", (600, 120), &steps, |t| location_page(t, true));
+    assert_passes(&result, &told);
+    assert_eq!(location_kinds(&told).first().map(|k| k.0), Some(LocationEventKind::EditCancelled), "{}", told_text(&told));
 }
