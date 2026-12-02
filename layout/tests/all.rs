@@ -1145,6 +1145,8 @@ mod a_screen_reader_reads_only_what_is_rendered;
 mod an_assistive_technology_never_sees_a_stale_tree;
 #[path = "the_accessibility_tree_speaks_the_apps_language.rs"]
 mod the_accessibility_tree_speaks_the_apps_language;
+#[path = "the_engines_own_words_name_its_controls.rs"]
+mod the_engines_own_words_name_its_controls;
 #[path = "a_screen_reader_announces_a_controls_declared_name.rs"]
 mod a_screen_reader_announces_a_controls_declared_name;
 #[path = "tab_and_shift_tab_walk_the_rendered_stops_in_reading_order.rs"]
