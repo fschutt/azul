@@ -88,7 +88,7 @@ fn a_state_declaration_and_the_children_stay_as_they_were() {
     let at = |stateful: bool| {
         rules
             .iter()
-            .filter(|r| !r.conditions.as_ref().is_empty() == stateful)
+            .filter(|r| r.conditions.as_ref().is_empty() != stateful)
             .map(|r| r.priority)
             .collect::<Vec<u8>>()
     };

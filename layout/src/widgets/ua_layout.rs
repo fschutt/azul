@@ -24,7 +24,7 @@ use azul_css::{
 
 /// Whether `declaration` is a layout default an app may want to change: a size, how the box grows or
 /// shrinks, where it sits on the cross axis.
-fn is_layout_default(declaration: &CssDeclaration) -> bool {
+const fn is_layout_default(declaration: &CssDeclaration) -> bool {
     matches!(
         declaration,
         CssDeclaration::Static(
