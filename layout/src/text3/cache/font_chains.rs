@@ -372,9 +372,10 @@ pub fn faces_covering(
     use rust_fontconfig::FontMatch;
 
     fn fm_covers(fm: &FontMatch, cp: u32) -> bool {
-        fm.unicode_ranges
-            .iter()
-            .any(|r| cp >= r.start && cp <= r.end)
+        // A face's ranges are sorted and disjoint (the cache normalizes them, and so does the cmap read of a face in memory): a
+        // binary search, not a walk over the thousands of ranges of a face with a big cmap for each uncovered character and
+        // each face of the chain (the CJK faces of a machine with the Noto fonts have 10 000 to 20 000 of them).
+        rust_fontconfig::fallback::covers(&fm.unicode_ranges, cp)
     }
 
     if uncovered.is_empty() {
@@ -407,14 +408,20 @@ pub fn faces_covering(
 
     if !uncovered.is_empty() {
         let mut trace = Vec::new();
-        let resolved = fc_cache.resolve_font_chain_with_scripts(
-            &key.font_families,
-            weight,
-            italic,
-            oblique,
-            Some(&ranges),
-            &mut trace,
-        );
+        // The two parts of the lookup, apart in `AZ_PROFILE=cpu`: the resolver over the scripts of the missing characters
+        // and the walk over the faces it returns.
+        let resolved = {
+            let _span = crate::probe::Probe::span("font_chain_extend_lookup");
+            fc_cache.resolve_font_chain_with_scripts(
+                &key.font_families,
+                weight,
+                italic,
+                oblique,
+                Some(&ranges),
+                &mut trace,
+            )
+        };
+        let _span = crate::probe::Probe::span("font_chain_extend_consider");
         for fm in resolved.fonts() {
             consider(fm, &mut uncovered);
         }
@@ -466,3 +473,7 @@ pub fn append_coverage_faces(
             fonts: faces,
         });
 }
+
+#[cfg(test)]
+#[path = "font_chains_test.rs"]
+mod font_chains_test;

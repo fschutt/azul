@@ -7997,7 +7997,9 @@ pub fn resolve_font_chains_with_memory_faces(
     // What the resolution is traced under (`FontManager::settings`).
     settings: &crate::settings::TextSettings,
 ) -> ResolvedFontChains {
-    let _probe = crate::probe::Probe::span("font_chain_resolve");
+    // Its own name: the span of the caller (`font_chain_resolve`, which also collects the stacks and prunes and extends the
+    // chains) holds this one, and a table that adds up the spans of one name counted the resolver twice.
+    let _probe = crate::probe::Probe::span("font_chain_resolve_stacks");
     let mut chains = HashMap::new();
     // The chains whose variable faces are still to be drawn as instances, with the request each is drawn at.
     let mut instance_requests: Vec<(FontChainKeyOrRef, FontRequest)> = Vec::new();
