@@ -2521,6 +2521,10 @@ pub struct X11Window {
     /// Latched repaint request retired by `render_and_present` (uses epochs so re-arms during render survive).
     needs_redraw: crate::desktop::shell2::common::event::LatchedRequest,
 
+    /// The desktop's accessibility settings (the text size, the contrast, the motion ...), watched from a thread
+    /// this window owns; `check_timers_and_threads` takes what it found.
+    preference_watcher: super::system_style::PreferenceWatcher,
+
     /// True on creation for `size_to_content` windows (menus/popups), cleared after measuring and mapping.
     size_to_content_pending: bool,
 
@@ -3701,6 +3705,9 @@ impl X11Window {
             gpu_damage_rects: Vec::new(),
             net_supported_cache: None,
             needs_redraw: crate::desktop::shell2::common::event::LatchedRequest::raised(),
+            preference_watcher: super::system_style::PreferenceWatcher::start(
+                &resources.app_shared.settings().platform,
+            ),
             size_to_content_pending: options.size_to_content,
             webviews: None,
             #[cfg(feature = "a11y")]
@@ -7684,8 +7691,20 @@ impl X11Window {
             );
             // Full rebuild or restyle, decided from what the app's `layout()`
             // declared it reads — see `PlatformWindow::adopt_system_style`.
-            self.adopt_system_style(new_style);
+            if self.adopt_system_style(new_style) {
+                // The adoption raised the notice: the pass that tells the window's
+                // `SystemStyleChanged` listeners (the one above ran before it).
+                let _ = self.process_window_events(0);
+            }
             self.needs_redraw.raise();
+        }
+
+        // The desktop's accessibility settings (the text size, the contrast, the motion ...): what the watcher
+        // thread found since the last turn. The adoption restyles, and the pass tells the window's listeners.
+        if let Some(reported) = self.preference_watcher.newest() {
+            if self.adopt_reported_preferences_and_tell(reported).is_some() {
+                self.needs_redraw.raise();
+            }
         }
     }
 

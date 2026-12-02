@@ -751,6 +751,31 @@ pub struct ThemeResponse {
     pub theme: String,
 }
 
+/// The accessibility override the keys of a `set_system_accessibility` step name: each key an
+/// option of `azul_css::accessibility::PREFERENCE_FIELDS`, its value a JSON bool, number or
+/// string. The second value lists what was capped. An unknown key, or a value that is none of the
+/// accepted words, is `Err` with the reason (nothing of the step applies then).
+#[cfg(feature = "std")]
+fn accessibility_override_of(
+    options: &BTreeMap<String, serde_json::Value>,
+) -> Result<(azul_css::accessibility::AccessibilityPreferences, Vec<String>), String> {
+    let mut preferences = azul_css::accessibility::AccessibilityPreferences::default();
+    let mut notes = Vec::new();
+    for (key, value) in options {
+        let text = match value {
+            serde_json::Value::Bool(on) => String::from(if *on { "on" } else { "off" }),
+            serde_json::Value::Number(number) => number.to_string(),
+            serde_json::Value::String(word) => word.clone(),
+            serde_json::Value::Null => String::from("unknown"),
+            other => return Err(format!("\"{key}\": {other} is not a bool, a number or a word")),
+        };
+        if let Some(note) = preferences.set_from_text(key, &text)? {
+            notes.push(note);
+        }
+    }
+    Ok((preferences, notes))
+}
+
 /// The [`ModeResponse`] for the app's `choice` and the mode a window shows.
 #[cfg(feature = "std")]
 fn mode_response(
@@ -3190,6 +3215,56 @@ pub enum DebugEvent {
     /// `curl -s -X POST localhost:8765/ -d '{"op":"set_display_preset","preset":"pixel8"}'`
     SetDisplayPreset {
         preset: String,
+    },
+    /// What the user set in the system's accessibility and display settings, as this window runs
+    /// under it (`CallbackInfo::get_accessibility_preferences`): the text scale and its
+    /// category, bold text, contrast, reduced motion and transparency, differentiate without
+    /// colour, ..., each `on`, `off` or `unknown` (the platform does not say).
+    ///
+    /// `curl -s -X POST localhost:8765/ -d '{"op":"get_system_accessibility"}'`
+    GetSystemAccessibility,
+    /// Say what the system's accessibility settings are, for this window, whatever the platform
+    /// reports (`CallbackInfo::set_accessibility_override`): `{"op":"set_system_accessibility",
+    /// "text_scale":1.5,"bold_text":true,"contrast":"more","reduced_motion":"on"}`. Every key
+    /// but `reset` names one option (`text_scale` takes a factor or a size category such as
+    /// `"accessibility-extra-extra-extra-large"` or `"ax5"`; the states take `true` / `false`,
+    /// `"on"` / `"off"` or `"unknown"`); the options not named keep what they were. `"reset":
+    /// true` drops the earlier override first, so `{"op":"set_system_accessibility","reset":
+    /// true}` alone puts back what the platform reports. A key that is no option, or a value that
+    /// is none of the words, is refused with the list of the options. The window restyles; the
+    /// same file of a scenario runs on a desktop, an emulator and a phone. Like every op that
+    /// changes the window, it takes effect with the next frame: put a `wait_frame` after it before
+    /// reading the setting back or looking at the page (on a phone the steps that follow run in the
+    /// same turn as the op, and see the window as it was).
+    ///
+    /// `curl -s -X POST localhost:8765/ -d '{"op":"set_system_accessibility","text_scale":2.0}'`
+    SetSystemAccessibility {
+        #[serde(default)]
+        reset: bool,
+        #[serde(flatten)]
+        options: BTreeMap<String, serde_json::Value>,
+    },
+    /// The language the system reports for this window and the language its text is in:
+    /// `{"system":"de-DE","system_rtl":false,"active":"de-DE","active_rtl":false,"app_choice":null}`.
+    /// `active` differs from `system` while the app chose its own language
+    /// (`CallbackInfo::set_locale`, shown as `app_choice`).
+    ///
+    /// `curl -s -X POST localhost:8765/ -d '{"op":"get_system_language"}'`
+    GetSystemLanguage,
+    /// Say what language the SYSTEM reports, for this window, whatever the platform says:
+    /// `{"op":"set_system_language","locale":"de-DE"}` (a BCP 47 tag; `_` and any case are read as
+    /// the platforms read them), `{"op":"set_system_language","locale":""}` or the op without a
+    /// `locale` puts back what the platform reports. The window follows it as it follows the user
+    /// changing the phone's language, live and without a restart: the laid-out text is translated
+    /// again in place, `layout()` runs again where it read the locale
+    /// (`LayoutCallbackInfo::get_locale`), `SystemStyleChanged` is told. An app that chose its
+    /// own language keeps it. A `locale` that names no language is refused. Takes effect with the
+    /// next frame: put a `wait_frame` after it (see `set_system_accessibility`).
+    ///
+    /// `curl -s -X POST localhost:8765/ -d '{"op":"set_system_language","locale":"de-DE"}'`
+    SetSystemLanguage {
+        #[serde(default)]
+        locale: String,
     },
     /// Fold the window's tab content away or show it (`WindowFlags::tab_content_hidden`, what the tab
     /// strip's chevron flips): `{"op":"toggle_tab_content"}` flips it, `{"op":"toggle_tab_content",
@@ -18227,6 +18302,94 @@ fn serve_debug_event(
                     // inside it, framed by the Dom pass of the engine. The pass runs where the DOM is
                     // made, so the DOM is made again.
                     needs_update = true;
+                    send_ok(request, None, None);
+                }
+            }
+        }
+
+        DebugEvent::GetSystemAccessibility => {
+            let json = callback_info.get_accessibility_preferences().to_json();
+            match serde_json::from_str::<serde_json::Value>(&json) {
+                Ok(value) => send_ok(request, None, Some(ResponseData::Json(value))),
+                Err(why) => send_err(request, format!("get_system_accessibility: {why}")),
+            }
+        }
+
+        DebugEvent::SetSystemAccessibility { reset, options } => {
+            match accessibility_override_of(options) {
+                Err(why) => send_err(request, format!("set_system_accessibility: {why}")),
+                Ok((preferences, notes)) => {
+                    for note in notes {
+                        log(LogLevel::Warn, Window, note, None);
+                    }
+                    log(
+                        LogLevel::Info,
+                        Window,
+                        format!(
+                            "System accessibility override{} -> {}",
+                            if *reset { " (reset first)" } else { "" },
+                            preferences.to_json()
+                        ),
+                        None,
+                    );
+                    callback_info.set_accessibility_override(preferences, *reset);
+                    send_ok(request, None, None);
+                }
+            }
+        }
+
+        DebugEvent::GetSystemLanguage => {
+            let window = callback_info.get_layout_window();
+            let system = window
+                .system_style
+                .as_deref()
+                .map(|style| style.language.clone())
+                .unwrap_or_default();
+            let active = window.active_language();
+            let app_choice = window
+                .locale_override
+                .as_ref()
+                .map(|chosen| chosen.id.as_str().to_string());
+            send_ok(
+                request,
+                None,
+                Some(ResponseData::Json(serde_json::json!({
+                    "system": system.id.as_str(),
+                    "system_rtl": system.is_rtl,
+                    "active": active.id.as_str(),
+                    "active_rtl": active.is_rtl,
+                    "app_choice": app_choice,
+                }))),
+            );
+        }
+
+        DebugEvent::SetSystemLanguage { locale } => {
+            let wanted = locale.trim();
+            let tag = if wanted.is_empty() {
+                Some(String::new())
+            } else {
+                azul_css::system::SystemLanguage::from_platform_tag(wanted, &[])
+                    .map(|language| language.id.as_str().to_string())
+            };
+            match tag {
+                None => send_err(
+                    request,
+                    format!(
+                        "set_system_language: \"{wanted}\" names no language - use a BCP 47 tag such as \
+                         \"de\", \"de-DE\" or \"zh-Hans-CN\", or \"\" for what the platform reports"
+                    ),
+                ),
+                Some(tag) => {
+                    log(
+                        LogLevel::Info,
+                        Window,
+                        format!(
+                            "System language override -> {}",
+                            if tag.is_empty() { "(the platform's)" } else { tag.as_str() }
+                        ),
+                        None,
+                    );
+                    callback_info.set_system_language_override(tag.as_str().into());
                     send_ok(request, None, None);
                 }
             }

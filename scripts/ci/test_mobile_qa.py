@@ -1511,7 +1511,7 @@ class TextSizeHardTests(unittest.TestCase):
         old = os.environ.get("AZ_QA_TEXT_SIZE_HARD")
         try:
             os.environ.pop("AZ_QA_TEXT_SIZE_HARD", None)
-            self.assertFalse(q.text_size_hard())
+            self.assertTrue(q.text_size_hard())               # the default since WP-A11Y is on master
             os.environ["AZ_QA_TEXT_SIZE_HARD"] = "0"
             self.assertFalse(q.text_size_hard())
             os.environ["AZ_QA_TEXT_SIZE_HARD"] = "1"
@@ -1534,8 +1534,31 @@ class TextSizeHardTests(unittest.TestCase):
         self.assertIn("settings put system font_scale 2.0", body)
         self.assertIn("settings put system font_scale 1.0", body)          # put back
 
+    def test_the_threshold_is_the_nonlinear_android_14_scale_not_2_0(self):
+        import mobile_e2e as e
+        self.assertEqual(e.TEXT_SCALE_AT_FONT_SCALE_2, 1.5)        # the WP-A11Y branch reports 1.75 at font scale 2.0
+        body = self.E2E[self.E2E.index("def s_text_size(s):"):self.E2E.index('run.step("e31-system-text-size"')]
+        self.assertNotIn(">= 1.9", body)
+        self.assertEqual(body.count("TEXT_SCALE_AT_FONT_SCALE_2"), 3)
+
     def test_the_step_is_an_android_audit_step_like_the_dark_mode_one(self):
         self.assertIn('if args.platform == "android" and args.audit_only:\n        run.step("e31-system-text-size"', self.E2E)
+
+
+class LiveLanguageTests(unittest.TestCase):
+    """e35 with WP-A11Y's live language (E11): the running switch must equal the cold start, English must come back without a restart; both required while the system settings are followed"""
+    E2E = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+
+    def test_the_running_switch_the_cold_start_and_the_way_back_are_checked_and_required(self):
+        body = self.E2E[self.E2E.index("def s_locale(s):"):self.E2E.index('if args.platform == "android" and args.audit_only:\n        run.step("e35-language-de-and-back"')]
+        self.assertIn("locale_running equals locale_cold", body)
+        self.assertIn("setting English again while the app runs gives the English words again, without a restart", body)
+        self.assertIn('"the words changed with the language (texts of the same nodes differ)"', body)
+        self.assertGreaterEqual(body.count("required=q.text_size_hard()"), 3)
+
+    def test_the_restart_in_english_is_only_the_fallback_of_a_language_that_did_not_come_back(self):
+        body = self.E2E[self.E2E.index("def s_locale(s):"):self.E2E.index('if args.platform == "android" and args.audit_only:\n        run.step("e35-language-de-and-back"')]
+        self.assertLess(body.index("if lb[\"changed\"] == 0:\n            return"), body.index("a cold start back in English"))
 
 
 class HoverProbeTests(unittest.TestCase):

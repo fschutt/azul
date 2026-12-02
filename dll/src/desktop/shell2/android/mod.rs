@@ -53,6 +53,8 @@ mod bridge;
 pub mod clipboard;
 /// The GPU path of the window: EGL and WebRender over the lifecycle executor of `common::gles_gpu`.
 mod gpu;
+/// The user's accessibility and display settings, read through JNI (the NDK has none of them).
+mod preferences;
 /// System sounds: `AudioManager` effects, the user's notification tone and the camera sounds,
 /// through the `AzulSounds` helper (`scripts/android/AzulSounds.java`).
 mod sounds;
@@ -120,6 +122,10 @@ pub struct AndroidWindow {
     /// Thread-safe bridge shared with the Java UI thread (`bridge::UiBridge`) for queued IME,
     /// inset, gesture, toolbar, theme, and accessibility state.
     pub bridge: Arc<bridge::UiBridge>,
+    /// When the user's accessibility settings are read again: once a second while the window is in
+    /// front (the animation scales, the colour filters and the like raise no event a native app
+    /// hears), and at every configuration change and resume.
+    preference_watch: crate::desktop::shell2::common::preference_watch::PreferenceWatch,
     /// Shared icon provider used by `regenerate_layout()` to resolve `IconReference`s.
     pub icon_provider: SharedIconProvider,
     /// Shared font registry for async font discovery / loading.
@@ -296,6 +302,9 @@ impl AndroidWindow {
             icon_provider,
             font_registry,
             bridge: Arc::new(bridge::UiBridge::new()),
+            preference_watch: crate::desktop::shell2::common::preference_watch::PreferenceWatch::every(
+                core::time::Duration::from_millis(1000),
+            ),
             present: PresentState::new(),
             bars: BarsState::new(),
             applied_system_bars: None,
@@ -737,6 +746,15 @@ pub fn android_main(app: AndroidApp) {
     if let Some(language) = language_of(&app, config.localization.known_languages.as_slice()) {
         config.system_style.language = language;
     }
+    // The phone's own accessibility settings (the text size above all), before the window takes its
+    // style: the style `App::create` made of the platform defaults knows none of them, and the
+    // first picture would come at the default size. The environment's pins stay over them.
+    config
+        .system_style
+        .set_preferences(read_preferences(&app));
+    config
+        .system_style
+        .overlay_preferences(&app_shared.settings().css.accessibility);
     // Seed dark/light mode from NDK configuration before creating the window (Java focus updates arrive after frame 1).
     if let Some(mode) = night_mode_of(&app) {
         config.system_style.mode = mode;
@@ -826,6 +844,13 @@ pub fn android_main(app: AndroidApp) {
         }
         // The windows under the one on screen keep their timers and threads.
         window.pump_suspended_views();
+
+        // The accessibility settings no native app is told of (the animation scales, the colour
+        // filters, a quick-settings toggle): read again once a second while the window is in front.
+        #[cfg(feature = "ndk")]
+        if window.native_window.is_some() && window.preference_watch.due() {
+            adopt_preferences(&app, &mut window);
+        }
 
         // Pump queued notifications and route user taps, actions, and dismissals to window callbacks.
         let deliveries = crate::desktop::notifications::pump_notifications();
@@ -1840,44 +1865,60 @@ fn resize_reason(window: &AndroidWindow) -> RelayoutReason {
     }
 }
 
-/// Resolves the active BCP 47 locale tag from `AndroidApp` NDK configuration against `known`
-/// languages (including legacy Java codes `iw`, `in`, `ji` via [`SystemLanguage::from_platform_tag`]).
+/// The BCP 47 tag of the phone's first language: the framework's own (`Configuration.getLocales()` through
+/// JNI, `de-DE`, `zh-Hans-CN`: what the system or the app's own language setting changed before it told the
+/// activity), else the NDK's `AConfiguration_getLanguage` and `AConfiguration_getCountry` (two letters each,
+/// no script). `None` when neither names one.
+#[cfg(all(target_os = "android", feature = "android-activity"))]
+fn language_tag(app: &AndroidApp) -> Option<String> {
+    if let Some(tag) = preferences::read_language_tag(app.vm_as_ptr(), app.activity_as_ptr()) {
+        if !tag.is_empty() {
+            return Some(tag);
+        }
+    }
+    let configuration = app.config();
+    let language = configuration.language()?;
+    Some(match configuration.country() {
+        Some(country) if !country.is_empty() => format!("{language}-{country}"),
+        _ => language,
+    })
+}
+
+/// Resolves the language the phone reports ([`language_tag`]) against the `known` languages, which lend the
+/// right-to-left-ness; legacy Java codes (`iw`, `in`, `ji`) become the current ones through
+/// [`SystemLanguage::from_platform_tag`]. `None` when the configuration names none: the style keeps the
+/// language it has.
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 fn language_of(
     app: &AndroidApp,
     known: &[azul_css::system::SystemLanguage],
 ) -> Option<azul_css::system::SystemLanguage> {
-    let configuration = app.config();
-    let language = configuration.language()?;
-    let tag = match configuration.country() {
-        Some(country) if !country.is_empty() => format!("{language}-{country}"),
-        _ => language,
-    };
-    azul_css::system::SystemLanguage::from_platform_tag(&tag, known)
+    azul_css::system::SystemLanguage::from_platform_tag(&language_tag(app)?, known)
 }
 
-/// The language of the configuration (`ConfigChanged`), when it is not the one the window's style
-/// carries: the style is replaced and the engine does the rest (`PlatformWindow::adopt_system_style`).
+/// What the phone's accessibility settings are now, as the typed preferences: every read is a JNI call
+/// (`preferences.rs`), the meaning of the answers is `RawAndroid::into_preferences`.
 #[cfg(all(target_os = "android", feature = "android-activity"))]
-fn adopt_language(app: &AndroidApp, window: &mut AndroidWindow) {
-    let known: Vec<azul_css::system::SystemLanguage> = window
-        .common
-        .layout_window
-        .as_ref()
-        .map(|lw| lw.known_languages.as_ref().to_vec())
-        .unwrap_or_default();
-    let Some(language) = language_of(app, &known) else {
-        return;
-    };
-    if window.common.system_style.language == language {
-        return;
-    }
-    let mut style = (*window.common.system_style).clone();
-    style.language = language;
-    // Contract shape (snapshot → mutate → pass): the adoption is the mutation and the pass.
-    window.snapshot_window_state_baseline("android.main_event.config_changed.language");
-    if window.adopt_system_style(Arc::new(style)) {
+fn read_preferences(app: &AndroidApp) -> azul_css::accessibility::AccessibilityPreferences {
+    preferences::read_raw(app.vm_as_ptr(), app.activity_as_ptr()).into_preferences()
+}
+
+/// Read the accessibility settings and the language again and, when they are not what was read last, adopt the
+/// style that carries them, ONE change and one `SystemStyleChanged` for both (the engine restyles, translates the
+/// laid-out text again in place, or builds `layout()` again where it read them or the locale).
+///
+/// The language the person changes in Settings (the system's, or this app's own since Android 13) reaches a
+/// running app here: at `ConfigChanged` (the manifest lists `locale`, so the activity is not recreated), at every
+/// resume, and in the once-a-second read of the preference watch, which does not depend on the activity having
+/// been told.
+#[cfg(all(target_os = "android", feature = "android-activity"))]
+fn adopt_preferences(app: &AndroidApp, window: &mut AndroidWindow) {
+    let reported = read_preferences(app);
+    let known = window.common.languages_known();
+    let language = language_of(app, &known);
+    if let Some(result) = window.adopt_reported_and_tell(reported, language) {
         window.needs_rerender = true;
+        follow_ui_result(window, result);
     }
 }
 
@@ -1890,7 +1931,7 @@ fn adopt_touch_sounds(window: &mut AndroidWindow) {
     if window.common.system_style.audio.input_feedback_sounds_enabled == enabled {
         return;
     }
-    let mut style = (*window.common.system_style).clone();
+    let mut style = window.common.platform_style();
     style.audio.input_feedback_sounds_enabled = enabled;
     window.snapshot_window_state_baseline("android.main_event.resume.touch_sounds");
     if window.adopt_system_style(Arc::new(style)) {
@@ -2056,11 +2097,14 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
                 }
             }
             MainEvent::ConfigChanged { .. } => {
-                // The language can change while running (Settings > System > Languages; the
-                // manifest lists `locale`, so the activity is not recreated): the style carries it,
-                // and the engine translates the laid-out text again in place, or builds `layout()`
-                // again when it read the locale.
-                adopt_language(app, window);
+                // The language can change while running (Settings > System > Languages, or the app's
+                // own language since Android 13; the manifest lists `locale`, so the activity is not
+                // recreated), and so can the font scale, the bold text and the rest of the
+                // accessibility settings (`fontScale` and `fontWeightAdjustment` are in the
+                // manifest's `configChanges`): one read, one adoption. The style carries the
+                // language, and the engine translates the laid-out text again in place, or builds
+                // `layout()` again when it read the locale.
+                adopt_preferences(app, window);
                 // Recompute DPI and surface size on ConfigChanged (WindowResized alone misses density-only
                 // changes such as external display moves or display-size setting updates).
                 let dpi = config_dpi(app);
@@ -2126,6 +2170,8 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
                 tell_app(window, tell);
             }
             MainEvent::Resume { .. } => {
+                // Settings is another activity: whatever the user changed there is read now.
+                adopt_preferences(app, window);
                 adopt_touch_sounds(window);
                 let tell = window.app_phase.on_resume();
                 tell_app(window, tell);
