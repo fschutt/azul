@@ -576,6 +576,9 @@ impl<T: ParsedFontTrait> FontManager<T> {
         style_of: impl FnOnce() -> FaceStyle,
     ) -> FontId {
         let norm = rust_fontconfig::utils::normalize_family_name(family);
+        // What the chains ask of a face's coverage they ask with a binary search (`prune_chain_to_used_chars`, `faces_covering`):
+        // sorted and disjoint, as the cache holds a face's ranges, whatever order the caller listed them in.
+        let coverage = FcFontCache::normalize_unicode_ranges(coverage);
 
         // The weight/style come from the font BYTES (OS/2), not the registration
         // name: registering `Helvetica-Bold.ttf` under either "Helvetica-Bold" or
