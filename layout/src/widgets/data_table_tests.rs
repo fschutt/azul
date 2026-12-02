@@ -81,7 +81,7 @@ fn shared_of_table(t: DataTable) -> RefAny {
 
 /// Runs the table's VirtualView (`render_rows`) over `shared` in a box of `w` x `h` px, as the layout
 /// does when the room around the table is that large.
-fn render_in(shared: &RefAny, w: f32, h: f32) -> Dom {
+fn render_ret(shared: &RefAny, w: f32, h: f32) -> azul_core::callbacks::VirtualViewReturn {
     let fonts = rust_fontconfig::FcFontCache::default();
     let images = azul_core::resources::ImageCache::default();
     let size = azul_core::geom::LogicalSize::new(w, h);
@@ -99,7 +99,12 @@ fn render_in(shared: &RefAny, w: f32, h: f32) -> Dom {
         azul_core::geom::LogicalRect::new(azul_core::geom::LogicalPosition::zero(), size),
         azul_core::geom::LogicalPosition::zero(),
     );
-    match render_rows(shared.clone(), info).dom {
+    render_rows(shared.clone(), info)
+}
+
+/// The rows' DOM `render_ret` returned.
+fn render_in(shared: &RefAny, w: f32, h: f32) -> Dom {
+    match render_ret(shared, w, h).dom {
         azul_core::dom::OptionDom::Some(dom) => dom,
         azul_core::dom::OptionDom::None => panic!("a table renders its rows"),
     }
@@ -621,9 +626,16 @@ fn the_rows_rendered_are_the_ones_that_fit_the_box_the_layout_gives_not_the_apps
 fn a_box_with_no_size_renders_the_hint() {
     for (w, h) in [(0.0_f32, 0.0_f32), (f32::NAN, f32::NAN), (-5.0, -1.0)] {
         let shared = shared_of_table(small());
-        let _ = render_in(&shared, w, h);
+        let ret = render_ret(&shared, w, h);
         let geo = geometry_left_by_render(&shared);
         assert_eq!(geo.page_rows, 8, "the hint's 8 whole rows for a box of {w} x {h}");
+        // the view reports the box it built for: a container with no height of its own gives the
+        // view that size on the next pass, never nothing
+        assert_eq!(
+            (ret.materialized.size.width, ret.materialized.size.height),
+            (400.0, 300.0),
+            "the hint is the report of a box of {w} x {h}"
+        );
     }
 }
 

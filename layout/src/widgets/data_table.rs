@@ -2823,11 +2823,11 @@ fn shell(table: DataTable, geo: Geometry, look: &DataTableLook, theme: AzString)
 /// the table leaves.
 extern "C" fn render_rows(mut data: RefAny, info: VirtualViewCallbackInfo) -> VirtualViewReturn {
     let size = info.get_bounds().get_logical_size();
-    let rect = LogicalRect::new(LogicalPosition::zero(), size);
     let Some((mut table, theme)) = data
         .downcast_ref::<TableShared>()
         .map(|s| (s.table.clone(), s.theme.clone()))
     else {
+        let rect = LogicalRect::new(LogicalPosition::zero(), size);
         return VirtualViewReturn::keep_current(rect, rect);
     };
     if size.width.is_finite() && size.width > 0.0 {
@@ -2836,6 +2836,11 @@ extern "C" fn render_rows(mut data: RefAny, info: VirtualViewCallbackInfo) -> Vi
     if size.height.is_finite() && size.height > 0.0 {
         table.viewport_height = size.height;
     }
+    // What the view reports is the box the rows were built for: where the layout leaves an axis to
+    // the content (a table in a container with no height of its own) the box is the report of the
+    // pass before, so an unmeasured box reports the hint and the table keeps the size it was given.
+    let used = azul_core::geom::LogicalSize::new(table.viewport_width, table.viewport_height);
+    let rect = LogicalRect::new(LogicalPosition::zero(), used);
     // The data callback runs with no borrow of the shared data held.
     let resolved = resolve(table);
     let (geo, view) = (resolved.geo.clone(), resolved.table.view.clone());
