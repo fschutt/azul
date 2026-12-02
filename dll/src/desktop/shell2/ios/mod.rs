@@ -61,6 +61,8 @@ mod gpu;
 mod locale;
 /// `Url::open`: the iOS hook of the core crate's opener (`UIApplication openURL:options:completionHandler:`).
 mod open_url;
+/// The user's accessibility and display settings, read from UIKit and its siblings.
+mod preferences;
 /// Stubs for macOS-only `SystemConfiguration` symbols referenced by `iroh` dependencies that are
 /// unavailable on iOS (excluded on Mac Catalyst, which provides the real framework).
 #[cfg(not(target_abi = "macabi"))]
@@ -1332,6 +1334,18 @@ extern "C" fn display_tick(_this: &Object, _cmd: Sel, _link: *mut Object) {
                 .common
                 .request_regeneration(RelayoutReason::ModeChange);
         }
+        // The user's accessibility settings (text size, bold text, contrast, reduced motion, ...): UIKit
+        // answers a handful of flags, so the tick asks four times a second and the window adopts a
+        // change through the one funnel (a restyle, or `layout()` again where it read them).
+        if window.preference_watch.due() {
+            let reported = window.preference_reader.read().into_preferences();
+            // The language the person may have changed under the running app (the Simulator and an
+            // app that is not ended by the change do not restart): one adoption with the settings.
+            let language = locale::reported_language(window);
+            if window.adopt_reported_and_tell(reported, language).is_some() {
+                window.needs_rerender = true;
+            }
+        }
         if window.backend == RenderBackend::Gpu {
             // the GPU window's frame: what is owed is laid out, sent and drawn here, in the tick
             window.gpu_tick();
@@ -1928,6 +1942,11 @@ pub enum IOSEvent {
 pub struct IOSWindow {
     /// Cross-platform window state.
     pub common: CommonWindowState,
+    /// The UIKit flag functions of the user's accessibility settings, looked up once.
+    preference_reader: preferences::PreferenceReader,
+    /// When the settings are read again: every 250 ms in the display tick (UIKit documents no thread
+    /// for its notifications, and a poll needs no observer object).
+    preference_watch: crate::desktop::shell2::common::preference_watch::PreferenceWatch,
     /// CPU rendering backend (replaces WebRender).
     pub cpu_backend: CpuBackend,
     /// Marks that a frame must be re-rastered and presented without re-running layout
@@ -2154,6 +2173,7 @@ impl IOSWindow {
         };
         app_shared.startup().mark("ios:uikit_window");
 
+        let preference_reader = preferences::PreferenceReader::new();
         let mut common = CommonWindowState::new(
             full_window_state,
             options.mode,
@@ -2161,7 +2181,14 @@ impl IOSWindow {
             options.background_color_dark,
             fc_cache,
             // Pass `config.system_style` (not `SystemStyle::default()`, whose `Platform::Unknown` misses `@os(...)` rules).
-            Arc::new(config.system_style.clone()),
+            // The user's accessibility settings (the text size above all) ARE part of the style the
+            // first layout is made in: read here, with the environment's pins laid over them.
+            Arc::new({
+                let mut style = config.system_style.clone();
+                style.set_preferences(preference_reader.read().into_preferences());
+                style.overlay_preferences(&app_shared.settings().css.accessibility);
+                style
+            }),
             Arc::new(RefCell::new(app_data)),
             undo_manager,
             app_shared,
@@ -2171,6 +2198,10 @@ impl IOSWindow {
 
         let mut window = Self {
             common,
+            preference_reader,
+            preference_watch: crate::desktop::shell2::common::preference_watch::PreferenceWatch::every(
+                core::time::Duration::from_millis(250),
+            ),
             cpu_backend: CpuBackend::for_config(&config),
             needs_rerender: false,
             ui_window,

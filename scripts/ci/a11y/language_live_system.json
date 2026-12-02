@@ -1,0 +1,67 @@
+[
+  {
+    "name": "azul_widgets_system_language_live",
+    "description": "The language of a RUNNING app follows the language the system reports, flipped for real from outside: the scenario scrolls to the 'Words: the system's language' block, takes a picture in English, says A11Y_LANG_READY and waits; the QA script (android_qa.sh, the a11y session) then changes the app's language with `cmd locale set-app-locales` while the app stays in front, and the scenario asserts that the German words are in the window, without a restart, and takes the second picture. On a desktop or a Simulator nobody flips the language: the scenario is for the harness that does (it is not an a11y_* file, so the matrix runs of the options do not pick it up).",
+    "only_on": ["android"],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "Words: the system's language",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Hello from the language block"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "print",
+        "text": "A11Y_LANG_READY"
+      },
+      {
+        "op": "wait",
+        "ms": 40000,
+        "real": true
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "Hallo aus dem Sprachblock",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Hallo aus dem Sprachblock"
+      },
+      {
+        "op": "get_system_language"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"system\":\"de"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "print",
+        "text": "A11Y_LANG_DONE"
+      }
+    ]
+  }
+]

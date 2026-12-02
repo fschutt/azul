@@ -745,6 +745,10 @@ pub struct WaylandWindow {
     /// retries and fade re-arms are not lost.
     needs_redraw: super::super::common::event::LatchedRequest,
 
+    /// The desktop's accessibility settings (the text size, the contrast, the motion ...), watched from a thread
+    /// this window owns; `check_timers_and_threads` takes what it found.
+    preference_watcher: super::system_style::PreferenceWatcher,
+
     // Native timer support via timerfd (Linux-specific)
     // Maps TimerId -> (timerfd file descriptor)
     pub timer_fds: std::collections::BTreeMap<usize, i32>,
@@ -1282,6 +1286,13 @@ fn apply_input_region_from_shape(
 }
 
 impl PlatformWindow for WaylandWindow {
+    /// The transparency effects were switched: the window's material is the one it asked for, or
+    /// `Opaque` (`CommonWindowState::effective_background_material`).
+    fn reapply_background_material(&mut self) {
+        let requested = self.common.current_window_state().flags.background_material;
+        self.apply_background_material(requested);
+    }
+
     /// WPE WebKit, composited (`linux::webview`), made at the first call.
     fn webview_backend(
         &mut self,
@@ -2091,6 +2102,9 @@ impl WaylandWindow {
             frame_callback_pending: false,
             frame_callback_armed_at: None,
             needs_redraw: super::super::common::event::LatchedRequest::default(),
+            preference_watcher: super::system_style::PreferenceWatcher::start(
+                &resources.app_shared.settings().platform,
+            ),
             gpu_damage_rects: Vec::new(),
             gpu_last_render_presented: true,
             timer_fds: std::collections::BTreeMap::new(),
@@ -6265,6 +6279,8 @@ impl WaylandWindow {
     /// region otherwise, and enables `org.kde.kwin.blur` on KDE when requested.
     fn apply_background_material(&mut self, material: azul_core::window::WindowBackgroundMaterial) {
         use azul_core::window::WindowBackgroundMaterial;
+        // `Opaque` while the user has the transparency effects off
+        let material = self.common.effective_background_material(material);
 
         if self.surface.is_null() || self.compositor.is_null() {
             log_debug!(
@@ -8400,9 +8416,22 @@ impl WaylandWindow {
             );
             // Full rebuild or restyle, decided from what the app's `layout()`
             // declared it reads — see `PlatformWindow::adopt_system_style`.
-            self.adopt_system_style(new_style);
+            if self.adopt_system_style(new_style) {
+                // The adoption raised the notice: the pass that tells the window's
+                // `SystemStyleChanged` listeners (the one above ran before it).
+                let _ = self.process_window_events(0);
+            }
             self.needs_redraw.raise();
             self.generate_frame_if_needed();
+        }
+
+        // The desktop's accessibility settings (the text size, the contrast, the motion ...): what the watcher
+        // thread found since the last turn. The adoption restyles, and the pass tells the window's listeners.
+        if let Some(reported) = self.preference_watcher.newest() {
+            if self.adopt_reported_preferences_and_tell(reported).is_some() {
+                self.needs_redraw.raise();
+                self.generate_frame_if_needed();
+            }
         }
     }
 
