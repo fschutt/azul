@@ -512,9 +512,10 @@ mime = ["application/vnd.azul.selftest"]
 uti = "com.azul.selftest.probe"
 uti_conforms_to = ["public.data"]
 
+# an editor: Android adds ACTION_EDIT (the write-back row: a file opened WITH a write grant is saved back), iOS opens it in place
 [[app.documents]]
 name = "Text and Markdown"
-role = "viewer"
+role = "editor"
 extensions = ["md", "markdown", "txt"]
 mime = ["text/markdown", "text/plain"]
 

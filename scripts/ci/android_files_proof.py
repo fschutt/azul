@@ -143,6 +143,36 @@ class Proof:
     def ui(self):
         return self.dev.dump_ui()
 
+    def save_log(self, name):
+        """The logcat of the step (what is in the buffer since it was cleared) into logs/<name>.txt: what the engine, the activity manager and
+        the other app said while the step ran, whether the step passed or not."""
+        folder = self.out / "logs"
+        folder.mkdir(parents=True, exist_ok=True)
+        text = self.dev.adb("logcat", "-d", "-v", "threadtime", timeout=120)
+        (folder / f"{name}.txt").write_text(text[-1_500_000:], encoding="utf-8", errors="replace")
+
+    def say_rows(self):
+        """What the self-test app's own rows answered in the step (`AZ_SELFTEST_ROW`), as information next to what the harness saw."""
+        for row in row_lines(self.log()):
+            self.say(f"  [info] row {row.get('id')}: {row.get('verdict')} - {str(row.get('detail'))[:300]}")
+
+    def diagnostics(self, apk):
+        """What the system knows of the two apps before any step: which activities resolve each intent (a filter that is missing is seen
+        here, not guessed from a step that timed out), and the filters the built manifest holds."""
+        lines = []
+        for action, extra in (("android.intent.action.SEND", "-t */*"), ("android.intent.action.SEND_MULTIPLE", "-t */*"),
+                              ("android.intent.action.VIEW", "-t text/markdown -d content://com.azul.sharelab.docs/hello.md"),
+                              ("android.intent.action.EDIT", "-t text/markdown -d content://com.azul.sharelab.docs/edit.md")):
+            lines.append(f"$ cmd package query-activities --brief -a {action} {extra}")
+            lines.append(self.dev.sh(f"cmd package query-activities --brief -a {action} {extra}") or "(nothing)")
+        manifest = subprocess.run(["aapt", "dump", "xmltree", str(apk), "AndroidManifest.xml"], capture_output=True, text=True)
+        lines.append("$ aapt dump xmltree <apk> AndroidManifest.xml (the intent filters and the provider)")
+        keep = [l for l in manifest.stdout.splitlines() if re.search(r"action|mimeType|scheme|pathPattern|provider|authorities|exported|launchMode|grantUri", l)]
+        lines.extend(keep[:400] or [manifest.stderr[-300:]])
+        folder = self.out / "logs"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "diagnostics.txt").write_text("\n".join(lines), encoding="utf-8", errors="replace")
+
     def wait_focus(self, pattern, seconds=30.0):
         """Waits until the focused window matches `pattern`; -> the focus line or ''."""
         t0 = time.time()
@@ -153,8 +183,11 @@ class Proof:
             time.sleep(0.5)
         return ""
 
-    def start_row(self, row, extra_props=None):
-        """A cold start of the self-test app that runs ONE row (`debug.az.selftest_rows`) and nothing else."""
+    def start_row(self, row, extra_props=None, tap=True):
+        """A cold start of the self-test app that runs ONE row (`debug.az.selftest_rows`) and nothing else. `tap` is the first gesture of the
+        window: the rows that raise the system's own screen (the chooser, a picker, a save dialog) take none, because the row runs at the
+        first tick and the tap would land on the screen it raised (a tap at the top of the chooser's scrim, or on the picker's toolbar,
+        closes it: the first run of this proof ended every one of them as a cancel that way)."""
         self.dev.sh(f"am force-stop {self.package}")
         self.dev.sh(f"am force-stop {LAB_PACKAGE}")
         self.dev.sh("setprop debug.az.selftest 0")
@@ -164,7 +197,8 @@ class Proof:
         self.dev.sh(f"am start -n {self.package}/{APP_ACTIVITY}")
         # the first gesture of the window: the engine holds some requests until it saw one
         time.sleep(5.0)
-        self.dev.sh("input tap 20 200")
+        if tap:
+            self.dev.sh("input tap 20 200")
 
     def pick_in_chooser(self, label, picture):
         """The system's chooser is up: picture, then a tap on `label`; -> whether it was there."""
@@ -201,7 +235,7 @@ class Proof:
 
     def share_one(self):
         self.say("1. one file through the chooser")
-        self.start_row("files.share_one")
+        self.start_row("files.share_one", tap=False)
         if not self.pick_in_chooser(LAB_LABEL, "01-share-one-chooser"):
             return
         got = self.received()
@@ -230,7 +264,7 @@ class Proof:
 
     def share_many(self):
         self.say("2. several files and a text (SEND_MULTIPLE)")
-        self.start_row("files.share_many")
+        self.start_row("files.share_many", tap=False)
         if not self.pick_in_chooser(LAB_LABEL, "03-share-many-chooser"):
             return
         got = self.received(count=1)
@@ -248,7 +282,7 @@ class Proof:
 
     def open_with(self):
         self.say("3. open with (ACTION_VIEW of one file)")
-        self.start_row("files.open_with")
+        self.start_row("files.open_with", tap=False)
         if not self.pick_in_chooser(LAB_LABEL, "05-open-with-chooser"):
             return
         got = self.received()
@@ -409,7 +443,7 @@ class Proof:
         self.say("10. a folder the person grants: kept, used, and still there after a restart")
         self.dev.sh("mkdir -p /sdcard/Documents/AzProof")
         self.dev.sh("sh -c 'echo seed > /sdcard/Documents/AzProof/seed.txt'")
-        self.start_row("files.folder_grant")
+        self.start_row("files.folder_grant", tap=False)
         focus = self.wait_focus(r"(?i)documentsui|PickActivity|picker", seconds=40)
         self.expect(bool(focus), "the system's folder picker is on the screen", focus.strip()[:160])
         if not focus:
@@ -444,7 +478,7 @@ class Proof:
     def export(self):
         self.say("11. save as: the answer comes after the bytes are written where the person chose")
         self.dev.sh("rm -f /sdcard/Download/selftest-export.azt /sdcard/Documents/selftest-export.azt")
-        self.start_row("files.export")
+        self.start_row("files.export", tap=False)
         focus = self.wait_focus(r"(?i)documentsui|PickActivity|picker|create", seconds=40)
         self.expect(bool(focus), "the system's save dialog is on the screen", focus.strip()[:160])
         if not focus:
@@ -521,7 +555,10 @@ def main(argv):
     dev.adb("root", timeout=30)
     dev.adb("wait-for-device", timeout=60)
     dev.sh("input keyevent 82")
+    # the engine's own lines (`android_main entered`, the picker's, the share's, the open path's) are at the info level
+    dev.sh("setprop debug.az.env 'AZ_LOG=info'")
     proof = Proof(dev, out, package)
+    proof.diagnostics(args.apk)
     steps = [s for s in (args.only.split(",") if args.only else
                          ["share_one", "share_many", "open_with", "provider", "open_running", "open_cold", "send_many", "write_back", "folder", "export"]) if s]
     for step in steps:
@@ -531,10 +568,13 @@ def main(argv):
         if fn is None:
             print(f"unknown step {step}")
             return 2
+        dev.adb("logcat", "-c")
         try:
             fn()
         except Exception as e:  # a step that raised is a failed step, not a missing report
             proof.expect(False, f"step {step} ran", repr(e))
+        proof.save_log(step)
+        proof.say_rows()
         dev.sh("input keyevent 4")
         dev.sh("input keyevent 3")
         time.sleep(1.0)
