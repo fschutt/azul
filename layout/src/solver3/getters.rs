@@ -7312,9 +7312,9 @@ pub fn prune_chain_to_used_chars(
     used_chars: &std::collections::BTreeSet<u32>,
 ) {
     fn fm_covers(fm: &rust_fontconfig::FontMatch, cp: u32) -> bool {
-        fm.unicode_ranges
-            .iter()
-            .any(|r| cp >= r.start && cp <= r.end)
+        // A face's ranges are sorted and disjoint (the cache normalizes them): a binary search, not a walk over the
+        // thousands of ranges of a face with a big cmap for each character.
+        rust_fontconfig::fallback::covers(&fm.unicode_ranges, cp)
     }
     fn prune_script_groups(
         groups: &mut Vec<rust_fontconfig::ScriptFallbackGroup>,
@@ -7861,6 +7861,7 @@ pub fn resolve_font_chains_with_memory_faces(
         let mut chain = if disk_families.is_empty() {
             FontFallbackChain::empty(&font_families)
         } else {
+            let _span = crate::probe::Probe::span("font_chain_build");
             let mut trace = Vec::new();
             fc_cache.resolve_font_chain_with_scripts(
                 &disk_families,
@@ -7941,6 +7942,7 @@ pub fn resolve_font_chains_with_memory_faces(
 
     // The instances of all the chains' variable faces: the distinct ones made together, then each chain drawn
     // at them (the cache answers; same chains as when each was made in turn).
+    let _instances = crate::probe::Probe::span("font_chain_instances");
     prefetch_variable_instances(&chains, &instance_requests, fc_cache);
     for (key, request) in &instance_requests {
         let Some(chain) = chains.get_mut(key) else {
@@ -7976,12 +7978,16 @@ pub fn resolve_font_chains_with_memory_faces(
     // style.font_stack for FontStack::Ref and uses the font data directly.
     // No entries are inserted into `chains` for them.
 
+    drop(_instances);
     let mut out = ResolvedFontChains {
         chains,
         unresolved_families: unresolved,
         last_resort_chains: 0,
     };
-    ensure_chains_nonempty(&mut out, fc_cache);
+    {
+        let _span = crate::probe::Probe::span("font_chain_nonempty");
+        ensure_chains_nonempty(&mut out, fc_cache);
+    }
     if let Some(t0) = trace_t0 {
         eprintln!(
             "[paginate]   resolve_font_chains_with_memory_faces {:?}: {} chain(s), {} unresolved \
@@ -8211,12 +8217,18 @@ fn resolve_collected_stacks_covering<T: ParsedFontTrait>(
 ) -> ResolvedFontChains {
     // The faces the app registered while it runs match by family like the
     // manager's own (`text3::fontreg`), put into this cache first.
-    let memory_families = font_manager
-        .registered_fonts
-        .with_runtime_faces(&font_manager.memory_families, fc_cache);
+    let memory_families = {
+        let _span = crate::probe::Probe::span("font_chain_memory_faces");
+        font_manager
+            .registered_fonts
+            .with_runtime_faces(&font_manager.memory_families, fc_cache)
+    };
 
     // The resolver over the window's snapshot of the registry's cache: the one every layout takes.
-    let scripts = scripts();
+    let scripts = {
+        let _span = crate::probe::Probe::span("font_chain_scripts");
+        scripts()
+    };
     let mut resolved = resolve_font_chains_with_memory_faces(
         collected,
         fc_cache,
@@ -8225,9 +8237,15 @@ fn resolve_collected_stacks_covering<T: ParsedFontTrait>(
         &font_manager.settings,
     );
 
-    let used_chars = prune_chars();
-    for chain in resolved.chains.values_mut() {
-        prune_chain_to_used_chars(chain, &used_chars);
+    let used_chars = {
+        let _span = crate::probe::Probe::span("font_chain_used_chars");
+        prune_chars()
+    };
+    {
+        let _span = crate::probe::Probe::span("font_chain_prune");
+        for chain in resolved.chains.values_mut() {
+            prune_chain_to_used_chars(chain, &used_chars);
+        }
     }
     // AFTER the prune (the prune keeps faces for the chars the DOM uses; this
     // adds faces for the chars nothing in the chain covers — Hebrew, Thai,
@@ -8236,7 +8254,10 @@ fn resolve_collected_stacks_covering<T: ParsedFontTrait>(
         .iter()
         .filter_map(|cp| char::from_u32(*cp))
         .collect();
-    extend_chains_to_cover(&mut resolved, &used_chars, fc_cache);
+    {
+        let _span = crate::probe::Probe::span("font_chain_extend");
+        extend_chains_to_cover(&mut resolved, &used_chars, fc_cache);
+    }
     // No last-resort step here: the resolver already applied
     // `ensure_chains_nonempty`, and the face it added sits on
     // `last_resort`, which the prune above never touches.

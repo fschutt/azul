@@ -8,12 +8,18 @@
 # every start) and HIT (the cache filled by a start that stayed up).
 #
 #   scripts/remote.sh run <sha> ubuntu-22.04 'bash scripts/ci/font_engine_profile.sh' --codegen --artifacts 'out/engine-*.txt'
+#   HEAVY=1 scripts/...: the same on a machine with the Noto, FreeFont, DejaVu and Liberation fonts (about 1900 files)
 #   box.py run <sha> 'bash scripts/ci/font_engine_profile.sh' --codegen --artifacts 'out/engine-*'
 set +e
 apps="$(echo "${1:-AzDrive,AzWidgets}" | tr ',' ' ')"
 runs="${AB_RUNS:-5}"
 mkdir -p out "${RUNNER_TEMP:-/tmp}/cabi"
 cabi="${RUNNER_TEMP:-/tmp}/cabi"
+# HEAVY=1: the fonts of a desktop (thousands of faces) instead of the runner's few hundred
+if [ "${HEAVY:-}" = 1 ] && sudo -n true 2>/dev/null; then
+  sudo apt-get install -y -qq fonts-noto-core fonts-noto-extra fonts-noto-cjk fonts-noto-color-emoji fonts-noto-ui-core \
+    fonts-freefont-ttf fonts-dejavu-core fonts-liberation > /dev/null 2>&1
+fi
 echo "=== machine: $(uname -a), cores $(nproc), $(grep -m1 'model name' /proc/cpuinfo)"
 echo "=== font files: $(find /usr/share/fonts /usr/local/share/fonts ~/.fonts ~/.local/share/fonts -type f 2>/dev/null | wc -l)"
 echo "=== commit $(git rev-parse --short HEAD), apps: $apps"
