@@ -298,15 +298,16 @@ fn print_chapter(st: &mut AppState, info: &mut CallbackInfo) {
     st.notice = if bytes.is_empty() {
         t("azreader-pdf-failed")
     } else {
-        export_file(&st.data_root, info, &name, "application/pdf", bytes)
+        export_file(st, info, &name, "application/pdf", bytes)
     };
 }
 
 /// Hands `bytes` over as the file `name`: a phone (it can show a share sheet, and has no save dialog) writes the copy into the app's own folder and
-/// shares it from there; a desktop asks where to save it. The notice says what happened (nothing, when the share sheet is up).
-fn export_file(root: &std::path::Path, info: &mut CallbackInfo, name: &str, mime: &str, bytes: Vec<u8>) -> String {
-    if info.can_share() {
-        return match exports::write(root, name, &bytes) {
+/// shares it from there; every other window asks where to save it ([`exports::by_share_sheet`]). The notice says what happened (nothing, when the
+/// share sheet is up).
+fn export_file(st: &AppState, info: &mut CallbackInfo, name: &str, mime: &str, bytes: Vec<u8>) -> String {
+    if exports::by_share_sheet(st.phone, info.can_share()) {
+        return match exports::write(&st.data_root, name, &bytes) {
             Ok(path) => {
                 let request = ShareRequest::file(AzString::from(path.display().to_string())).with_title(AzString::from(name));
                 match info.share(request) {
@@ -577,6 +578,8 @@ fn moved(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
         println!("AZREADER_PAGE {} {}", chapter.chapter, st.page);
     }
     st.last_seek = None;
+    // The line at the foot of the page (a copy saved, a book left out) has been read when the reader goes on.
+    st.notice.clear();
     if let Some(open) = st.open.as_mut() {
         open.state.position = position;
         open.state.progress = progress;
@@ -937,7 +940,7 @@ pub extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
         }
         Done::File { name, format, result } => match result {
             Ok(bytes) => {
-                st.notice = export_file(&st.data_root, &mut info, &name, format.mime(), bytes);
+                st.notice = export_file(st, &mut info, &name, format.mime(), bytes);
             }
             Err(e) => st.notice = t_args("azreader-copy-failed", &[("why", Arg::from(e))]),
         },

@@ -40,6 +40,16 @@ fn a_book_over_the_limit_is_too_large_one_at_it_is_not() {
 }
 
 #[test]
+fn only_a_phone_that_can_show_a_share_sheet_shares_the_others_ask_where_to_save() {
+    assert!(by_share_sheet(true, true));
+    assert!(!by_share_sheet(true, false), "a phone with no sheet has no other way: the dialog answers no");
+    // a desktop asks where the copy goes: a scripted run (which records every share, so `can_share` is true there) and a desktop with a share
+    // service of its own take the same road
+    assert!(!by_share_sheet(false, true));
+    assert!(!by_share_sheet(false, false));
+}
+
+#[test]
 fn a_copy_is_written_under_the_exports_folder() {
     let root = TempDir::new("azreader-exports");
     let path = write(root.path(), "A book: part 1.pdf", b"%PDF-").expect("written");
