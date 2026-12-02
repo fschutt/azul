@@ -30,13 +30,13 @@ fn page(field_top: f32) -> StyledDom {
 
 /// Run `steps` on a 400 x 300 window showing [`page`]; the result and the scroller's offset after.
 fn run(name: &str, field_top: f32, continue_on_failure: bool, steps: serde_json::Value) -> (E2eTestResult, f32) {
-    let test: E2eTest = serde_json::from_value(serde_json::json!({
+    let mut scenario = serde_json::json!({
         "name": name,
         "config": { "continue_on_failure": continue_on_failure },
         "setup": { "window_width": 400, "window_height": 300, "dpi": 96 },
-        "steps": steps,
-    }))
-    .expect("the scenario literal is a valid E2eTest");
+    });
+    scenario["steps"] = steps;
+    let test: E2eTest = serde_json::from_value(scenario).expect("the scenario literal is a valid E2eTest");
     let (result, runner) = run_e2e_test_keeping_runner(&test, Some(page(field_top)));
     let offset = runner
         .layout_window

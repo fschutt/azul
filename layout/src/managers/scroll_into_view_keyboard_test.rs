@@ -7,6 +7,11 @@ use azul_core::{
 
 use super::{viewport_top_on_window, visible_rect_above_the_keyboard, ScrollableAncestor};
 
+/// Equal to the pixel's thousandth: the arithmetic is on `f32`s.
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.001
+}
+
 fn rect(y: f32, height: f32) -> LogicalRect {
     LogicalRect::new(LogicalPosition::new(0.0, y), LogicalSize::new(400.0, height))
 }
@@ -31,8 +36,8 @@ fn container(dom: usize, scrollport_top: f32, scrollport_height: f32, offset_y: 
 #[test]
 fn a_keyboard_cuts_the_part_of_the_viewport_it_covers() {
     let cut = visible_rect_above_the_keyboard(rect(60.0, 300.0), 0.0, 300.0, Some(180.0));
-    assert_eq!(cut.size.height, 180.0);
-    assert_eq!(cut.origin.y, 60.0, "the rect stays where the scroll offset put it");
+    assert!(close(cut.size.height, 180.0), "{cut:?}");
+    assert!(close(cut.origin.y, 60.0), "the rect stays where the scroll offset put it: {cut:?}");
 }
 
 /// No keyboard, or one that starts at or below the viewport's bottom edge, cuts nothing.
@@ -48,14 +53,14 @@ fn no_keyboard_and_a_keyboard_below_the_viewport_cut_nothing() {
 #[test]
 fn a_keyboard_above_the_viewport_leaves_a_pixel() {
     let cut = visible_rect_above_the_keyboard(rect(0.0, 300.0), 200.0, 300.0, Some(100.0));
-    assert_eq!(cut.size.height, 1.0);
+    assert!(close(cut.size.height, 1.0), "{cut:?}");
 }
 
 /// A viewport that starts lower on the window loses only what lies below the keyboard's top edge: 200..500 with the keyboard from 400 loses 100.
 #[test]
 fn a_viewport_that_starts_lower_loses_only_what_lies_below_the_keyboard() {
     let cut = visible_rect_above_the_keyboard(rect(0.0, 300.0), 200.0, 300.0, Some(400.0));
-    assert_eq!(cut.size.height, 200.0);
+    assert!(close(cut.size.height, 200.0), "{cut:?}");
 }
 
 fn no_view(_: DomId) -> Option<(DomId, NodeId, LogicalPosition)> {
