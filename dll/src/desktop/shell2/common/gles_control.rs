@@ -10,6 +10,7 @@
 //!    attribute, divisor 1), drawn with `glDrawElementsInstanced`, sampling the same texture: `composite` of WebRender;
 //! 4b. `flat_lowp`: the quad pipeline's varyings, `flat lowp ivec4` carrying values that need more than eight bits and a `flat mediump vec4`;
 //! 4c. `quad_u8norm`: the same draw with WebRender's own unit quad, normalized unsigned bytes with a stride of two;
+//! 4h. `vec_neq`: `vec2 != vec2` of struct members in three spellings, as WebRender's textured quad decides whether it samples;
 //! 4g. `sampler_precision`: `highp`, `mediump` and `lowp` `sampler2D` over RGBA8 and R8 textures, and the shape of WebRender's composite fragment shader;
 //! 4f. `external_text`: the samplers set once after the link, as WebRender does, in shaders that mention `samplerExternalOES` in code that is not compiled;
 //! 4e. `big_texture`: render targets of 4 to 16 MB (WebRender's shared render targets are 2048 x 2048 RGBA8) sampled over the whole window;
@@ -219,6 +220,8 @@ const VERTEX_FETCH_FS: &str = "#version 300 es\nprecision highp float;\nin vec4 
 /// WebRender's `gpu_cache_update`: one point per texel, written into a float texture (the GPU cache of every phone's frame).
 const SCATTER_VS: &str = "#version 300 es\nin vec4 aValue;\nin vec2 aPosition;\nout highp vec4 vData;\nvoid main() {\n    vData = aValue;\n    gl_Position = vec4(aPosition * 2.0 - 1.0, 0.0, 1.0);\n    gl_PointSize = 1.0;\n}\n";
 const SCATTER_FS: &str = "#version 300 es\nprecision highp float;\nin highp vec4 vData;\nout vec4 oValue;\nvoid main() {\n    oValue = vData;\n}\n";
+const VEC_NEQ_VS: &str = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nuniform sampler2D sData;\nlayout(location = 0) in vec2 aPosition;\nlayout(location = 1) in ivec4 aData;\nflat out lowp ivec4 v_flags;\nstruct RectWithEndpoint { vec2 p0; vec2 p1; };\nstruct QuadSegment { RectWithEndpoint rect; RectWithEndpoint uv_rect; };\nvoid main() {\n    vec4 t0 = texelFetch(sData, ivec2(aData.x, 0), 0);\n    vec4 t1 = texelFetch(sData, ivec2(aData.x, 1), 0);\n    QuadSegment seg;\n    seg.rect = RectWithEndpoint(t0.xy, t0.zw);\n    seg.uv_rect = RectWithEndpoint(t1.xy, t1.zw);\n    v_flags = ivec4(7, 7, 7, 7);\n    if (aData.y == 0) {\n        if (seg.uv_rect.p0 != seg.uv_rect.p1) {\n            v_flags.x = 1;\n        } else {\n            v_flags.x = 0;\n        }\n    } else if (aData.y == 1) {\n        if (any(notEqual(seg.uv_rect.p0, seg.uv_rect.p1))) {\n            v_flags.x = 1;\n        } else {\n            v_flags.x = 0;\n        }\n    } else {\n        if (seg.uv_rect.p0.x != seg.uv_rect.p1.x || seg.uv_rect.p0.y != seg.uv_rect.p1.y) {\n            v_flags.x = 1;\n        } else {\n            v_flags.x = 0;\n        }\n    }\n    vec2 pos = mix(seg.rect.p0, seg.rect.p1, aPosition);\n    gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);\n}\n";
+const VEC_NEQ_FS: &str = "#version 300 es\nprecision highp float;\nflat in lowp ivec4 v_flags;\nout vec4 oColour;\nvoid main() {\n    oColour = (v_flags.x == 1) ? vec4(0.0, 1.0, 0.0, 1.0) : ((v_flags.x == 0) ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 0.0, 1.0, 1.0));\n}\n";
 const PRECISION_HIGHP_FS: &str = "#version 300 es\nprecision highp float;\nuniform highp sampler2D sTex;\nin vec2 vUv;\nout vec4 oColour;\nvoid main() {\n    oColour = texture(sTex, vUv);\n}\n";
 const PRECISION_MEDIUMP_FS: &str = "#version 300 es\nprecision highp float;\nuniform mediump sampler2D sTex;\nin vec2 vUv;\nout vec4 oColour;\nvoid main() {\n    oColour = texture(sTex, vUv);\n}\n";
 const PRECISION_LOWP_FS: &str = "#version 300 es\nprecision highp float;\nuniform lowp sampler2D sTex;\nin vec2 vUv;\nout vec4 oColour;\nvoid main() {\n    oColour = texture(sTex, vUv);\n}\n";
@@ -246,6 +249,7 @@ struct Programs {
     vertex_fetch: Result<u32, String>,
     flags: Result<u32, String>,
     texture_size: Result<u32, String>,
+    vec_neq: Result<u32, String>,
 }
 
 impl Programs {
@@ -265,11 +269,12 @@ impl Programs {
             vertex_fetch: program_of(gl, VERTEX_FETCH_VS, VERTEX_FETCH_FS, &[(0, "aPosition"), (1, "aData")]),
             flags: program_of(gl, FLAGS_VS, FLAGS_FS, &[(0, "aPosition"), (1, "aRect"), (2, "aData")]),
             texture_size: program_of(gl, SIZE_VS, SIZE_FS, &[]),
+            vec_neq: program_of(gl, VEC_NEQ_VS, VEC_NEQ_FS, &[(0, "aPosition"), (1, "aData")]),
         }
     }
 
     fn delete(&self, gl: &GenericGlContext) {
-        for program in [&self.flat, &self.texture, &self.fetch_float, &self.fetch_int, &self.instanced, &self.scatter, &self.vertex_fetch, &self.flags, &self.texture_size]
+        for program in [&self.flat, &self.texture, &self.fetch_float, &self.fetch_int, &self.instanced, &self.scatter, &self.vertex_fetch, &self.flags, &self.texture_size, &self.vec_neq]
             .into_iter()
             .flatten()
         {
@@ -289,6 +294,7 @@ impl Programs {
             ("vertex_fetch", &self.vertex_fetch),
             ("flags", &self.flags),
             ("texture_size", &self.texture_size),
+            ("vec_neq", &self.vec_neq),
         ]
         .into_iter()
         .filter_map(|(name, result)| result.as_ref().err().map(|why| format!("program {name}: {why}")))
@@ -928,6 +934,128 @@ fn phase_sampler_precision(gl: &GenericGlContext, target: Target) -> Row {
     }
     let error = gl.get_error();
     row("sampler_precision", &checks, error, &notes.join("; "))
+}
+
+/// 4h. `vec2 != vec2` of struct members (WebRender's `ps_quad_textured` decides whether a quad samples a texture with
+/// `info.segment.uv_rect.p0 != info.segment.uv_rect.p1`): five rectangles (equal, different in both, different in y only, different in x only,
+/// equal again) in three spellings (`!=` on the vectors, `any(notEqual())`, the scalars with `||`), the flag written to a `flat lowp ivec4`
+/// varying. Equal rectangles must come out red, different ones green (blue: the flag did not arrive).
+fn phase_vec_neq(gl: &GenericGlContext, target: Target, programs: &Programs) -> Row {
+    let program = match &programs.vec_neq {
+        Ok(program) => *program,
+        Err(why) => return failed("vec_neq", format!("the program did not build: {why}")),
+    };
+    let size = target.size;
+    window_target(gl, target);
+    gl.clear_color(0.2, 0.2, 0.2, 1.0);
+    gl.clear(glconst::COLOR_BUFFER_BIT);
+
+    // The data texture, 5 x 2 texels of RGBA32F: for each case a rectangle (row 0, x0 y0 x1 y1 in 0..1) and a UV rectangle (row 1).
+    let cases: [([f32; 4], [f32; 4]); 5] = [
+        ([0.0, 0.0, 0.2, 1.0], [0.0, 0.0, 0.0, 0.0]),
+        ([0.2, 0.0, 0.4, 1.0], [0.0, 0.0, 216.0, 136.0]),
+        ([0.4, 0.0, 0.6, 1.0], [5.0, 5.0, 5.0, 9.0]),
+        ([0.6, 0.0, 0.8, 1.0], [5.0, 5.0, 9.0, 5.0]),
+        ([0.8, 0.0, 1.0, 1.0], [3.0, 4.0, 3.0, 4.0]),
+    ];
+    let mut texels: Vec<f32> = Vec::new();
+    for (rect, _) in &cases {
+        texels.extend(rect);
+    }
+    for (_, uv) in &cases {
+        texels.extend(uv);
+    }
+    let texel_bytes: Vec<u8> = texels.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    let texture = gl.gen_textures(1).first().copied().unwrap_or(0);
+    gl.active_texture(glconst::TEXTURE0);
+    bind_2d(gl, target, texture);
+    gl.tex_parameter_i(glconst::TEXTURE_2D, glconst::TEXTURE_MIN_FILTER, glconst::NEAREST as i32);
+    gl.tex_parameter_i(glconst::TEXTURE_2D, glconst::TEXTURE_MAG_FILTER, glconst::NEAREST as i32);
+    gl.tex_storage_2d(glconst::TEXTURE_2D, 1, glconst::RGBA32F, 5, 2);
+    gl.tex_sub_image_2d(glconst::TEXTURE_2D, 0, 0, 0, 5, 2, glconst::RGBA, glconst::FLOAT, &texel_bytes);
+
+    let vao = gl.gen_vertex_arrays(1).first().copied().unwrap_or(0);
+    let buffers = gl.gen_buffers(3);
+    let (corners, indices, instances) = (
+        buffers.first().copied().unwrap_or(0),
+        buffers.get(1).copied().unwrap_or(0),
+        buffers.get(2).copied().unwrap_or(0),
+    );
+    gl.bind_vertex_array(vao);
+    let quad: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let quad_bytes: Vec<u8> = quad.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    gl.bind_buffer(glconst::ARRAY_BUFFER, corners);
+    gl.buffer_data_untyped(
+        glconst::ARRAY_BUFFER,
+        isize::try_from(quad_bytes.len()).unwrap_or(0),
+        quad_bytes.as_ptr().cast(),
+        glconst::STATIC_DRAW,
+    );
+    gl.vertex_attrib_pointer(0, 2, glconst::FLOAT, false, 8, 0);
+    gl.enable_vertex_attrib_array(0);
+    // Instances: (case, spelling) for the three spellings; each spelling is drawn into its own third of the window with its own viewport.
+    let index_values: [u16; 6] = [0, 1, 2, 2, 1, 3];
+    let index_bytes: Vec<u8> = index_values.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    gl.bind_buffer(glconst::ELEMENT_ARRAY_BUFFER, indices);
+    gl.buffer_data_untyped(
+        glconst::ELEMENT_ARRAY_BUFFER,
+        isize::try_from(index_bytes.len()).unwrap_or(0),
+        index_bytes.as_ptr().cast(),
+        glconst::STATIC_DRAW,
+    );
+    gl.use_program(program);
+    let sampler = gl.get_uniform_location(program, "sData");
+    gl.uniform_1i(sampler, 0);
+    let (w, h) = (int(size.0), int(size.1));
+    let third = h / 3;
+    for spelling in 0..3_i32 {
+        let mut record_bytes: Vec<u8> = Vec::new();
+        for case in 0..5_i32 {
+            for v in [case, spelling, 0, 0] {
+                record_bytes.extend(v.to_ne_bytes());
+            }
+        }
+        gl.bind_buffer(glconst::ARRAY_BUFFER, instances);
+        gl.buffer_data_untyped(
+            glconst::ARRAY_BUFFER,
+            isize::try_from(record_bytes.len()).unwrap_or(0),
+            record_bytes.as_ptr().cast(),
+            glconst::STREAM_DRAW,
+        );
+        gl.vertex_attrib_i_pointer(1, 4, glconst::INT, 16, 0);
+        gl.enable_vertex_attrib_array(1);
+        gl.vertex_attrib_divisor(1, 1);
+        gl.viewport(0, spelling * third, w, third);
+        gl.draw_elements_instanced(glconst::TRIANGLES, 6, glconst::UNSIGNED_SHORT, 0, 5);
+    }
+    gl.finish();
+
+    let (uw, uh) = (size.0.max(15), size.1.max(15));
+    let spellings = ["`!=` on the vectors", "any(notEqual())", "the scalars with ||"];
+    let case_names = ["equal zeros", "different in x and y", "different in y only", "different in x only", "equal again"];
+    let expected = [RED, GREEN, GREEN, GREEN, RED];
+    let mut owned: Vec<(String, [u8; 4], [u8; 4])> = Vec::new();
+    for (si, spelling) in spellings.iter().enumerate() {
+        for (ci, case) in case_names.iter().enumerate() {
+            let x = uw * (2 * u32::try_from(ci).unwrap_or(0) + 1) / 10;
+            let y = uh * (2 * u32::try_from(si).unwrap_or(0) + 1) / 6;
+            owned.push((format!("{spelling}, {case}"), expected[ci], px(gl, x, y)));
+        }
+    }
+    let checks: Vec<(&str, [u8; 4], [u8; 4])> = owned.iter().map(|(n, e, f)| (n.as_str(), *e, *f)).collect();
+    let error = gl.get_error();
+    let result = row("vec_neq", &checks, error, "red: the vectors compared equal, green: different, blue: the flag did not arrive");
+
+    gl.use_program(0);
+    gl.bind_vertex_array(0);
+    gl.bind_buffer(glconst::ARRAY_BUFFER, 0);
+    gl.bind_buffer(glconst::ELEMENT_ARRAY_BUFFER, 0);
+    gl.delete_vertex_arrays(&[vao]);
+    gl.delete_buffers(&[corners, indices, instances]);
+    gl.bind_texture(glconst::TEXTURE_2D, 0);
+    gl.delete_textures(&[texture]);
+    gl.viewport(0, 0, w, h);
+    result
 }
 
 /// 4d. `textureSize()` in the VERTEX stage (every textured shader of WebRender normalises its UV rectangle by it: `vs_init_sample_color0`, `brush_image`):
@@ -1693,7 +1821,7 @@ fn phase_shared_depth(gl: &GenericGlContext, target: Target, programs: &Programs
 }
 
 /// The phases, by name, in the order the ladder runs them.
-pub const PHASES: [&str; 18] = [
+pub const PHASES: [&str; 19] = [
     "clear",
     "shader",
     "dummy_texture",
@@ -1702,6 +1830,7 @@ pub const PHASES: [&str; 18] = [
     "flat_lowp",
     "quad_u8norm",
     "external_text",
+    "vec_neq",
     "sampler_precision",
     "big_texture",
     "texture_size",
@@ -1739,6 +1868,7 @@ pub fn run_ladder(gl: &GenericGlContext, target: Target, show: &mut dyn FnMut(&'
             "flat_lowp" => phase_flat_lowp(gl, target, &programs),
             "quad_u8norm" => phase_quad_u8norm(gl, target, &programs),
             "external_text" => phase_external_text(gl, target),
+            "vec_neq" => phase_vec_neq(gl, target, &programs),
             "sampler_precision" => phase_sampler_precision(gl, target),
             "big_texture" => phase_big_texture(gl, target, &programs),
             "texture_size" => phase_texture_size(gl, target, &programs),
