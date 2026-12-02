@@ -421,6 +421,14 @@ pub fn trash_path(notebook: &str) -> String {
     }
 }
 
+/// The longest name of ONE notebook, in characters: a folder name is read at a glance, and a file
+/// system allows 255 bytes of it (a name of 80 characters of any script fits).
+pub const MAX_NOTEBOOK_NAME_CHARS: usize = 80;
+
+/// The deepest nesting of notebooks (`Work/Offsite/2027/...`): deeper is a filing system, not a
+/// notebook, and the sidebar's tree indents each level.
+pub const MAX_NOTEBOOK_DEPTH: usize = 8;
+
 /// A notebook name the user typed, as a path: segments trimmed, no empty
 /// segment, no `.` / `..`, nothing starting with `.` (the app's own
 /// folders), no backslash or control character.
@@ -434,6 +442,9 @@ pub fn clean_notebook_path(name: &str) -> Result<String, &'static str> {
         if segment.starts_with('.') {
             return Err("aznotes-notebook-dot");
         }
+        if segment.chars().count() > MAX_NOTEBOOK_NAME_CHARS {
+            return Err("aznotes-notebook-too-long");
+        }
         if segment.contains('\\') || segment.chars().any(char::is_control) {
             return Err("aznotes-notebook-backslash");
         }
@@ -444,6 +455,9 @@ pub fn clean_notebook_path(name: &str) -> Result<String, &'static str> {
     }
     if segments.is_empty() {
         return Err("aznotes-notebook-no-name");
+    }
+    if segments.len() > MAX_NOTEBOOK_DEPTH {
+        return Err("aznotes-notebook-too-deep");
     }
     Ok(segments.join("/"))
 }
@@ -1115,6 +1129,25 @@ mod tests {
         assert!(clean_notebook_path("a/../b").is_err());
         assert!(clean_notebook_path("  /  ").is_err());
         assert!(clean_notebook_path("x/assets").is_err());
+        // limits: a name and a depth, each refused with its reason
+        let longest = "n".repeat(MAX_NOTEBOOK_NAME_CHARS);
+        assert_eq!(clean_notebook_path(&longest), Ok(longest.clone()));
+        assert_eq!(clean_notebook_path(&format!("{longest}n")), Err("aznotes-notebook-too-long"));
+        let deepest = vec!["d"; MAX_NOTEBOOK_DEPTH].join("/");
+        assert_eq!(clean_notebook_path(&deepest), Ok(deepest.clone()));
+        assert_eq!(clean_notebook_path(&format!("{deepest}/d")), Err("aznotes-notebook-too-deep"));
+        // characters are counted, not bytes
+        let wide = "\u{e4}".repeat(MAX_NOTEBOOK_NAME_CHARS);
+        assert_eq!(clean_notebook_path(&wide), Ok(wide.clone()));
+    }
+
+    #[test]
+    fn the_words_of_the_notebook_limits_name_the_limits() {
+        for (file, text) in [("en", include_str!("../resources/en.ftl")), ("de", include_str!("../resources/de.ftl"))] {
+            let line = |key: &str| text.lines().find(|l| l.starts_with(key)).unwrap_or_default();
+            assert!(line("aznotes-notebook-too-long =").contains(&MAX_NOTEBOOK_NAME_CHARS.to_string()), "{file}");
+            assert!(line("aznotes-notebook-too-deep =").contains(&MAX_NOTEBOOK_DEPTH.to_string()), "{file}");
+        }
     }
 
     #[test]
