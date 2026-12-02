@@ -8,6 +8,8 @@
 # commit before a change and the commit after it) run on the same Simulator and the same Mac, one after the other.
 #
 #   scripts/remote.sh run <sha> macos-15 'bash scripts/ci/font_scan_profile_ios.sh ed73d92,feat/scan-stats' --artifacts 'out/scan-*.txt'
+#   PRIORITY=1 bash scripts/ci/font_scan_profile_ios.sh perf/builder-priority: instead of the cold scan and the sweep, what a scan costs the
+#   thread of an app's first frame by builder threads and priority (out/priority-ios-*.txt)
 set +e
 refs="${1:-feat/scan-stats}"
 mkdir -p out
@@ -63,6 +65,21 @@ i=0
 while [ "$i" -lt "${#bins[@]}" ]; do
   label="${labels[$i]}"
   bin="${bins[$i]}"
+  if [ "${PRIORITY:-}" = 1 ]; then
+    # What a scan costs the thread of an app's first frame (needs the options of perf/builder-priority): three scans in a process
+    # with a main thread that computes for 150 ms while each runs, by builder threads and priority.
+    for threads in 0 8; do
+      for priority in normal low; do
+        flag=""; [ "$priority" = low ] && flag="--low-priority"
+        echo "##### iOS Simulator, rust-fontconfig $label: threads $threads, $priority priority" | tee -a "out/priority-ios-$label.txt"
+        if sudo -n true 2>/dev/null; then sync; sudo purge; fi
+        xcrun simctl spawn "$udid" "$bin" --threads "$threads" $flag --repeat 3 --main-load 150 --top 0 2>&1 \
+          | grep -E "^== scan,|main thread:|^scout|^builders began" | tee -a "out/priority-ios-$label.txt"
+      done
+    done
+    i=$((i + 1))
+    continue
+  fi
   if sudo -n true 2>/dev/null; then sync; sudo purge; else echo "(no root here: the disk cache of the Mac is not emptied)"; fi
   echo "##### iOS Simulator, rust-fontconfig $label: a cold scan"
   xcrun simctl spawn "$udid" "$bin" --top 15 2>&1 | tee "out/scan-ios-$label-cold.txt"
