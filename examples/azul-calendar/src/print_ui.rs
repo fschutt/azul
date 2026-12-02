@@ -226,10 +226,12 @@ fn preview(s: &CalState) -> Dom {
             Dom::create_image(page.image.clone())
                 .with_id(ids::print_sheet(index))
                 .with_accessibility_name(name.as_str())
+                // as wide as the page is shown at, and no wider than the pane (a phone's sheet is narrower):
+                // the page keeps its proportions either way
                 .with_css(format!(
-                    "width: {:.0}px; height: {:.0}px; flex-shrink: 0; background: #ffffff; \
-                     border: 1px solid #9aa0a6;",
-                    page.width, page.height
+                    "width: 100%; max-width: {:.0}px; aspect-ratio: {:.0} / {:.0}; flex-shrink: 0; \
+                     background: #ffffff; border: 1px solid #9aa0a6; box-sizing: border-box;",
+                    page.width, page.width, page.height
                 )),
         );
         pane.add_child(caption(name));
