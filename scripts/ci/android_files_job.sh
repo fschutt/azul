@@ -21,6 +21,21 @@ bash scripts/ci/android_build_app.sh AzSelfTest || { echo "BUILD OF AzSelfTest F
 apk="demo-out/apps/AzSelfTest-e2e-android-x86_64.apk"
 [ -f "$apk" ] || { echo "no $apk"; ls -la demo-out/apps; exit 1; }
 
+# 1b. every framework call the Android Rust code makes exists in the SDK with that descriptor (a typo compiles and fails on a phone): this runner
+# has the SDK and a JDK, the Linux box does not (the gate's jni_check step needs both); the result is the job's exit code, the proof runs anyway
+mkdir -p demo-out/files
+sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+jar="$(ls "$sdk"/platforms/android-34/android.jar "$sdk"/platforms/android-*/android.jar 2>/dev/null | head -n 1)"
+jni_code=0
+if [ -n "$jar" ]; then
+  { python3 -I scripts/ci/test_jni_signature_check.py \
+    && python3 scripts/ci/jni_signature_check.py "$jar" dll/src/desktop/extra/share/android.rs dll/src/desktop/extra/open_files/android.rs \
+      dll/src/desktop/extra/documents/android.rs dll/src/desktop/extra/file_picker/android.rs; } >demo-out/files/jni-check.txt 2>&1 || jni_code=1
+else
+  echo "no android.jar under $sdk: the JNI signature check was not run" >demo-out/files/jni-check.txt
+fi
+echo "jni signature check exit: $jni_code ($jar)"; tail -n 5 demo-out/files/jni-check.txt
+
 # 2. the emulator and the proof (android_probe.sh boots the emulator, then runs the script named by AZ_PROBE_PY instead of its own)
 export JAVA_HOME="${JAVA_HOME_17_X64:-${JAVA_HOME:-}}"
 export AZ_PROBE_PY="$here/android_files_proof.py"
@@ -28,4 +43,5 @@ bash scripts/ci/android_probe.sh demo-out/files "$apk" "$@"
 code=$?
 echo "files proof exit: $code"
 cat demo-out/files/files-proof.md 2>/dev/null | head -150 || true
+[ "$code" -eq 0 ] && code="$jni_code"
 exit "$code"
