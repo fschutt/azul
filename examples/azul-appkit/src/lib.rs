@@ -85,6 +85,8 @@
 //! - `ribbon` (feature `azul`): the office apps' ribbon buttons, columns,
 //!   rows and groups (one builder; the app's command type implements
 //!   `RibbonCommand`).
+//! - `phone` (feature `azul`): whether a window is a phone's (a touch platform, a narrow or short
+//!   window), as every app asks it.
 //! - `ui` (feature `azul`): the settings page in the shape of Outlook 2010's
 //!   Options dialog (the app's own categories, then General, Data, Shortcuts,
 //!   About; a header line, banded sections, OK / Cancel), the
@@ -146,6 +148,8 @@ pub mod form;
 pub mod frame;
 #[cfg(feature = "azul")]
 pub mod list;
+#[cfg(feature = "azul")]
+pub mod phone;
 #[cfg(feature = "look")]
 pub mod l10n;
 #[cfg(feature = "look")]

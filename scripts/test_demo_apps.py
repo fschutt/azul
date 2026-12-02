@@ -371,7 +371,9 @@ class E2eVariantTest(unittest.TestCase):
         # the phone apps whose QA variant the layout audit and the scripted checks of the phone QA drive
         # (sorted, one per line: an app that joins the audit is one line more, whoever adds it)
         self.assertEqual(sorted(a["package"] for a in self.m["app"] if a.get("e2e")),
-                         ["AzCalendar",
+                         ["AzCalculator",
+                          "AzCalendar",
+                          "AzClock",
                           "AzCode",
                           "AzCompanion",
                           "AzContacts",
@@ -380,6 +382,7 @@ class E2eVariantTest(unittest.TestCase):
                           "AzMeet",
                           "AzNotes",
                           "AzPaint",
+                          "AzReader",
                           "AzTasks",
                           "AzWidgets",
                           "AzWriter"])
@@ -1874,7 +1877,9 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
         libs = sorted(e["variant"] for e in plan["libs_android"] if e["leg"] == "android-x86_64")
         self.assertEqual(libs, ["mobile", "mobile-e2e", "mobile-e2e-iroh", "mobile-iroh"])
         builds = {e["variant"]: sorted(e["apps"].split()) for e in plan["apps_android"] if e["leg"] == "android-x86_64"}
-        self.assertEqual(builds[""], ["AzCalendar",
+        self.assertEqual(builds[""], ["AzCalculator",
+                                      "AzCalendar",
+                                      "AzClock",
                                       "AzCode",
                                       "AzCompanion",
                                       "AzContacts",
@@ -1883,16 +1888,20 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
                                       "AzMeet",
                                       "AzNotes",
                                       "AzPaint",
+                                      "AzReader",
                                       "AzTasks",
                                       "AzWidgets",
                                       "AzWriter"])
-        self.assertEqual(builds["mobile-e2e"], ["AzCalendar",
+        self.assertEqual(builds["mobile-e2e"], ["AzCalculator",
+                                                "AzCalendar",
+                                                "AzClock",
                                                 "AzCode",
                                                 "AzContacts",
                                                 "AzMail",
                                                 "AzMaps",
                                                 "AzNotes",
                                                 "AzPaint",
+                                                "AzReader",
                                                 "AzTasks",
                                                 "AzWidgets",
                                                 "AzWriter"])
@@ -1900,6 +1909,35 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
         self.assertIn("plan --e2e", self.text)
         for name in ("mobile-e2e", "mobile-iroh"):
             self.assertNotIn(name, "\n".join(l for l in self.text.splitlines() if not l.lstrip().startswith("#")))
+
+    def legs_of(self, only):
+        """The lines the script's plan reader writes (kind, variant, apps...) for android-x86_64, with AZ_ONLY_APPS=`only`: the
+        reader itself, cut out of the script and run for real on the real plan."""
+        start = self.text.index("python3 - \"$col\" > demo-out/plan-legs.txt <<'PY'\n")
+        body_start = self.text.index("\n", start) + 1
+        body = self.text[body_start:self.text.index("\nPY\n", body_start)]
+        plan = subprocess.run([sys.executable, str(HERE / "demo_apps.py"), "plan", "--e2e"], capture_output=True, text=True, check=True)
+        with tempfile.TemporaryDirectory() as d:
+            (pathlib.Path(d) / "demo-out").mkdir()
+            (pathlib.Path(d) / "demo-out" / "plan.txt").write_text(plan.stdout, encoding="utf-8")
+            (pathlib.Path(d) / "scripts").symlink_to(HERE)
+            out = subprocess.run([sys.executable, "-c", body, "android-x86_64"], cwd=d, env=dict(os.environ, AZ_ONLY_APPS=only),
+                                 capture_output=True, text=True, check=True)
+        return [line.split("\t") for line in out.stdout.splitlines()]
+
+    def test_a_run_for_a_few_apps_builds_only_their_libraries_and_their_builds(self):
+        # no AZ_ONLY_APPS: every library and every build of the plan, as it was
+        everything = self.legs_of("")
+        self.assertEqual([l[1] for l in everything if l[0] == "lib"], ["mobile", "mobile-iroh", "mobile-e2e", "mobile-e2e-iroh"])
+        # three apps without iroh: the plain library and the QA one, the shipped build and the QA build of those apps, nothing else
+        few = self.legs_of("AzMaps AzPaint AzWriter")
+        self.assertEqual(few, [["lib", "mobile"], ["lib", "mobile-e2e"],
+                               ["apps", "-", "AzMaps AzPaint AzWriter"],
+                               ["apps", "mobile-e2e", "AzMaps AzPaint AzWriter"]])
+        # an app that uses iroh brings the iroh libraries of its builds
+        meet = self.legs_of("AzMeet")
+        self.assertEqual(meet, [["lib", "mobile-iroh"], ["lib", "mobile-e2e-iroh"],
+                                ["apps", "-", "AzMeet"], ["apps", "mobile-e2e-iroh", "AzMeet"]])
 
     def test_it_deletes_only_on_a_runner(self):
         lines = self.text.splitlines()

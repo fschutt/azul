@@ -133,7 +133,7 @@ impl PageMap {
     /// The page the column's `y` is on.
     #[must_use]
     pub fn page_of_y(&self, y: f32) -> usize {
-        if !(y > 0.0) {
+        if y.is_nan() || y <= 0.0 {
             return 0;
         }
         self.starts.iter().rposition(|s| *s <= y).unwrap_or(0)

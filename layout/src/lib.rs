@@ -254,6 +254,10 @@ pub const unsafe fn az_mark_read(_addr: u32) -> u32 {
 pub mod appenv;
 #[cfg(feature = "std")]
 pub mod data_uri;
+/// The words of the engine's own widgets (the names of the window controls) in English and German, said when the app's
+/// resources have no message for the key.
+#[cfg(feature = "a11y")]
+pub(crate) mod engine_words;
 /// Built-in system dialogs (`SysDialogType`): report-a-problem, update
 /// checker with Markdown changelog, crash reporter. ALWAYS CPU-rendered.
 #[cfg(all(feature = "std", feature = "widgets", feature = "text_layout"))]
@@ -576,6 +580,8 @@ pub use font::parsed::{
 // Re-export hyphenation for external crates (like printpdf)
 #[cfg(feature = "text_layout_hyphenation")]
 pub use hyphenation;
+/// The touch hit-slop: which box a finger beside a small control is for.
+pub mod hit_slop;
 /// Hit-testing: maps screen coordinates to DOM nodes.
 #[cfg(feature = "text_layout")]
 pub mod hit_test;

@@ -15,7 +15,7 @@
 //! ```
 //!
 //! - [`is_phone`] is the engine's one rule for the phone layout, [`initial_sidebar`] where a window starts (a phone with the drawer shut, a
-//!   desktop with the sidebar open).
+//!   desktop with the sidebar open), [`follow_form_factor`] puts it back there when the window crosses between the two.
 //! - [`for_the_phone`] makes the window draw under the system bars (the tab strip takes the status bar's place); [`status_band`] is that band
 //!   now, [`pads`] how far the frame keeps clear of the cutout, the gesture bar and the keyboard on such a window.
 //! - [`Shell`] is the layout of one frame: the sidebar, the [`Strip`] the ribbon is laid out in and the width left for the document; its
@@ -47,6 +47,20 @@ pub const fn initial_sidebar(phone: bool) -> SidebarState {
     } else {
         SidebarState::Expanded
     }
+}
+
+/// Settles the sidebar for the layout being built: it is [`initial_sidebar`] at the first layout and again whenever the window crosses between a
+/// phone's layout and a desktop's (`seen` is the form the state was decided for, `None` before the first layout). A drawer left open on a
+/// desktop must not push a phone's document off its screen, and a window that was widened is a desktop's again, with its sidebar open; inside
+/// one form the person's own choice (the toggle) stays. Returns whether the state was decided anew, for whatever else of the app's depends on
+/// the form (AzShow's thumbnails).
+pub fn follow_form_factor(seen: &mut Option<bool>, sidebar: &mut SidebarState, phone: bool) -> bool {
+    if *seen == Some(phone) {
+        return false;
+    }
+    *seen = Some(phone);
+    *sidebar = initial_sidebar(phone);
+    true
 }
 
 /// Whether the layout being built is a phone's: the engine's one rule (a touch platform, or a window simulating a phone, and a window

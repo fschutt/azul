@@ -1632,6 +1632,84 @@ class LiveLanguageTests(unittest.TestCase):
         self.assertLess(body.index("if lb[\"changed\"] == 0:\n            return"), body.index("a cold start back in English"))
 
 
+class CodePanTests(unittest.TestCase):
+    """AzCode, 2 Dec 2026: one finger pans rows AND columns; the app's marker gets the first column from its next commit on"""
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+
+    def test_the_column_is_the_second_number_of_the_last_value_that_has_one(self):
+        import mobile_e2e as e
+        self.assertIsNone(e.scrolled_column([]))
+        self.assertIsNone(e.scrolled_column(["1", "2"]))                      # the app prints only the line so far
+        self.assertEqual(e.scrolled_column(["1 0", "1 12"]), 12)
+        self.assertEqual(e.scrolled_column(["1 12", "3"]), 12)                # a value without a column does not hide the earlier one
+        self.assertEqual(e.scrolled_column(["4 0"]), 0)
+        self.assertIsNone(e.scrolled_column(["4 x"]))
+
+    def test_the_sideways_pan_is_an_optional_check_with_two_pictures_and_a_pan_back(self):
+        body = self.TEXT[self.TEXT.index("def s_script_code(s):"):self.TEXT.index('scripts = {"paint"')]
+        self.assertIn('"code-before-pan-left"', body)
+        self.assertIn('"code-after-pan-left"', body)
+        self.assertIn("scrolled_column(panned)", body)
+        pan = body[body.index("a swipe LEFT over the code pans it sideways"):]
+        self.assertIn("required=False", pan[:400])
+        self.assertLess(body.index("dev.swipe(int(w * 0.85)"), body.index("dev.swipe(int(w * 0.25)"))       # left, then back right
+
+
+class HeldPullProbeTests(unittest.TestCase):
+    """AZ_QA_PROBES=heldpull: TABS' flip chip (2 Dec 2026): one finger pulls on the tab panel of AzWidgets and holds, pictures at rest / held short / released / held past the flip / released"""
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+
+    def test_a_pull_up_starts_low_in_the_panel_and_stays_inside_it(self):
+        import mobile_e2e as e
+        box = {"x": 24.0, "y": 500.0, "width": 363.0, "height": 120.0}
+        plan = e.held_pull_plan(box, 2.625)
+        self.assertEqual(plan["down"], (539, 1606))                                      # x: the middle of the box, y: 8 dp above its bottom edge
+        self.assertEqual([y for _x, y in plan["short"]], [1586, 1566, 1546, 1526, 1506])  # 100 px of travel, up
+        self.assertEqual([y for _x, y in plan["past"]], [1486, 1466, 1446, 1426, 1406])   # to 200 px: past the 168 px of the flip
+        self.assertTrue(plan["inside"])
+
+    def test_a_pull_down_starts_high_in_the_panel_and_a_box_too_small_for_the_way_is_said(self):
+        import mobile_e2e as e
+        box = {"x": 24.0, "y": 500.0, "width": 363.0, "height": 120.0}
+        plan = e.held_pull_plan(box, 2.625, direction="down")
+        self.assertEqual(plan["down"][1], 1333)
+        self.assertEqual(plan["past"][-1][1], 1533)
+        self.assertTrue(plan["inside"])
+        self.assertFalse(e.held_pull_plan({"x": 24.0, "y": 500.0, "width": 363.0, "height": 60.0}, 2.625)["inside"])   # the finger would leave the panel
+
+    def test_the_device_holds_a_finger_with_motionevents(self):
+        import mobile_qa as q2
+        said = []
+        dev = q2.Android.__new__(q2.Android)
+        dev.sh = lambda command, timeout=90: said.append(command)
+        dev.touch_down(539.7, 1606.2)
+        dev.touch_move(539, 1586)
+        dev.touch_up(539, 1506)
+        self.assertEqual(said, ["input motionevent DOWN 539 1606", "input motionevent MOVE 539 1586", "input motionevent UP 539 1506"])
+
+    def test_the_probe_pulls_twice_with_one_finger_and_keeps_five_pictures(self):
+        body = self.TEXT[self.TEXT.index("def s_probe_heldpull(s):"):self.TEXT.index("# ---- the server survives the lifecycle")]
+        self.assertIn('caption, selector = "A vertical swipe on the panel flips to the next / previous tab", "#touch-panel-text"', body)
+        self.assertEqual(body.count("dev.touch_down("), 2)
+        self.assertEqual(body.count("dev.touch_up("), 2)
+        for name in ("heldpull-rest", "heldpull-short-held", "heldpull-short-released", "heldpull-past-held", "heldpull-past-released"):
+            self.assertIn(f'"{name}"', body)
+        for text in ("Home panel", "Share panel"):
+            self.assertIn(f'shows("{text}")', body)
+        self.assertIn("heldpull-probe.json", body)
+        self.assertIn('if "heldpull" in qa_probes() and args.platform == "android":', body)
+
+    def test_every_check_of_the_probe_is_informational_until_the_fix_is_on_master(self):
+        body = self.TEXT[self.TEXT.index("def s_probe_heldpull(s):"):self.TEXT.index("# ---- the server survives the lifecycle")]
+        checks = [l for l in body.split("\n") if "s.check(" in l]
+        self.assertGreaterEqual(len(checks), 7)
+        optional = [l for l in checks if "required=False" in l]
+        self.assertEqual(len(checks) - len(optional), 1)                                 # only the fresh start is required
+
+    def test_the_probe_runs_before_the_lifecycle_and_is_a_full_session_step(self):
+        self.assertLess(self.TEXT.index('full_step("e21-probe-held-pull-on-the-tab-panel"'), self.TEXT.index("def s_lifecycle(s):"))
+
+
 class HoverProbeTests(unittest.TestCase):
     """AZ_QA_PROBES=hover: touch has no hover (TABS 4cd461bdf9): a finger tap and a mouse click through adb on a plain button, three pictures, compared offline"""
     TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
@@ -1671,9 +1749,11 @@ class CodeScriptTests(unittest.TestCase):
     SHELL = (Path(__file__).resolve().parent / "android_qa.sh").read_text(encoding="utf-8")
 
     def test_the_script_is_registered_and_selectable(self):
+        import re
         self.assertIn('"code": s_script_code', self.TEXT)
-        start = self.TEXT.index('choices=["", "paint"')
-        self.assertIn('"code"', self.TEXT[start:start + 120])   # (the list grows with every app that has a script: AzNotes' follows)
+        # one of the choices, whoever else adds a script (the list is not a literal to compare: AzClock, AzCalculator and AzReader have theirs)
+        choices = re.search(r'choices=\[("", (?:"[a-z]+"(?:, )?)+)\]', self.TEXT).group(1)
+        self.assertIn('"code"', choices.split(", "))
 
     def test_the_audit_names_the_script_after_the_apk(self):
         self.assertIn("AzCode-*) ascript=code", self.SHELL)

@@ -605,6 +605,8 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     ("get_cursor_state",          None),
     // ALLOW: read-only, the accessibility tree the platform adapter holds.
     ("get_accessibility_tree",    None),
+    // ALLOW: read-only, one node's entry of that tree (the effective name and role), by selector, id or text.
+    ("get_node_accessibility",    None),
     // The app's mode choice and what the window shows; the app theme.
     ("get_mode",                  None),
     ("get_theme",                 None),

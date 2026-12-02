@@ -64,11 +64,13 @@ pub fn documents_section(rows: &[DocRow], icon: &str, untitled: &str) -> Sidebar
     SidebarSection::create(label("kit-doc-section")).with_rows(rows)
 }
 
-/// The status slot's pie for the shown document: how far its save is, the state as the short
-/// text beside it, and the sentence that says what the state means as the popover's detail.
+/// The status slot's pie for the shown document: how far its save is, named for what it is
+/// ("Sync": the accessible name and the expanded row's label), the state as the short text beside
+/// it ("Saved"), and the sentence that says what the state means as the popover's detail. (The
+/// name and the text are different words: a screen reader says "Sync, Saved", not "Saved, Saved".)
 #[must_use]
 pub fn sync_status(sync: DocSync) -> SidebarStatus {
-    SidebarStatus::create(label(sync.key()), sync.fraction(), pie_tone(sync.tone()))
+    SidebarStatus::create(label("kit-doc-sync"), sync.fraction(), pie_tone(sync.tone()))
         .with_text(t(sync.key()))
         .with_detail(t(sync.detail_key()))
 }
@@ -114,3 +116,7 @@ pub fn doc_event(event: &SidebarEvent) -> Option<DocEvent> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "docs_ui_test.rs"]
+mod tests;
