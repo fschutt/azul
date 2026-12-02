@@ -955,13 +955,14 @@ pub(crate) fn copy_text(info: &mut CallbackInfo, text: &str) {
     });
 }
 
-/// "Copy link": the meeting's link with its invite secret (the waiting room's before it is
-/// entered) to the clipboard.
+/// "Copy link" ("Share link" on a phone): the meeting's link with its invite secret (the waiting
+/// room's before it is entered) to the clipboard, or to the system's share sheet.
 pub(crate) extern "C" fn on_copy_link(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let link = {
+    let (link, share) = {
         let Some(mut s) = data.downcast_mut::<MeetState>() else {
             return Update::DoNothing;
         };
+        let share = ui_frame::phone_now(s.form, s.window_width);
         let Some(room) = s.room.as_mut() else {
             return Update::DoNothing;
         };
@@ -972,10 +973,14 @@ pub(crate) extern "C" fn on_copy_link(mut data: RefAny, mut info: CallbackInfo) 
         if link.is_empty() {
             return Update::DoNothing;
         }
-        room.copied = true;
-        link
+        (link, share)
     };
-    copy_text(&mut info, &link);
+    let out = crate::share::hand_out_link(&mut info, &link, share);
+    if let Some(mut s) = data.downcast_mut::<MeetState>() {
+        if let Some(room) = s.room.as_mut() {
+            room.copied = out == crate::share::LinkOut::Copied;
+        }
+    }
     Update::RefreshDom
 }
 
@@ -1017,6 +1022,11 @@ pub(crate) fn autostart(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
         .is_some_and(|mut s| s.identity.is_some() && std::mem::take(&mut s.autostart_due));
     if !due {
         return Update::DoNothing;
+    }
+    // a link the system asked the app to open before the identity was here comes first
+    let asked = data.downcast_mut::<MeetState>().and_then(|mut s| s.asked_link.take());
+    if let Some(link) = asked {
+        return crate::share::open_asked(data, info, link);
     }
     let straight_in = !setting_on("AZMEET_WAITING_ROOM");
     if let Some(link) = setting("AZMEET_OPEN") {

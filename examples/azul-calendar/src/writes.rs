@@ -159,6 +159,12 @@ extern "C" fn on_writes_done(mut app: RefAny, mut msg: RefAny, mut info: Callbac
                     ),
                 ),
             }
+            // a file the system asked the app to open has no Open page to say what became of it: the
+            // window's notice does (an import that worked has set it), and the next queued file goes on
+            if std::mem::take(&mut s.import_notify) && s.io_failed {
+                s.notice = s.io_message.clone();
+            }
+            crate::share::next_open(s, &mut info, &handle);
             refresh = true;
         }
         tag @ (store::TAG_DATA | store::TAG_TASKS) => {
@@ -183,7 +189,7 @@ extern "C" fn on_writes_done(mut app: RefAny, mut msg: RefAny, mut info: Callbac
             // a file to hand to the share sheet goes now that it is whole on disk
             for write in flight.batch.iter().filter(|w| landed(w.key())) {
                 if let Some(title) = s.take_share(write.key()) {
-                    crate::share::share_out(s, &mut info, &root.join(write.key()), &title);
+                    refresh |= crate::share::share_out(s, &mut info, &root.join(write.key()), &title);
                 }
             }
             for (write, why) in &failed {

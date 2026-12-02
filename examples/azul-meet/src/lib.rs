@@ -25,6 +25,12 @@
 //! layout on a desktop, and the scenario ops (`e2e_ops.rs`: sample rooms, a demo call, tabs,
 //! panels, sheets) let one scenario file run on both.
 //!
+//! Links go out and come in through `share.rs`: a room's link button says "Copy link" on a desktop
+//! and "Share link" on a phone (the system's share sheet); the system opens `azlin://meet/<room>`
+//! links in the app (the manifest declares the scheme with the host `meet`, the open handler checks
+//! the host once more) and the room's view or its waiting room opens, but a call is never left for
+//! a link.
+//!
 //! The start screen: "New meeting" mints a room (its id and invite secret made here, registered
 //! with the server), "Schedule" one with a start and an end, "New chat room" one that is kept
 //! between calls; "Join with a link or a code" looks one up - a link joins, a code knocks and
@@ -219,6 +225,7 @@ mod rate;
 mod roomlist;
 mod rooms;
 mod routes;
+mod share;
 mod speaker;
 mod soundcheck;
 mod store;
@@ -848,6 +855,9 @@ struct MeetState {
     keyring: Option<KeyringStep>,
     /// The start's own steps (`--join`, `--autocreate`, `--open`) wait for the identity.
     autostart_due: bool,
+    /// A link the system asked this app to open (`share::on_open`) before the identity was loaded:
+    /// the start's steps open it first, once the identity is here.
+    asked_link: Option<String>,
     /// Every room this device is in, and the one being looked at, by room id (`chatroom.rs`):
     /// its members, keys and the chat, ciphertext on the meeting server.
     chats: BTreeMap<String, chatroom::ChatRoom>,
@@ -1030,6 +1040,7 @@ impl MeetState {
             identity_source: None,
             keyring: None,
             autostart_due: true,
+            asked_link: None,
             chats: BTreeMap::new(),
             index: roomlist::RoomIndex::default(),
             open_room: None,
@@ -1738,6 +1749,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
             show_preview: s.show_preview,
             preview_size: s.preview_size,
             sheet: s.sheet.clone(),
+            phone: ui_frame::phone_now(s.form, s.window_width),
         },
         selected_room: active_room_id(s),
         room_title: current_room_title(s),

@@ -24,11 +24,11 @@ pub(crate) static FILE_ROWS: [(&str, &str); 3] = [
 ];
 
 /// What a row of a room's sheet is, in order: the key of its name, its icon, whether it is
-/// dangerous (drawn in red).
+/// dangerous (drawn in red). A sheet is a phone's, so the link row shares (the system's sheet).
 pub(crate) static ROOM_ROWS: [(&str, &str, bool); 4] = [
     ("azmeet-sheet-open", "open_in_new", false),
     ("azmeet-join-call", "call", false),
-    ("azmeet-copy-link", "link", false),
+    ("azmeet-share-link", "link", false),
     ("azmeet-leave-room", "logout", true),
 ];
 

@@ -178,6 +178,14 @@ NSLocalNetworkUsageDescription = "AzMeet findet die anderen Teilnehmer eines Mee
 NSCameraUsageDescription = "AzMeet shows your camera to the other people in the meeting."
 NSMicrophoneUsageDescription = "AzMeet sends your voice to the other people in the meeting."
 
+# What AzMeet opens: the links of a room (azlin://meet/<room>#<secret>) in a mail, a message or an invitation of AzCalendar. The scheme is
+# shared with the other Azlin apps (azlin://drive/...): `hosts` narrows Android's filter to the `meet` host, and on iOS (no host filter for a
+# custom scheme) the open handler (examples/azul-meet/src/share.rs `room_link_of`) leaves the other hosts alone. AzMeet opens no files: a
+# chat has no attachments yet, so there is no document type.
+[app.links]
+schemes = ["azlin"]
+hosts = ["meet"]
+
 [[app]]
 package = "AzWriter"
 dir = "examples/azul-writer"
@@ -278,6 +286,16 @@ platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
+
+# What AzCalendar opens: an iCalendar file (a calendar invitation in a mail, a download, "Open with"). A viewer: the file is read INTO the
+# calendars (examples/azul-calendar/src/share.rs `open_file`, capped at 8 MiB and 5000 events) and never written back to where it came from.
+# The type is one the system knows (public.calendar-event), so it declares nothing of its own.
+[[app.documents]]
+name = "iCalendar file"
+role = "viewer"
+extensions = ["ics", "ical"]
+mime = ["text/calendar"]
+uti = "public.calendar-event"
 
 [[app]]
 package = "AzClock"

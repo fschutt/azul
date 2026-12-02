@@ -24,8 +24,23 @@ fn an_import_keeps_the_events_up_to_the_limit_and_counts_the_rest() {
 }
 
 #[test]
+fn the_receiver_of_an_export_or_a_printout_is_told_its_type() {
+    assert_eq!(mime_of(Path::new("/data/exports/Work.ics")), Some("text/calendar"));
+    assert_eq!(mime_of(Path::new("Work.ICS")), Some("text/calendar"), "any case");
+    assert_eq!(mime_of(Path::new("/data/exports/Weekly Agenda.pdf")), Some("application/pdf"));
+    assert_eq!(mime_of(Path::new("/data/exports/notes.txt")), None, "another extension is typed by the engine");
+    assert_eq!(mime_of(Path::new("/data/exports/no-extension")), None);
+}
+
+#[test]
 fn the_notices_of_a_refused_and_a_capped_import_exist_in_both_languages() {
-    for key in ["azcalendar-import-too-big", "azcalendar-import-capped"] {
+    for key in [
+        "azcalendar-import-too-big",
+        "azcalendar-import-capped",
+        "azcalendar-open-capped",
+        "azcalendar-open-failed",
+        "azcalendar-share-failed",
+    ] {
         for language in ["en", "de"] {
             let ftl = std::fs::read_to_string(format!("{}/resources/{language}.ftl", env!("CARGO_MANIFEST_DIR"))).unwrap();
             assert!(ftl.lines().any(|line| line.starts_with(&format!("{key} ="))), "{key} is missing in {language}.ftl");

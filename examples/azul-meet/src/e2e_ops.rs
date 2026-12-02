@@ -132,6 +132,8 @@ fn failed(why: &str) -> CustomE2eOpResult {
 fn reset(s: &mut MeetState) {
     if let Some(room) = s.room.as_mut() {
         room.stage = Stage::Start;
+        // a lookup a test left running (its answer is ignored now: the stage is not Opening) must not hold the next one
+        room.busy = false;
         room.room_id.clear();
         room.code.clear();
         room.link.clear();
@@ -147,6 +149,7 @@ fn reset(s: &mut MeetState) {
     s.show_preview = true;
     s.room_copied = false;
     s.notice.clear();
+    s.asked_link = None;
     s.sidebar = ui_frame::initial_sidebar(s.form, ui_frame::touch_platform());
 }
 

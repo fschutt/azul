@@ -932,5 +932,112 @@
     "op": "take_screenshot"
    }
   ]
+ },
+ {
+  "name": "azmeet_desktop_a_link_the_system_opens_is_checked_for_its_host",
+  "description": "The system asks the app to open links (`simulate_open`): the `azlin` scheme is shared with the other Azlin apps, so a link of another host (azlin://drive/...) is left alone, and a request that names a meet link beside it opens that room: the lookup starts and the window says so in its notice.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_notice"
+   },
+   {
+    "op": "simulate_open",
+    "urls": [
+     "azlin://drive/abc-def-ghj"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_notice"
+   },
+   {
+    "op": "simulate_open",
+    "urls": [
+     "azlin://drive/abc-def-ghj",
+     "azlin://meet/abc-def-ghj"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_notice"
+   },
+   {
+    "op": "print",
+    "text": "picture: a meet link opened by the system: the lookup of its room started and the notice says so (the drive link beside it was left alone)"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
  }
 ]

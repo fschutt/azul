@@ -57,7 +57,7 @@ pub(crate) fn preview(view: &CallView, app: &RefAny, actions: &Actions, _phone: 
     }
     let (title, pane) = match view.screen {
         UiScreen::Room => match &view.room_page {
-            Some(page) => (page.title.clone(), ui::room_facts(page, app, actions)),
+            Some(page) => (page.title.clone(), ui::room_facts(page, app, actions, view.frame.phone)),
             None => (t("azmeet-preview-title"), empty()),
         },
         _ => (call_title(view), call_pane(view, app, actions)),
@@ -98,7 +98,14 @@ pub(crate) fn preview(view: &CallView, app: &RefAny, actions: &Actions, _phone: 
                         label("azmeet-preview-link"),
                         Dom::create_div()
                             .with_css("display: flex; flex-direction: column; max-width: 360px;")
-                            .with_child(ui::link_row_with(&view.link, view.copied, app, actions.copy_link, ids::COPY_LINK)),
+                            .with_child(ui::link_row_with(
+                                &view.link,
+                                view.copied,
+                                app,
+                                actions.copy_link,
+                                ids::COPY_LINK,
+                                view.frame.phone,
+                            )),
                     )
                     .with_icon("link"),
                 );

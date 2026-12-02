@@ -118,13 +118,14 @@ pub(crate) extern "C" fn on_room_call(mut data: RefAny, mut info: CallbackInfo) 
     Update::RefreshDom
 }
 
-/// The room view's "Copy link": the room's link with its invite secret.
+/// The room view's "Copy link" ("Share link" on a phone): the room's link with its invite secret.
 pub(crate) extern "C" fn on_room_copy(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let link = {
+    let (link, share) = {
         let Some(mut guard) = data.downcast_mut::<MeetState>() else {
             return Update::DoNothing;
         };
         let s = &mut *guard;
+        let share = ui_frame::phone_now(s.form, s.window_width);
         let Some(link) = s
             .open_room
             .as_ref()
@@ -133,10 +134,12 @@ pub(crate) extern "C" fn on_room_copy(mut data: RefAny, mut info: CallbackInfo) 
         else {
             return Update::DoNothing;
         };
-        s.room_copied = true;
-        link
+        (link, share)
     };
-    copy_text(&mut info, &link);
+    let out = crate::share::hand_out_link(&mut info, &link, share);
+    if let Some(mut guard) = data.downcast_mut::<MeetState>() {
+        guard.room_copied = out == crate::share::LinkOut::Copied;
+    }
     Update::RefreshDom
 }
 
@@ -209,6 +212,8 @@ pub(crate) extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Up
     if let Some(kit_ref) = data.downcast_ref::<MeetState>().map(|s| s.kit.clone()) {
         kit::on_window_created(&kit_ref, &mut info);
     }
+    // the links the system asks the app to open (one that started the app is delivered now)
+    info.set_open_handler(data.clone(), crate::share::on_open);
     let get_time = info.get_system_time_fn();
     info.add_timer(
         TimerId::unique(),

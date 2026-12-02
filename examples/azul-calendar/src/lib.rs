@@ -31,8 +31,10 @@
 //! window's (a touch platform under 600 dp is a phone). The system's BACK reaches the app as Escape
 //! (`ui_frame::back_step`): the drawer folds, the pen's field shuts, the selected event is let go.
 //! What leaves the app as a file and what comes in as one (`share.rs`): an Export's .ics and a
-//! Print's PDF are written into `<data dir>/exports` and handed to the share sheet once the engine
-//! has one; an import reads at most 8 MiB and 5000 events. The scenario ops of the debug server
+//! Print's PDF are written into `<data dir>/exports` and handed to the share sheet once the write
+//! landed (a platform without a sheet leaves the file there and the notice says where); an .ics
+//! the system asks the app to open (the manifest declares the type) comes in through the same
+//! import as the Open page, at most 8 MiB and 5000 events of it. The scenario ops of the debug server
 //! (`e2e_ops.rs`) load a sample, switch the view, select an event and open the sheets and pages, so
 //! one scenario file runs on a desktop and on a phone.
 //!
@@ -122,7 +124,7 @@ mod l10n_tests;
 pub mod meet_invite;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::Instant,
@@ -372,6 +374,11 @@ pub(crate) struct CalState {
     pub(crate) shares: Vec<(String, String)>,
     /// The import file being read.
     pub(crate) import_pending: Option<PathBuf>,
+    /// Files the system asked the app to open (`share::on_open`) that wait for the one being read.
+    pub(crate) open_queue: VecDeque<PathBuf>,
+    /// The import being read was asked for by the system, not typed on the Open page: its outcome is
+    /// said in the window's notice, where the person who tapped the file will look.
+    pub(crate) import_notify: bool,
     // ---- FILE > Open & Export ----
     pub(crate) import_path: String,
     /// The calendar an import goes into: its index in `calendars`.
@@ -899,6 +906,10 @@ extern "C" fn on_app_mounted(mut data: RefAny, mut info: CallbackInfo) -> Update
     if let Some(language) = language.filter(|l| *l != LanguagePref::System) {
         info.set_locale(language.tag());
     }
+    // The files the system asks the app to open ("Open with AzCalendar", an invitation in a mail):
+    // `share::on_open`. Installed with no borrow of the state held, a request that started the app is
+    // delivered to it; installing it again is the same handler.
+    info.set_open_handler(data.clone(), share::on_open);
     start_syncing(&mut data, &mut info);
     let open_editor = data.downcast_mut::<CalState>().is_some_and(|mut s| {
         let open = s.editor_at_start;
@@ -1607,6 +1618,8 @@ pub fn start() {
         on_landing: Vec::new(),
         shares: Vec::new(),
         import_pending: None,
+        open_queue: VecDeque::new(),
+        import_notify: false,
         import_path: String::new(),
         import_calendar: 0,
         export_path: String::new(),

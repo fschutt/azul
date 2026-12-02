@@ -128,6 +128,7 @@ fn reset(s: &mut CalState) {
     s.goto_text.clear();
     s.undo = None;
     s.notice.clear();
+    s.open_queue.clear();
     s.ribbon_tab = 0;
     s.show_preview = true;
     s.sidebar = crate::ui_frame::initial_sidebar(s.form, crate::ui_frame::touch_platform(), false);

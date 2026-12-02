@@ -17,6 +17,9 @@
 #   - examples/<app>/e2e/*_phone.json: the phone's file. On a phone it runs as it is; here the file gets the display of a
 #     Pixel 8 (`resize` 411 x 915, `set_display_preset pixel8`) and the app is told it is a phone (AZCAL_FORM / AZMEET_FORM=phone:
 #     a desktop is no touch platform, which the form factor "auto" asks for) - a host copy of the same steps, not another file.
+#   - examples/<app>/e2e/host/*_phone.json: the same for what only the host can check: the share sheet. A scripted run records
+#     what an app hands to it (`assert_shared`); on a phone the real chooser comes up and nothing is recorded, so these files are
+#     not in e2e/ (the QA matrix runs every file there on a phone or a desktop in its own form).
 # Each run has a data folder of its own (a first start: no events, no rooms), no meeting server (a port nothing listens on) and the
 # headless backend (an in-memory keyring). The pictures of a run land in target/pictures/wp-a/<app>-<file>/, its output in
 # target/pictures/wp-a/<app>-<file>.txt.
@@ -143,7 +146,7 @@ for app in AzCalendar AzMeet; do
   for path in "$dir"/*_desktop.json; do
     [ -f "$path" ] && run_file "$app" "$path" desktop
   done
-  for path in "$dir"/*_phone.json "$dir"/*_sizes.json; do
+  for path in "$dir"/*_phone.json "$dir"/*_sizes.json "$dir"/host/*_phone.json; do
     [ -f "$path" ] && run_file "$app" "$path" phone
   done
 done

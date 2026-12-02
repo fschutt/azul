@@ -382,6 +382,9 @@ pub(crate) struct FrameView {
     pub preview_size: f32,
     /// The phone's sheet that is open.
     pub sheet: Option<SheetView>,
+    /// The window is a phone's (the form and the width it was laid out in): the link buttons say
+    /// "Share link" and open the system's share sheet instead of copying (`share::hand_out_link`).
+    pub phone: bool,
 }
 
 /// What a phone's action sheet is open for.
@@ -1082,10 +1085,10 @@ pub(crate) fn devices(view: &CallView, data: &RefAny) -> Dom {
     column
 }
 
-/// A meeting's link and "Copy link" (the waiting room's): the link gives way (an ellipsis), the
-/// button keeps its one line.
-fn link_row(link: &str, copied: bool, data: &RefAny, actions: &Actions) -> Dom {
-    link_row_with(link, copied, data, actions.copy_link, ids::COPY_LINK)
+/// A meeting's link and "Copy link" (the waiting room's; "Share link" on a phone, `share`): the
+/// link gives way (an ellipsis), the button keeps its one line.
+fn link_row(link: &str, copied: bool, data: &RefAny, actions: &Actions, share: bool) -> Dom {
+    link_row_with(link, copied, data, actions.copy_link, ids::COPY_LINK, share)
 }
 
 /// [`link_row`] with its button's callback and id (the room view copies its room's link).
@@ -1095,6 +1098,7 @@ pub(crate) fn link_row_with(
     data: &RefAny,
     action: ButtonOnClickCallbackType,
     id: AzString,
+    share: bool,
 ) -> Dom {
     Dom::create_div()
         .with_css(ROW)
@@ -1104,7 +1108,7 @@ pub(crate) fn link_row_with(
              nowrap; text-overflow: ellipsis;",
         ))
         .with_child(
-            Button::create(label(if copied { "azmeet-copied" } else { "azmeet-copy-link" }))
+            Button::create(label(crate::share::link_button_key(copied, share)))
                 .with_on_click(data.clone(), action)
                 .dom()
                 .with_id(id)
@@ -1124,8 +1128,8 @@ pub(crate) fn conversation(view: &CallView, data: &RefAny, actions: &Actions) ->
 }
 
 /// What the Preview says of the open room: how this device stands in it, when it is, and its link
-/// with "Copy link", then Join call and Leave room (in red).
-pub(crate) fn room_facts(page: &RoomPage, data: &RefAny, actions: &Actions) -> Dom {
+/// with "Copy link" ("Share link" on a phone, `share`), then Join call and Leave room (in red).
+pub(crate) fn room_facts(page: &RoomPage, data: &RefAny, actions: &Actions, share: bool) -> Dom {
     let mut facts = Dom::create_div()
         .with_css("display: flex; flex-direction: column; gap: 6px; padding: 8px 14px; min-width: 0px;")
         .with_child(text(&page.status, "font-size: 0.875rem; overflow-wrap: anywhere;"));
@@ -1148,7 +1152,7 @@ pub(crate) fn room_facts(page: &RoomPage, data: &RefAny, actions: &Actions) -> D
             .with_id(ids::ROOM_LEAVE),
     );
     facts
-        .with_child(link_row_with(&page.link, page.copied, data, actions.room_copy, ids::ROOM_COPY))
+        .with_child(link_row_with(&page.link, page.copied, data, actions.room_copy, ids::ROOM_COPY, share))
         .with_child(buttons)
 }
 
@@ -1602,7 +1606,7 @@ pub(crate) fn waiting_room(view: &CallView, data: &RefAny, actions: &Actions) ->
         column = column.with_child(who_is_here_row(people));
     }
     if let Some(w) = &view.waiting {
-        column = column.with_child(meeting_facts(w, data, actions));
+        column = column.with_child(meeting_facts(w, data, actions, view.frame.phone));
     }
     if knock.is_some() {
         column = column.with_child(text(
@@ -1708,8 +1712,9 @@ fn name_field(name: &str, data: &RefAny, actions: &Actions) -> Dom {
         .with_id(ids::NAME)
 }
 
-/// The waiting room's meeting: its code, large, and its link with "Copy link".
-pub(crate) fn meeting_facts(w: &WaitingView, data: &RefAny, actions: &Actions) -> Dom {
+/// The waiting room's meeting: its code, large, and its link with "Copy link" ("Share link" on a
+/// phone, `share`).
+pub(crate) fn meeting_facts(w: &WaitingView, data: &RefAny, actions: &Actions, share: bool) -> Dom {
     let code = if w.code.is_empty() {
         w.link.as_str()
     } else {
@@ -1722,7 +1727,7 @@ pub(crate) fn meeting_facts(w: &WaitingView, data: &RefAny, actions: &Actions) -
             text(code, "font-size: 1.125rem; font-weight: bold; margin: 2px 0px 6px 0px;")
                 .with_id(ids::MEETING_CODE),
         )
-        .with_child(link_row(&w.link, w.copied, data, actions))
+        .with_child(link_row(&w.link, w.copied, data, actions, share))
 }
 
 /// The microphone, speaker and camera pickers (the waiting room and the settings' Audio &
