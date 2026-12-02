@@ -297,7 +297,7 @@ fn month_cell_compact(
         .with_callback(EventFilter::Hover(HoverEventFilter::Click), target, on_day_open)
         .with_child(
             Dom::create_span_with_text(day.day().to_string())
-                .with_css(format!("font-size: 12px; flex-shrink: 0; {number_css}")),
+                .with_css(format!("font-size: 0.75rem; flex-shrink: 0; {number_css}")),
         )
         .with_child(dots)
 }
@@ -349,7 +349,7 @@ fn month_cell(
         .with_child(
             Dom::create_span_with_text(label)
                 .with_css(format!(
-                    "font-size: 12px; height: 18px; flex-shrink: 0; cursor: pointer; {number_css}"
+                    "font-size: 0.75rem; height: 18px; flex-shrink: 0; cursor: pointer; {number_css}"
                 ))
                 .with_accessibility_name(azul_appkit::l10n::t_args(
                     "azcalendar-open-day",
@@ -379,7 +379,7 @@ fn month_cell(
                 .with_id(ids::occurrence(&e.id, day))
                 .with_css(format!(
                     "{} border-radius: 3px; padding: 0px 4px; margin-top: 1px; height: 17px; \
-                     flex-shrink: 0; font-size: 12px; overflow: hidden; {}",
+                     flex-shrink: 0; font-size: 0.75rem; overflow: hidden; {}",
                     s.colour_of(e).bar_css(),
                     if selected { SELECTED_RING } else { "" }
                 ))
@@ -395,7 +395,7 @@ fn month_cell(
             Dom::create_span_with_text(views::more_label(more))
                 .with_id(ids::month_more(day))
                 .with_css(
-                    "font-size: 12px; color: system:accent; margin-top: 1px; cursor: pointer; \
+                    "font-size: 0.75rem; color: system:accent; margin-top: 1px; cursor: pointer; \
                      flex-shrink: 0; @theme(flora) { color: system:link; }",
                 )
                 .with_tab_index(TabIndex::Auto)
@@ -444,7 +444,7 @@ fn schedule_view(s: &CalState, app: &RefAny) -> Dom {
         hours.add_child(
             Dom::create_div()
                 .with_css(format!(
-                    "flex-grow: 1; flex-basis: 0px; min-width: 0; font-size: 11px; {SECONDARY} \
+                    "flex-grow: 1; flex-basis: 0px; min-width: 0; font-size: 0.6875rem; {SECONDARY} \
                      border-left: 1px solid {LINE}; padding-left: 3px;"
                 ))
                 .with_child(Dom::create_span_with_text(week::hour_label(h))),
@@ -489,7 +489,7 @@ fn schedule_view(s: &CalState, app: &RefAny) -> Dom {
                     .with_css(format!(
                         "position: absolute; left: {left:.3}%; width: {width:.3}%; top: \
                          {top}px; height: {height}px; box-sizing: border-box; border-radius: \
-                         3px; padding: 1px 4px; font-size: 11px; overflow: hidden; {} {}",
+                         3px; padding: 1px 4px; font-size: 0.6875rem; overflow: hidden; {} {}",
                         calendar.colour.bar_css(),
                         if selected { SELECTED_RING } else { "" }
                     ))

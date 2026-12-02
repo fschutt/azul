@@ -552,7 +552,7 @@ pub(crate) const PAGE: &str = "display: flex; flex-direction: column; flex-grow:
 pub(crate) const TOP_BAR: &str = "display: flex; flex-direction: row; align-items: center; padding: 2px 8px \
                        2px 12px;";
 /// The notice line: the room the gear leaves.
-pub(crate) const NOTICE: &str = "flex-grow: 1; min-width: 0px; padding-right: 8px; font-size: 12px; color: \
+pub(crate) const NOTICE: &str = "flex-grow: 1; min-width: 0px; padding-right: 8px; font-size: 0.75rem; color: \
                       system:secondary-text;";
 /// A tile's box: the video (or the initials) fills it, the name label sits on it.
 const TILE: &str = "position: relative; display: flex; flex-direction: column; align-items: \
@@ -572,18 +572,18 @@ const MIRRORED: &str = "transform: scaleX(-1);";
 /// The name label on a tile.
 const TILE_LABEL: &str = "position: absolute; left: 8px; bottom: 8px; padding: 2px 8px; \
                           border-radius: 4px; background: rgba(0, 0, 0, 0.55); color: #ffffff; \
-                          font-size: 12px; white-space: nowrap; @theme(flora) { border-radius: \
+                          font-size: 0.75rem; white-space: nowrap; @theme(flora) { border-radius: \
                           3px; }";
 /// A side-panel column that scrolls.
 pub(crate) const PANEL_SCROLL: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: \
                             0px; overflow-y: auto; padding: 8px;";
 /// A secondary line of text.
-pub(crate) const SECONDARY: &str = "font-size: 12px; color: system:secondary-text;";
+pub(crate) const SECONDARY: &str = "font-size: 0.75rem; color: system:secondary-text;";
 /// A section title in a side panel or a column.
-pub(crate) const SECTION_TITLE: &str = "font-size: 12px; font-weight: bold; color: \
+pub(crate) const SECTION_TITLE: &str = "font-size: 0.75rem; font-weight: bold; color: \
                              system:secondary-text; margin: 10px 0px 4px 0px;";
 /// One line of the statistics: wraps, never widens the panel.
-const STAT_LINE: &str = "font-size: 12px; padding: 1px 0px; min-width: 0px;";
+const STAT_LINE: &str = "font-size: 0.75rem; padding: 1px 0px; min-width: 0px;";
 /// A row of controls.
 pub(crate) const ROW: &str = "display: flex; flex-direction: row; align-items: center; min-width: 0px;";
 /// A field that fills its row from a zero basis, so its width never follows what is typed.
@@ -849,7 +849,7 @@ fn own_picture(view: &CallView, t: &TileView, data: &RefAny, large: bool) -> Dom
         TileKind::Camera => Dom::create_div()
             .with_css("display: flex; flex-direction: column; align-items: center;")
             .with_child(avatar(&t.name, large))
-            .with_child(text(&l10n::t("azmeet-camera-is-off"), "font-size: 12px; margin-top: 6px;")),
+            .with_child(text(&l10n::t("azmeet-camera-is-off"), "font-size: 0.75rem; margin-top: 6px;")),
         TileKind::Screen if view.pattern_video => text(&l10n::t("azmeet-screen-pattern"), SECONDARY),
         TileKind::Screen => {
             let mut screen = ScreenCaptureWidget::create(ScreenCaptureConfig {
@@ -901,7 +901,7 @@ pub(crate) fn people(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     for person in &view.people {
         let mut column = Dom::create_div()
             .with_css(PERSON_TEXT)
-            .with_child(text(&shown_name(&person.name, person.me), "font-size: 13px;"))
+            .with_child(text(&shown_name(&person.name, person.me), "font-size: 0.8125rem;"))
             .with_child(text(&person.status, SECONDARY));
         if let Some(code) = &person.code {
             column = column.with_child(text(&safety_line(code), SECONDARY));
@@ -950,7 +950,7 @@ pub(crate) fn knock_row(k: &MemberRow, data: &RefAny, actions: &Actions) -> Dom 
         .with_child(
             Dom::create_div()
                 .with_css(PERSON_TEXT)
-                .with_child(text(&person_name(&k.name), "font-size: 13px;"))
+                .with_child(text(&person_name(&k.name), "font-size: 0.8125rem;"))
                 .with_child(text(&safety_line(&k.code), SECONDARY)),
         )
         .with_child(
@@ -975,7 +975,7 @@ pub(crate) fn member_row(m: &MemberRow, data: &RefAny, actions: &Actions) -> Dom
         .with_child(
             Dom::create_div()
                 .with_css(PERSON_TEXT)
-                .with_child(text(&shown_name(&m.name, m.me), "font-size: 13px;"))
+                .with_child(text(&shown_name(&m.name, m.me), "font-size: 0.8125rem;"))
                 .with_child(text(&safety_line(&m.code), SECONDARY)),
         );
     if m.me {
@@ -1015,8 +1015,8 @@ pub(crate) fn chat(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
         messages = messages.with_child(
             Dom::create_div()
                 .with_css("display: flex; flex-direction: column; padding: 3px 0px;")
-                .with_child(text(&who, "font-size: 12px; font-weight: bold;"))
-                .with_child(text(&line.text, "font-size: 13px;")),
+                .with_child(text(&who, "font-size: 0.75rem; font-weight: bold;"))
+                .with_child(text(&line.text, "font-size: 0.8125rem;")),
         );
     }
     let field = TextInput::create()
@@ -1095,7 +1095,7 @@ pub(crate) fn link_row_with(
         .with_css(ROW)
         .with_child(text(
             link,
-            "font-size: 12px; flex-grow: 1; min-width: 0px; overflow: hidden; white-space: \
+            "font-size: 0.75rem; flex-grow: 1; min-width: 0px; overflow: hidden; white-space: \
              nowrap; text-overflow: ellipsis;",
         ))
         .with_child(
@@ -1207,7 +1207,7 @@ fn level_meter(view: &CallView, data: &RefAny) -> Dom {
         .with_css(ROW)
         .with_child(text(
             &t("azmeet-mic-level"),
-            "font-size: 12px; margin-right: 8px; white-space: nowrap;",
+            "font-size: 0.75rem; margin-right: 8px; white-space: nowrap;",
         ))
         .with_child(
             LevelMeter::create(view.mic_level)
@@ -1468,7 +1468,7 @@ pub(crate) fn start_page(view: &CallView, data: &RefAny, actions: &Actions) -> D
 
 /// A line that says something is wrong: flat's accent; flora's clay stone (its colour for a
 /// problem, by day and by night).
-const PROBLEM_LINE: &str = "font-size: 12px; color: system:accent; @theme(flora) { color: \
+const PROBLEM_LINE: &str = "font-size: 0.75rem; color: system:accent; @theme(flora) { color: \
                             #7E4A42; @media (prefers-color-scheme: dark) { color: #B3837A; } }";
 
 /// What the start screen says about the meetings service: nothing while it answers, else one
@@ -1487,7 +1487,7 @@ pub(crate) fn server_problem(lobby: &LobbyView) -> Option<String> {
 pub(crate) fn labelled(label: &str, field: Dom) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: column; margin-bottom: 12px; min-width: 0px;")
-        .with_child(text(label, "font-size: 12px; margin-bottom: 4px;"))
+        .with_child(text(label, "font-size: 0.75rem; margin-bottom: 4px;"))
         .with_child(field)
 }
 
@@ -1561,11 +1561,11 @@ pub(crate) fn waiting_room(view: &CallView, data: &RefAny, actions: &Actions) ->
         } else {
             "azmeet-ready-to-join"
         }),
-        "font-size: 22px; margin-bottom: 6px;",
+        "font-size: 1.375rem; margin-bottom: 6px;",
     ));
     if let Some(times) = view.waiting.as_ref().and_then(|w| w.times.as_ref()) {
         column = column.with_child(
-            text(times, "font-size: 13px; margin-bottom: 10px;").with_id(ids::MEETING_TIMES),
+            text(times, "font-size: 0.8125rem; margin-bottom: 10px;").with_id(ids::MEETING_TIMES),
         );
     }
     if let Some(people) = view.waiting.as_ref().and_then(|w| w.people.as_ref()) {
@@ -1577,13 +1577,13 @@ pub(crate) fn waiting_room(view: &CallView, data: &RefAny, actions: &Actions) ->
     if knock.is_some() {
         column = column.with_child(text(
             &t("azmeet-joined-with-code"),
-            "font-size: 12px; color: system:secondary-text; margin-bottom: 10px;",
+            "font-size: 0.75rem; color: system:secondary-text; margin-bottom: 10px;",
         ));
     }
     if view.waiting.as_ref().is_some_and(|w| w.local) {
         column = column
             .with_child(
-                text(&t("azmeet-local-meeting"), "font-size: 12px; color: system:secondary-text; margin-bottom: 6px;")
+                text(&t("azmeet-local-meeting"), "font-size: 0.75rem; color: system:secondary-text; margin-bottom: 6px;")
                     .with_id(ids::LOCAL_MEETING),
             )
             .with_child(
@@ -1662,7 +1662,7 @@ fn who_is_here_row(people: &[String]) -> Dom {
     }
     row.with_child(text(
         &who_is_here(people),
-        "font-size: 13px; color: system:secondary-text; margin-left: 4px; min-width: 0px;",
+        "font-size: 0.8125rem; color: system:secondary-text; margin-left: 4px; min-width: 0px;",
     ))
 }
 
@@ -1689,7 +1689,7 @@ pub(crate) fn meeting_facts(w: &WaitingView, data: &RefAny, actions: &Actions) -
         .with_css("display: flex; flex-direction: column; margin-bottom: 16px; min-width: 0px;")
         .with_child(text(&t("azmeet-meeting"), SECONDARY))
         .with_child(
-            text(code, "font-size: 18px; font-weight: bold; margin: 2px 0px 6px 0px;")
+            text(code, "font-size: 1.125rem; font-weight: bold; margin: 2px 0px 6px 0px;")
                 .with_id(ids::MEETING_CODE),
         )
         .with_child(link_row(&w.link, w.copied, data, actions))
@@ -1801,10 +1801,10 @@ pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -
     let mut card = Dom::create_div()
         .with_css(CARD)
         .with_id(ids::DIRECT)
-        .with_child(text(&t("azmeet-direct-title"), "font-size: 24px; margin-bottom: 4px;"))
+        .with_child(text(&t("azmeet-direct-title"), "font-size: 1.5rem; margin-bottom: 4px;"))
         .with_child(text(
             &t("azmeet-direct-intro"),
-            "font-size: 13px; color: system:secondary-text; margin-bottom: 16px; white-space: normal;",
+            "font-size: 0.8125rem; color: system:secondary-text; margin-bottom: 16px; white-space: normal;",
         ))
         .with_child(text(&t("azmeet-direct-your-address"), SECTION_TITLE))
         .with_child(
@@ -1831,7 +1831,7 @@ pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -
                 .with_child(
                     text(
                         &d.address,
-                        "font-size: 12px; flex-grow: 1; min-width: 0px; overflow: hidden; white-space: \
+                        "font-size: 0.75rem; flex-grow: 1; min-width: 0px; overflow: hidden; white-space: \
                          nowrap; text-overflow: ellipsis; margin-right: 6px;",
                     )
                     .with_id(ids::DIRECT_ADDRESS),
@@ -1899,7 +1899,7 @@ pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -
             list = list.with_child(
                 Dom::create_div()
                     .with_css(PERSON_ROW)
-                    .with_child(text(&line, "font-size: 13px; flex-grow: 1; min-width: 0px;"))
+                    .with_child(text(&line, "font-size: 0.8125rem; flex-grow: 1; min-width: 0px;"))
                     .with_child(
                         Button::create(label("azmeet-direct-call"))
                             .with_on_click(row_data(data, recent.address.clone()), actions.direct_recent)
@@ -1938,11 +1938,11 @@ pub(crate) fn incoming_prompt(call: &IncomingView, data: &RefAny, actions: &Acti
                 .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; margin-right: 8px;")
                 .with_child(text(
                     &t_args("azmeet-direct-calls-you", &[("name", Arg::from(call.name.as_str()))]),
-                    "font-size: 15px; font-weight: bold;",
+                    "font-size: 0.9375rem; font-weight: bold;",
                 ))
                 .with_child(text(
                     &t_args("azmeet-direct-words", &[("words", Arg::from(call.words.as_str()))]),
-                    "font-size: 13px; margin-top: 2px;",
+                    "font-size: 0.8125rem; margin-top: 2px;",
                 ))
                 .with_child(text(&t("azmeet-direct-words-note"), SECONDARY)),
         )
@@ -2057,7 +2057,7 @@ fn settings_sections(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<A
         .with_child(kit::note("azmeet-direct-note"))
         .with_child(kit::row(
             "azmeet-device-safety-code",
-            text(&s.identity, "font-size: 13px;"),
+            text(&s.identity, "font-size: 0.8125rem;"),
         ))
         .with_child(kit::note("azmeet-waiting-room-note"))
         .with_child(kit::note("azmeet-encryption-note"));
@@ -2065,7 +2065,7 @@ fn settings_sections(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<A
         .with_css("display: flex; flex-direction: column;")
         .with_child(kit::row(
             "azmeet-recordings-go-to",
-            text(&s.recordings, "font-size: 13px;"),
+            text(&s.recordings, "font-size: 0.8125rem;"),
         ))
         .with_child(kit::note("azmeet-recording-note"));
     [audio_video, meetings, recording]
@@ -2085,7 +2085,7 @@ fn connection_server(s: &SettingsView, data: &RefAny, actions: &Actions) -> Dom 
     if !s.server_editable {
         return Dom::create_div()
             .with_css("display: flex; flex-direction: column; min-width: 0px;")
-            .with_child(text(&s.server, "font-size: 13px;"))
+            .with_child(text(&s.server, "font-size: 0.8125rem;"))
             .with_child(text(&t("azmeet-server-locked"), SECONDARY));
     }
     let field = TextInput::create()
@@ -2138,7 +2138,7 @@ pub(crate) fn relay_labels() -> Vec<String> {
 fn relay_row(s: &SettingsView, data: &RefAny, actions: &Actions) -> Dom {
     let column = Dom::create_div().with_css("display: flex; flex-direction: column; min-width: 0px;");
     if !s.server_editable {
-        return column.with_child(text(&s.relay_shown, "font-size: 13px;"));
+        return column.with_child(text(&s.relay_shown, "font-size: 0.8125rem;"));
     }
     let mut column = column.with_child(choice(
         &relay_labels(),

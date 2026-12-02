@@ -119,7 +119,7 @@ pub(crate) fn print_page(s: &CalState, app: &RefAny) -> Dom {
     left.add_child(
         Dom::create_span_with_text(settings.describe())
             .with_id(ids::PRINT_PAGES)
-            .with_css(format!("font-size: 12px; margin-top: 10px; {SECONDARY}")),
+            .with_css(format!("font-size: 0.75rem; margin-top: 10px; {SECONDARY}")),
     );
     left.add_child(
         Button::create(label("azcalendar-file-print"))
@@ -132,13 +132,13 @@ pub(crate) fn print_page(s: &CalState, app: &RefAny) -> Dom {
     );
     left.add_child(
         Dom::create_span_with_text(label("azcalendar-print-what"))
-        .with_css(format!("font-size: 12px; margin-top: 6px; {SECONDARY}")),
+        .with_css(format!("font-size: 0.75rem; margin-top: 6px; {SECONDARY}")),
     );
     if !s.print_message.is_empty() {
         let css = if s.print_failed {
             ERROR.to_string()
         } else {
-            format!("font-size: 13px; margin-top: 12px; {SECONDARY}")
+            format!("font-size: 0.8125rem; margin-top: 12px; {SECONDARY}")
         };
         left.add_child(
             Dom::create_span_with_text(s.print_message.as_str())
@@ -203,7 +203,7 @@ fn preview(s: &CalState) -> Dom {
     ));
     let caption = |text: String| {
         Dom::create_span_with_text(text).with_css(format!(
-            "font-size: 12px; margin-top: 6px; margin-bottom: 14px; flex-shrink: 0; {SECONDARY}"
+            "font-size: 0.75rem; margin-top: 6px; margin-bottom: 14px; flex-shrink: 0; {SECONDARY}"
         ))
     };
     if p.made.is_none() || (p.pending.is_some() && p.pages.is_empty()) {
@@ -525,6 +525,7 @@ extern "C" fn on_print(mut data: RefAny, info: CallbackInfo) -> Update {
             let path = s.data_dir.join(&key);
             s.data_writes.put(key.clone(), kept);
             s.announce_on_landing(&key, format!("AZCAL_PRINTED {} {len}", settings.style.name()));
+            s.share_on_landing(&key, name.clone());
             (
                 t_args(
                     "azcalendar-print-kept",

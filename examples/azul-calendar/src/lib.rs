@@ -88,6 +88,7 @@ mod editor_ui;
 mod ids;
 mod nav;
 mod print_ui;
+mod share;
 mod timegrid;
 mod ui_dialogs;
 mod ui_frame;
@@ -179,16 +180,16 @@ pub(crate) const UNTITLED: &str = "azcalendar-untitled";
 // (#2F4A85 / #1E3260 / #E0E4EE / #7A93C6: a spin recuts them) and the clay stone for danger;
 // the hand is flora's Garamond (the `system:ui` role under flora).
 pub(crate) const BODY: &str = "display: flex; flex-direction: column; height: 100%; margin: 0; \
-                               font-family: sans-serif; font-size: 14px; color: system:text; \
+                               font-family: sans-serif; font-size: 0.875rem; color: system:text; \
                                background: system:window-background; \
                                @theme(flora) { font-family: system:ui; }";
-pub(crate) const NOTICE: &str = "padding: 6px 16px; font-size: 13px; color: #2c4a7a; background: \
+pub(crate) const NOTICE: &str = "padding: 6px 16px; font-size: 0.8125rem; color: #2c4a7a; background: \
                                  #e6eefc; @media (prefers-color-scheme: dark) { color: #c4d7ff; \
                                  background: #1f2d45; } @theme(flora) { color: \
                                  system:selection-text; background: system:selection-background; }";
 pub(crate) const LINE: &str = "system:separator";
-pub(crate) const LABEL: &str = "font-size: 12px; color: system:secondary-text; margin-top: 12px; \
-                                margin-bottom: 4px; @theme(flora) { font-size: 11px; font-weight: \
+pub(crate) const LABEL: &str = "font-size: 0.75rem; color: system:secondary-text; margin-top: 12px; \
+                                margin-bottom: 4px; @theme(flora) { font-size: 0.6875rem; font-weight: \
                                 bold; text-transform: uppercase; letter-spacing: 0.1em; }";
 /// A day's surface; today's is tinted with the accent.
 pub(crate) const DAY_PAINT: &str = "background: system:control-background;";
@@ -223,7 +224,7 @@ pub(crate) const NOW_LINE: &str = "background: system:danger;";
 /// Secondary lines: an event's time, what a form line means.
 pub(crate) const SECONDARY: &str = "color: system:secondary-text;";
 /// A form's error line.
-pub(crate) const ERROR: &str = "font-size: 13px; color: system:danger; margin-top: 12px;";
+pub(crate) const ERROR: &str = "font-size: 0.8125rem; color: system:danger; margin-top: 12px;";
 /// A block's title: one line, cut with an ellipsis at the block's edge.
 pub(crate) const CLIPPED_TITLE: &str = "font-weight: bold; white-space: nowrap; overflow: \
                                         hidden; text-overflow: ellipsis; flex-shrink: 0;";
@@ -234,7 +235,7 @@ pub(crate) const CLIPPED_LINE: &str = "color: system:secondary-text; white-space
 pub(crate) const POPOVER: &str = "display: flex; flex-direction: column; width: 320px; padding: \
                                   16px; box-sizing: border-box; background: \
                                   system:window-background; border: 1px solid system:separator; \
-                                  border-radius: 8px; font-family: sans-serif; font-size: 14px; \
+                                  border-radius: 8px; font-family: sans-serif; font-size: 0.875rem; \
                                   color: system:text; @theme(flora) { border-radius: 5px; \
                                   font-family: system:ui; }";
 /// A page of the backstage, and the editor window's body: padded, scrolling.
@@ -355,6 +356,8 @@ pub(crate) struct CalState {
     pub(crate) close_hold: CloseHold,
     /// Lines for stdout once the write of their key landed (`AZCAL_SAVED <path>`, ...).
     pub(crate) on_landing: Vec<(String, String)>,
+    /// Files to hand to the system's share sheet once the write of their key landed: (key, title).
+    pub(crate) shares: Vec<(String, String)>,
     /// The import file being read.
     pub(crate) import_pending: Option<PathBuf>,
     // ---- FILE > Open & Export ----
@@ -491,6 +494,19 @@ impl CalState {
         if !self.on_landing.iter().any(|(k, l)| k == key && *l == line) {
             self.on_landing.push((key.to_string(), line));
         }
+    }
+
+    /// Asks for the file of `key` to go to the share sheet, as `title`, once its write landed (a newer
+    /// request of the key replaces the waiting one).
+    pub(crate) fn share_on_landing(&mut self, key: &str, title: String) {
+        self.shares.retain(|(k, _)| k != key);
+        self.shares.push((key.to_string(), title));
+    }
+
+    /// The title the file of `key` is to be shared as, when it is waiting for that (taken: said once).
+    pub(crate) fn take_share(&mut self, key: &str) -> Option<String> {
+        let at = self.shares.iter().position(|(k, _)| k == key)?;
+        Some(self.shares.remove(at).1)
     }
 
     /// The writes that did not land and wait for a retry.
@@ -1559,6 +1575,7 @@ pub fn start() {
         settings_text: text.to_string(),
         close_hold: CloseHold::default(),
         on_landing: Vec::new(),
+        shares: Vec::new(),
         import_pending: None,
         import_path: String::new(),
         import_calendar: 0,

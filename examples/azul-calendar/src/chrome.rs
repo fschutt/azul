@@ -214,17 +214,17 @@ pub(crate) fn status_bar(s: &CalState, app: &RefAny) -> Dom {
 // The pieces take keys of the resources, or words as they are (appkit's label).
 
 pub(crate) fn page_title(text: &str) -> Dom {
-    Dom::create_span_with_text(label(text)).with_css("font-size: 28px; margin-bottom: 8px;")
+    Dom::create_span_with_text(label(text)).with_css("font-size: 1.75rem; margin-bottom: 8px;")
 }
 
 fn heading(text: &str) -> Dom {
     Dom::create_span_with_text(label(text))
-        .with_css("font-size: 16px; font-weight: bold; margin-top: 22px; margin-bottom: 4px;")
+        .with_css("font-size: 1rem; font-weight: bold; margin-top: 22px; margin-bottom: 4px;")
 }
 
 fn note(text: &str) -> Dom {
     Dom::create_span_with_text(label(text))
-        .with_css(format!("font-size: 12px; {SECONDARY} margin-top: 4px;"))
+        .with_css(format!("font-size: 0.75rem; {SECONDARY} margin-top: 4px;"))
 }
 
 /// A line of a page: the kit's flex row, below the line before it.
@@ -363,7 +363,7 @@ pub(crate) fn open_page(s: &CalState, app: &RefAny) -> Dom {
         let css = if s.io_failed {
             ERROR.to_string()
         } else {
-            format!("font-size: 13px; margin-top: 12px; {SECONDARY}")
+            format!("font-size: 0.8125rem; margin-top: 12px; {SECONDARY}")
         };
         page.add_child(
             Dom::create_span_with_text(s.io_message.as_str())
@@ -1019,7 +1019,7 @@ extern "C" fn on_import_run(mut data: RefAny, mut info: CallbackInfo) -> Update 
         }
         // The file is read on a file thread; `import` goes on once it is here.
         report(s, false, t_args("azcalendar-reading", &[("file", Arg::from(typed.as_str()))]));
-        crate::writes::read_import(s, &mut info, &app, PathBuf::from(typed));
+        crate::share::open_file(s, &mut info, &app, PathBuf::from(typed));
         Update::RefreshDom
     })
 }
@@ -1060,8 +1060,14 @@ pub(crate) fn import(s: &mut CalState, path: &std::path::Path, text: &str) {
     };
     let (mut added, mut updated) = (0usize, 0usize);
     let mut problems: Vec<String> = parsed.notes.iter().map(import_note).collect();
+    // an import keeps up to a limit of events: the rest is said first, before the file's own notes
+    let (keep, left_out) = crate::share::events_kept(parsed.events.len());
+    if left_out > 0 {
+        eprintln!("[azcalendar] {typed}: {} events, the first {keep} are imported", parsed.events.len());
+        problems.insert(0, t_args("azcalendar-import-capped", &[("left", Arg::from(left_out))]));
+    }
     let mut first: Option<NaiveDate> = None;
-    for imported in &parsed.events {
+    for imported in parsed.events.iter().take(keep) {
         let existing = if imported.uid.is_empty() {
             None
         } else {
@@ -1191,6 +1197,7 @@ fn export(s: &mut CalState) {
     let count = events.len();
     s.data_writes.put(key.clone(), text.into_bytes());
     s.announce_on_landing(&key, format!("AZCAL_EXPORTED {count} {}", path.display()));
+    s.share_on_landing(&key, name.clone());
     report(
         s,
         false,

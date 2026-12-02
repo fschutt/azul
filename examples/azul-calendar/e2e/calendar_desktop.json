@@ -677,5 +677,95 @@
     "op": "wait_settled"
    }
   ]
+ },
+ {
+  "name": "azcalendar_desktop_the_editor_is_a_window_of_its_own",
+  "description": "Edit in the Preview opens the event editor: on a desktop a window of its own (id azcalendar-editor) over the calendar, with its title row, its ribbon (Save & Close, Delete, Add AzMeet link, Close) and the form.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_select_event",
+    "title": "Team standup"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azcal_preview-edit"
+   },
+   {
+    "op": "click",
+    "selector": "#__azcal_preview-edit"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "list_windows"
+   },
+   {
+    "op": "assert_response",
+    "contains": "azcalendar-editor"
+   },
+   {
+    "op": "print",
+    "text": "picture: the editor window over the calendar: subject, when, repeat, reminder, calendar, notes"
+   },
+   {
+    "op": "take_screenshot",
+    "window_id": "azcalendar-editor"
+   }
+  ]
  }
 ]

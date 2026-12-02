@@ -136,7 +136,7 @@ pub(crate) fn time_grid(s: &CalState, app: &RefAny) -> Dom {
         .with_child(
             Dom::create_div()
                 .with_css(format!(
-                    "{gutter} padding: 2px 6px 2px 0px; font-size: 11px; {SECONDARY} \
+                    "{gutter} padding: 2px 6px 2px 0px; font-size: 0.6875rem; {SECONDARY} \
                      text-align: right; box-sizing: border-box;"
                 ))
                 .with_child(Dom::create_span_with_text(label("azcalendar-all-day"))),
@@ -146,7 +146,7 @@ pub(crate) fn time_grid(s: &CalState, app: &RefAny) -> Dom {
         hours.add_child(
             Dom::create_div()
                 .with_css(format!(
-                    "height: {hour:.3}px; padding-right: 6px; font-size: 11px; {SECONDARY} \
+                    "height: {hour:.3}px; padding-right: 6px; font-size: 0.6875rem; {SECONDARY} \
                      text-align: right; box-sizing: border-box;"
                 ))
                 .with_child(Dom::create_span_with_text(week::hour_label(h))),
@@ -323,7 +323,7 @@ fn event_block(s: &CalState, e: &Event, date: NaiveDate, p: &week::Placement, ap
         .with_css(format!(
             "position: absolute; top: {top:.3}px; left: {left:.3}%; width: {width:.3}%; \
              height: {height:.3}px; box-sizing: border-box; display: flex; flex-direction: \
-             column; padding: 3px 6px; {} border-radius: 4px; font-size: 12px; overflow: \
+             column; padding: 3px 6px; {} border-radius: 4px; font-size: 0.75rem; overflow: \
              hidden; {}",
             s.colour_of(e).event_css(),
             if selected { SELECTED_RING } else { "" }
@@ -379,7 +379,7 @@ fn event_block(s: &CalState, e: &Event, date: NaiveDate, p: &week::Placement, ap
         if m.pending {
             dom.add_child(
                 Dom::create_span_with_text(label("azcalendar-meet-link-waits")).with_css(format!(
-                    "{CLIPPED_LINE} font-size: 11px; font-style: italic;"
+                    "{CLIPPED_LINE} font-size: 0.6875rem; font-style: italic;"
                 )),
             );
         } else if let Some(button) = join {
@@ -443,7 +443,7 @@ fn draft_block(s: &CalState, draft: DraftShown, app: &RefAny) -> Dom {
         .with_css(format!(
             "position: absolute; top: {top:.3}px; left: 0px; width: 100%; height: \
              {height:.3}px; box-sizing: border-box; display: flex; flex-direction: column; \
-             padding: 3px 6px; {DRAFT_PAINT} border-radius: 4px; font-size: 12px;"
+             padding: 3px 6px; {DRAFT_PAINT} border-radius: 4px; font-size: 0.75rem;"
         ))
         .with_child(
             // The text is clipped in a box of its own: the popover is the draft's child too.
@@ -506,7 +506,7 @@ fn popover_panel(d: &Draft, app: &RefAny) -> Dom {
         .with_child(
             Dom::create_span_with_text(week::draft_label(d.date, d.start, d.end))
                 .with_id(ids::DRAFT_WHEN)
-                .with_css("font-size: 13px; color: system:secondary-text; margin-top: 10px;"),
+                .with_css("font-size: 0.8125rem; color: system:secondary-text; margin-top: 10px;"),
         )
         .with_child(meet_toggle(d, app));
     if !d.error.is_empty() {
@@ -564,7 +564,7 @@ fn meet_toggle(d: &Draft, app: &RefAny) -> Dom {
     if d.add_meet {
         part.add_child(
             Dom::create_span_with_text(label(WILL_MINT))
-                .with_css("font-size: 12px; color: system:secondary-text; margin-top: 4px;"),
+                .with_css("font-size: 0.75rem; color: system:secondary-text; margin-top: 4px;"),
         );
     }
     part

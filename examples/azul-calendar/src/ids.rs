@@ -123,6 +123,7 @@ names! {
     EDITOR_NOTES = "editor-notes";
     EDITOR_ERROR = "editor-error";
     EDITOR_DELETE = "editor-delete";
+    EDITOR_DELETE_OCCURRENCE = "editor-delete-occurrence";
     EDITOR_CANCEL = "editor-cancel";
     EDITOR_SAVE = "editor-save";
 }

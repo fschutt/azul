@@ -275,6 +275,8 @@ azcalendar-deleted-event = „{ $title }“ gelöscht.
 ## Import notes
 
 azcalendar-import-not-icalendar = Das ist keine iCalendar-Datei (kein BEGIN:VCALENDAR).
+azcalendar-import-too-big = { $file } ist größer, als ein Import liest ({ $max } MB): es wurde nichts importiert.
+azcalendar-import-capped = Die Datei hat mehr Termine, als ein Import behält: { $left } wurden ausgelassen.
 azcalendar-import-zone-without-rules = Die Zeitzone „{ $zone }“ hat in der Datei keine Regeln: Ihre Zeiten bleiben, wie sie geschrieben sind.
 azcalendar-import-no-start = „{ $title }“ hat keinen Beginn und wird ausgelassen.
 azcalendar-import-past-midnight = „{ $title }“ geht über Mitternacht hinaus: Hier endet es um 23:59 an seinem ersten Tag.

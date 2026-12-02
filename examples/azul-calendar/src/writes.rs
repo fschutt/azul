@@ -180,6 +180,12 @@ extern "C" fn on_writes_done(mut app: RefAny, mut msg: RefAny, mut info: Callbac
                     s.on_landing.push((key, line));
                 }
             }
+            // a file to hand to the share sheet goes now that it is whole on disk
+            for write in flight.batch.iter().filter(|w| landed(w.key())) {
+                if let Some(title) = s.take_share(write.key()) {
+                    crate::share::share_out(s, &mut info, &root.join(write.key()), &title);
+                }
+            }
             for (write, why) in &failed {
                 println!("AZCAL_SAVE_FAILED {} {why}", write.key());
                 eprintln!(
