@@ -1,53 +1,33 @@
-//! CSS Spatial Navigation Level 1 - the three per-container overrides.
+//! CSS Spatial Navigation Level 1 (`css-nav-1`) per-container override properties.
 //!
-//! 9a-i-a made an arrow key try focus first and fall back to scrolling, which
-//! is the spec's default behaviour and is right almost everywhere. These
-//! properties are how a container opts OUT of that default, and none of them is
-//! expressible any other way:
-//!
-//! - [`StyleSpatialNavigationAction`] forces the choice on a scroll container: always scroll (a
-//!   map, a canvas, a code editor - places where an arrow means "pan", never "jump to the next
-//!   button"), or always move focus.
-//! - [`StyleSpatialNavigationContain`] makes an element a spatial navigation CONTAINER even when it
-//!   is not a scroll container, so navigation inside a panel stays inside it.
-//! - [`StyleSpatialNavigationFunction`] picks the candidate-selection rule inside a container: the
-//!   spec's distance function, or `grid`, which prefers the candidate lined up with the focus.
-//!
-//! All three are from `css-nav-1`, and each has an initial value that changes
-//! nothing until a stylesheet asks.
+//! - [`StyleSpatialNavigationAction`]: overrides default focus-first arrow behavior on scroll containers.
+//! - [`StyleSpatialNavigationContain`]: designates an element as a spatial navigation container.
+//! - [`StyleSpatialNavigationFunction`]: chooses between default distance scoring and `grid` alignment.
 
 use alloc::string::String;
 
 use crate::{corety::AzString, props::formatter::PrintAsCssValue};
 
-/// `spatial-navigation-action` - what an arrow key does on a scroll container.
+/// CSS `spatial-navigation-action` property controlling how arrow keys behave on a scroll container.
 ///
 /// ```css
-/// .map     { spatial-navigation-action: scroll; }  /* arrows always pan   */
-/// .menu    { spatial-navigation-action: focus; }   /* arrows never scroll */
+/// .map { spatial-navigation-action: scroll; } /* arrows always pan */
+/// .menu { spatial-navigation-action: focus; } /* arrows never scroll */
 /// ```
 ///
-/// The default is [`Auto`](Self::Auto), which is the ordered fallback 9a-i-a
-/// implements: move focus if there is somewhere to move it, otherwise scroll.
-///
-/// NOT INHERITED. The property answers "what does an arrow do when THIS
-/// element is the scroll container", and a container that pans is routinely
-/// full of ordinary focusable controls that must keep behaving normally -
-/// inheriting `scroll` into them would make every button inside a map
-/// unreachable by keyboard.
+/// - Defaults to `Auto` (moves focus if a target exists in that direction, otherwise scrolls).
+/// - Not inherited: applies only to the scroll container itself so nested focusable controls behave normally.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum StyleSpatialNavigationAction {
     /// Move focus if a candidate lies in that direction; otherwise scroll.
     #[default]
     Auto,
-    /// Always move focus. If there is no candidate the container does NOT
+    /// Always move focus. If there is no candidate the container does not
     /// scroll - the search continues outward instead, so an arrow at the edge
     /// of a menu escapes it rather than nudging it.
     Focus,
-    /// Always scroll, changing nothing about focus, even when focusable
-    /// children are sitting right there. What a map, a canvas or a code
-    /// editor wants.
+    /// Always scrolls without moving focus, even when focusable children are present (suited for maps, canvases, or code editors).
     Scroll,
 }
 
@@ -61,23 +41,15 @@ impl PrintAsCssValue for StyleSpatialNavigationAction {
     }
 }
 
-/// `spatial-navigation-contain` - whether this element is a spatial
-/// navigation container.
+/// CSS `spatial-navigation-contain` property marking an element as a spatial navigation container.
 ///
 /// ```css
 /// .sidebar { spatial-navigation-contain: contain; }
 /// ```
 ///
-/// Under `auto`, only scroll containers (and the viewport) are containers,
-/// which is the spec's default. `contain` adds one for an element that does
-/// not scroll - a toolbar, a dialog, a sidebar - so that arrow keys resolve
-/// among its descendants first and only leave it when nothing inside answers.
-///
-/// NOT INHERITED, and for a sharper reason than the action property: it marks
-/// ONE element as a boundary. Inheriting it would make every descendant a
-/// boundary too, which is the same as having none - each nested container
-/// would trap navigation one level deeper until an arrow could not move at
-/// all.
+/// - Under `auto` (default), only scroll containers and the viewport act as spatial navigation boundaries.
+/// - Under `contain`, arrow navigation prioritizes descendants of this element (such as a toolbar, dialog, or sidebar) and only exits when no descendant matches.
+/// - Not inherited: inheriting would make every nested descendant its own trapping boundary.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum StyleSpatialNavigationContain {
@@ -97,34 +69,21 @@ impl PrintAsCssValue for StyleSpatialNavigationContain {
     }
 }
 
-/// `spatial-navigation-function` - how a spatial navigation container picks
-/// the next focus among the candidates in the pressed direction (css-nav-1
-/// §9.3).
+/// CSS `spatial-navigation-function` property selecting how a container scores focus candidates in a direction (CSS Spatial Navigation Level 1 Section 9.3).
 ///
 /// ```css
 /// .tv-guide { spatial-navigation-contain: contain; spatial-navigation-function: grid; }
 /// ```
 ///
-/// Read off the CONTAINER being searched, not off the focused element: the
-/// property "applies to spatial navigation containers".
-///
-/// NOT INHERITED, per the spec. A nested container that wants `grid` says so
-/// itself; a grid of cards holding a free-form toolbar must not force its rule
-/// onto the toolbar.
+/// - Evaluated on the spatial navigation container rather than the currently focused element.
+/// - Not inherited: nested containers declare their own selection function independently.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum StyleSpatialNavigationFunction {
-    /// The spec's distance function: euclidean distance between the two
-    /// closest points, plus a heavy penalty for drift across the axis, minus a
-    /// bonus for overlap along it. Picks the "nearest" candidate the way a
-    /// person reads a free-form layout.
+    /// Standard distance metric combining Euclidean gap between closest edges, a heavy cross-axis drift penalty, and an axis-overlap bonus for free-form layouts.
     #[default]
     Normal,
-    /// Prefer the candidate that is ALIGNED with the focus (its projection on
-    /// the cross axis overlaps the focus's), nearest along the axis first; only
-    /// when nothing is aligned, the nearest along the axis. What a grid of
-    /// tiles wants: Down goes to the tile below, never to a nearer one that sits
-    /// half a column to the side.
+    /// Grid-aligned selection favoring candidates whose cross-axis projection overlaps the current focus (nearest along the axis first), falling back to overall nearest along the axis when no candidate is aligned.
     Grid,
 }
 
@@ -154,17 +113,12 @@ impl core::fmt::Display for CssSpatialNavigationActionParseError<'_> {
     }
 }
 
-/// Owned mirror of [`CssSpatialNavigationActionParseError`].
-// `AzString`, not `String`, and `#[repr(C, u8)]`, not bare `repr(C)`. Both
-// are FFI requirements this type cannot opt out of: it is reachable from the
-// exposed parse-error surface, the codegen builds its mirror from `AzString`,
-// and a payload enum with no repr compiles silently and is undefined across
-// the boundary. `CssAppRegionParseErrorOwned` beside it is the same shape for
-// the same reasons - api.json's own checker passes either way, so this is
-// caught only by building the generated C ABI.
+/// Owned mirror of `CssSpatialNavigationActionParseError`.
+// FFI ABI requirement: use `AzString` and `#[repr(C, u8)]` on exposed payload error enums.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum CssSpatialNavigationActionParseErrorOwned {
+    /// Unrecognized or invalid `css spatial navigation action` keyword or token.
     InvalidValue(AzString),
 }
 
@@ -205,17 +159,12 @@ impl core::fmt::Display for CssSpatialNavigationContainParseError<'_> {
     }
 }
 
-/// Owned mirror of [`CssSpatialNavigationContainParseError`].
-// `AzString`, not `String`, and `#[repr(C, u8)]`, not bare `repr(C)`. Both
-// are FFI requirements this type cannot opt out of: it is reachable from the
-// exposed parse-error surface, the codegen builds its mirror from `AzString`,
-// and a payload enum with no repr compiles silently and is undefined across
-// the boundary. `CssAppRegionParseErrorOwned` beside it is the same shape for
-// the same reasons - api.json's own checker passes either way, so this is
-// caught only by building the generated C ABI.
+/// Owned mirror of `CssSpatialNavigationContainParseError`.
+// FFI ABI requirement: use `AzString` and `#[repr(C, u8)]` on exposed payload error enums.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum CssSpatialNavigationContainParseErrorOwned {
+    /// Unrecognized or invalid `css spatial navigation contain` keyword or token.
     InvalidValue(AzString),
 }
 
@@ -258,12 +207,13 @@ impl core::fmt::Display for CssSpatialNavigationFunctionParseError<'_> {
     }
 }
 
-/// Owned mirror of [`CssSpatialNavigationFunctionParseError`].
+/// Owned mirror of `CssSpatialNavigationFunctionParseError`.
 // `AzString` and `#[repr(C, u8)]` for the same FFI reasons as the two owned
 // errors above.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum CssSpatialNavigationFunctionParseErrorOwned {
+    /// Unrecognized or invalid `css spatial navigation function` keyword or token.
     InvalidValue(AzString),
 }
 
@@ -384,8 +334,7 @@ mod tests {
         );
     }
 
-    /// `none` is NOT a spelling of either. Accepting it would silently turn a
-    /// typo into the initial value, which reads as "the property did nothing".
+    /// Rejects `none` rather than treating an invalid keyword as the initial default.
     #[test]
     fn a_wrong_keyword_is_an_error_and_not_the_default() {
         assert!(parse_style_spatial_navigation_action("none").is_err());
@@ -396,10 +345,8 @@ mod tests {
         assert!(parse_style_spatial_navigation_function("flex").is_err());
     }
 
-    /// THE PROPERTY NAME HAS TO REACH THE PARSER, and a keyword parser that
-    /// works in isolation proves nothing about that: the name table, the
-    /// `CssPropertyType` arm and the dispatch all have to agree, and each is
-    /// in a different file.
+    /// Verifies end-to-end parsing by CSS property name across the name table,
+    /// `CssPropertyType`, and dispatch.
     #[test]
     fn both_properties_parse_from_their_css_name() {
         use crate::props::property::{
@@ -434,10 +381,8 @@ mod tests {
         assert!(!CssPropertyType::SpatialNavigationContain.can_trigger_relayout());
     }
 
-    /// `spatial-navigation-function` (css-nav-1 §9.3) reaches the parser by
-    /// its CSS name, prints back to the keyword it was written as, and charges
-    /// no layout pass. Written against the name table and `CssProperty::value`
-    /// only, so it says the same thing before and after the type exists.
+    /// Verifies `spatial-navigation-function` (`css-nav-1`) parsing, formatting,
+    /// and that it does not trigger relayout.
     #[test]
     fn the_function_property_parses_from_its_css_name_and_prints_back() {
         use crate::props::property::{get_css_key_map, parse_css_property, CssPropertyType};
@@ -451,10 +396,7 @@ mod tests {
             assert_eq!(parsed.get_type(), ty);
             assert_eq!(parsed.value(), keyword, "`{keyword}` must print back as itself");
         }
-        // `auto` is a keyword of the two sibling properties, not of this one,
-        // and it is not a CSS-wide keyword: a bare `auto` here is an invalid
-        // value, so the declaration is dropped rather than overriding an
-        // earlier valid one.
+        // `auto` belongs to sibling spatial-navigation properties, not `spatial-navigation-function`.
         assert!(parse_css_property(ty, "auto").is_err());
         assert!(!ty.can_trigger_relayout());
     }

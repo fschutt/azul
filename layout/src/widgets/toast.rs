@@ -98,6 +98,16 @@ pub(crate) const TOAST_INSET: isize = 24;
 pub(crate) const TOAST_MAX_WIDTH: isize = 360;
 
 /// Callback function type invoked when a toast's "x" close button is clicked.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `ToastState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ToastOnDismissCallbackType = extern "C" fn(RefAny, CallbackInfo, ToastState) -> Update;
 impl_widget_callback!(
     ToastOnDismiss,
@@ -120,12 +130,12 @@ azul_core::impl_managed_callback! {
     extra_args:     [ state: ToastState ],
 }
 
-/// The semantic colour variant of a [`Toast`] (Bootstrap alert palette, mirroring
-/// [`crate::widgets::alert::AlertKind`]).
+/// The semantic colour variant of a `Toast` (Bootstrap alert palette, mirroring
+/// `AlertKind`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
 pub enum ToastKind {
-    /// Blue informational toast — the default.
+    /// Blue informational toast - the default.
     #[default]
     Info,
     /// Green success toast.
@@ -269,9 +279,7 @@ impl ToastKind {
     }
 }
 
-/// The one action a toast offers beside its message - an "Undo" - and what
-/// it does. A click runs `on_action` with the toast's state, then the toast
-/// closes as its "x" closes it (its `on_dismiss` runs too).
+/// Optional action button shown beside a toast message (e.g. `"Undo"`); clicking runs `on_action` with the toast state and then dismisses the toast (also invoking `on_dismiss`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct ToastAction {
@@ -298,20 +306,12 @@ pub struct Toast {
     pub message: AzString,
     /// The colour variant.
     pub kind: ToastKind,
-    /// Whether to render the "x" close button (default `true` — the only way to
+    /// Whether to render the "x" close button (default `true` - the only way to
     /// dismiss; see the module-level auto-dismiss TODO2).
     pub dismissible: bool,
-    /// The computed inline style for the (absolutely-positioned) container.
-    /// The container's CSS, or `None` for "no opinion" — in which case the style
-    /// is derived from `kind` at render time.
-    ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// CSS override for the absolutely-positioned container (`None` derives styling from `kind`; `Some` with an empty list clears all properties).
     pub container_style: OptionCssPropertyWithConditionsVec,
-    /// The widget theme, or `None` to follow the app theme (`AppConfig::with_theme`). A
-    /// theme is a DOM-level choice: it picks the skin the card, message and
-    /// close button are built from, so switching it rebuilds the toast.
+    /// Widget theme selecting the card, message, and close-button skin, or `None` to follow `AppConfig::with_theme` (changing it requires rebuilding the DOM).
     pub theme: OptionUiTheme,
     /// How long the toast stays once it is on screen, in ms (3200 for a
     /// notice, 6000 when it offers an action); 0 keeps it until it is
@@ -337,7 +337,7 @@ impl_vec_eq!(Toast, ToastVec);
 impl_vec_mut!(Toast, ToastVec);
 
 /// The notices of a window, stacked at the bottom centre of its positioned
-/// parent: the newest at the bottom, at most [`Self::max_visible`] of them
+/// parent: the newest at the bottom, at most `max_visible` of them
 /// (the oldest go first), the ones dismissed left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
@@ -352,6 +352,10 @@ pub struct ToastStack {
 
 impl ToastStack {
     /// An empty stack: three at once, 24 px above the bottom edge.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ToastStack` instance ready for configuration or use.
     #[must_use]
     pub const fn create() -> Self {
         Self {
@@ -368,7 +372,7 @@ impl ToastStack {
         self.toasts = ToastVec::from_vec(toasts);
     }
 
-    /// [`Self::add_toast`] for the builder chain.
+    /// Builder method for `add_toast`.
     #[must_use]
     pub fn with_toast(mut self, toast: Toast) -> Self {
         self.add_toast(toast);
@@ -380,7 +384,7 @@ impl ToastStack {
         self.max_visible = max_visible;
     }
 
-    /// [`Self::set_max_visible`] for the builder chain.
+    /// Builder method for `set_max_visible`.
     #[must_use]
     pub const fn with_max_visible(mut self, max_visible: usize) -> Self {
         self.set_max_visible(max_visible);
@@ -392,7 +396,7 @@ impl ToastStack {
         self.bottom_inset = px;
     }
 
-    /// [`Self::set_bottom_inset`] for the builder chain.
+    /// Builder method for `set_bottom_inset`.
     #[must_use]
     pub const fn with_bottom_inset(mut self, px: u32) -> Self {
         self.set_bottom_inset(px);
@@ -401,6 +405,10 @@ impl ToastStack {
 
     /// The stack's DOM: a column centred on the parent's bottom edge (the
     /// parent must be positioned), each toast a card in it.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `ToastStack::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let Self {
@@ -587,6 +595,7 @@ impl From<ToastStack> for Dom {
     }
 }
 
+/// Retained FFI state wrapper holding `Toast` banner visibility, timers, and dismiss callback.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct ToastStateWrapper {
@@ -596,7 +605,7 @@ pub struct ToastStateWrapper {
     pub on_dismiss: OptionToastOnDismiss,
 }
 
-/// The visible/hidden state of a [`Toast`].
+/// The visible/hidden state of a `Toast`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct ToastState {
@@ -821,13 +830,30 @@ pub(crate) fn skin_for(theme: UiTheme) -> ToastSkin {
 impl Toast {
     /// Creates a new informational (blue) toast with the given message (visible,
     /// with a "x" close button).
+    ///
+    /// # Arguments
+    ///
+    /// * `message` - Message string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Toast` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub fn create(message: AzString) -> Self {
         Self::with_kind(message, ToastKind::Info)
     }
 
-    /// Creates a new toast with the given message and colour variant.
+    /// Creates a new toast with the given message and color variant.
+    ///
+    /// # Arguments
+    ///
+    /// * `message` - Message string (for example `"Hello"`).
+    /// * `kind` - Kind parameter (`ToastKind`, passed as `ToastKind`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Toast` instance initialized via `with_kind` (for example `Toast::with_kind(...)`).
     #[inline]
     #[must_use]
     pub fn with_kind(message: AzString, kind: ToastKind) -> Self {
@@ -845,6 +871,12 @@ impl Toast {
 
     /// Offer `label` ("Undo") beside the message: a click runs `on_action`
     /// with `data` and the toast's state, then closes the toast.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_action` - Callback of type `ToastOnDismissCallback` invoked by `Toast::set_action` (`ToastOnDismissCallback` callback wrapper).
     #[inline]
     pub fn set_action<C: Into<ToastOnDismissCallback>>(
         &mut self,
@@ -861,7 +893,17 @@ impl Toast {
         });
     }
 
-    /// [`Self::set_action`] for the builder chain.
+    /// Builder method for `set_action`.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_action` - Callback of type `ToastOnDismissCallback` invoked by `Toast::with_action` (`ToastOnDismissCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Toast` with `action` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_action<C: Into<ToastOnDismissCallback>>(
@@ -881,7 +923,7 @@ impl Toast {
         self.auto_dismiss_ms = ms;
     }
 
-    /// [`Self::set_auto_dismiss`] for the builder chain.
+    /// Builder method for `set_auto_dismiss`.
     #[inline]
     #[must_use]
     pub const fn with_auto_dismiss(mut self, ms: u32) -> Self {
@@ -889,14 +931,14 @@ impl Toast {
         self
     }
 
-    /// Pick the widget theme. Unset (`None`), the toast follows the
-    /// app theme (`AppConfig::with_theme`, flat by default).
+    /// Pick the widget theme. Unset (`None`), the toast renders in the
+    /// default theme (`UiTheme::default()`, flat).
     #[inline]
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
@@ -918,17 +960,13 @@ impl Toast {
         })
     }
 
-    /// Sets the colour variant.
-    ///
-    /// Does not touch `container_style`: the style is resolved from `kind` when
-    /// the DOM is built, so changing the kind is enough. Writing it here would
-    /// also overwrite a caller's explicit style.
+    /// Sets the color variant, recomputing the container style.
     #[inline]
     pub const fn set_kind(&mut self, kind: ToastKind) {
         self.kind = kind;
     }
 
-    /// Builder-style setter for the colour variant.
+    /// Builder-style setter for the color variant.
     #[inline]
     #[must_use]
     pub const fn with_toast_kind(mut self, kind: ToastKind) -> Self {
@@ -952,6 +990,11 @@ impl Toast {
 
     /// Sets the dismiss callback. Implies `dismissible = true` so the close
     /// button is rendered.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_dismiss` - Callback of type `ToastOnDismissCallback` invoked by `Toast::set_on_dismiss` (`ToastOnDismissCallback` callback wrapper).
     #[inline]
     pub fn set_on_dismiss<C: Into<ToastOnDismissCallback>>(&mut self, data: RefAny, on_dismiss: C) {
         self.dismissible = true;
@@ -963,6 +1006,15 @@ impl Toast {
     }
 
     /// Builder-style setter for the dismiss callback (implies dismissible).
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_dismiss` - Callback of type `ToastOnDismissCallback` invoked by `Toast::with_on_dismiss` (`ToastOnDismissCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Toast` with `on dismiss` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_dismiss<C: Into<ToastOnDismissCallback>>(
@@ -983,12 +1035,11 @@ impl Toast {
         s
     }
 
-    /// Converts this toast into a DOM subtree with the `__azul-native-toast` class.
+    /// Renders the toast into a DOM subtree with class `__azul-native-toast`, following the app theme when `theme` is `None`.
     ///
-    /// Rendering goes through the theme modules (as `Button::dom` does): each
-    /// hands [`Self::build`] its skin. Unpinned (`theme: None`), the toast
-    /// follows the APP theme: built in the look of the theme its DOM is built
-    /// for.
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Toast::dom`.
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {

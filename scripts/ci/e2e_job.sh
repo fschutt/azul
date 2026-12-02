@@ -7,6 +7,8 @@
 #   !demo-out/qa-e2e/**/*.mp4'
 #   scripts/remote.sh run <full sha> macos-15 'AZ_QA_EXTRA_ENV=AZ_RECONCILE_DEBUG=1 bash scripts/ci/e2e_job.sh ios AzWidgets examples/azul-widgets/e2e/tab_label_frames.json' --codegen --artifacts '...'
 set -uxo pipefail
+# every scenario file after the first gets a FRESH process of the app (AZ_QA_FRESH_APP=0 turns it off): files that share one page see what the file before left behind
+export AZ_QA_FRESH_APP="${AZ_QA_FRESH_APP:-1}"
 platform="${1:?android or ios}"; app="${2:?an app name of the manifest, e.g. AzWidgets}"; files="${3:?the scenario file(s), space separated}"
 mkdir -p demo-out/libs demo-out/apps demo-out/results
 python3 scripts/demo_apps.py plan --e2e | tee demo-out/plan.txt

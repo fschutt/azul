@@ -1,62 +1,14 @@
-//! Windows native notifications  -  a WinRT toast, with a `Shell_NotifyIconW`
-//! balloon (`NIF_INFO`) as the fallback.
+//! Windows native notifications using WinRT toasts with a `Shell_NotifyIconW` (`NIF_INFO`) fallback.
 //!
-//! # The toast (the [`toast`] module)
-//!
-//! A WinRT `ToastNotification` is only shown for an app whose
-//! AppUserModelID the shell can resolve; for an unpackaged binary -
-//! `target\release\AzWidgets.exe` - without one, `ToastNotifier::Show` fails
-//! SILENTLY. No installer is needed to have one: registering the AUMID under
-//! `HKCU\Software\Classes\AppUserModelId\<aumid>` (a `DisplayName` is
-//! enough) is what the Community Toolkit's `ToastNotificationManagerCompat`,
-//! Firefox and the Windows App SDK do at runtime, and it needs no admin
-//! rights. [`toast::Toaster::new`] writes that key the first time the service
-//! starts, then creates the notifier with `CreateToastNotifierWithId`.
-//!
-//! What toasts add over the balloon: buttons (`<action>`s), several
-//! notifications at once, entries that stay in the Action Center after the
-//! banner times out, the app's payload in the activation arguments, and a
-//! `Failed` event. Clicks are reported while the process runs
-//! (`ToastNotification.Activated`, on a thread-pool thread, which queues the
-//! event and posts a wake-up to the hidden window). A click on an Action
-//! Center entry AFTER the app exited reaches the [`activator`]: the first
-//! post also registers a COM class (`CustomActivator` + `LocalServer32` under
-//! HKCU, `wire::toast_registry_values`), COM starts the app with
-//! `-ToastActivated`, [`install_launch_hooks`] registers the class object
-//! before the first window, and `Activate` queues the click with
-//! `launched_app` set - for the app-level handler, since the notification's
-//! callback died with the process that posted it.
-//!
-//! # The balloon (the fallback)
-//!
-//! Used when the toast cannot start: the registry write failed, the WinRT
-//! toast factory is missing (Windows before 10), or the notifier cannot be
-//! created. On Windows 10 and 11 the shell renders a balloon as a toast
-//! attributed to the executable; on Windows 11 a timed-out one is not kept in
-//! the Action Center.
-//!
-//! What the balloon cannot do, and `PlatformCapability::notifications()` says so:
-//!
-//! * **No buttons.** A balloon has none; a notification's actions are dropped here.
-//! * **One at a time.** A balloon belongs to a notify icon, and an icon shows one. Posting a
-//!   notification while another is up REPLACES it, and the replaced one reports `Dismissed`.
-//!
-//! # The notify icon
-//!
-//! A balloon hangs off a notification-area icon, and the tray has no Windows
-//! backend yet, so this module adds its own - on a hidden TOP-LEVEL window,
-//! not `HWND_MESSAGE` (message-only windows miss broadcasts; see
-//! `tray/windows.rs`) - for as long as a balloon is up, and removes it as soon
-//! as the balloon ends, so no stray icon is left behind.
-//!
-//! # Events
-//!
-//! With `NOTIFYICON_VERSION_4`, `LOWORD(lParam)` of the icon's callback
-//! message is the event: `NIN_BALLOONUSERCLICK` (a click), `NIN_BALLOONTIMEOUT`
-//! (timed out, or closed with its X), `NIN_BALLOONHIDE` (hidden by the
-//! system), mapped by `wire::balloon_event`. They arrive in [`notify_wndproc`]
-//! during the run loop's thread-queue drain; the notification pump right after
-//! the drain delivers them.
+//! - **WinRT toast ([`toast`])**: Registers the app's AUMID under
+//!   `HKCU\Software\Classes\AppUserModelId\<aumid>` on first start (required for unpackaged binaries)
+//!   and wires `CustomActivator` / `LocalServer32` COM activation (`-ToastActivated`) so clicks on
+//!   Action Center entries after exit relaunch and route to [`activator`].
+//! - **Balloon fallback**: Used on pre-Windows 10 or when toast creation/registration fails;
+//!   supports one notification at a time without action buttons on a hidden top-level window
+//!   (not `HWND_MESSAGE`, which misses broadcasts), removing the tray icon after dismissal.
+//! - **Events**: `NOTIFYICON_VERSION_4` delivers `NIN_BALLOON*` via [`notify_wndproc`]; toast
+//!   handlers wake the event loop via `WM_AZ_TOAST_WAKE`.
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -131,9 +83,7 @@ type LoadIconW = unsafe extern "system" fn(HINSTANCE, *const u16) -> HICON;
 /// Returns a `HANDLE`; with `IMAGE_ICON` that handle is an `HICON`.
 type LoadImageW = unsafe extern "system" fn(HINSTANCE, *const u16, u32, i32, i32, u32) -> HICON;
 
-/// The three entry points `Win32Libraries` does not load. Resolved here, not
-/// added to its shell32 group, because that group is all-or-nothing and
-/// guards drag-and-drop.
+/// Entry points loaded outside `Win32Libraries::shell32` because that group is all-or-nothing for drag-and-drop.
 struct Shell {
     _shell32: libloading::Library,
     _user32: libloading::Library,
@@ -169,17 +119,11 @@ static SHOWING: Mutex<Option<String>> = Mutex::new(None);
 /// removes the notify icon (not from inside the procedure).
 static ENDED: AtomicBool = AtomicBool::new(false);
 
-/// Which activation LAUNCHED the app: COM starts it with `-ToastActivated`
-/// for a click on one of its toasts, and the first activation it then
-/// receives is that click (`wire::LaunchResponseMarker`).
+/// Tracks whether COM launched this process via `-ToastActivated` for the initial toast click.
 static LAUNCH: Mutex<wire::LaunchResponseMarker> = Mutex::new(wire::LaunchResponseMarker::new());
 
-/// Before the first window: if COM started this process for a toast click,
-/// say so and register the toast activator AT ONCE (COM waits for the class
-/// object to hand over the click). An app that posted toasts in an earlier
-/// run registers it too - an Action Center entry of that run may be clicked
-/// while this one runs, and COM must find the running process instead of
-/// starting a second one. An app that never posted pays nothing.
+/// Registers the COM toast activator before the first window if launched via `-ToastActivated`
+/// or previously registered in HKCU so Action Center clicks route to this running process.
 pub(super) fn install_launch_hooks() {
     let args: Vec<String> = std::env::args_os()
         .map(|a| a.to_string_lossy().into_owned())
@@ -476,8 +420,7 @@ impl PlatformNotifier {
                         .to_string(),
                 );
             }
-            // After EVERY add: without v4 there is no NIN_BALLOONUSERCLICK
-            // in LOWORD(lParam) as `wire::balloon_event` reads it.
+            // Set version after every NIM_ADD so `LOWORD(lParam)` delivers `NIN_BALLOONUSERCLICK`.
             add.u_timeout_or_version = NOTIFYICON_VERSION_4;
             unsafe { (shell.notify)(NIM_SETVERSION, &mut add) };
             self.icon_added = true;
@@ -486,7 +429,7 @@ impl PlatformNotifier {
         let mut info = self.base_data();
         info.u_flags = NIF_INFO;
         info.sz_info_title = fixed::<64>(notification.title.as_str());
-        // An EMPTY szInfo removes the balloon instead of showing one.
+        // Empty `szInfo` deletes the balloon instead of displaying one.
         let body = notification.body.as_str();
         info.sz_info = fixed::<256>(if body.is_empty() { " " } else { body });
         info.dw_info_flags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
@@ -551,8 +494,7 @@ impl PlatformNotifier {
             }
         };
         if showing_this {
-            // Deleting the icon takes its balloon with it. The NIN_BALLOONHIDE
-            // that follows finds nothing showing and reports nothing.
+            // Deleting the icon removes its balloon; the resulting `NIN_BALLOONHIDE` is ignored because `SHOWING` is cleared.
             self.remove_icon();
         }
     }
@@ -576,8 +518,7 @@ impl PlatformNotifier {
     }
 }
 
-/// The WinRT toast backend: an AUMID registered under HKCU, a
-/// `ToastNotifier` created for it, and the toast's own events.
+/// WinRT toast backend registering an AUMID under HKCU and wiring toast lifecycle events.
 pub(super) mod toast {
     use std::{collections::BTreeMap, sync::OnceLock};
 
@@ -608,11 +549,7 @@ pub(super) mod toast {
     /// through the live toast object only.
     const MAX_TAG: usize = 64;
 
-    /// `(AUMID, display name)`, both from the app's one identity
-    /// (`desktop::app_identity`): an unpackaged exe declares nothing, so the
-    /// AUMID is the id derived from its name (`com.azul.azwidgets`, the
-    /// bundle id the same app gets on macOS). The display name is what the
-    /// toast and Settings > Notifications show.
+    /// Returns `(AUMID, display_name)` derived from `desktop::app_identity` for unpackaged binaries.
     pub(super) fn app_identity() -> (String, String) {
         let app = crate::desktop::app_identity::current();
         (app.windows_aumid(), app.display_name())
@@ -684,8 +621,7 @@ pub(super) mod toast {
         .map_err(Clone::clone)
     }
 
-    /// Write one `REG_SZ` under HKCU, creating its key as needed. Idempotent;
-    /// no admin rights.
+    /// Writes a `REG_SZ` value under HKCU, creating parent keys as needed (no admin rights required).
     fn write_registry_value(value: &wire::RegistryValue) -> Result<(), String> {
         const KEY_WRITE: u32 = 0x0002_0006;
         const REG_SZ: u32 = 1;
@@ -738,7 +674,7 @@ pub(super) mod toast {
         Ok(())
     }
 
-    /// A `REG_SZ` under HKCU, or `None`.
+    /// Reads a `REG_SZ` value under HKCU, returning `None` if absent.
     fn read_registry_string(key: &str, name: &str) -> Option<String> {
         const RRF_RT_REG_SZ: u32 = 0x0000_0002;
         let reg = advapi32().ok()?;
@@ -768,10 +704,7 @@ pub(super) mod toast {
         )
     }
 
-    /// Write the app's toast registration (`wire::toast_registry_values`).
-    /// The `DisplayName` is required - no toast shows without its key. The
-    /// activator's values are best effort: without them toasts still show,
-    /// only a click after the app exited reaches nothing.
+    /// Writes HKCU toast registration (`DisplayName` is required; activator keys are best-effort for post-exit clicks).
     fn register_app(aumid: &str, display_name: &str) -> Result<(), String> {
         let exe = std::env::current_exe()
             .map(|p| p.to_string_lossy().into_owned())
@@ -837,15 +770,13 @@ pub(super) mod toast {
     pub(super) enum ToastProbe {
         /// Toasts can be shown. `reason` notes anything the app should know.
         Usable { aumid: String, reason: String },
-        /// Toasts work, but the user or a policy turned them off - the
-        /// balloon must NOT be used to get around that.
+        /// Toasts are supported, but disabled by user or policy (do not bypass via balloons).
         Disabled { aumid: String, reason: String },
         /// No toasts here: the balloon is the backend.
         Unavailable(String),
     }
 
-    /// Non-destructive: creates a notifier (no registry write, nothing
-    /// shown) and reads its setting.
+    /// Probes toast availability non-destructively without registry writes or UI.
     pub(super) fn probe() -> ToastProbe {
         let (aumid, _) = app_identity();
         let notifier =
@@ -864,8 +795,7 @@ pub(super) mod toast {
                 },
                 Some(reason) => ToastProbe::Disabled { aumid, reason },
             },
-            // Before the AUMID is registered (the first post does that) the
-            // setting cannot be read yet.
+            // `Setting()` fails before the AUMID is registered on first post.
             Err(_) => ToastProbe::Usable {
                 aumid,
                 reason: "the AppUserModelID is registered (HKCU) when the first notification is \
@@ -915,10 +845,7 @@ pub(super) mod toast {
             }
             let id = notification.id.as_str().to_string();
             let xml = wire::toast_xml(notification);
-            // A delivery time: a scheduled toast, which Windows shows then
-            // (within about five minutes) whether or not the app runs. Its
-            // clicks reach the activator, like those of an Action Center
-            // entry; a scheduled toast has no events of its own.
+            // Future delivery time schedules a toast (shown within ~5 minutes even after exit; clicks route to activator).
             let now = super::super::wall_clock_ms();
             if wire::delivery_delay_ms(notification.deliver_at.into_option(), now).is_some() {
                 let at = notification.deliver_at.into_option().unwrap_or(now);
@@ -946,8 +873,7 @@ pub(super) mod toast {
                 doc.LoadXml(&HSTRING::from(xml.as_str()))?;
                 let toast = ToastNotification::CreateToastNotification(&doc)?;
                 if id.len() <= MAX_TAG {
-                    // Tag + group: the same id REPLACES its toast, also in
-                    // the Action Center, and a withdraw can find it there.
+                    // Matching tag + group replaces existing toasts in-place and enables Action Center withdrawal.
                     toast.SetTag(&HSTRING::from(id.as_str()))?;
                     toast.SetGroup(&HSTRING::from(GROUP))?;
                 }
@@ -1059,16 +985,9 @@ pub(super) mod toast {
     }
 }
 
-/// The toast activator: the COM class the shell asks for a click on one of
-/// this app's toasts that its process cannot take in-process - above all a
-/// click on an Action Center entry after the app exited, for which COM starts
-/// the app with `-ToastActivated` (`wire::toast_registry_values` names the
-/// class under the AUMID's `CustomActivator` and the command under its
-/// `LocalServer32`).
-///
-/// While the process runs, a click may reach both the toast's own
-/// `Activated` handler and this class; the registry's routing delivers the
-/// first and swallows the second (the id has ENDED).
+/// COM toast activator invoked when a toast click cannot be handled by the live toast object
+/// (e.g., Action Center click after exit, launched via `-ToastActivated` using `CustomActivator` / `LocalServer32`).
+/// When both in-process `Activated` and this callback fire, registry routing deduplicates them.
 pub(super) mod activator {
     use std::sync::{OnceLock, PoisonError};
 
@@ -1102,7 +1021,7 @@ pub(super) mod activator {
     /// The activator object: one per activation COM asks the factory for.
     #[implement(INotificationActivationCallback)]
     struct ToastActivator {
-        /// This app's AUMID; an activation for another one is not ours.
+        /// Expected AUMID for this app; activations for other AUMIDs are ignored.
         aumid: String,
     }
 
@@ -1168,12 +1087,8 @@ pub(super) mod activator {
         }
     }
 
-    /// Register the activator's class object with COM, once per process:
-    /// at launch when COM started the app for a click (or an earlier run
-    /// registered the activator), else at the first post. The process's
-    /// main thread is made an STA first, so COM hands `Activate` to this
-    /// thread through its message loop. The registration lives until the
-    /// process exits.
+    /// Registers the COM activator once per process (requiring an STA main thread so COM
+    /// delivers `Activate` through the message loop) for the lifetime of the process.
     pub(super) fn register_class_object(aumid: &str) {
         static COOKIE: OnceLock<Option<u32>> = OnceLock::new();
         COOKIE.get_or_init(|| {

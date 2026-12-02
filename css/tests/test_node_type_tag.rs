@@ -1,4 +1,4 @@
-//! Test für NodeTypeTag round-trip conversion (string -> NodeTypeTag -> string)
+//! Tests round-trip conversion between strings and `NodeTypeTag`.
 
 use azul_css::css::NodeTypeTag;
 

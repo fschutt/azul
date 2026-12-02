@@ -108,6 +108,16 @@ use crate::{
 // -- Callbacks --
 
 /// Callback signature invoked when a ribbon tab is clicked.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Zero-based index of the clicked ribbon tab (for example `0`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type RibbonOnTabClickCallbackType = extern "C" fn(RefAny, CallbackInfo, usize) -> Update;
 impl_widget_callback!(
     RibbonOnTabClick,
@@ -131,6 +141,16 @@ azul_core::impl_managed_callback! {
 }
 
 /// Callback signature invoked when a gallery cell is clicked (cell index).
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Zero-based index of the selected ribbon gallery item (for example `0`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type RibbonGalleryOnSelectCallbackType = extern "C" fn(RefAny, CallbackInfo, usize) -> Update;
 impl_widget_callback!(
     RibbonGalleryOnSelect,
@@ -282,25 +302,17 @@ static O10_BORDER: ColorU = ColorU {
 
 // -- Theme --
 
-/// Color palette from which a full [`RibbonStyle`] is derived via
-/// [`RibbonStyle::from_theme`]. All fields are plain colors, so themes are
-/// trivially constructible over FFI. Presets: [`RibbonTheme::office_2013`]
-/// (the default) and [`RibbonTheme::from_system`], which extracts the
-/// colors from the OS theme (accent color, selection color, separators).
+/// Color palette used by `RibbonStyle::from_theme` to derive ribbon styles.
+///
+/// - All fields are plain colors for FFI constructibility.
+/// - Presets: `RibbonTheme::office_2013` (default) and `RibbonTheme::from_system` (reads OS accent, selection, and separator colors).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct RibbonTheme {
     /// Chrome background: the ribbon's own surfaces (root, tab bar, tabs) and
     /// the control fills that match them (gallery frame, combo field).
     pub chrome_bg: ColorU,
-    /// The tab-content band behind the groups, separately from
-    /// [`Self::chrome_bg`] so an app can paint the two differently: a window
-    /// whose background is a gradient wants the chrome TRANSPARENT, so the
-    /// gradient runs unbroken from the title bar down, and the content band as
-    /// a translucent overlay on it rather than an opaque slab that cuts it.
-    ///
-    /// Defaults to `chrome_bg` in every constructor, so a theme that says
-    /// nothing looks exactly as it did.
+    /// Background color of the tab-content band behind ribbon groups (defaults to `chrome_bg`).
     pub content_bg: ColorU,
     /// Accent: application button fill, active tab text.
     pub accent: ColorU,
@@ -333,7 +345,11 @@ pub struct RibbonTheme {
 }
 
 impl RibbonTheme {
-    /// The the Office-2013-era look palette: white chrome, #2B579A accents, #CDE6F7 hovers.
+    /// The Word 2013 palette: white chrome, #2B579A accents, #CDE6F7 hovers.
+    ///
+    /// # Returns
+    ///
+    /// A new `RibbonTheme` instance initialized via `office_2013` (for example `RibbonTheme::office_2013(...)`).
     #[must_use]
     pub const fn office_2013() -> Self {
         Self {
@@ -356,13 +372,11 @@ impl RibbonTheme {
         }
     }
 
-    /// The Office 2010 palette (Silver), the flat theme's ribbon and the
-    /// default: white paper fading to silver in the band, Outlook's orange
-    /// File tab, grey captions, the warm yellow hover in a gold rim, the
-    /// orange pressed face, the deeper yellow of a toggled-on command. A
-    /// palette that keeps these hover and pressed colours is painted with
-    /// Office 2010's two-stop faces (the band's fade, the yellow / orange
-    /// gradients); any other is painted in its plain colours.
+    /// Returns the default Office 2010 silver palette for the flat ribbon theme.
+    ///
+    /// # Returns
+    ///
+    /// A new `RibbonTheme` instance initialized via `office_2010` (for example `RibbonTheme::office_2010(...)`).
     #[must_use]
     pub const fn office_2010() -> Self {
         Self {
@@ -395,11 +409,15 @@ impl RibbonTheme {
         same(self.hover_bg, flat::LIGHT_HB) && same(self.pressed_bg, flat::LIGHT_PT)
     }
 
-    /// Extracts a ribbon palette from the OS theme (accent color, selection
-    /// colors, separators). Colors the platform does not report fall back to
-    /// the the Office-2013-era look palette. Pass `SystemStyle::detect()` for the live
-    /// system theme, or a preset `SystemStyle` for platform mockups.
-    /// Takes the style by value (FFI constructor convention).
+    /// Builds a `RibbonTheme` palette from `SystemStyle`, falling back to Word 2013 colors for metrics the platform does not report.
+    ///
+    /// # Arguments
+    ///
+    /// * `style` - Style parameter (`SystemStyle`, passed as `SystemStyle`).
+    ///
+    /// # Returns
+    ///
+    /// A new `RibbonTheme` instance initialized via `from_system` (for example `RibbonTheme::from_system(...)`).
     #[must_use]
     pub fn from_system(style: SystemStyle) -> Self {
         let d = Self::office_2013();
@@ -1793,365 +1811,156 @@ static CLS_GALLERY_SPINNER: &[IdOrClass] = &[Class(AzString::from_const_str(
 
 // -- Style bundle --
 
-/// Every visual part of the ribbon chrome as a replaceable property list.
+/// Visual style overrides for every DOM part of the ribbon chrome.
 ///
-/// The default ([`RibbonStyle::office_2013`]) reproduces the the Office-2013-era look look:
-/// white chrome, #2B579A accents, #CDE6F7 hover fills. Each field is applied
-/// to exactly one DOM part; replace any of them to re-theme that part.
-/// Fields named `*_style` fully replace the part's style; [`Self::checked_style`]
-/// and [`Self::gallery_cell_selected_style`] are *appended* to the base button /
-/// cell style (inline CSS resolves last-wins, so appended properties override).
+/// - Defaults to `RibbonStyle::office_2013` (white chrome, `#2B579A` accents, `#CDE6F7` hover fills).
+/// - Fields named `*_style` replace the part's style when `Some`, while `checked_style` and `gallery_cell_selected_style` append properties after the base style (inline CSS resolves last-wins).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct RibbonStyle {
     /// The palette this style bundle was derived from. Kept for
-    /// [`Self::styled_combo_box`] and for consumers deriving matching
+    /// `styled_combo_box` and for consumers deriving matching
     /// custom parts.
     pub theme: RibbonTheme,
-    /// The handedness the mobile parts were derived for.
+    /// Handedness used when deriving mobile ribbon styles.
     ///
-    /// Stored for the same reason as [`Self::theme`]: it is an INPUT to one of
-    /// the parts (`mobile_group_list_style` puts the divider on the far side for
-    /// a left-handed layout), and `from_theme_handed` used to bake it into that
-    /// vec and then throw the flag away — so the bundle could not re-derive the
-    /// part, and nothing downstream could tell which hand it had been built for.
+    /// Stored alongside `theme` so style derivation (such as placing the divider on the far side of `mobile_group_list_style` in left-handed layouts) can re-evaluate and inspect the layout direction.
     pub handedness: Handedness,
-    /// Root container (vertical: tab bar over content).
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Root container style (vertical: tab bar over content). Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub container_style: OptionCssPropertyWithConditionsVec,
-    /// The horizontal tab strip.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the horizontal tab strip. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub tab_bar_style: OptionCssPropertyWithConditionsVec,
-    /// The blue application button ("FILE").
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the application button (for example, "File"). Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub app_button_style: OptionCssPropertyWithConditionsVec,
-    /// An inactive tab header.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for an inactive tab header. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub tab_style: OptionCssPropertyWithConditionsVec,
-    /// The active tab header.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the active tab header. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub tab_active_style: OptionCssPropertyWithConditionsVec,
-    /// The filler segment after the last tab (carries the underline).
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the filler segment after the last tab (carries the underline). Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub tab_filler_style: OptionCssPropertyWithConditionsVec,
-    /// The content band below the tab strip (horizontal group list).
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the content band below the tab strip (horizontal group list). Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub content_style: OptionCssPropertyWithConditionsVec,
-    /// One group (vertical: items over footer), incl. the right separator.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for one group (vertical: items over footer, including the right separator). Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub group_style: OptionCssPropertyWithConditionsVec,
-    /// The item area of a group.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the item area of a group. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub group_items_style: OptionCssPropertyWithConditionsVec,
-    /// The footer row of a group (label + dialog launcher).
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the footer row of a group (label and dialog launcher). Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub group_footer_style: OptionCssPropertyWithConditionsVec,
-    /// The centered group caption.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the centered group caption. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub group_label_style: OptionCssPropertyWithConditionsVec,
-    /// Invisible spacer balancing the launcher so the caption stays centered.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the invisible spacer balancing the dialog launcher so the caption stays centered. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub footer_spacer_style: OptionCssPropertyWithConditionsVec,
-    /// Container style injected into the dialog-launcher [`Button`](crate::widgets::button::Button).
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Container style injected into the dialog-launcher `Button`. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub launcher_button_style: OptionCssPropertyWithConditionsVec,
-    /// Icon style injected into the dialog-launcher [`Button`](crate::widgets::button::Button).
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Icon style injected into the dialog-launcher `Button`. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub launcher_icon_style: OptionCssPropertyWithConditionsVec,
-    /// A [`RibbonColumn`] packing box.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for a `RibbonColumn` packing box. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub column_style: OptionCssPropertyWithConditionsVec,
-    /// A [`RibbonRow`] packing box.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for a `RibbonRow` packing box. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub row_style: OptionCssPropertyWithConditionsVec,
-    /// A [`RibbonItem::Separator`] rule.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for a `RibbonItem::Separator` divider rule. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub separator_style: OptionCssPropertyWithConditionsVec,
-    /// Container style injected into large-button [`Button`](crate::widgets::button::Button)s.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Container style injected into large-button `Button`s. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub large_button_style: OptionCssPropertyWithConditionsVec,
-    /// Icon style injected into large-button [`Button`](crate::widgets::button::Button)s.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Icon style injected into large-button `Button`s. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub large_icon_style: OptionCssPropertyWithConditionsVec,
-    /// Label style injected into large-button [`Button`](crate::widgets::button::Button)s.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Label style injected into large-button `Button`s. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub large_label_style: OptionCssPropertyWithConditionsVec,
-    /// Container style injected into small-button [`Button`](crate::widgets::button::Button)s.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Container style injected into small-button `Button`s. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub small_button_style: OptionCssPropertyWithConditionsVec,
-    /// Icon style injected into small-button [`Button`](crate::widgets::button::Button)s.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Icon style injected into small-button `Button`s. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub small_icon_style: OptionCssPropertyWithConditionsVec,
-    /// Label style injected into small-button [`Button`](crate::widgets::button::Button)s.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Label style injected into small-button `Button`s. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub small_label_style: OptionCssPropertyWithConditionsVec,
-    /// Style of the drop-down arrow glyph on Menu/Split buttons.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the drop-down arrow glyph on Menu and Split buttons. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub arrow_icon_style: OptionCssPropertyWithConditionsVec,
-    /// APPENDED to the button container when [`RibbonButton::toggled`] is set.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style properties appended to the button container when `RibbonButton::toggled` is set. Defaults to `None` (derived from `theme` at render time); `Some(empty)` appends no properties.
     pub checked_style: OptionCssPropertyWithConditionsVec,
-    /// The gallery outer frame.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the gallery outer frame. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub gallery_frame_style: OptionCssPropertyWithConditionsVec,
-    /// The horizontal cell strip inside the gallery frame.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the horizontal cell strip inside the gallery frame. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub gallery_strip_style: OptionCssPropertyWithConditionsVec,
-    /// One gallery cell.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for one gallery cell. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub gallery_cell_style: OptionCssPropertyWithConditionsVec,
-    /// APPENDED to the selected gallery cell.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style properties appended to the selected gallery cell. Defaults to `None` (derived from `theme` at render time); `Some(empty)` appends no properties.
     pub gallery_cell_selected_style: OptionCssPropertyWithConditionsVec,
-    /// The name label under a gallery cell preview.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the name label under a gallery cell preview. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub gallery_cell_label_style: OptionCssPropertyWithConditionsVec,
-    /// The vertical spinner column on the gallery's right edge.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the vertical spinner column on the gallery's right edge. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub gallery_spinner_style: OptionCssPropertyWithConditionsVec,
-    /// Positioning context wrapping the gallery frame + expansion panel.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the positioning context wrapping the gallery frame and expansion panel. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub gallery_wrapper_style: OptionCssPropertyWithConditionsVec,
-    /// The expansion panel shown by the gallery's "More" button.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the expansion panel opened by the gallery's "More" button. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub gallery_panel_style: OptionCssPropertyWithConditionsVec,
-    /// Full-width tab button shown INSTEAD of the tab strip on phones.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the full-width tab button shown instead of the tab strip on phones. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub mobile_tab_button_style: OptionCssPropertyWithConditionsVec,
-    /// Active-tab label inside the mobile tab button.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the active-tab label inside the mobile tab button. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub mobile_tab_label_style: OptionCssPropertyWithConditionsVec,
-    /// Chevron on the mobile tab button.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the chevron on the mobile tab button. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub mobile_tab_arrow_style: OptionCssPropertyWithConditionsVec,
-    /// Full-screen tab picker opened by the mobile tab button.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the full-screen tab picker opened by the mobile tab button. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub mobile_tab_overlay_style: OptionCssPropertyWithConditionsVec,
-    /// One row of the mobile tab picker.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for one row of the mobile tab picker. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub mobile_tab_overlay_item_style: OptionCssPropertyWithConditionsVec,
-    /// Scrollable group list shown beside the visible group on phones.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the scrollable group list shown beside the visible group on phones. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub mobile_group_list_style: OptionCssPropertyWithConditionsVec,
-    /// One entry of the mobile group list.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for one entry of the mobile group list. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub mobile_group_list_item_style: OptionCssPropertyWithConditionsVec,
-    /// APPENDED to the selected mobile group-list entry.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style properties appended to the selected mobile group-list entry. Defaults to `None` (derived from `theme` at render time); `Some(empty)` appends no properties.
     pub mobile_group_list_item_selected_style: OptionCssPropertyWithConditionsVec,
-    /// Container style injected into the three spinner [`Button`](crate::widgets::button::Button)s.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Container style injected into the three spinner `Button`s. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub gallery_spinner_button_style: OptionCssPropertyWithConditionsVec,
-    /// Icon style injected into the three spinner [`Button`](crate::widgets::button::Button)s.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Icon style injected into the three spinner `Button`s. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub gallery_spinner_icon_style: OptionCssPropertyWithConditionsVec,
-    /// The panel a collapsed group's popup shows the whole group on (a tab
-    /// too wide for the ribbon collapses its groups, see [`Ribbon`]).
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the popup panel showing a collapsed group when a tab overflows the ribbon width (see `Ribbon`). Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub group_popup_style: OptionCssPropertyWithConditionsVec,
 }
 
 impl RibbonStyle {
-    /// The the Office-2013-era look look (white chrome, #2B579A accents).
+    /// The Word 2013 look (white chrome, #2B579A accents) - the default.
+    ///
+    /// # Returns
+    ///
+    /// A new `RibbonStyle` instance initialized via `office_2013` (for example `RibbonStyle::office_2013(...)`).
     #[must_use]
     pub const fn office_2013() -> Self {
         Self::from_theme(RibbonTheme::office_2013())
     }
 
-    /// The Office 2010 look (see [`RibbonTheme::office_2010`]) - the default,
-    /// and the flat theme's ribbon.
+    /// Returns the default Office 2010 flat-theme `RibbonStyle` (see `RibbonTheme::office_2010`).
+    ///
+    /// # Returns
+    ///
+    /// A new `RibbonStyle` instance initialized via `office_2010` (for example `RibbonStyle::office_2010(...)`).
     #[must_use]
     pub const fn office_2010() -> Self {
         Self::from_theme(RibbonTheme::office_2010())
     }
 
-    /// Derives every part style from the given palette. This is the styling
-    /// override API: build a [`RibbonTheme`] (or start from a preset), then
-    /// replace individual `*_style` fields for finer control.
+    /// Derives a `RibbonStyle` from `theme` so individual `*_style` fields can be customized.
+    ///
+    /// # Arguments
+    ///
+    /// * `theme` - Theme parameter (`RibbonTheme`, passed as `RibbonTheme`).
+    ///
+    /// # Returns
+    ///
+    /// A new `RibbonStyle` instance initialized via `from_theme` (for example `RibbonStyle::from_theme(...)`).
     #[must_use]
     pub const fn from_theme(theme: RibbonTheme) -> Self {
         Self::from_theme_handed(theme, Handedness::RightHanded)
     }
 
-    /// [`Self::from_theme`] with an explicit hand: the mobile group list sits
-    /// on the dominant-hand side so the thumb reaches it. Independent of text
-    /// direction - see [`Handedness`].
+    /// Derives a `RibbonStyle` from `theme` with explicit `Handedness` for mobile group-list placement.
+    ///
+    /// # Arguments
+    ///
+    /// * `theme` - Theme parameter (`RibbonTheme`, passed as `RibbonTheme`).
+    /// * `handedness` - Handedness parameter (`Handedness`, passed as `Handedness`).
+    ///
+    /// # Returns
+    ///
+    /// A new `RibbonStyle` instance initialized via `from_theme_handed` (for example `RibbonStyle::from_theme_handed(...)`).
     #[must_use]
     pub const fn from_theme_handed(theme: RibbonTheme, handedness: Handedness) -> Self {
         Self {
@@ -2211,7 +2020,7 @@ impl RibbonStyle {
     }
 
     /// The `container_style` this bundle renders with: the caller's override if there is one,
-    /// else derived from [`Self::theme`].
+    /// else derived from `theme`.
     #[must_use]
     pub fn resolved_container_style(&self) -> CssPropertyWithConditionsVec {
         self.container_style
@@ -2653,20 +2462,23 @@ impl RibbonStyle {
     }
 
     /// Derives the ribbon style from the OS theme (see
-    /// [`RibbonTheme::from_system`]). Pass `SystemStyle::detect()` for the
+    /// `RibbonTheme::from_system`). Pass `SystemStyle::detect()` for the
     /// live system look, e.g. to render a "system native" ribbon.
+    ///
+    /// # Arguments
+    ///
+    /// * `style` - Style parameter (`SystemStyle`, passed as `SystemStyle`).
+    ///
+    /// # Returns
+    ///
+    /// A new `RibbonStyle` instance initialized via `from_system` (for example `RibbonStyle::from_system(...)`).
     #[must_use]
     pub fn from_system(style: SystemStyle) -> Self {
         let handedness = style.handedness;
         Self::from_theme_handed(RibbonTheme::from_system(style), handedness)
     }
 
-    /// Returns a [`ComboBox`] with this ribbon's field look injected through
-    /// the combobox's public style fields (flat 1px border, 22px field, 12px
-    /// text - the the Office-2013-era look font-name/font-size pickers). `width` is the
-    /// total field width in px. Demonstrates (and exercises) the widget
-    /// style-injection API; tweak the returned combobox further by replacing
-    /// any of its `*_style` fields.
+    /// Creates a `ComboBox` styled to match this ribbon's inline picker fields at `width` px.
     #[must_use]
     pub fn styled_combo_box(&self, items: StringVec, text: AzString, width: isize) -> ComboBox {
         let mut combo = ComboBox::new(items).with_text(text);
@@ -2694,14 +2506,11 @@ impl Default for RibbonStyle {
 
 // -- Data model --
 
-/// The interactive behaviors the ribbon performs BY ITSELF, without any
-/// application state. Each is the classic default and each can be turned off,
-/// in which case the corresponding event is still forwarded to the app
-/// callback (if any) but the ribbon does not touch its own chrome.
+/// Interactive behaviors the ribbon handles internally without application state.
 ///
-/// The state these behaviors need (collapsed / peeked / selected cell) lives
-/// in a private `RefAny` minted inside [`Ribbon::dom`] — the application's
-/// own data model is never involved.
+/// - Each behavior is enabled by default and can be toggled off independently.
+/// - When disabled, the event still forwards to any app callback while the ribbon leaves its chrome unchanged.
+/// - Internal state (collapsed, peeked, or selected cell) lives in a private `RefAny` created by `Ribbon::dom`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct RibbonBehavior {
@@ -2724,7 +2533,11 @@ pub struct RibbonBehavior {
 }
 
 impl RibbonBehavior {
-    /// All classic office-suite behaviors enabled - the default.
+    /// All Word behaviors enabled - the default.
+    ///
+    /// # Returns
+    ///
+    /// A new `RibbonBehavior` instance initialized via `office_2013` (for example `RibbonBehavior::office_2013(...)`).
     #[must_use]
     pub const fn office_2013() -> Self {
         Self {
@@ -2738,6 +2551,10 @@ impl RibbonBehavior {
 
     /// Every self-driven behavior off: the ribbon only forwards events to
     /// the application callbacks and never patches its own chrome.
+    ///
+    /// # Returns
+    ///
+    /// A new `RibbonBehavior` instance initialized via `inert` (for example `RibbonBehavior::inert(...)`).
     #[must_use]
     pub const fn inert() -> Self {
         Self {
@@ -2763,66 +2580,55 @@ impl Default for RibbonBehavior {
 pub struct Ribbon {
     /// All part styles (defaults to the Office 2010 look).
     pub style: RibbonStyle,
-    /// Optional application button rendered before the first tab ("FILE").
+    /// Optional application button rendered before the first tab (for example, "File").
     pub app_button: OptionRibbonAppButton,
-    /// What the app puts at the right end of the tab row, before the
-    /// chevron (the location tabs' button); `None` for nothing.
+    /// Optional DOM element placed at the right end of the tab row before the collapse chevron, or `None` when omitted.
     pub strip_end: OptionDom,
     /// Optional callback fired when a tab is clicked (receives the tab index).
     pub on_tab_click: OptionRibbonOnTabClick,
-    /// The tab row in the status bar's band ([`Self::with_status_bar`]): the tabs take the place of
-    /// the clock and the battery icons and slide around the cutouts of the display. `None` keeps it
-    /// a row of the layout. Only with `TabStyle::TouchPills` and [`Self::dom_desktop`]. APPENDED for
-    /// ABI stability.
+    /// Optional status bar band (`with_status_bar`) placing the tab row alongside display cutouts in place of the status bar clock and battery icons.
+    ///
+    /// Requires `TabStyle::TouchPills` and `dom_desktop`; `None` keeps the tab row inside the regular layout.
     pub status_bar: crate::widgets::tab_strip::OptionStatusBarBand,
     /// Tabs displayed in the ribbon tab bar.
     pub tabs: RibbonTabVec,
-    /// How the content opens and closes ([`Self::with_reveal`]), kept by the
+    /// How the content opens and closes (`with_reveal`), kept by the
     /// app between rebuilds; `None` keeps the content always open.
     pub reveal: crate::widgets::tab_reveal::OptionTabReveal,
     /// Index of the currently active tab.
     pub active_tab: usize,
-    /// What a tab pill shows on a phone ([`Self::with_labels`]): one icon (`RibbonTab::with_icon`),
-    /// the rule where every tab names one, or its text. Only the touch pills take it; a desktop's
-    /// pills show their text. APPENDED for ABI stability.
+    /// Label mode for touch tab pills on phones (`with_labels`): icons (`RibbonTab::with_icon`) when every tab provides one, or text labels.
+    ///
+    /// Applies only to touch pills; desktop pills always display text.
     pub labels: crate::widgets::tabs::TabLabels,
-    /// What a command shows of itself ([`Self::with_button_face`]): its icon and its label (the
-    /// default), the label alone or the icon alone. APPENDED for ABI stability.
+    /// Controls whether ribbon commands show icon and label (default), label only, or icon only (`with_button_face`).
     pub button_face: RibbonButtonFace,
-    /// The tab strip as the window's title bar ([`TabsInTitlebar`]), or
+    /// The tab strip as the window's title bar (`TabsInTitlebar`), or
     /// `None` for a ribbon under a title row of its own.
     pub tabs_in_titlebar: OptionTabsInTitlebar,
-    /// The widget theme, or `None` to follow the app theme
-    /// (`AppConfig::with_theme`). Flat is the Office look [`Self::style`]
-    /// describes; flora lays flora's paper, hairlines and stones on the same
-    /// metrics. A part the caller set in [`Self::style`] wins in either theme.
+    /// Widget theme override, or `None` to follow the application theme (`AppConfig::with_theme`).
+    ///
+    /// `Flat` renders the Office look described by `style`, while `Flora` applies paper, hairline, and stone styling on the same metrics; fields set in `style` win in either theme.
     pub theme: OptionUiTheme,
-    /// The width the ribbon is laid out in, px, which the active tab's
-    /// groups scale down to when they do not fit (Office's ribbon scaling,
-    /// see the module docs). 0 = the width of the window the DOM is built
-    /// for, asked of the window so a resize across a scaling step rebuilds
-    /// the ribbon; set it for a ribbon in a narrower box than its window.
+    /// Available layout width in px used to scale down the active tab's groups when they overflow.
+    ///
+    /// Set to `0.0` to track the window width and rebuild across resize scaling steps, or set a positive width when the ribbon is inside a narrower container.
     pub available_width: f32,
-    /// The shape of the tabs ([`Self::with_tab_style`]): `Auto` is the
-    /// theme's own row (flora's curved tabs, Office's square ones); `Pills`
-    /// makes the tabs the theme's buttons in a 28px row on one leather
-    /// surface with the content, closed by a golden line.
+    /// Tab shape (`with_tab_style`): `Auto` uses the active theme's tab row (`Flora` curved tabs or `Flat` square tabs), while `Pills` renders theme buttons in a 28px pill row shared with the content surface.
     pub tab_style: crate::widgets::tabs::TabStyle,
-    /// Whether a vertical swipe on the content band flips to the previous / next tab
-    /// ([`Self::with_flip`]): `AtEdges` (the default) flips with a finger that swipes on the band
-    /// (it scrolls nothing vertically); `Off` never. APPENDED for ABI stability.
+    /// Controls whether vertical swipes on the content band switch between adjacent tabs (`with_flip`).
+    ///
+    /// `AtEdges` (default) switches tabs on touch swipes (the band does not scroll vertically); `Off` disables swipe switching.
     pub flip: crate::widgets::tab_flip::TabFlip,
-    /// The room the content band leaves at its left, px ([`Self::with_content_inset`]): the tab row stays
-    /// the whole width. APPENDED for ABI stability.
+    /// Left inset of the content band in px (`with_content_inset`), while the tab row spans the full width.
     pub content_inset: f32,
     /// Which interactions the ribbon handles by itself (defaults to the classic behavior).
     pub behavior: RibbonBehavior,
-    /// Whether this ribbon draws the window's chevron at the left end of its tab row and folds its
-    /// content band away with it ([`Self::with_content_toggle`]). APPENDED for ABI stability.
+    /// Whether this ribbon displays the window collapse chevron at the left end of its tab row to fold the content band (`with_content_toggle`).
     pub content_toggle: bool,
 }
 
-/// The application button at the far left of the tab strip ("FILE").
+/// Application button at the far left of the tab strip (for example, "File").
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct RibbonAppButton {
@@ -2830,20 +2636,15 @@ pub struct RibbonAppButton {
     pub label: AzString,
     /// Optional click callback.
     pub on_click: OptionButtonOnClick,
-    /// The drop-down the button opens - Windows 8 Explorer's File menu
-    /// ([`crate::widgets::ribbon_file_menu::RibbonFileMenu::dom`]), or any
-    /// DOM, which then shows in a window of its own: hung on the button, it
-    /// opens under the File tab and its click opens and closes it (next to
-    /// `on_click`, if any). `None`: the button only runs `on_click` (Office's
-    /// full-window backstage is the app's to show).
+    /// Optional drop-down DOM opened by the application button in its own window below the button.
+    ///
+    /// Clicking toggles the menu alongside `on_click` (if set); when `None`, only `on_click` runs.
     pub menu: OptionDom,
-    /// The button's icon where the tab pills of a phone are icons (`Ribbon::with_labels`): the
-    /// name `Dom::create_icon` takes; empty = none (and the strip stays on text). APPENDED for
-    /// ABI stability.
+    /// Icon name passed to `Dom::create_icon` for icon-mode phone tab pills (`Ribbon::with_labels`); empty keeps text labels.
     pub icon: AzString,
 }
 
-/// A single tab within a [`Ribbon`], containing a label and groups.
+/// A single tab within a `Ribbon`, containing a label and groups.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct RibbonTab {
@@ -2851,32 +2652,20 @@ pub struct RibbonTab {
     pub label: AzString,
     /// Groups rendered when this tab is active.
     pub groups: RibbonGroupVec,
-    /// Extra properties APPENDED to this tab header's style, after the
-    /// shared [`RibbonStyle::tab_style`] / [`RibbonStyle::tab_active_style`]
-    /// — so they win, and they apply in BOTH states.
+    /// Extra CSS properties appended after `RibbonStyle::tab_style` and `RibbonStyle::tab_active_style` for this tab header.
     ///
-    /// `None` (the default) leaves the tab looking like every other one; `Some`
-    /// APPENDS, so a caller cannot drop the shared tab style the strip depends
-    /// on. An empty vec used to be the sentinel for "no extras", which is the
-    /// confusion this option removes.
-    /// This is the only per-tab hook: `RibbonStyle` describes the tab
-    /// STRIP, so without it a single tab could not be tinted, badged or
-    /// given its own border, and telling two tabs apart in a screenshot
-    /// meant reading their labels.
+    /// - Defaults to `None`, preserving the shared tab strip styling.
+    /// - `Some` appends properties so per-tab tints, badges, or borders override both inactive and active states without dropping shared strip styles.
     pub style: OptionCssPropertyWithConditionsVec,
-    /// What the tab's band shows INSTEAD of its groups (`with_location`): a block that fills the
-    /// band - the location of the first tab of a file manager, its parents on one line and the
-    /// name of the folder big beneath. The band is as tall as the band of every other tab, so a
-    /// flip between this tab and a tab of commands never moves what is below it. `None` (the
-    /// default): the groups. APPENDED for ABI stability.
+    /// Optional replacement DOM rendered in the content band instead of `groups` (`with_location`).
+    ///
+    /// Keeps the same band height as command tabs so switching tabs does not shift content below; defaults to `None` (renders `groups`).
     pub location: OptionDom,
-    /// The icon of the tab's pill where the pills of a phone are icons (`Ribbon::with_labels`):
-    /// the name `Dom::create_icon` takes; empty = none (and the strip stays on text). APPENDED
-    /// for ABI stability.
+    /// Icon name passed to `Dom::create_icon` for icon-mode phone tab pills (`Ribbon::with_labels`); empty keeps text labels.
     pub icon: AzString,
 }
 
-/// A captioned group of controls within a [`RibbonTab`].
+/// A captioned group of controls within a `RibbonTab`.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct RibbonGroup {
@@ -2887,17 +2676,13 @@ pub struct RibbonGroup {
     /// Optional dialog-box-launcher callback; when set, a small launcher
     /// button is rendered at the right end of the caption row.
     pub launcher: OptionButtonOnClick,
-    /// When set, this group absorbs the remaining ribbon width (the classic office-suite
-    /// Styles gallery group stretches; the other groups are content-sized).
+    /// When `true`, expands this group to absorb remaining ribbon width instead of sizing purely to its content.
     pub fills_space: bool,
-    /// The icon of the one button the group becomes when its tab is too
-    /// wide for the ribbon and the group collapses (Office's group image):
-    /// the button opens the whole group in a popup. Empty = the icon of the
-    /// group's first button.
+    /// Icon name used on the collapsed group button when a tab overflows the ribbon width; if empty, falls back to the group's first button icon.
     pub icon: AzString,
 }
 
-/// One control slot inside a [`RibbonGroup`].
+/// One control slot inside a `RibbonGroup`.
 // `#[repr(C, u8)]` — this enum crosses the C ABI and is mirrored in api.json.
 // Boxing the large variant to equalise sizes would change the generated
 // bindings for every language, so the size spread is deliberate.
@@ -2913,11 +2698,11 @@ pub enum RibbonItem {
     Column(RibbonColumn),
     /// Horizontal packing box (`RibbonX` `box`/`buttonGroup`).
     Row(RibbonRow),
-    /// Embeds the existing [`ComboBox`] widget (`RibbonX` `comboBox`).
+    /// Embeds the existing `ComboBox` widget (`RibbonX` `comboBox`).
     Combo(ComboBox),
-    /// Embeds the existing [`DropDown`] widget (`RibbonX` `dropDown`).
+    /// Embeds the existing `DropDown` widget (`RibbonX` `dropDown`).
     Drop(DropDown),
-    /// Embeds the existing [`CheckBox`] widget (`RibbonX` `checkBox`).
+    /// Embeds the existing `CheckBox` widget (`RibbonX` `checkBox`).
     Check(CheckBox),
     /// In-ribbon gallery with spinner column (`RibbonX` `gallery`).
     Gallery(RibbonGallery),
@@ -2944,7 +2729,7 @@ pub struct RibbonRow {
 }
 
 /// Declarative description of one ribbon button; expands to the existing
-/// [`Button`](crate::widgets::button::Button) widget with ribbon styles injected.
+/// `Button` widget with ribbon styles injected.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct RibbonButton {
@@ -2957,29 +2742,21 @@ pub struct RibbonButton {
     pub arrow: RibbonArrow,
     /// Renders the button in the toggled-on state (`RibbonX` `toggleButton`).
     pub toggled: bool,
-    /// Optional click callback (same family as [`Button::on_click`]).
+    /// Optional click callback (same family as `Button::on_click`).
     pub on_click: OptionButtonOnClick,
-    /// Why the command cannot run now ("Select a file to rename"); empty =
-    /// enabled. A disabled button keeps its place and its keyboard stop, is
-    /// dimmed, never runs `on_click`, is announced unavailable with this
-    /// reason as its description, and shows the reason as a tooltip on hover
-    /// and on click (Office's greyed commands and their tooltips).
+    /// Reason the command is disabled (shown as tooltip and accessibility description); empty means enabled.
+    ///
+    /// Disabled buttons remain visible and focusable in keyboard navigation, appear dimmed, and do not invoke `on_click`.
     pub disabled_reason: AzString,
-    /// The name of an icon-only button (empty `label`): what a screen reader
-    /// says ("Bold"). Office's Font and Alignment groups are rows of such
-    /// buttons; without a name each was announced as "button". Empty = the
-    /// label names the button.
+    /// Accessible label for icon-only buttons when `label` is empty; falls back to `label` when `alt` is empty.
     pub alt: AzString,
-    /// The ARROW part of a split button (`RibbonArrow::Split`): what a click
-    /// on the ▾ runs - the app opens the button's menu there - while
-    /// [`Self::on_click`] stays the primary command (Office's Paste: the
-    /// clipboard icon pastes, "Paste ▾" under it opens the paste options).
-    /// With this set a split button is two hit targets, each with its own
-    /// hover; unset it is one button with an arrow, like `Menu`.
+    /// Click callback for the arrow target of a split button (`RibbonArrow::Split`), leaving `on_click` as the primary command.
+    ///
+    /// When set, the button splits into two independent hover and click targets; when unset, it behaves like a single `RibbonArrow::Menu` button.
     pub on_arrow_click: OptionButtonOnClick,
 }
 
-/// Drop-down decoration of a [`RibbonButton`].
+/// Drop-down decoration of a `RibbonButton`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum RibbonArrow {
@@ -2987,30 +2764,26 @@ pub enum RibbonArrow {
     #[default]
     None,
     /// The whole button opens a menu (`RibbonX` `menu`): its `on_click`
-    /// opens it. A large one draws the ▾ under its label, a small one after.
+    /// opens it. A large one draws the under its label, a small one after.
     Menu,
-    /// Primary action + separate arrow region (`RibbonX` `splitButton`). With
-    /// [`RibbonButton::on_arrow_click`] set the two are separate buttons (a
-    /// large one: the icon over the label and ▾; a small one: icon and label
-    /// beside the ▾); without it, it renders like `Menu`.
+    /// Primary action with a separate arrow region (`RibbonX` `splitButton`).
+    ///
+    /// Renders two separate buttons when `RibbonButton::on_arrow_click` is set; otherwise renders like `Menu`.
     Split,
 }
 
-/// What a ribbon command shows of itself ([`Ribbon::with_button_face`]): an icon OR a label, never
-/// both (Apple's rule for a control) - or both, the Office look the ribbon has always had.
+/// Controls which visual elements a ribbon command displays (`Ribbon::with_button_face`).
 ///
-/// It applies to every [`RibbonItem::LargeButton`] and [`RibbonItem::SmallButton`] of the shown
-/// tab, the buttons inside columns and rows too; the groups and the band stay exactly as tall
-/// ([`crate::widgets::tabs::TAB_BAND_PX`]).
+/// Applies to all `RibbonItem::LargeButton` and `RibbonItem::SmallButton` items in the active tab (including nested columns and rows) while keeping group and band height fixed (`TAB_BAND_PX`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum RibbonButtonFace {
     /// The icon and the label: today's look. The default.
     #[default]
     Both,
-    /// The label alone, no icon: a large button is one line of text in a button of the same
-    /// height. A button with no label keeps its icon (it has nothing else to show), and so does a
-    /// large split button (its main part is its icon).
+    /// Displays only the label without an icon while preserving button height.
+    ///
+    /// Buttons without a label retain their icon, and large split buttons keep their primary icon.
     Text,
     /// The icon alone: the label is the button's accessible name and its tooltip (on hover and on
     /// a long press). A button with no icon keeps its label.
@@ -3027,22 +2800,16 @@ pub struct RibbonGallery {
     pub selected: usize,
     /// Optional callback fired when a cell is clicked (receives cell index).
     pub on_select: OptionRibbonGalleryOnSelect,
-    /// How many cells the in-ribbon strip shows (0: every cell). Office's
-    /// galleries show one row of a few cells - the row holding the selected
-    /// one - and "More" opens all of them; a gallery of every cell inline
-    /// pushed the groups after it off a 1280 px window (`AzShow`'s Layout).
+    /// Maximum number of cells displayed inline in the ribbon strip (`0` displays all cells); when limited, shows the row containing the selected cell with remaining cells under "More".
     pub visible: usize,
-    /// 0: the classic strip - preview cells over their names, one row (Word's
-    /// Styles). N: a LIST gallery of commands in N columns three rows high,
-    /// each cell its preview (an icon) beside its name - Outlook's Quick Steps
-    /// ("Move to: ?", "Team E-mail", "Reply & Delete" | "To Manager", "Done",
-    /// "Create New"). A list gallery keeps no selection: a cell is a command
-    /// (`on_select` runs it), so no cell stays lit. `visible` 0 shows N x 3
-    /// cells; the rest are behind "More".
+    /// Gallery layout mode: `0` renders a single-row preview strip over labels, while `N > 0` renders a command list gallery in `N` columns by 3 rows (preview beside label).
+    ///
+    /// - List galleries (`N > 0`) do not retain a selection; clicking a cell runs `on_select`.
+    /// - When `visible` is `0`, `N * 3` cells are shown inline and the rest appear under "More".
     pub columns: usize,
 }
 
-/// One gallery cell: an arbitrary preview [`Dom`] over a name label.
+/// One gallery cell: an arbitrary preview `Dom` over a name label.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct RibbonGalleryCell {
@@ -3124,6 +2891,14 @@ impl_vec_mut!(RibbonGalleryCell, RibbonGalleryCellVec);
 
 impl RibbonAppButton {
     /// Creates an application button with the given label and no callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RibbonAppButton` instance ready for configuration or use.
     #[must_use]
     pub fn new(label: AzString) -> Self {
         Self {
@@ -3146,7 +2921,7 @@ impl RibbonAppButton {
         self
     }
 
-    /// Sets the drop-down the button opens (see [`Self::menu`]).
+    /// Sets the drop-down the button opens (see `menu`).
     pub fn set_menu(&mut self, menu: Dom) {
         self.menu = OptionDom::Some(menu);
     }
@@ -3159,6 +2934,11 @@ impl RibbonAppButton {
     }
 
     /// Sets the click callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ButtonOnClickCallback` invoked by `RibbonAppButton::set_on_click` (`ButtonOnClickCallback` callback wrapper).
     pub fn set_on_click<C: Into<super::button::ButtonOnClickCallback>>(
         &mut self,
         data: RefAny,
@@ -3172,6 +2952,15 @@ impl RibbonAppButton {
     }
 
     /// Builder method: sets the click callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ButtonOnClickCallback` invoked by `RibbonAppButton::with_on_click` (`ButtonOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `RibbonAppButton` with `on click` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_click<C: Into<super::button::ButtonOnClickCallback>>(
         mut self,
@@ -3185,6 +2974,14 @@ impl RibbonAppButton {
 
 impl RibbonTab {
     /// Creates a new tab with the given label and no groups.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RibbonTab` instance ready for configuration or use.
     #[must_use]
     pub const fn new(label: AzString) -> Self {
         Self {
@@ -3221,8 +3018,7 @@ impl RibbonTab {
         self
     }
 
-    /// Appends per-tab style properties to this tab's header (see
-    /// [`RibbonTab::style`]).
+    /// Appends per-tab style properties to this tab's header, after the shared tab style (see `RibbonTab::style`).
     pub fn set_style(&mut self, style: CssPropertyWithConditionsVec) {
         self.style = OptionCssPropertyWithConditionsVec::Some(style);
     }
@@ -3263,6 +3059,14 @@ impl RibbonTab {
 
 impl RibbonGroup {
     /// Creates a new group with the given caption and no items.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RibbonGroup` instance ready for configuration or use.
     #[must_use]
     pub const fn new(label: AzString) -> Self {
         Self {
@@ -3282,12 +3086,12 @@ impl RibbonGroup {
     }
 
     /// Sets the icon the group's button shows when the group collapses
-    /// (see [`Self::icon`]).
+    /// (see `icon`).
     pub fn set_icon(&mut self, icon: AzString) {
         self.icon = icon;
     }
 
-    /// Builder method: [`Self::set_icon`].
+    /// Builder method: `set_icon`.
     #[must_use]
     pub fn with_icon(mut self, icon: AzString) -> Self {
         self.set_icon(icon);
@@ -3307,7 +3111,7 @@ impl RibbonGroup {
     }
 
     /// Appends every item of `items`, in order (what folding
-    /// [`Self::with_item`] over a list does).
+    /// `with_item` over a list does).
     pub fn add_items(&mut self, items: RibbonItemVec) {
         for item in items.as_ref() {
             self.items.push(item.clone());
@@ -3322,6 +3126,11 @@ impl RibbonGroup {
     }
 
     /// Sets the dialog-box-launcher callback (renders the launcher button).
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ButtonOnClickCallback` invoked by `RibbonGroup::set_launcher` (`ButtonOnClickCallback` callback wrapper).
     pub fn set_launcher<C: Into<super::button::ButtonOnClickCallback>>(
         &mut self,
         data: RefAny,
@@ -3331,6 +3140,15 @@ impl RibbonGroup {
     }
 
     /// Builder method: sets the launcher callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ButtonOnClickCallback` invoked by `RibbonGroup::with_launcher` (`ButtonOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `RibbonGroup` with `launcher` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_launcher<C: Into<super::button::ButtonOnClickCallback>>(
         mut self,
@@ -3343,7 +3161,11 @@ impl RibbonGroup {
 }
 
 impl RibbonColumn {
-    /// Creates an empty column.
+    /// Creates an empty row.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RibbonRow` instance ready for configuration or use.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -3364,7 +3186,7 @@ impl RibbonColumn {
     }
 
     /// Appends every item of `items`, in order (what folding
-    /// [`Self::with_item`] over a list does).
+    /// `with_item` over a list does).
     pub fn add_items(&mut self, items: RibbonItemVec) {
         for item in items.as_ref() {
             self.items.push(item.clone());
@@ -3387,6 +3209,10 @@ impl Default for RibbonColumn {
 
 impl RibbonRow {
     /// Creates an empty row.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RibbonRow` instance ready for configuration or use.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -3407,7 +3233,7 @@ impl RibbonRow {
     }
 
     /// Appends every item of `items`, in order (what folding
-    /// [`Self::with_item`] over a list does).
+    /// `with_item` over a list does).
     pub fn add_items(&mut self, items: RibbonItemVec) {
         for item in items.as_ref() {
             self.items.push(item.clone());
@@ -3430,6 +3256,15 @@ impl Default for RibbonRow {
 
 impl RibbonButton {
     /// Creates a plain button with an icon and a label (both may be empty).
+    ///
+    /// # Arguments
+    ///
+    /// * `icon` - Icon string (for example `"Hello"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RibbonButton` instance ready for configuration or use.
     #[must_use]
     pub const fn new(icon: AzString, label: AzString) -> Self {
         Self {
@@ -3445,8 +3280,13 @@ impl RibbonButton {
     }
 
     /// Makes this a split button: `on_arrow_click` runs when its arrow part
-    /// is clicked (see [`Self::on_arrow_click`]); the arrow becomes
-    /// [`RibbonArrow::Split`].
+    /// is clicked (see `on_arrow_click`); the arrow becomes
+    /// `RibbonArrow::Split`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_arrow_click` - Callback of type `ButtonOnClickCallback` invoked by `RibbonButton::set_on_arrow_click` (`ButtonOnClickCallback` callback wrapper).
     pub fn set_on_arrow_click<C: Into<super::button::ButtonOnClickCallback>>(
         &mut self,
         data: RefAny,
@@ -3457,7 +3297,16 @@ impl RibbonButton {
             Some(super::button::ButtonOnClick::create(data, on_arrow_click)).into();
     }
 
-    /// Builder method: [`Self::set_on_arrow_click`].
+    /// Builder method: `set_on_arrow_click`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_arrow_click` - Callback of type `ButtonOnClickCallback` invoked by `RibbonButton::with_on_arrow_click` (`ButtonOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `RibbonButton` with `on arrow click` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_arrow_click<C: Into<super::button::ButtonOnClickCallback>>(
         mut self,
@@ -3476,12 +3325,12 @@ impl RibbonButton {
     }
 
     /// Names an icon-only button for assistive technology (see
-    /// [`Self::alt`]).
+    /// `alt`).
     pub fn set_alt(&mut self, alt: AzString) {
         self.alt = alt;
     }
 
-    /// Builder method: [`Self::set_alt`].
+    /// Builder method: `set_alt`.
     #[must_use]
     pub fn with_alt(mut self, alt: AzString) -> Self {
         self.set_alt(alt);
@@ -3489,7 +3338,7 @@ impl RibbonButton {
     }
 
     /// Disables the button: `reason` says why the command cannot run now
-    /// (an empty reason enables it again). See [`Self::disabled_reason`].
+    /// (an empty reason enables it again). See `disabled_reason`.
     pub fn set_disabled(&mut self, reason: AzString) {
         self.disabled_reason = reason;
     }
@@ -3522,6 +3371,11 @@ impl RibbonButton {
     }
 
     /// Sets the click callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ButtonOnClickCallback` invoked by `RibbonButton::set_on_click` (`ButtonOnClickCallback` callback wrapper).
     pub fn set_on_click<C: Into<super::button::ButtonOnClickCallback>>(
         &mut self,
         data: RefAny,
@@ -3535,6 +3389,15 @@ impl RibbonButton {
     }
 
     /// Builder method: sets the click callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ButtonOnClickCallback` invoked by `RibbonButton::with_on_click` (`ButtonOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `RibbonButton` with `on click` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_click<C: Into<super::button::ButtonOnClickCallback>>(
         mut self,
@@ -3548,6 +3411,14 @@ impl RibbonButton {
 
 impl RibbonGallery {
     /// Creates a gallery from its cells; cell 0 is selected.
+    ///
+    /// # Arguments
+    ///
+    /// * `cells` - Cells parameter (`RibbonGalleryCellVec`, passed as `RibbonGalleryCellVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RibbonGallery` instance ready for configuration or use.
     #[must_use]
     pub fn new(cells: RibbonGalleryCellVec) -> Self {
         Self {
@@ -3560,12 +3431,12 @@ impl RibbonGallery {
     }
 
     /// Lays the gallery out as a list of commands in `columns` columns
-    /// (0: the classic strip); see [`Self::columns`].
+    /// (0: the classic strip); see `columns`.
     pub const fn set_columns(&mut self, columns: usize) {
         self.columns = columns;
     }
 
-    /// Builder method: [`Self::set_columns`].
+    /// Builder method: `set_columns`.
     #[must_use]
     pub const fn with_columns(mut self, columns: usize) -> Self {
         self.set_columns(columns);
@@ -3573,12 +3444,12 @@ impl RibbonGallery {
     }
 
     /// Shows `visible` cells in the ribbon (0: every cell); see
-    /// [`Self::visible`].
+    /// `visible`.
     pub const fn set_visible(&mut self, visible: usize) {
         self.visible = visible;
     }
 
-    /// Builder method: [`Self::set_visible`].
+    /// Builder method: `set_visible`.
     #[must_use]
     pub const fn with_visible(mut self, visible: usize) -> Self {
         self.set_visible(visible);
@@ -3593,6 +3464,11 @@ impl RibbonGallery {
     }
 
     /// Sets the cell-click callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_select` - Callback of type `RibbonGalleryOnSelectCallback` invoked by `RibbonGallery::set_on_select` (`RibbonGalleryOnSelectCallback` callback wrapper).
     pub fn set_on_select<C: Into<RibbonGalleryOnSelectCallback>>(
         &mut self,
         data: RefAny,
@@ -3606,6 +3482,15 @@ impl RibbonGallery {
     }
 
     /// Builder method: sets the cell-click callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_select` - Callback of type `RibbonGalleryOnSelectCallback` invoked by `RibbonGallery::with_on_select` (`RibbonGalleryOnSelectCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `RibbonGallery` with `on select` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_select<C: Into<RibbonGalleryOnSelectCallback>>(
         mut self,
@@ -3619,6 +3504,15 @@ impl RibbonGallery {
 
 impl RibbonGalleryCell {
     /// Creates a cell from a preview subtree and a name label.
+    ///
+    /// # Arguments
+    ///
+    /// * `preview` - Preview parameter (`Dom`, for example `Dom::create_div()`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RibbonGalleryCell` instance ready for configuration or use.
     #[must_use]
     pub const fn new(preview: Dom, label: AzString) -> Self {
         Self { preview, label }
@@ -3627,7 +3521,15 @@ impl RibbonGalleryCell {
 
 impl Ribbon {
     /// Creates a new ribbon with the given tabs, the first tab active and the
-    /// Office 2010 default style ([`RibbonStyle::office_2010`]).
+    /// Office 2010 default style (`RibbonStyle::office_2010`).
+    ///
+    /// # Arguments
+    ///
+    /// * `tabs` - Tabs parameter (`RibbonTabVec`, passed as `RibbonTabVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Ribbon` instance ready for configuration or use.
     #[must_use]
     pub fn new(tabs: RibbonTabVec) -> Self {
         Self {
@@ -3652,10 +3554,7 @@ impl Ribbon {
         }
     }
 
-    /// What a command shows of itself: its icon and its label (`Both`, the default), the label
-    /// alone (`Text`) or the icon alone (`Icon`: the label is the accessible name and the
-    /// tooltip). One or the other, never both, is Apple's rule for a control. See
-    /// [`RibbonButtonFace`].
+    /// Sets whether commands display both icon and label (`Both`, default), label only (`Text`), or icon only (`Icon`, using the label as accessible name and tooltip); see [`RibbonButtonFace`].
     pub const fn set_button_face(&mut self, face: RibbonButtonFace) {
         self.button_face = face;
     }
@@ -3683,11 +3582,9 @@ impl Ribbon {
         }
     }
 
-    /// What a tab pill shows on a PHONE: one icon each, every pill the same square (`Auto`, the
-    /// default, where every tab - and the application button, if there is one - names an icon,
-    /// `RibbonTab::with_icon`, `RibbonAppButton::with_icon`; `Icons` always), or the text
-    /// (`Text`). A desktop's pills always show their text. See
-    /// [`crate::widgets::tabs::TabLabels`].
+    /// Sets what touch tab pills display on phones (`Auto` default shows square icons when all tabs and any app button provide icons via `with_icon`; `Icons` forces icons; `Text` shows text).
+    ///
+    /// Desktop tab pills always display text; see [`crate::widgets::tabs::TabLabels`].
     pub const fn set_labels(&mut self, labels: crate::widgets::tabs::TabLabels) {
         self.labels = labels;
     }
@@ -3699,11 +3596,9 @@ impl Ribbon {
         self
     }
 
-    /// Draw the window's ONE chevron at the left end of the tab row and fold the content band away with
-    /// it: `^` while the content shows, `v` while it is folded (`WindowFlags::tab_content_hidden`, flipped
-    /// by a click, Enter or Space on the chevron). The row, its tabs and its golden line stay; the list
-    /// under the ribbon gets the room of the band. A window has exactly one chevron: when more than one
-    /// strip asks for it, the first one built has it ([`crate::widgets::tabs::TabHeader::with_content_toggle`]).
+    /// Enables or disables the single window collapse chevron at the left end of the tab row (`^` when expanded, `v` when folded via `WindowFlags::tab_content_hidden`).
+    ///
+    /// Clicking or pressing Enter/Space toggles the content band while keeping the tab row visible; only the first strip requesting a toggle in a window renders the chevron ([`crate::widgets::tabs::TabHeader::with_content_toggle`]).
     pub const fn set_content_toggle(&mut self, content_toggle: bool) {
         self.content_toggle = content_toggle;
     }
@@ -3715,8 +3610,7 @@ impl Ribbon {
         self
     }
 
-    /// Leave `px` of room at the content band's left (a rail beside the band, under the tab row): the band
-    /// starts that far in while the tab row stays the whole width. Default `0`.
+    /// Sets the left inset of the content band in px (default `0.0`) while keeping the tab row full width.
     pub const fn set_content_inset(&mut self, px: f32) {
         self.content_inset = px;
     }
@@ -3728,12 +3622,9 @@ impl Ribbon {
         self
     }
 
-    /// Put the tab row in the status bar's band: the tabs take the place of the clock and the
-    /// battery icons, in the band of `band` (`StatusBarBand::from_display`), and slide around the
-    /// cutouts of the display; the content band sits below. The window must draw into the band
-    /// (`WindowFlags::extend_into_safe_area`, `system_bars.status` hidden) and the ribbon be the
-    /// first thing in it. Needs `TabStyle::TouchPills` and [`Self::dom_desktop`]; a window with no
-    /// status bar and no cutout has no band, and the row is an ordinary one.
+    /// Places the tab row inside the system status bar band (`StatusBarBand::from_display`) around display cutouts, keeping the content band below.
+    ///
+    /// Requires `WindowFlags::extend_into_safe_area`, hidden `system_bars.status`, `TabStyle::TouchPills`, and [`Self::dom_desktop`], with the ribbon as the first item; windows without a status bar or cutout render a standard row.
     pub fn set_status_bar(&mut self, band: crate::widgets::tab_strip::StatusBarBand) {
         self.status_bar = crate::widgets::tab_strip::OptionStatusBarBand::Some(band);
     }
@@ -3745,9 +3636,7 @@ impl Ribbon {
         self
     }
 
-    /// Whether a vertical swipe on the content band flips to the previous / next tab (told to
-    /// `on_tab_click`): `Off`, `AtEdges` (a finger; the default) or `Always` (a wheel too). The
-    /// tabs stay the explicit way to choose one. See `TabContent::with_flip_of` for the rules.
+    /// Sets whether vertical swipes on the content band switch between adjacent tabs via `on_tab_click` (`Off`, `AtEdges` touch default, or `Always` including wheel/trackpad); see `TabContent::with_flip_of`.
     pub const fn set_flip(&mut self, flip: crate::widgets::tab_flip::TabFlip) {
         self.flip = flip;
     }
@@ -3759,30 +3648,24 @@ impl Ribbon {
         self
     }
 
-    /// The shape of the tabs: the theme's buttons floating on the leather (`Auto`, the default,
-    /// at touch sizes on a phone; `Pills` names them on a desktop, `TouchPills` at touch sizes),
-    /// in a row as tall as a title bar on one leather surface with the content.
+    /// Sets the visual shape of the ribbon tabs (`Auto`, Aurora, square tabs, or `Pills`).
     pub const fn set_tab_style(&mut self, style: crate::widgets::tabs::TabStyle) {
         self.tab_style = style;
     }
 
-    /// [`Self::set_tab_style`] for the builder chain.
+    /// Builder method for `set_tab_style`.
     #[must_use]
     pub const fn with_tab_style(mut self, style: crate::widgets::tabs::TabStyle) -> Self {
         self.set_tab_style(style);
         self
     }
 
-    /// How the content opens and closes: the app makes `reveal` once
-    /// (`TabReveal::create`, with its `TabClickBehaviour`) and hands the same
-    /// one to every build, so the content shows as it did. The ribbon feeds
-    /// it the pointer and the clicks and tells the app of a tab the content
-    /// switched to through [`Self::on_tab_click`].
+    /// Connects this ribbon to a shared `TabReveal` handle controlling collapsible band reveal and reporting switches via `on_tab_click`.
     pub fn set_reveal(&mut self, reveal: TabReveal) {
         self.reveal = crate::widgets::tab_reveal::OptionTabReveal::Some(reveal);
     }
 
-    /// [`Self::set_reveal`] for the builder chain.
+    /// Builder method for `set_reveal`.
     #[must_use]
     pub fn with_reveal(mut self, reveal: TabReveal) -> Self {
         self.set_reveal(reveal);
@@ -3795,7 +3678,7 @@ impl Ribbon {
         self.strip_end = OptionDom::Some(dom);
     }
 
-    /// [`Self::set_strip_end`] for the builder chain.
+    /// Builder method for `set_strip_end`.
     #[must_use]
     pub fn with_strip_end(mut self, dom: Dom) -> Self {
         self.set_strip_end(dom);
@@ -3803,7 +3686,7 @@ impl Ribbon {
     }
 
     /// The width the ribbon is laid out in, px (see
-    /// [`Self::available_width`]); 0 or a width that is not a number: the
+    /// `available_width`); 0 or a width that is not a number: the
     /// window's.
     pub const fn set_available_width(&mut self, width: f32) {
         self.available_width = if width.is_finite() {
@@ -3813,29 +3696,26 @@ impl Ribbon {
         };
     }
 
-    /// [`Self::set_available_width`] for the builder chain.
+    /// Builder method for `set_available_width`.
     #[must_use]
     pub const fn with_available_width(mut self, width: f32) -> Self {
         self.set_available_width(width);
         self
     }
 
-    /// Pick the widget theme: the ribbon, its buttons and every embedded
-    /// widget without a theme of its own keep this look whatever the app
-    /// theme is. Unset (`None`), the ribbon follows the app theme
-    /// (`AppConfig::with_theme`, flat by default).
+    /// Pins the widget theme for the ribbon and its embedded controls (follows the app theme when unset).
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
         self
     }
 
-    /// Sets the application button ("FILE").
+    /// Sets the ribbon's left-side application button (such as "File").
     pub fn set_app_button(&mut self, app_button: RibbonAppButton) {
         self.app_button = Some(app_button).into();
     }
@@ -3847,18 +3727,12 @@ impl Ribbon {
         self
     }
 
-    /// Makes the tab strip the window's title bar (Firefox's tabs in the
-    /// titlebar): the strip runs up to the window's top edge and holds its
-    /// tabs `chrome`'s offsets in from it, clear of the window controls, and
-    /// everything around the tabs moves the window - a double click
-    /// maximizes it (zooms it on macOS). The tabs and the application button
-    /// stay controls. For a `WindowDecorations::NoTitle` window that shows no
-    /// title row above the ribbon.
+    /// Merges the ribbon tab strip into the window titlebar for `WindowDecorations::NoTitle` windows, keeping drag and double-click maximize areas.
     pub const fn set_tabs_in_titlebar(&mut self, chrome: TabsInTitlebar) {
         self.tabs_in_titlebar = OptionTabsInTitlebar::Some(chrome);
     }
 
-    /// [`Self::set_tabs_in_titlebar`] for the builder chain.
+    /// Builder method for `set_tabs_in_titlebar`.
     #[must_use]
     pub const fn with_tabs_in_titlebar(mut self, chrome: TabsInTitlebar) -> Self {
         self.set_tabs_in_titlebar(chrome);
@@ -3903,6 +3777,11 @@ impl Ribbon {
     }
 
     /// Registers a callback invoked when a tab is clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `RibbonOnTabClickCallback` invoked by `Ribbon::set_on_tab_click` (`RibbonOnTabClickCallback` callback wrapper).
     pub fn set_on_tab_click<C: Into<RibbonOnTabClickCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_tab_click = Some(RibbonOnTabClick {
             callback: cb.into(),
@@ -3912,6 +3791,15 @@ impl Ribbon {
     }
 
     /// Builder method: registers a tab-click callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `RibbonOnTabClickCallback` invoked by `Ribbon::with_on_tab_click` (`RibbonOnTabClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Ribbon` with `on tab click` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_tab_click<C: Into<RibbonOnTabClickCallback>>(
         mut self,
@@ -3922,32 +3810,31 @@ impl Ribbon {
         self
     }
 
-    /// Builds the ADAPTIVE ribbon DOM: both the desktop chrome (tab strip)
-    /// and the touch chrome (full-width tab button, group list) live in the
-    /// tree, and inline viewport conditions decide which is visible. Use
-    /// this when one tree must serve every window size without re-running
-    /// `layout()` logic.
+    /// Builds the adaptive ribbon DOM containing both desktop and touch chrome switched by inline viewport conditions.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Ribbon::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         self.themed(RibbonChromeMode::Adaptive)
     }
 
-    /// Builds ONLY the desktop chrome (tab strip + content band), with no
-    /// mobile nodes and no viewport conditions. Pair with
-    /// [`Self::dom_mobile`] by branching on
-    /// `LayoutCallbackInfo::viewport_bigger_than` in `layout()` - the
-    /// framework re-invokes `layout()` on every resize, so crossing the
-    /// breakpoint swaps the structure.
+    /// Builds the desktop ribbon DOM (tab strip and content band) without mobile nodes; pair with `dom_mobile` and `LayoutCallbackInfo::viewport_bigger_than`.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Ribbon::dom_desktop`.
     #[must_use]
     pub fn dom_desktop(self) -> Dom {
         self.themed(RibbonChromeMode::Desktop)
     }
 
-    /// Builds ONLY the touch chrome: the full-width active-tab button (tap
-    /// opens the fullscreen tab picker, double-tap collapses the band), the
-    /// scrollable group list on the dominant-hand side, and ONE visible
-    /// group at a time (tapping a list entry swaps it in with no app
-    /// relayout). See [`Self::dom_desktop`] for the pairing contract.
+    /// Builds the compact touch ribbon DOM showing one group at a time; pair with `dom_desktop` and `LayoutCallbackInfo::viewport_bigger_than`.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Ribbon::dom_mobile`.
     #[must_use]
     pub fn dom_mobile(self) -> Dom {
         self.themed(RibbonChromeMode::Mobile)

@@ -1,34 +1,13 @@
-//! Wayland window capture via `ext-image-copy-capture-v1`.
+//! Wayland window capture via `ext-image-copy-capture-v1` (with compositor-drawn decorations).
 //!
-//! WHY THIS EXISTS. On X11 a client can read its own window straight off the
-//! screen (`XGetImage` on the root at the frame's rectangle, see
-//! `desktop::native_screenshot`). Wayland has no such call by design: a client
-//! cannot read the compositor's output, and azul requests SERVER-SIDE
-//! decorations wherever `xdg-decoration` exists, so the titlebar is not even
-//! part of the surface it paints. `take_native_screenshot` therefore refused
-//! on Wayland entirely.
+//! Wayland clients cannot read screen pixels directly and server-side decorations (`xdg-decoration`)
+//! live outside the client surface. This module binds `ext-image-copy-capture-v1`,
+//! `ext-image-capture-source-v1`, and `ext-foreign-toplevel-list-v1` to capture the window as
+//! composited.
 //!
-//! The way in is `ext-image-copy-capture-v1` (staging, the cross-compositor
-//! successor to wlroots' `wlr-screencopy-unstable-v1`), which captures a
-//! source AS THE COMPOSITOR SEES IT — decorations included. The source comes
-//! from `ext-image-capture-source-v1`, and for a window rather than a whole
-//! output that means a toplevel handle out of `ext-foreign-toplevel-list-v1`.
-//!
-//! WHAT IS NOT VERIFIED. This was written against the published protocol
-//! definitions without a Wayland session to run it in — the machine it was
-//! developed on is X11. The opcode order below is the protocols' declaration
-//! order (opcodes are assigned by declaration order) taken from the upstream
-//! XML, and is the first thing to re-check if a compositor rejects a request.
-//! Every step logs, and every failure is a graceful `Err`, never a panic: on a
-//! compositor that does not advertise these globals the caller simply gets the
-//! same "not supported" it got before.
-//!
-//! SELF-IDENTIFICATION is the protocol's weak point. There is no "capture my
-//! own surface" source — the only window source is a foreign-toplevel handle,
-//! and the list hands out every toplevel on the desktop with no marker for
-//! which one is ours. We match on title, and on app_id when one is set. Two
-//! windows with the same title is an ambiguity the protocol gives us no way to
-//! resolve, so that case is reported rather than guessed at.
+//! Note: opcode order matches upstream protocol XML (written against spec, unverified on a live
+//! Wayland session). Because foreign-toplevel lists lack a self-marker, windows are matched by
+//! title (and `app_id` if set); duplicate titles fail rather than guessing.
 
 #![cfg(target_os = "linux")]
 
@@ -41,18 +20,9 @@ use azul_css::AzString;
 
 use super::{defines, dlopen::Wayland};
 
-// ── Interface tables ────────────────────────────────────────────────────────
-//
-// Hand-built for the same reason the xdg_shell and xdg-decoration tables in
-// `defines.rs` are: libwayland exports interfaces for the core protocol only,
-// and these are protocol EXTENSIONS. The shape follows `defines.rs` exactly.
-//
-// `types` matters in one place and is inert everywhere else. For a REQUEST the
-// target interface is passed to `wl_proxy_marshal_constructor` explicitly, so a
-// null entry is fine. For an EVENT carrying a `new_id` libwayland has to
-// construct the proxy itself and reads the interface out of `types` — a null
-// there is a crash, not a warning. Exactly one event here is in that position:
-// `ext_foreign_toplevel_list_v1.toplevel`.
+// Interface tables for protocol extensions (not exported by libwayland).
+// Matches `defines.rs` layout; `types` is only read by libwayland for events carrying `new_id`
+// (`ext_foreign_toplevel_list_v1.toplevel`), while requests pass target interfaces explicitly.
 
 macro_rules! leak_null_types {
     ($n:expr) => {{
@@ -62,7 +32,7 @@ macro_rules! leak_null_types {
     }};
 }
 
-/// `ext_image_capture_source_v1` — an opaque handle. destroy() = opcode 0.
+/// `ext_image_capture_source_v1` opaque handle (`destroy` = opcode 0).
 pub fn ext_image_capture_source_v1_interface() -> &'static defines::wl_interface {
     use std::sync::OnceLock;
     static I: OnceLock<defines::SyncInterface> = OnceLock::new();
@@ -122,13 +92,9 @@ pub fn ext_foreign_toplevel_image_capture_source_manager_v1_interface()
     .0
 }
 
-/// `ext_image_copy_capture_manager_v1`.
-/// Requests: create_session(new_id<session>, object<source>, uint options) = 0,
-/// create_pointer_cursor_session(...) = 1, destroy = 2.
+/// `ext_image_copy_capture_manager_v1` (`create_session` = 0, `create_pointer_cursor_session` = 1, `destroy` = 2).
 ///
-/// `create_pointer_cursor_session` is declared even though it is never called:
-/// opcodes are positional, and leaving it out would silently renumber
-/// `destroy`.
+/// `create_pointer_cursor_session` is included (though unused) because opcodes are positional.
 pub fn ext_image_copy_capture_manager_v1_interface() -> &'static defines::wl_interface {
     use std::sync::OnceLock;
     static I: OnceLock<defines::SyncInterface> = OnceLock::new();
@@ -232,15 +198,10 @@ pub fn ext_image_copy_capture_session_v1_interface() -> &'static defines::wl_int
     .0
 }
 
-/// `ext_image_copy_capture_frame_v1`.
-/// Requests: destroy = 0, attach_buffer(object<wl_buffer>) = 1,
-/// damage_buffer(iiii) = 2, capture() = 3.
-/// Events: transform(u) = 0, damage(iiii) = 1,
-/// presentation_time(uuu) = 2, ready() = 3, failed(u) = 4.
+/// `ext_image_copy_capture_frame_v1` (requests: `destroy` = 0, `attach_buffer` = 1, `damage_buffer` = 2,
+/// `capture` = 3; events: `transform` = 0, `damage` = 1, `presentation_time` = 2, `ready` = 3, `failed` = 4).
 ///
-/// Note `destroy` is opcode 0 here, NOT the last request — the same trap the
-/// xdg-decoration binding hit ("opcode 1 = get_toplevel_decoration (opcode 0 is
-/// `destroy`!)").
+/// Note: `destroy` is opcode 0 here, not the trailing request.
 pub fn ext_image_copy_capture_frame_v1_interface() -> &'static defines::wl_interface {
     use std::sync::OnceLock;
     static I: OnceLock<defines::SyncInterface> = OnceLock::new();
@@ -364,13 +325,9 @@ pub fn ext_foreign_toplevel_handle_v1_interface() -> &'static defines::wl_interf
     .0
 }
 
-/// `ext_foreign_toplevel_list_v1`.
-/// Requests: stop = 0, destroy = 1.
-/// Events: toplevel(new_id<handle>) = 0, finished = 1.
+/// `ext_foreign_toplevel_list_v1` (requests: `stop` = 0, `destroy` = 1; events: `toplevel` = 0, `finished` = 1).
 ///
-/// THE ONE TABLE WHOSE `types` IS LOAD-BEARING: the `toplevel` event carries a
-/// `new_id`, which libwayland constructs itself, and it reads the interface to
-/// construct out of `types[0]`. A null there dereferences inside libwayland.
+/// `types[0]` must point to the handle interface because libwayland reads it when constructing `new_id`.
 pub fn ext_foreign_toplevel_list_v1_interface() -> &'static defines::wl_interface {
     use std::sync::OnceLock;
     static I: OnceLock<defines::SyncInterface> = OnceLock::new();
@@ -421,7 +378,7 @@ pub fn ext_foreign_toplevel_list_v1_interface() -> &'static defines::wl_interfac
 /// are the formats every compositor must support.
 const WL_SHM_FORMAT_XRGB8888: u32 = 1;
 
-// ── Capture state ───────────────────────────────────────────────────────────
+// Capture state
 
 struct Toplevel {
     handle: *mut defines::wl_proxy,
@@ -438,7 +395,7 @@ struct Caps {
 }
 
 struct State {
-    /// The loaded libwayland, for the C callbacks — they receive only `data`.
+    /// Loaded libwayland table for C callbacks (which receive only `data`).
     wl: *const Wayland,
     caps: Caps,
     toplevels: Vec<Toplevel>,
@@ -470,11 +427,7 @@ impl Default for State {
     }
 }
 
-// ── Listeners ───────────────────────────────────────────────────────────────
-//
-// A listener is an array of function pointers in EVENT DECLARATION ORDER. Every
-// event needs an entry even when it is ignored: libwayland indexes this by
-// opcode and calls whatever sits at that slot.
+// Listeners: function pointer tables in event declaration order (ignored events still need entries).
 
 #[repr(C)]
 struct RegistryListener {
@@ -590,9 +543,7 @@ unsafe extern "C" fn on_toplevel(
             app_id: on_handle_app_id,
             identifier: on_handle_identifier,
         };
-        // The per-handle user data is (state, index), boxed and leaked for the
-        // lifetime of the capture — the whole connection is torn down at the
-        // end of `capture_toplevel`, so nothing outlives it.
+        // Per-handle user data `(state, index)` is leaked for the capture; the entire connection closes in `capture_toplevel`.
         let ctx = Box::into_raw(Box::new((data, idx)));
         (wl.wl_proxy_add_listener)(
             handle,
@@ -671,16 +622,12 @@ unsafe extern "C" fn on_frame_failed(data: *mut c_void, _: *mut c_void, reason: 
     state(data).frame_failed = Some(reason);
 }
 
-// ── The capture ─────────────────────────────────────────────────────────────
+// Capture entry point
 
-/// Capture the toplevel whose title is `title`, as the compositor composites
-/// it — decorations included — and return it as PNG bytes.
+/// Captures the composited toplevel matching `title` (including decorations) as PNG bytes.
 ///
-/// Runs on its OWN `wl_display_connect`, not the application's. A capture is a
-/// blocking round-trip conversation and the caller is inside a callback on the
-/// app's event loop; borrowing that loop's queue to run it would re-enter the
-/// app's own event dispatch. A second connection costs one socket and is
-/// impossible to get wrong in that way.
+/// Opens a dedicated `wl_display_connect` so blocking round-trips do not re-enter the
+/// application's event loop dispatch.
 pub fn capture_toplevel(title: &str) -> Result<Vec<u8>, AzString> {
     let wl_rc = Wayland::new()
         .map_err(|e| AzString::from(alloc::format!("libwayland-client: {e:?}")))?;
@@ -731,7 +678,7 @@ pub fn capture_toplevel(title: &str) -> Result<Vec<u8>, AzString> {
             ));
         }
 
-        // ── Find our own toplevel ───────────────────────────────────────
+        // Find our own toplevel
         static LIST_LISTENER: ToplevelListListener = ToplevelListListener {
             toplevel: on_toplevel,
             finished: on_list_finished,
@@ -764,7 +711,7 @@ pub fn capture_toplevel(title: &str) -> Result<Vec<u8>, AzString> {
             }
         };
 
-        // ── source -> session ───────────────────────────────────────────
+        // Source -> session
         type CreateSourceFn = unsafe extern "C" fn(
             *mut defines::wl_proxy,
             u32,
@@ -843,7 +790,7 @@ pub fn capture_toplevel(title: &str) -> Result<Vec<u8>, AzString> {
             )
         })?;
 
-        // ── destination buffer ──────────────────────────────────────────
+        // Destination buffer
         let stride = (w * 4) as i32;
         let size = stride * h as i32;
         // The one shm allocator (shm.rs: sealed memfd, shm_open fallback).
@@ -866,7 +813,7 @@ pub fn capture_toplevel(title: &str) -> Result<Vec<u8>, AzString> {
         let buffer =
             (wl.wl_shm_pool_create_buffer)(pool, 0, w as i32, h as i32, stride, format);
 
-        // ── frame ───────────────────────────────────────────────────────
+        // Capture frame
         type CreateFrameFn = unsafe extern "C" fn(
             *mut defines::wl_proxy,
             u32,

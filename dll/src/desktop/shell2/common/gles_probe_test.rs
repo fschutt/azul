@@ -95,7 +95,7 @@ fn each_unmet_minimum_says_which_one() {
     let small = probe("OpenGL ES 3.0", "Mali-400", 1024).unwrap_err();
     assert!(small.contains("MAX_TEXTURE_SIZE is 1024") && small.contains("2048"), "{small}");
 
-    // A context that answers nothing (a broken driver) cannot drive WebRender either.
+    // Empty driver responses fail the probe.
     assert!(probe("", "", 0).is_err());
 }
 
@@ -114,9 +114,8 @@ fn the_required_functions_are_the_es_3_core_ones_and_name_no_desktop_only_call()
     assert_eq!(sorted.len(), REQUIRED_FUNCTIONS.len());
 }
 
-/// `gl-context-loader`'s `get_string` returns the C string WITH its terminating NUL (`cstr_from_ptr` takes `len + 1` bytes). Android's
-/// logger drops a whole line that has a NUL in it (the `[render] backend=gpu requested=gpu device=<GL_RENDERER>` line the QA reads was
-/// missing from the log of every GPU run for this reason), so the strings of the driver are cleaned before they go anywhere.
+/// `gl-context-loader`'s `get_string` includes the trailing NUL (`cstr_from_ptr`), which truncates
+/// Android logcat lines; `clean_driver_string` strips NULs and control characters.
 #[test]
 fn a_driver_string_loses_the_terminator_the_loader_leaves_on_it() {
     assert_eq!(clean_driver_string("Android Emulator OpenGL ES Translator (Google SwiftShader)\0"), "Android Emulator OpenGL ES Translator (Google SwiftShader)");

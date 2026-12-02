@@ -1,55 +1,16 @@
-//! The seam between the process environment and the settings of the engine.
+//! Boundary between process environment variables and engine settings.
 //!
-//! The library crates (azul-css, azul-core, azul-layout, webrender) never call `std::env`. Each
-//! defines typed settings with a pure `from_lookup(&dyn EnvSource)` constructor that names its
-//! variables in ONE place; the process reader lives in the dll (`azul_dll::env::ProcessEnv`, the
-//! only implementation that touches the process environment) and in a tool's `main`.
-//!
-//! ```
-//! use azul_css::env::{EnvSource, MapEnv, NoEnv};
-//!
-//! struct Settings {
-//!     trace: bool,
-//!     threads: usize,
-//! }
-//!
-//! impl Settings {
-//!     /// An EMPTY environment is the default: the behaviour of a build nobody configured.
-//!     fn from_lookup(env: &dyn EnvSource) -> Self {
-//!         Self {
-//!             trace: env.var("AZ_TRACE").is_some_and(|v| v == "1"),
-//!             threads: env.var("AZ_THREADS").and_then(|v| v.parse().ok()).unwrap_or(4),
-//!         }
-//!     }
-//! }
-//!
-//! let none = Settings::from_lookup(&NoEnv);
-//! assert!(!none.trace && none.threads == 4);
-//! let some = Settings::from_lookup(&MapEnv::new().with("AZ_THREADS", "8"));
-//! assert_eq!(some.threads, 8);
-//! // a closure is a source too
-//! let by_closure = Settings::from_lookup(&|name: &str| (name == "AZ_TRACE").then(|| "1".to_string()));
-//! assert!(by_closure.trace);
-//! ```
-//!
-//! Rules of the seam:
-//!
-//! - `Default` of a settings struct is the behaviour of an EMPTY environment (`from_lookup(&NoEnv)`),
-//!   including the switches that are on by default and the numbers that have a default.
-//! - Values that are paths are read with [`EnvSource::var_os`], which keeps a non-UTF-8 value;
-//!   flags and numbers use [`EnvSource::var`].
-//! - A `no_std` build has no `var_os` (there is no `OsString`); its settings are flags and numbers.
-//! - The web and wasm builds have no process environment: their source answers `None` for every
-//!   name, which is [`NoEnv`], and they get the defaults.
+//! Library crates (`azul-css`, `azul-core`, `azul-layout`, `webrender`) avoid `std::env`
+//! and accept `&dyn EnvSource`; only `azul_dll::env::ProcessEnv` and tool mains read the OS env.
+//! `Default` matches [`NoEnv`], [`EnvSource::var_os`] preserves non-UTF-8 paths (unavailable on
+//! `no_std`), and web/wasm builds use [`NoEnv`].
 
 use alloc::{collections::BTreeMap, string::String};
 
-/// A source of environment variables: the process (in the dll), a map (in a test), nothing
-/// ([`NoEnv`]), or any closure `Fn(&str) -> Option<String>`.
+/// Environment variable source: process env (in `azul_dll`), [`MapEnv`] (in tests), [`NoEnv`],
+/// or a `Fn(&str) -> Option<String>` closure.
 ///
-/// A settings constructor takes `&dyn EnvSource` and asks for the names it knows. The value of
-/// `var` is `None` when the variable is unset OR not valid UTF-8 (as `std::env::var(..).ok()`);
-/// [`EnvSource::var_os`] is the same lookup that keeps a non-UTF-8 value, for paths.
+/// `var` returns `None` when unset or non-UTF-8; [`EnvSource::var_os`] preserves non-UTF-8 paths.
 pub trait EnvSource {
     /// The value of `name` as text, `None` when it is unset or not UTF-8.
     fn var(&self, name: &str) -> Option<String>;
@@ -83,10 +44,7 @@ impl<F: Fn(&str) -> Option<String>> EnvSource for F {
     }
 }
 
-/// The empty environment: every variable is unset.
-///
-/// What a settings struct's `Default` is built from, what a library user who never configured
-/// anything gets, and what a build without a process environment (web, wasm) answers.
+/// Empty environment where every variable is unset (the `Default` baseline and web/wasm source).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NoEnv;
 

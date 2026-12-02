@@ -1,6 +1,4 @@
-//! The lanes of a band around the cutouts, the simulated devices and their names.
-//!
-//! Not compiled by the author (house rule).
+//! Tests for display cutout band lane computation and simulated device presets.
 
 use azul_css::props::basic::pixel::OptionPixelValue;
 
@@ -130,7 +128,7 @@ fn a_report_that_is_not_a_number_and_a_flood_of_reports_cannot_break_the_lanes()
     let flood: Vec<(f32, f32, f32, f32)> = (0..500).map(|i| (i as f32, 12.0, 0.5, 24.0)).collect();
     f = features_with(&flood);
     assert!(f.cutouts_in_band(0.0, 48.0).len() <= MAX_CUTOUTS);
-    // A margin that is not a number is no margin.
+    // Non-finite (NaN) margins are ignored.
     let one = features_with(&[(168.0, 12.0, 24.0, 24.0)]);
     assert_eq!(
         spans(&one.free_lanes(0.0, 48.0, 0.0, 360.0, f32::NAN)),

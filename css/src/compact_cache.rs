@@ -1,14 +1,8 @@
-//! Compact layout property cache — three-tier numeric encoding
+//! Three-tier numeric layout property cache indexed by `NodeId`.
 //!
-//! Replaces BTreeMap-based CSS property lookups with cache-friendly arrays.
-//!
-//! - **Tier 1**: `Vec<u64>` — ALL 20 enum properties bitpacked (8 B/node)
-//! - **Tier 2 hot**: `Vec<CompactNodeProps>` — layout-critical numeric dimensions (108 B/node)
-//! - **Tier 2 cold**: `Vec<CompactNodePropsCold>` — paint-only properties (28 B/node)
-//! - **Tier 2b**: `Vec<CompactTextProps>` — text/IFC properties (32 B/node)
-//!
-//! Non-compact properties (background, box-shadow, transform, etc.) are
-//! resolved via the slow cascade path in `CssPropertyCache::get_property_slow()`.
+//! - **Tier 1** (`Vec<u64>`): 20 bitpacked enum properties (8 B/node)
+//! - **Tier 2 hot/cold/text**: `CompactNodeProps` (108 B/node), `CompactNodePropsCold` (48 B/node), `CompactTextProps` (32 B/node)
+//! - **Tier 3**: overflow map and `CssPropertyCache::get_property_slow()` fallback for rare/complex values
 
 // The `*_from_u8` decoders below intentionally give an explicit arm for the byte
 // that maps to each enum's default (e.g. `0 => Block`) even though the `_`
@@ -54,16 +48,14 @@ use crate::{
     },
 };
 
-// =============================================================================
-// Sentinel Constants
-// =============================================================================
+// Sentinel constants
 
-/// u16 sentinel values (for resolved-px ×10 and flex ×100)
+/// u16 sentinel values (for resolved-px x10 and flex x100)
 pub const U16_SENTINEL: u16 = 0xFFFF;
 /// Any u16 value >= this threshold is a sentinel, not a real value
 pub const U16_SENTINEL_THRESHOLD: u16 = 0xFFF9;
 
-/// i16 sentinel values (for signed resolved-px ×10)
+/// i16 sentinel values (for signed resolved-px x10)
 pub const I16_SENTINEL: i16 = 0x7FFF; // 32767
 pub const I16_AUTO: i16 = 0x7FFE; // 32766
 pub const I16_INHERIT: i16 = 0x7FFD; // 32765
@@ -71,13 +63,9 @@ pub const I16_INITIAL: i16 = 0x7FFC; // 32764
 /// Any i16 value >= this threshold is a sentinel
 pub const I16_SENTINEL_THRESHOLD: i16 = 0x7FFC; // 32764
 
-/// A box length slot of [`CompactNodeProps`] (paddings, margins, border widths, insets, gaps).
+/// Box length slot in [`CompactNodeProps`] (paddings, margins, border widths, insets, gaps).
 ///
-/// A px length in THOUSANDTHS of a pixel - the very number a `FloatValue` holds, so a declared px
-/// length is kept exactly - or one of the `PX_SLOT_*` sentinels at the top of the range.
-///
-/// These slots were `i16` tenths of a pixel: `left: 10.04px` was laid out at
-/// 10.0, and a length beyond 3,276.3 px did not fit (A3-core-12).
+/// Stores a px length in thousandths of a pixel (matching `FloatValue`) or a `PX_SLOT_*` sentinel.
 pub type PxSlot = i32;
 /// The slot cannot hold the length (another unit than px, or beyond the
 /// range): read the declared value.
@@ -99,9 +87,7 @@ pub const U32_MAX_CONTENT: u32 = 0xFFFF_FFF9;
 /// Any u32 value >= this threshold is a sentinel
 pub const U32_SENTINEL_THRESHOLD: u32 = 0xFFFF_FFF9;
 
-// =============================================================================
-// Tier 1: u64 bitfield — ALL enum properties
-// =============================================================================
+// Tier 1: u64 bitfield for packed enum properties
 //
 // Bit layout (52 bits used, 12 spare):
 //   [4:0]    display          5 bits  (22 variants)
@@ -148,18 +134,9 @@ pub const WHITE_SPACE_SHIFT: u32 = 45;
 pub const DIRECTION_SHIFT: u32 = 48;
 pub const VERTICAL_ALIGN_SHIFT: u32 = 49;
 pub const BORDER_COLLAPSE_SHIFT: u32 = 52;
-// `cursor` does NOT live in this word. It was given bit 53 for 5 bits, on
-// the belief that everything above `BORDER_COLLAPSE` (52) was free - but
-// `ALIGN_SELF` (53), `JUSTIFY_SELF` (56), `GRID_AUTO_FLOW` (59) and
-// `JUSTIFY_ITEMS` (61) are declared in the SECOND block below and have held
-// 53..=62 since April. Writing a cursor therefore overwrote `align-self`,
-// so `cursor: pointer` on a flex item silently changed its alignment - and
-// because cursor is inheritable, every descendant was mis-aligned too.
-//
-// The word is full: bits 0..=62 are allocated and 63 is
-// `TIER1_POPULATED_BIT`. `cursor` lives in `CompactNodePropsCold::cursor`,
-// which costs nothing because that struct had padding to spare.
-// `tier1_bit_ranges_do_not_overlap` now fails on any future collision.
+// Tier 1 bits 0..=62 are fully allocated (53..=62 hold align/justify/grid-auto-flow,
+// bit 63 is `TIER1_POPULATED_BIT`), so `cursor` lives in `CompactNodePropsCold::cursor`
+// (verified by `tier1_bit_ranges_do_not_overlap`).
 
 // Bit masks
 pub const DISPLAY_MASK: u64 = 0x1F; // 5 bits
@@ -180,8 +157,7 @@ pub const WHITE_SPACE_MASK: u64 = 0x07; // 3 bits
 pub const DIRECTION_MASK: u64 = 0x01; // 1 bit
 pub const VERTICAL_ALIGN_MASK: u64 = 0x07; // 3 bits
 pub const BORDER_COLLAPSE_MASK: u64 = 0x01; // 1 bit
-/// The range of `cursor` CODES (30 variants). This is NOT a tier-1 bit
-/// slot - see the note above the mask block.
+/// Maximum encoded `cursor` value (30 variants; stored in `CompactNodePropsCold::cursor`).
 pub const CURSOR_CODE_MAX: u8 = 0x1F;
 
 pub const ALIGN_SELF_SHIFT: u32 = 53;
@@ -193,18 +169,10 @@ pub const JUSTIFY_SELF_MASK: u64 = 0x07; // 3 bits
 pub const GRID_AUTO_FLOW_MASK: u64 = 0x03; // 2 bits (row/col × dense)
 pub const JUSTIFY_ITEMS_MASK: u64 = 0x03; // 2 bits (start/center/end/stretch)
 
-/// Special value stored in the spare bits [63:51] to indicate this node has
-/// NO tier-1 data (i.e., all defaults).
-///
-/// 0 is a valid all-defaults encoding,
-/// so we use bit 63 as a "tier1 populated" flag. If bit 63 is 0 and all other
-/// bits are 0, it means "all defaults" (`Display::Block`, `Position::Static`, etc.).
-/// We set bit 63 = 1 to mark that the node HAS been populated.
+/// Bit 63 flag marking a populated tier-1 word (all-zero bits 0..=62 encode CSS defaults).
 pub const TIER1_POPULATED_BIT: u64 = 1 << 63;
 
-// =============================================================================
-// Safe from_u8 conversion functions (no transmute!)
-// =============================================================================
+// Safe from_u8 conversion functions
 
 /// Decode display from u8. **0 = Block** (most common HTML default).
 /// Value 31 (0x1F) = sentinel: look up in slow path for uncommon values.
@@ -524,12 +492,8 @@ pub const fn layout_justify_self_from_u8(v: u8) -> LayoutJustifySelf {
     }
 }
 
-// Tier1 uses 0 as the "unset" sentinel for every enum. For justify-items
-// the CSS default is `normal` which behaves as `stretch` on grid items,
-// so 0 must decode to Stretch (not Start). Getting this wrong leaves
-// every unset grid container reporting justify-items: Start, which
-// forces taffy to content-size items instead of stretching them across
-// their column tracks — exactly the calc.c regression.
+// Tier 1 uses 0 as the default bit pattern; `justify-items` defaults to `normal`
+// (behaving as `stretch` on grid items), so 0 must decode to `Stretch`, not `Start`.
 #[inline]
 #[must_use]
 pub const fn layout_justify_items_to_u8(v: LayoutJustifyItems) -> u8 {
@@ -647,14 +611,10 @@ pub const fn layout_clear_to_u8(v: LayoutClear) -> u8 {
     }
 }
 
-/// The slot value of a `font-weight: lighter` that is not resolved yet.
+/// Sentinel for unresolved `font-weight: lighter` in [`CompactTextProps::font_weight`].
 ///
-/// The `font-weight` slot of [`CompactTextProps`] holds the weight in 1/64 steps
-/// (1 -> 64, 400 -> 25600, 1000 -> 64000); `0` is "not declared", which reads as
-/// 400, and the declared 400 is stored as 0 too, so one weight has one encoding.
-/// `bolder` and `lighter` are stored as two sentinels until the builder
-/// resolves them against the parent's weight (CSS Fonts 4 s2.2), so a node's
-/// children always copy a number.
+/// Weights encode in 1/64 steps (1..=1000, with 0 representing unset or 400);
+/// `lighter` and `bolder` stay sentinels until resolved against parent weight.
 pub const FONT_WEIGHT_SLOT_LIGHTER: u16 = 0xFFFD;
 /// The slot value of a `font-weight: bolder` that is not resolved yet (see
 /// [`FONT_WEIGHT_SLOT_LIGHTER`]).
@@ -664,10 +624,7 @@ const FONT_WEIGHT_SLOT_400: u16 = 25_600;
 /// The slot of the weight 1000.
 const FONT_WEIGHT_SLOT_MAX: u16 = 64_000;
 
-/// The `font-weight` slot of `weight`: clamped to 1..=1000, in 1/64 steps, 400 as 0.
-///
-/// A weight is held in thousandths, so every value a stylesheet writes with up
-/// to six binary fraction digits is exact.
+/// Encodes `weight` (clamped to 1..=1000) in 1/64 steps, encoding 400 as 0.
 #[inline]
 #[must_use]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to 64..=64000 first
@@ -739,10 +696,7 @@ pub fn decode_font_stretch_slot(slot: u16) -> StyleFontStretch {
     }
 }
 
-/// The oblique angle slot of [`CompactTextProps`]: the slant in 1/64 degrees.
-///
-/// 14 degrees is 896, `normal` and `italic` are 0. The slot only means something
-/// where the tier-1 style code says oblique.
+/// Encodes an `oblique` slant angle in 1/64 degrees (14 deg = 896; `normal` and `italic` encode as 0).
 #[inline]
 #[must_use]
 #[allow(clippy::cast_possible_truncation)] // clamped to -5760..=5760 first
@@ -802,10 +756,8 @@ pub fn style_font_style_from_slots(code: u8, oblique_slot: i16) -> StyleFontStyl
 #[inline]
 #[must_use]
 pub const fn style_text_align_from_u8(v: u8) -> StyleTextAlign {
-    // Code 0 must decode to the CSS-initial value so an un-written tier1 field (all
-    // zero) yields `start`, not physical `left` — otherwise direction:rtl never
-    // right-aligns (start→right needs the value to actually be `start`). `left`
-    // therefore takes code 4 (swapped with `start`).
+    // Code 0 must decode to CSS initial `start` (not `left`) so RTL text aligns right;
+    // `left` uses code 4 instead.
     match v {
         0 => StyleTextAlign::Start,
         1 => StyleTextAlign::Center,
@@ -1114,11 +1066,8 @@ pub const fn encode_color_u32(c: &ColorU) -> u32 {
     ((c.r as u32) << 24) | ((c.g as u32) << 16) | ((c.b as u32) << 8) | (c.a as u32)
 }
 
-/// Decode a u32 back to `ColorU`. Returns `None` if sentinel (`0x00000000`).
-///
-/// **Limitation:** `rgba(0,0,0,0)` (fully transparent black) also encodes as
-/// `0x00000000` and will be decoded as `None` (unset). This is acceptable
-/// because fully transparent black is visually indistinguishable from unset.
+/// Decodes a `u32` to `ColorU`, returning `None` for the `0x00000000` unset sentinel
+/// (including `rgba(0,0,0,0)`).
 #[inline]
 #[must_use]
 pub const fn decode_color_u32(v: u32) -> Option<ColorU> {
@@ -1133,9 +1082,7 @@ pub const fn decode_color_u32(v: u32) -> Option<ColorU> {
     })
 }
 
-// =============================================================================
-// Tier 1: Encode / Decode
-// =============================================================================
+// Tier 1: encode / decode
 
 /// Pack all 20 enum properties into a single u64.
 #[inline]
@@ -1320,20 +1267,12 @@ pub const fn tier1_is_populated(t1: u64) -> bool {
     (t1 & TIER1_POPULATED_BIT) != 0
 }
 
-// =============================================================================
-// Tier 2: CompactNodeProps — numeric dimensions (64 bytes/node)
-// =============================================================================
+// Tier 2: CompactNodeProps (numeric dimensions)
 
-/// u32 encoding for dimension properties (width, height, min-*, max-*, flex-basis, font-size).
+/// Encodes a `PixelValue` into a `u32` (`[3:0] SizeMetric | [31:4] signed fixed-point x1000`).
 ///
-/// Layout: `[3:0] SizeMetric (4 bits) | [31:4] signed fixed-point ×1000 (28 bits)`
-///
-/// This matches `FloatValue`'s internal representation (isize × 1000).
-/// Range: ±134,217.727 at 0.001 precision (28-bit signed = ±2^27 = ±134,217,728 / 1000).
-///
-/// Sentinel values use the top of the u32 range (0xFFFFFFF9..0xFFFFFFFF).
-///
-/// Encode a `PixelValue` into u32 with `SizeMetric`. Returns `U32_SENTINEL` if out of range.
+/// Range is +-134,217.727 at 0.001 precision; returns `U32_SENTINEL` if out of range
+/// or colliding with the sentinel band (`0xFFFFFFF9..=0xFFFFFFFF`).
 #[inline]
 #[must_use]
 pub fn encode_pixel_value_u32(pv: &PixelValue) -> u32 {
@@ -1347,10 +1286,8 @@ pub fn encode_pixel_value_u32(pv: &PixelValue) -> u32 {
     // raw is range-checked to 28 bits above; reinterpret its low 32 bits for packing.
     let value_bits = i32::try_from(raw).unwrap_or(0).cast_unsigned() << 4;
     let packed = value_bits | metric;
-    // A legitimate small NEGATIVE value with a high metric nibble (e.g. -1 in
-    // vh/vmin/vmax packs to 0xFFFF_FFF9/FA/FB) lands in the reserved sentinel band
-    // [U32_SENTINEL_THRESHOLD, U32_SENTINEL] and decode would misread it as an unset
-    // sentinel. Escape to tier 3 so the real value is stored losslessly instead.
+    // Small negative values with high metric nibbles (e.g. -1 in vh/vmin/vmax) collide
+    // with [U32_SENTINEL_THRESHOLD, U32_SENTINEL]; escape to tier 3 to avoid aliasing.
     if packed >= U32_SENTINEL_THRESHOLD {
         return U32_SENTINEL;
     }
@@ -1365,7 +1302,7 @@ pub const fn decode_pixel_value_u32(encoded: u32) -> Option<PixelValue> {
         return None; // sentinel
     }
     let metric = size_metric_from_u8((encoded & 0xF) as u8);
-    // Cast to i32 FIRST, then arithmetic right-shift to preserve sign bit
+    // Cast to i32 first, then arithmetic right-shift to preserve sign bit
     let value_bits = encoded.cast_signed() >> 4;
     let raw = value_bits as isize; // × 1000
     Some(PixelValue {
@@ -1374,8 +1311,7 @@ pub const fn decode_pixel_value_u32(encoded: u32) -> Option<PixelValue> {
     })
 }
 
-/// Encode an i16 resolved px value (×10). Returns `I16_SENTINEL` if out of range.
-/// Range: -3276.8 ..= +3276.3 px at 0.1px precision.
+/// Encodes an i16 resolved px value (x10, range -3276.8..=+3276.3 px); returns `I16_SENTINEL` if out of range.
 #[inline]
 #[must_use]
 pub fn encode_resolved_px_i16(px: f32) -> i16 {
@@ -1386,10 +1322,8 @@ pub fn encode_resolved_px_i16(px: f32) -> i16 {
     i16::try_from(scaled).unwrap_or(I16_SENTINEL)
 }
 
-/// Encode a length into a box slot ([`PxSlot`]).
-///
-/// A px length as its thousandths, exact up to +-2,147,483.643 px; `PX_SLOT_SENTINEL` for a length
-/// in another unit (it needs a context to resolve) or beyond that.
+/// Encodes a `PixelValue` in px thousandths into a [`PxSlot`], returning `PX_SLOT_SENTINEL`
+/// for non-px units or out-of-range values (exact up to +-2,147,483.643 px).
 #[inline]
 #[must_use]
 pub fn encode_px_slot(length: PixelValue) -> PxSlot {
@@ -1425,15 +1359,8 @@ pub fn decode_px_slot(slot: PxSlot) -> Option<f32> {
     px_slot_length(slot).map(|length| length.number.get())
 }
 
-/// A length as a reader of a slot that is still tenths of a pixel in an `i16` (the border radii,
-/// the border spacing, the tab size) gets it.
-///
-/// A px length within the slot's range in tenths of a pixel, exactly the number `decode` of
-/// [`encode_resolved_px_i16`] gives; any other length (another unit, beyond the range) as it is.
-///
-/// The resting state reads such a property from its slot and every other
-/// state (hover) from the cascade; the cascade's answer goes through this,
-/// so a length is one number whatever state its node is in.
+/// Quantizes a px length to the `i16` tenths-of-a-pixel representation used by legacy slots
+/// (radii, border spacing, tab size) so rest-state slot reads match hover/cascade reads.
 #[inline]
 #[must_use]
 pub fn px_as_a_tenths_slot_reads_it(value: PixelValue) -> PixelValue {
@@ -1443,16 +1370,10 @@ pub fn px_as_a_tenths_slot_reads_it(value: PixelValue) -> PixelValue {
     decode_resolved_px_i16(encode_resolved_px_i16(value.number.get())).map_or(value, PixelValue::px)
 }
 
-/// A border radius for its `i16` slot.
+/// Encodes a border radius for an `i16` tenths-of-a-pixel slot.
 ///
-/// A px radius within the slot's range in tenths of a pixel; `I16_AUTO` for a declared radius the
-/// slot cannot hold (a percentage, an `em`, a radius beyond 3276 px such as the `9999px` of a
-/// pill): the readers ask the cascade for it. `I16_SENTINEL` stays what it was, "no radius
-/// declared", which the readers answer with 0.
-///
-/// Such a radius used to be left out of the slot, and the slot then said
-/// "none declared": `border-radius: 50%` was square at rest and round only
-/// in another state (hover), where the cascade is asked.
+/// Returns `I16_AUTO` for non-px or out-of-range radii (such as `%`, `em`, or `9999px`)
+/// so callers fall back to the cascade rather than treating them as undeclared (`I16_SENTINEL`).
 #[inline]
 #[must_use]
 pub fn encode_radius_i16(radius: PixelValue) -> i16 {
@@ -1479,7 +1400,7 @@ pub fn decode_resolved_px_i16(v: i16) -> Option<f32> {
 /// holds.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub enum CompactLineHeight {
-    /// `normal`, or nothing declared or inherited.
+    /// `normal`, or undeclared / inherited.
     Normal,
     /// A `<number>`: this factor times the node's own font size.
     Factor(f32),
@@ -1504,11 +1425,7 @@ pub fn encode_line_height_factor(factor: f32) -> i16 {
     i16::try_from(scaled).unwrap_or(I16_AUTO)
 }
 
-/// Encode an absolute line-height in px: -px x 100, to the hundredth of a
-/// pixel.
-///
-/// Tenths pitched `line-height: 14pt` lines 18.7px apart instead of 18.67px. Up
-/// to 327.68px; `I16_AUTO` (read the cascade) beyond.
+/// Encodes an absolute `line-height` in px as `-px * 100` (hundredths of a px, up to 327.68px; `I16_AUTO` beyond).
 #[inline]
 #[must_use]
 pub fn encode_line_height_px(px: f32) -> i16 {
@@ -1536,8 +1453,7 @@ pub fn decode_line_height(v: i16) -> CompactLineHeight {
     }
 }
 
-/// Encode a u16 flex value (×100). Returns `U16_SENTINEL` if out of range.
-/// Range: 0.00 ..= 655.27 at 0.01 precision.
+/// Encodes a u16 flex value (x100, range 0.00..=655.27); returns `U16_SENTINEL` if out of range.
 #[inline]
 #[must_use]
 pub fn encode_flex_u16(value: f32) -> u16 {
@@ -1558,23 +1474,15 @@ pub fn decode_flex_u16(v: u16) -> Option<f32> {
     Some(f32::from(v) / 100.0)
 }
 
-/// A flex factor as a reader of its slot gets it (hundredths in a `u16`).
-///
-/// Exactly the number `decode_flex_u16` of `encode_flex_u16` gives, or the factor itself when the
-/// slot cannot hold it (negative, 655.29 and above).
-///
-/// `flex-grow` and `flex-shrink` are read from the slot at rest and from the
-/// cascade in any other state; the cascade's answer goes through this, so a
-/// factor is one number whatever state its node is in (`flex-grow: 0.333`
-/// was 0.33 at rest and 0.333 hovered: with factors that sum to less than 1
-/// the hovered item took another share of the free space).
+/// Quantizes a flex factor to the `u16` hundredths representation used by its compact slot
+/// (or returns `factor` unchanged if out of range) so rest and hover states match.
 #[inline]
 #[must_use]
 pub fn flex_as_its_slot_reads_it(factor: f32) -> f32 {
     decode_flex_u16(encode_flex_u16(factor)).unwrap_or(factor)
 }
 
-/// `SizeMetric` → u8 (4 bits, 12 variants)
+/// `SizeMetric` -> u8 (4 bits, 12 variants)
 #[inline]
 #[must_use]
 pub const fn size_metric_to_u8(m: SizeMetric) -> u8 {
@@ -1594,7 +1502,7 @@ pub const fn size_metric_to_u8(m: SizeMetric) -> u8 {
     }
 }
 
-/// u8 → `SizeMetric`
+/// u8 -> `SizeMetric`
 #[inline]
 #[must_use]
 pub const fn size_metric_from_u8(v: u8) -> SizeMetric {
@@ -1694,15 +1602,9 @@ pub struct CompactNodePropsCold {
     pub grid_row_end: i16,
 
     // --- GPU / hot paint props ---
-    /// Opacity × 254 (0 = fully transparent, 254 = opaque). 255 = unset/default (= 1.0).
+    /// Opacity * 254 (0 = fully transparent, 254 = opaque). 255 = unset/default (= 1.0).
     pub opacity: u8,
-    /// Resolved `cursor`, as a `cursor_to_u8` code (0 = `Default`).
-    ///
-    /// It is INHERITABLE per spec and is resolved on every mouse move, so it
-    /// wants a flat per-node read - but the tier-1 word has no free bits (see
-    /// the note by the bit masks), and taking bit 53 silently overwrote
-    /// `align-self`. This byte fits in padding this struct already had, so the
-    /// read stays one index and the struct does not grow.
+    /// Resolved `cursor` (`cursor_to_u8` code, 0 = `Default`); stored in struct padding because tier 1 is full.
     pub cursor: u8,
     /// Bitflags for properties that are usually unset. Lets the getter
     /// short-circuit without a cascade walk when the value is the default.
@@ -1712,7 +1614,7 @@ pub struct CompactNodePropsCold {
     /// bit 2: `has_box_shadow`
     /// bit 3: `has_text_decoration`          (slow-walk only when set)
     /// bits 4-5: `scrollbar_gutter` (0 = auto default, 1 = stable, 2 = both-edges, 3 = mirror)
-    /// bit 6: `has_background`                (slow-walk only when set; ≈ negative fast path)
+    /// bit 6: `has_background`                (slow-walk only when set; negative fast path)
     /// bit 7: `has_clip_path`                 (slow-walk only when set)
     pub hot_flags: u8,
     /// Second byte of flags for rarely-set properties.
@@ -1749,12 +1651,8 @@ pub const EXTRA_FLAG_HAS_BACKDROP_FILTER: u8 = 1 << 5;
 pub const EXTRA_FLAG_HAS_FILTER: u8 = 1 << 6;
 pub const EXTRA_FLAG_HAS_MIX_BLEND_MODE: u8 = 1 << 7;
 
-// ---- DOM-level rare text prop flags (stored on CompactLayoutCache) ----
-// Each bit = "some node in this DOM declared this property".
-// When clear, cascade walks for that prop anywhere in the DOM
-// necessarily return None → callers can skip the walk and use
-// the default value. Eliminates ~N × IFC-count walks per layout
-// in typical pages where these props are never declared.
+// DOM-level rare text prop flags (`CompactLayoutCache::dom_declared_flags`).
+// When a bit is clear, cascade walks for that property across the DOM return None and can be skipped.
 pub const DOM_HAS_SHAPE_INSIDE: u64 = 1 << 0;
 pub const DOM_HAS_SHAPE_OUTSIDE: u64 = 1 << 1;
 pub const DOM_HAS_TEXT_JUSTIFY: u64 = 1 << 2;
@@ -1789,11 +1687,7 @@ pub const DOM_HAS_TEXT_TRANSFORM: u64 = 1 << 29;
 /// `vertical-align`, a UA default included (table parts, `sub`, `sup`): read
 /// for every inline item, and its tier-1 slot cannot hold a length.
 pub const DOM_HAS_VERTICAL_ALIGN: u64 = 1 << 30;
-/// `zoom` OR `aspect-ratio`.
-///
-/// One bit for the two: both are rare and author-only, a DOM that declares
-/// either reads both from the cascade as before. `zoom` is asked of every node of a new DOM,
-/// `aspect-ratio` in every used-size computation.
+/// Shared DOM-declared flag for `zoom` and `aspect-ratio` (both skip fast-path when clear).
 pub const DOM_HAS_ZOOM_OR_ASPECT_RATIO: u64 = 1 << 31;
 /// `font-variation-settings` with a value other than `normal`.
 pub const DOM_HAS_FONT_VARIATION_SETTINGS: u64 = 1 << 32;
@@ -1805,7 +1699,7 @@ pub const DOM_HAS_FONT_KERNING: u64 = 1 << 34;
 pub const DOM_HAS_FONT_VARIANT_LIGATURES: u64 = 1 << 35;
 /// `font-variant-east-asian` with a value other than `normal`.
 pub const DOM_HAS_FONT_VARIANT_EAST_ASIAN: u64 = 1 << 36;
-/// ONE bit for `font-synthesis-weight`, `-style`, `-small-caps` and `-position`: any of
+/// Single bit for `font-synthesis-weight`, `-style`, `-small-caps` and `-position`: any of
 /// them with a value other than `auto`.
 pub const DOM_HAS_FONT_SYNTHESIS: u64 = 1 << 37;
 /// The DOM declares `text-wrap` with a value other than its initial one.
@@ -1850,13 +1744,8 @@ impl Default for CompactNodeProps {
             margin_right: 0,
             margin_bottom: 0,
             margin_left: 0,
-            // ...except the border widths: an undeclared one is `initial`
-            // (`medium`), NOT 0 px. Its used value depends on the side's
-            // style (CSS Backgrounds 3 s4.3: 0 for none / hidden, else the
-            // width, else medium), so a side with a style and no width has a
-            // 3px border - which a 0 here, indistinguishable from a declared
-            // `0`, made impossible on the normal-state fast path (WPT
-            // border-top-width-medium; `getters::used_border_width`).
+            // Undeclared border widths default to `initial` (`medium`, 3px when border-style != none/hidden),
+            // distinct from a declared `0px`.
             border_top_width: PX_SLOT_INITIAL,
             border_right_width: PX_SLOT_INITIAL,
             border_bottom_width: PX_SLOT_INITIAL,
@@ -1908,9 +1797,7 @@ impl Default for CompactNodePropsCold {
     }
 }
 
-// =============================================================================
-// Tier 2b: CompactTextProps — IFC/text properties (24 bytes/node)
-// =============================================================================
+// Tier 2b: CompactTextProps (IFC/text properties)
 
 /// Compact text/IFC properties for a single node (32 bytes).
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -1924,22 +1811,13 @@ pub struct CompactTextProps {
     /// [`encode_font_stretch_slot`].
     pub font_stretch: u16,
     pub font_family_hash: u64, // FxHash of font-family list (0 = sentinel/unset)
-    /// Split scale by SIGN, see [`decode_line_height`]: zero or negative =
-    /// absolute px x -100 (line-height: 40px -> -4000; an `em` or a
-    /// percentage is computed to px against the declaring node's font size
-    /// first, so its descendants inherit the length), positive = a
-    /// `<number>` x 1000 (1.2 -> 1200, inherited as the number).
-    /// `I16_SENTINEL` = unset ("normal"), `I16_AUTO` = not encodable here
-    /// (viewport units, out of range): read the cascade.
+    /// Split-scale `line-height` (see [`decode_line_height`]): `<= 0` = `-px * 100`, `> 0` = `<number> * 1000`,
+    /// `I16_SENTINEL` = `normal`, `I16_AUTO` = uncacheable (fall back to cascade).
     pub line_height: i16,
     /// The slant of an `oblique` font style in 1/64 degrees (degrees x 64), 0 otherwise:
     /// [`encode_font_oblique_slot`]. Only read where the tier-1 style code says oblique.
     pub font_oblique: i16,
-    /// The three spacings are px lengths in thousandths ([`PxSlot`]), the
-    /// number a declared length has. As tenths in an `i16` a
-    /// `letter-spacing: 0.25px` was set at 0.3 px at rest - 0.05 px off per
-    /// letter, a pixel over a 20-letter label - and at 0.25 px in any other
-    /// state, where the cascade is asked.
+    /// Pixel spacings in thousandths ([`PxSlot`]) so sub-tenth values such as `0.25px` stay exact.
     pub letter_spacing: PxSlot,
     pub word_spacing: PxSlot,
     pub text_indent: PxSlot,
@@ -1961,18 +1839,7 @@ impl Default for CompactTextProps {
     }
 }
 
-// =============================================================================
-// Tier 3: Overflow map — rare/complex properties
-// =============================================================================
-
-// Overflow properties that couldn't fit in Tier 1/2 encoding.
-// Contains the original `CssProperty` values for properties that:
-// - Have `calc()` expressions
-// - Exceed the numeric range of compact encoding
-// - Are rare CSS properties (grid, transforms, etc.)
-// =============================================================================
-// CompactLayoutCache — the top-level container
-// =============================================================================
+// Tier 3 overflow map (calc(), out-of-range, and rare properties) and CompactLayoutCache
 
 /// Three-tier compact layout property cache.
 ///
@@ -1983,38 +1850,20 @@ impl Default for CompactTextProps {
 /// resolved via the slow cascade path in `CssPropertyCache::get_property_slow()`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompactLayoutCache {
-    /// Whether ANY layout-relevant pixel value in this document uses a
-    /// viewport-relative unit (vw/vh/vmin/vmax), detected while the build
-    /// loop extracts those very values (text tier + box dimensions — the set
-    /// that feeds inline collection and measurement).
+    /// True if any layout-relevant length in this document uses viewport units (`vw`/`vh`/`vmin`/`vmax`).
     ///
-    /// Consumers use it to SKIP viewport-based cache invalidation for the
-    /// overwhelmingly common document that never mentions a viewport unit:
-    /// solver3's inline-collection fingerprint folded `ctx.viewport_size`
-    /// into EVERY IFC's key "because vw/vh", so every resize invalidated
-    /// every collection (552 re-collections ≈ 19.6 ms per resize on big.md)
-    /// to protect a feature the document did not use. False negatives are
-    /// impossible for the covered set (the flag is set from the same values
-    /// the cache encodes); a property OUTSIDE the covered set cannot reach
-    /// inline collection, which is the only consumer.
+    /// Lets consumers skip viewport-size cache invalidation on resize when false.
     pub uses_viewport_units: bool,
     /// Tier 1: ALL enum properties bitpacked into u64 per node (8 B/node)
     pub tier1_enums: Vec<u64>,
     /// Tier 2 hot: Layout-critical numeric dimensions per node (108 B/node)
     pub tier2_dims: Vec<CompactNodeProps>,
-    /// Tier 2 cold: Paint-only properties per node (28 B/node)
+    /// Tier 2 cold: Paint-only properties per node (48 B/node)
     pub tier2_cold: Vec<CompactNodePropsCold>,
     /// Tier 2b: Text/IFC properties per node (32 B/node)
     pub tier2b_text: Vec<CompactTextProps>,
-    /// Indices of nodes whose `font_family_hash` changed since the last frame.
-    ///
-    /// Enables **per-node** font dirty tracking instead of the global all-or-nothing
-    /// `font_stacks_hash` XOR approach. When this list is non-empty, only the
-    /// font chains for these specific nodes need to be re-resolved, avoiding O(N)
-    /// re-resolution when a single node's `font-family` changes.
-    ///
-    /// Populated during `build_compact_cache()` by comparing each node's
-    /// `font_family_hash` against `prev_font_hashes`.
+    /// Node indices whose `font_family_hash` changed since `prev_font_hashes`,
+    /// enabling per-node font re-resolution instead of global invalidation.
     pub font_dirty_nodes: Vec<usize>,
     /// Previous frame's per-node `font_family_hash` values.
     ///
@@ -2022,7 +1871,7 @@ pub struct CompactLayoutCache {
     /// which specific nodes' font-family changed (rather than relying on a
     /// collision-prone global XOR hash).
     pub prev_font_hashes: Vec<u64>,
-    /// Reverse map: `font_family_hash` (u64) → actual `StyleFontFamilyVec`.
+    /// Reverse map: `font_family_hash` (u64) -> `StyleFontFamilyVec`.
     ///
     /// Populated during `build_compact_cache()` as a byproduct of hash computation.
     /// Consumers use this to look up font family names from the compact cache hash
@@ -2030,42 +1879,26 @@ pub struct CompactLayoutCache {
     /// on text nodes).
     pub font_hash_to_families:
         alloc::collections::BTreeMap<u64, crate::props::basic::font::StyleFontFamilyVec>,
-    /// True when any node's inline style carries a NON-pseudo dynamic
-    /// condition (viewport/@media, theme, OS, container...). The window uses
-    /// this to decide whether a `DynamicSelectorContext` change (a resize
-    /// crossing a breakpoint, a theme flip) requires rebuilding this cache:
-    /// for the overwhelmingly common condition-free DOM the answer is a
-    /// single bool read.
+    /// True when any node's inline style carries a non-pseudo dynamic condition
+    /// (viewport/@media, theme, OS, container), gating cache rebuilds on context changes.
     pub has_dynamic_conditions: bool,
     /// Bitfield tracking which rare text props are declared *anywhere* in the DOM.
     /// Built once during `build_compact_cache_with_inheritance`. When a bit is
     /// clear, callers (e.g. `translate_to_text3_constraints`) can skip the
-    /// cascade walk for that property — its slow path would always return
+    /// cascade walk for that property -- its slow path would always return
     /// `None` and fall back to the default. See `DOM_HAS_*` constants.
     pub dom_declared_flags: u64,
-    /// Viewport WIDTH thresholds harvested from every inline conditional
-    /// property in the DOM — where a `ViewportWidth` condition can flip.
-    /// Stored as `f32::to_bits` (this struct derives `Eq`); sorted +
-    /// deduped. Together with the author stylesheet's
-    /// `Css::viewport_breakpoints`, these replace the old hardcoded
-    /// breakpoint guess list in the engine's resize decision (a widget
-    /// breakpoint like the ribbon's 720px was invisible to that list, so
-    /// shrinking onto the mobile layout never regenerated).
+    /// Sorted, deduplicated viewport width thresholds (as `f32::to_bits`) from inline conditional
+    /// properties, paired with `Css::viewport_breakpoints` for resize invalidation.
     pub inline_viewport_w: Vec<u32>,
-    /// Viewport HEIGHT thresholds, same contract as `inline_viewport_w`.
+    /// Viewport height thresholds (same contract as `inline_viewport_w`).
     pub inline_viewport_h: Vec<u32>,
     /// An inline conditional property's condition can change with the
     /// viewport's shape alone (an aspect ratio, an orientation, a container
     /// size): a resize that crosses no threshold may still flip it.
     pub inline_viewport_shape: bool,
-    /// The lengths the px slots of `tier2_dims` cannot hold, by node and
-    /// property: a slot is a px length in thousandths ([`PxSlot`]), so an
-    /// inset, margin, padding or border width in another unit (`2em`, `5%`)
-    /// or beyond 2 million px is the sentinel there. The builder writes the
-    /// resting value of each such slot here once, and a reader that meets
-    /// the sentinel takes it from here instead of asking the cascade at
-    /// every read (a box is read several times per layout). Only slots
-    /// whose resting value is an exact length are here.
+    /// Resting values for `tier2_dims` [`PxSlot`] properties that cannot fit inline
+    /// (non-px units such as `em`/`%` or values outside range), avoiding repeated cascade walks.
     pub px_overflow: alloc::collections::BTreeMap<(u32, CssPropertyType), PixelValue>,
 }
 
@@ -2267,7 +2100,7 @@ impl CompactLayoutCache {
         decode_border_collapse(self.tier1_enums[node_idx])
     }
 
-    /// The resolved `cursor` for a node — one byte read.
+    /// Resolved `cursor` for a node (one-byte lookup).
     #[inline]
     #[must_use]
     pub fn get_cursor(&self, node_idx: usize) -> StyleCursor {
@@ -2816,17 +2649,10 @@ impl CompactLayoutCache {
     }
 }
 
-// =============================================================================
-// Helper: encode a CssPropertyValue<PixelValue> into i16 resolved-px
-// =============================================================================
+// Helpers: encode CssPropertyValue<PixelValue> into PxSlot or i16 resolved-px
 
-/// Resolve a `CssPropertyValue`<PixelValue> to an i16 ×10 encoding.
-///
-/// Only handles `Exact(px(...))` values. Everything else → sentinel.
-/// For the compact cache builder, we only pre-resolve absolute pixel values.
-/// Relative units (em, %, etc.) get sentinel and fall back to the slow path.
-/// A box length property for its [`PxSlot`]: an exact length through
-/// [`encode_px_slot`], the keywords as their sentinels.
+/// Encodes a `CssPropertyValue<PixelValue>` into a [`PxSlot`] (thousandths of a pixel)
+/// or keyword sentinel (`PX_SLOT_AUTO`, `PX_SLOT_INITIAL`, `PX_SLOT_INHERIT`, `PX_SLOT_SENTINEL`).
 #[inline]
 #[must_use]
 pub fn encode_css_pixel_as_px_slot(prop: &CssPropertyValue<PixelValue>) -> PxSlot {
@@ -3000,9 +2826,8 @@ mod tests {
 
     #[test]
     fn test_compact_node_props_size() {
-        // 108B hot props: 8×u32 dimensions (32B) + 16×`PxSlot` box model
-        // (64B) + 2×u16 flex (4B) + 2×`PxSlot` gaps (8B). It was 72B while
-        // the 18 box slots were `i16` tenths of a pixel (A3-core-12).
+        // 108B hot props: 8xu32 dimensions (32B) + 16x`PxSlot` box model (64B)
+        // + 2xu16 flex (4B) + 2x`PxSlot` gaps (8B).
         assert_eq!(size_of::<CompactNodeProps>(), 108);
     }
 
@@ -3015,8 +2840,7 @@ mod tests {
         assert_eq!(size_of::<CompactNodePropsCold>(), 48);
     }
 
-    /// A3-core-25: the cascade's flex factor, read in a raised state, is the
-    /// number the slot gives at rest.
+    /// Verifies cascade flex factors match the compact slot quantization across states.
     #[test]
     fn a_flex_factor_is_one_number_in_every_state() {
         for factor in [0.0f32, 0.333, 0.5, 1.0, 1.004, 2.25, 655.0] {
@@ -3035,21 +2859,7 @@ mod tests {
         assert_eq!(size_of::<CompactTextProps>(), 32);
     }
 
-    // ========================================================================
-    // Tier1 enum 0-sentinel contract
-    //
-    // Tier1 packs 20 enums into a single u64. A bit run that is all zeros
-    // must decode to the CSS initial value of that property, because an
-    // unpopulated tier1 field is all zeros. If any encoder shifts so that
-    // `0 -> something-other-than-initial`, every node that didn't explicitly
-    // set the property silently gets the wrong default — which is exactly
-    // how the calc.c grid stretch regression shipped (Start encoded as 0,
-    // so every grid container reported justify-items: Start instead of
-    // the CSS default Stretch-for-grid, collapsing the calc button grid).
-    //
-    // Test invariant: decoding a u8 of 0 for every enum yields the CSS
-    // initial value of that property.
-    // ========================================================================
+    // Tier1 enum 0-sentinel contract: zeroed bit fields must decode to CSS initial values.
 
     #[test]
     fn test_justify_items_zero_is_stretch() {
@@ -3137,11 +2947,7 @@ mod tests {
         assert_eq!(border_collapse_to_u8(StyleBorderCollapse::Separate), 0);
     }
 
-    // ========================================================================
-    // Exhaustive round-trip: every variant of every enum must survive
-    // encode → decode unchanged. Catches any reordering that maps two
-    // different variants to the same u8, or any mask-width mismatch.
-    // ========================================================================
+    // Exhaustive enum encode/decode round-trip tests
 
     macro_rules! roundtrip_all {
         ($name:ident, $to:ident, $from:ident, [$($variant:expr),+ $(,)?]) => {
@@ -3473,13 +3279,7 @@ mod tests {
         [StyleBorderCollapse::Separate, StyleBorderCollapse::Collapse,]
     );
 
-    // ========================================================================
-    // Bit-layout safety: every encoder must produce a u8 whose bits all
-    // fit inside the mask allocated for that property in the tier1 u64.
-    // If an enum grows a new variant that overflows its mask, the encoded
-    // bits would leak into the next property's slot and silently corrupt
-    // unrelated state.
-    // ========================================================================
+    // Bit-layout safety: encoded u8 values must fit within each property's tier1 mask
 
     #[test]
     fn test_encoded_u8_fits_in_tier1_mask() {
@@ -3599,13 +3399,7 @@ mod tests {
         );
     }
 
-    // ========================================================================
-    // Empty tier1 decodes to all-initial — this is the core contract that
-    // was violated by the pre-fix justify_items encoding. An empty u64 with
-    // only TIER1_POPULATED_BIT set must decode every property to its CSS
-    // initial value; this is how `build_compact_cache` can leave unspecified
-    // properties at 0 and still produce the correct cascade result.
-    // ========================================================================
+    // Empty tier1 (only TIER1_POPULATED_BIT set) decodes to CSS initial values
 
     #[test]
     fn test_empty_tier1_decodes_to_initial_values() {
@@ -3645,9 +3439,7 @@ mod autotest_generated {
     use super::*;
     use crate::props::basic::length::PercentageValue;
 
-    // =========================================================================
     // Shared fixtures
-    // =========================================================================
 
     const ALL_DISPLAY: [LayoutDisplay; 25] = [
         LayoutDisplay::Block,
@@ -3705,8 +3497,7 @@ mod autotest_generated {
         SizeMetric::Vmax,
     ];
 
-    /// Build a `PixelValue` straight from the raw fixed-point isize (×1000),
-    /// bypassing the f32 constructor so boundary rows are exact.
+    /// Builds a `PixelValue` directly from raw fixed-point thousandths (x1000) for exact boundary tests.
     fn pv_raw(metric: SizeMetric, raw: isize) -> PixelValue {
         PixelValue {
             metric,
@@ -3767,8 +3558,7 @@ mod autotest_generated {
             }
         }
 
-        /// Every field at its highest-numbered variant — the worst case for a
-        /// mask that is one bit too narrow.
+        /// Sets every field to its highest-numbered variant to catch narrow bit masks.
         const fn saturated() -> Self {
             Self {
                 display: LayoutDisplay::Contents,
@@ -3845,10 +3635,7 @@ mod autotest_generated {
         }
     }
 
-    // =========================================================================
-    // u8 decoders — every byte outside the variant range must fall back to the
-    // CSS initial value (the u8-0 slot), never panic, never alias a real variant
-    // =========================================================================
+    // u8 decoders: out-of-range bytes must fall back to the CSS initial value without panicking
 
     /// `first_invalid` = the first u8 that has no variant. Every byte from there
     /// to `u8::MAX` must decode to `initial`.
@@ -4248,7 +4035,7 @@ mod autotest_generated {
     fn vertical_align_percentage_and_length_collapse_to_baseline() {
         // Documented lossy fallback: the 3-bit tier1 slot cannot carry a
         // length/percentage payload, so these must encode as 0 (Baseline) and
-        // the caller is expected to take the slow path. What must NOT happen is
+        // the caller is expected to take the slow path. What must not happen is
         // an out-of-range u8 leaking into the border-collapse bit next door.
         for v in [
             StyleVerticalAlign::Percentage(PercentageValue::new(0.0)),
@@ -4276,9 +4063,7 @@ mod autotest_generated {
         );
     }
 
-    // =========================================================================
-    // Tier1 u64 packing — field isolation, saturation, arbitrary input
-    // =========================================================================
+    // Tier1 u64 packing: field isolation, saturation, and arbitrary input
 
     #[test]
     fn tier1_each_field_at_max_does_not_leak_into_any_other_field() {
@@ -4452,9 +4237,7 @@ mod autotest_generated {
         }
     }
 
-    // =========================================================================
     // Packed border styles (u16, four nibbles)
-    // =========================================================================
 
     #[test]
     fn border_styles_packed_roundtrip_for_all_10000_combinations() {
@@ -4521,9 +4304,7 @@ mod autotest_generated {
         }
     }
 
-    // =========================================================================
     // Colors (u32 0xRRGGBBAA)
-    // =========================================================================
 
     #[test]
     fn color_u32_channel_order_is_rrggbbaa() {
@@ -4604,9 +4385,7 @@ mod autotest_generated {
         );
     }
 
-    // =========================================================================
-    // PixelValue u32 (4-bit metric + 28-bit signed fixed-point ×1000)
-    // =========================================================================
+    // PixelValue u32 (4-bit metric + 28-bit signed fixed-point x1000)
 
     #[test]
     fn pixel_value_u32_sentinels_all_decode_to_none_and_are_distinct() {
@@ -4698,28 +4477,8 @@ mod autotest_generated {
 
     #[test]
     fn pixel_value_u32_negative_0_001_in_vh_vmin_vmax_collides_with_sentinels() {
-        // BUG (encode_pixel_value_u32 / decode_pixel_value_u32):
-        //
-        // raw == -1 (i.e. -0.001 of a unit) sign-extends to 0xFFFF_FFFF, and
-        // `<< 4` leaves 0xFFFF_FFF0. ORing in a metric nibble >= 9 pushes the
-        // word into the reserved sentinel band (>= 0xFFFF_FFF9):
-        //
-        //   -0.001vh   → 0xFFFF_FFF9 == U32_MAX_CONTENT
-        //   -0.001vmin → 0xFFFF_FFFA == U32_MIN_CONTENT
-        //   -0.001vmax → 0xFFFF_FFFB == U32_INITIAL
-        //
-        // So a legal (if tiny) negative viewport-relative length is written into
-        // the cache as `max-content` / `min-content` / `initial`, and the decoder
-        // reports None (unset) instead of the value. The encoder's range check
-        // guards the 28-bit magnitude but not the sentinel band it lands in.
-        //
-        // Fix would be to reject any encoding that lands >= U32_SENTINEL_THRESHOLD
-        // and escape to tier 3 instead.
-        // FIXED (as this test's own comment prescribed): a raw -1 with a high metric
-        // nibble packs into the reserved sentinel band, so the encoder now ESCAPES it to
-        // U32_SENTINEL (tier 3) rather than emitting a value that decodes as a wrong,
-        // aliased sentinel. decode() therefore returns None ("not in the fast cache —
-        // look in tier 3"), which is the safe, non-aliasing outcome.
+        // Tiny negative values in high metric nibbles (vh/vmin/vmax) pack into the sentinel band,
+        // so encode_pixel_value_u32 escapes them to U32_SENTINEL (tier 3) and decode returns None.
         for metric in [SizeMetric::Vh, SizeMetric::Vmin, SizeMetric::Vmax] {
             let pv = pv_raw(metric, -1);
             let encoded = encode_pixel_value_u32(&pv);
@@ -4735,9 +4494,7 @@ mod autotest_generated {
         }
     }
 
-    // =========================================================================
-    // Resolved px i16 (×10)
-    // =========================================================================
+    // Resolved px i16 (x10)
 
     #[test]
     fn resolved_px_i16_nan_and_infinity_are_defined_and_do_not_panic() {
@@ -4799,9 +4556,7 @@ mod autotest_generated {
         }
     }
 
-    // =========================================================================
-    // Flex u16 (×100)
-    // =========================================================================
+    // Flex u16 (x100)
 
     #[test]
     fn flex_u16_nan_infinity_and_negatives_are_defined_and_do_not_panic() {
@@ -4853,9 +4608,7 @@ mod autotest_generated {
         }
     }
 
-    // =========================================================================
-    // encode_css_pixel_as_i16 — CssPropertyValue → i16 keyword sentinels
-    // =========================================================================
+    // encode_css_pixel_as_i16 keyword sentinels
 
     #[test]
     fn css_pixel_as_i16_maps_every_keyword_to_its_own_sentinel() {
@@ -4925,9 +4678,7 @@ mod autotest_generated {
         }
     }
 
-    // =========================================================================
-    // CompactLayoutCache — constructor invariants, bounds, predicates
-    // =========================================================================
+    // CompactLayoutCache constructor invariants, bounds, and predicates
 
     #[test]
     fn empty_cache_is_the_neutral_element() {
@@ -5263,7 +5014,7 @@ mod autotest_generated {
         }
 
         let mut c = CompactLayoutCache::empty();
-        // Nothing declared: every query is false, including the degenerate ones.
+        // With no flags declared, every query returns false.
         for f in flags {
             assert!(!c.dom_declared(f));
         }
@@ -5331,9 +5082,7 @@ mod autotest_generated {
         let _ = c.get_font_family_hash(1);
     }
 
-    // =========================================================================
-    // Struct layout — the compact cache's whole point is its byte budget
-    // =========================================================================
+    // Struct layout byte budgets
 
     #[test]
     fn compact_structs_stay_within_their_documented_byte_budget() {
@@ -5420,19 +5169,9 @@ mod autotest_generated {
         assert_eq!(seen.len(), all.len(), "every variant needs its own code");
     }
 
-    /// No two tier-1 fields may share a bit.
+    /// Verifies pairwise that no two tier-1 bit fields overlap.
     ///
-    /// This replaces a test that checked the newest slot against the two
-    /// neighbours its author had in mind. That is not enough: `cursor` was
-    /// given bit 53 "above BORDER_COLLAPSE (52)", was duly checked against
-    /// `BORDER_COLLAPSE` and `TIER1_POPULATED_BIT`, passed — and landed
-    /// squarely on `ALIGN_SELF`, which is declared in a separate block 24
-    /// lines further down. Writing a `cursor` overwrote the node's
-    /// `align-self`, and since cursor is inheritable it did so for every
-    /// descendant as well.
-    ///
-    /// A pairwise check over EVERY field cannot be fooled that way, so the
-    /// list below must gain a row whenever a slot is added.
+    /// Update the field table below whenever a tier-1 slot is added or moved.
     #[test]
     fn tier1_bit_ranges_do_not_overlap() {
         let fields: &[(&str, u32, u64)] = &[

@@ -1,29 +1,13 @@
-//! DualSense / DualShock 4 INPUT-REPORT parser (8f-i-a-i-b): the pad's IMU
-//! and touch surface on desktop, read off the raw HID stream that 9f-i
-//! landed and keyed by the per-instance identity 8f-i-a-i gave every
-//! device - so two identical pads stay two pads.
+//! DualSense and DualShock 4 HID input-report parser for desktop IMU, buttons, and touchpad state.
 //!
-//! The layouts are the public ones the Linux `hid-playstation` driver
-//! documents (checked against the kernel source before this was written):
+//! Report layouts follow the Linux `hid-playstation` driver:
+//! - DualSense: USB `0x01` (64 bytes, payload at offset 1); Bluetooth `0x31` (78 bytes, offset 2,
+//!   trailing CRC-32 seeded with `0xA1`). Touch surface is 1920x1080.
+//! - DualShock 4: USB `0x01` (offset 1); Bluetooth `0x11` (offset 3, same CRC-32 tail). Touch
+//!   surface is 1920x942.
 //!
-//! * DualSense: USB report `0x01`, 64 bytes, the input struct at offset 1; Bluetooth report `0x31`,
-//!   78 bytes, the same struct at offset 2 and a CRC32 over everything before the last four bytes,
-//!   seeded with `0xA1`. Gyro is `raw / 1024` deg/s, accel `raw / 8192` g, the touch surface 1920 x
-//!   1080.
-//! * DualShock 4: USB report `0x01` (common struct at offset 1), Bluetooth `0x11` (offset 3,
-//!   CRC-tailed the same way). Same sensor resolutions, touch surface 1920 x 942.
-//!
-//! Pure functions over bytes, so every branch is unit-tested with synthetic
-//! reports; the platform-independent publish step lives in `mod.rs`.
-//!
-//! The per-pad calibration IS applied when the caller has read it
-//! (`parse_with`, 8f-i-a-i-b-i - `gamepad/mod.rs` reads the feature report
-//! once per pad through `extra/hid::feature_report`); `parse` alone stays
-//! nominal. The original note, kept for the history:
-//! What WAS NOT applied: the per-pad calibration the kernel reads from
-//! feature report `0x05` (bias and per-axis sensitivity). The nominal
-//! resolutions are what every user-space reader without that report uses;
-//! logged as 8f-i-a-i-b-i.
+//! Nominal sensor scales are `raw / 1024` deg/s (gyro) and `raw / 8192` g (accel); `parse_with`
+//! applies per-pad factory calibration from the feature report when provided.
 
 use azul_core::{gamepad::GamepadButton, hid::HidDevice};
 
@@ -49,7 +33,7 @@ const DS_TOUCHPAD_HEIGHT: f32 = 1080.0;
 const DS4_TOUCHPAD_WIDTH: f32 = 1920.0;
 const DS4_TOUCHPAD_HEIGHT: f32 = 942.0;
 const INPUT_CRC32_SEED: u8 = 0xa1;
-/// The CRC seed of FEATURE reports (the calibration report over Bluetooth).
+/// CRC-32 seed for Bluetooth feature reports (calibration).
 const FEATURE_CRC32_SEED: u8 = 0xa3;
 /// DualSense calibration: feature report 0x05, 41 bytes on both transports.
 const DS_FEATURE_REPORT_CALIBRATION: u8 = 0x05;
@@ -83,9 +67,8 @@ impl PlayStationPad {
     }
 }
 
-/// One decoded input report, in `GamepadState`'s units and conventions:
-/// sticks `-1..1` with y UP, triggers `0..1`, gyro rad/s, accel m/s²,
-/// touch normalized `0..1` with the origin BOTTOM-LEFT.
+/// Decoded input report in `GamepadState` conventions: sticks `-1..1` (y up), triggers `0..1`,
+/// gyro in rad/s, accel in m/s^2, and normalized `0..1` touch coordinates with bottom-left origin.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PadSample {
     pub buttons: u32,
@@ -124,9 +107,8 @@ pub fn transport_of(pad: PlayStationPad, bytes: &[u8]) -> Option<Transport> {
     }
 }
 
-/// One axis of the pad's factory calibration (8f-i-a-i-b-i): the kernel's
-/// `ps_calibration_data` - `calibrated = (raw - bias) * numer / denom`, in
-/// the pad's own raw units, BEFORE the nominal 1024 / 8192 conversion.
+/// Single-axis factory calibration (`calibrated = (raw - bias) * sens_numer / sens_denom`) in
+/// raw sensor units before the nominal 1024 / 8192 conversion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AxisCalibration {
     pub bias: i32,
@@ -150,8 +132,8 @@ impl AxisCalibration {
     }
 }
 
-/// The per-pad calibration the pad reports in its calibration feature
-/// report (8f-i-a-i-b-i): gyro pitch / yaw / roll and accel x / y / z.
+/// Per-pad factory calibration read from the calibration feature report (gyro pitch/yaw/roll and
+/// accel x/y/z).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PadCalibration {
     pub gyro: [AxisCalibration; 3],
@@ -177,18 +159,14 @@ pub const fn calibration_report(pad: PlayStationPad, transport: Transport) -> (u
     }
 }
 
-/// Decode a calibration feature report (8f-i-a-i-b-i), the layout the kernel's
-/// `dualsense_get_calibration_data` / `dualshock4_get_calibration_data` read.
-/// BLIND per the user's ruling - written from that source, not from a pad.
+/// Decodes a calibration feature report matching the Linux `dualsense_get_calibration_data` and
+/// `dualshock4_get_calibration_data` layouts.
 ///
-/// Offsets (after the id at 0): gyro pitch / yaw / roll BIAS at 1 / 3 / 5;
-/// then the six gyro plus / minus values - `pitch+ pitch- yaw+ yaw- roll+
-/// roll-` on the DualSense and the DS4 over USB, but `pitch+ yaw+ roll+
-/// pitch- yaw- roll-` on the DS4 over Bluetooth; gyro speed plus / minus at
-/// 19 / 21; accel x / y / z plus / minus at 23 .. 33. Over Bluetooth the
-/// last four bytes are the feature CRC (seed 0xA3). A report whose ranges
-/// are zero (a pad answering before it is ready, the DS4 over Bluetooth is
-/// known to) is rejected so the caller can retry or stay nominal.
+/// Layout after report ID byte 0: gyro pitch/yaw/roll biases at offsets 1/3/5; six gyro
+/// plus/minus values (`pitch+/pitch-/yaw+/yaw-/roll+/roll-` on DualSense and DS4 USB, or
+/// `pitch+/yaw+/roll+/pitch-/yaw-/roll-` on DS4 Bluetooth); gyro speed plus/minus at 19/21; accel
+/// x/y/z plus/minus at `23..33`; and a 4-byte CRC-32 (seed `0xA3`) over Bluetooth. Returns `None`
+/// if any range is zero (such as an unready DS4 over Bluetooth).
 #[must_use]
 pub fn parse_calibration(
     pad: PlayStationPad,
@@ -257,12 +235,10 @@ pub fn parse(pad: PlayStationPad, bytes: &[u8]) -> Option<PadSample> {
     parse_with(pad, bytes, None)
 }
 
-/// Decode one raw input report from a PlayStation pad. `bytes` is the report
-/// exactly as the platform handed it, report id in `bytes[0]` (hidraw,
-/// IOKit and raw input all include it for a device that uses ids). `None`
-/// for a report that is not an input report, is the wrong size, or fails
-/// its Bluetooth CRC. The pad's calibration is applied to gyro and accel
-/// when the caller has read it (8f-i-a-i-b-i); nominal otherwise.
+/// Decodes a raw PlayStation HID input report whose report ID is at `bytes[0]`.
+///
+/// Returns `None` for non-input reports, invalid lengths, or failed Bluetooth CRCs. Applies
+/// `calibration` to gyro and accel when provided, otherwise uses nominal scales.
 #[must_use]
 pub fn parse_with(
     pad: PlayStationPad,
@@ -420,8 +396,7 @@ fn trigger(v: u8) -> f32 {
     f32::from(v) / 255.0
 }
 
-/// Raw sensor words into the pad's raw units, calibrated when the pad's
-/// calibration is known (8f-i-a-i-b-i), as they are otherwise.
+/// Converts raw sensor words to calibrated raw units if `axes` is provided, otherwise nominal `f32`.
 fn calibrated(raw: [i16; 3], axes: Option<[AxisCalibration; 3]>) -> [f32; 3] {
     match axes {
         Some(a) => [a[0].apply(raw[0]), a[1].apply(raw[1]), a[2].apply(raw[2])],
@@ -437,10 +412,8 @@ fn accel_ms2(raw: [f32; 3]) -> [f32; 3] {
     raw.map(|v| v / ACC_RES_PER_G * G_TO_MS2)
 }
 
-/// `struct dualsense_touch_point` / `dualshock4_touch_point`: `contact`
-/// (bit 7 SET = no finger; low bits = a finger id that increments per
-/// touch), then 12-bit x and y packed into three bytes. Normalized with the
-/// origin bottom-left, as `GamepadState::touchpad_y` specifies.
+/// Decodes a `dualsense_touch_point` / `dualshock4_touch_point` entry (`contact` bit 7 set means
+/// no finger) into normalized `0..1` coordinates with bottom-left origin.
 fn touch_point(q: &[u8], width: f32, height: f32) -> Option<(f32, f32)> {
     if q.len() < 4 || q[0] & 0x80 != 0 {
         return None;
@@ -484,7 +457,7 @@ pub fn input_crc32(data: &[u8]) -> u32 {
     crc32_seeded(INPUT_CRC32_SEED, data)
 }
 
-/// CRC-32 of a FEATURE report: the seed byte 0xA3 followed by `data`.
+/// CRC-32 of a feature report: seed byte `0xA3` followed by `data`.
 #[must_use]
 pub fn feature_crc32(data: &[u8]) -> u32 {
     crc32_seeded(FEATURE_CRC32_SEED, data)
@@ -553,7 +526,7 @@ mod tests {
         // speed plus + minus = 2000 = 2 * range -> 2048 raw units per unit
         put(&mut b, 19, 1000);
         put(&mut b, 21, 1000);
-        // accel: x range 2g = 10240 (1.25 * 8192), y / z nominal, centred
+        // accel: x range 2g = 10240 (1.25 * 8192), y / z nominal, centered
         put(&mut b, 23, 5120);
         put(&mut b, 25, -5120);
         put(&mut b, 27, 4096);

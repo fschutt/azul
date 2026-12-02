@@ -1,11 +1,7 @@
-//! `SharedBytes`: one immutable byte allocation shared across the C API.
+//! Reference-counted immutable byte slice (`Arc<[u8]>`) shared across the C API.
 //!
-//! A `U8Vec` owns a `Vec`'s allocation and copies it on `clone`; an app that
-//! hands azul the bytes of a font it also keeps (for its own PDF export, for
-//! saving) held them twice. A `SharedBytes` is a reference to an `Arc<[u8]>`:
-//! every clone - the app's, azul's font registry, every face loaded from it -
-//! is the same allocation, freed when the last one is dropped. Its bytes are
-//! never written through it (there is no mutator), so sharing them is sound.
+//! Clones share the underlying allocation without copying until the last handle
+//! is dropped, and no mutators exist so concurrent sharing is sound.
 
 use alloc::sync::Arc;
 use core::{
@@ -16,12 +12,11 @@ use core::{
 
 use crate::corety::U8Vec;
 
-/// A reference-counted, immutable byte buffer: an `Arc<[u8]>` behind a C
-/// layout (its data pointer and length). Cloning it shares the bytes.
+/// Reference-counted immutable byte buffer (`Arc<[u8]>`) shared across clones without copying.
 #[repr(C)]
 pub struct SharedBytes {
-    /// `Arc::into_raw` of the `Arc<[u8]>`, as the data pointer; null for a
-    /// zeroed handle (no bytes, nothing to free).
+    /// Raw pointer from `Arc::into_raw` on `Arc<[u8]>`, or null for a zeroed empty handle with
+    /// no backing allocation.
     ptr: *const u8,
     /// The number of bytes.
     len: usize,
@@ -40,9 +35,8 @@ impl SharedBytes {
         Self { ptr, len }
     }
 
-    /// The bytes of `bytes`, copied once into the one shared allocation (a
-    /// `Vec`'s buffer cannot become an `Arc<[u8]>` without a copy: the counts
-    /// sit in front of the bytes). Every clone afterwards shares it.
+    /// Copies `bytes` into a single reference-counted allocation so subsequent clones share the
+    /// underlying buffer.
     #[must_use]
     // an API method: the C API hands the value over (api.json), so the signature is fixed
     #[allow(clippy::needless_pass_by_value)]
@@ -60,7 +54,7 @@ impl SharedBytes {
             })
     }
 
-    /// The bytes.
+    /// The bytes, borrowed (valid while this handle lives)
     #[must_use]
     pub const fn as_slice(&self) -> &[u8] {
         if self.ptr.is_null() {
@@ -71,7 +65,7 @@ impl SharedBytes {
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
     }
 
-    /// The number of bytes.
+    /// The number of bytes
     #[must_use]
     pub const fn len(&self) -> usize {
         self.len
@@ -83,13 +77,13 @@ impl SharedBytes {
         self.len == 0
     }
 
-    /// A copy of the bytes as a `U8Vec`.
+    /// A copy of the bytes
     #[must_use]
     pub fn copy_to_vec(&self) -> U8Vec {
         U8Vec::from_vec(self.as_slice().to_vec())
     }
 
-    /// Whether `other` shares this handle's allocation (not merely equal bytes).
+    /// Whether `other` is a handle of the same allocation (not merely equal bytes)
     #[must_use]
     pub fn shares_with(&self, other: &Self) -> bool {
         !self.ptr.is_null() && core::ptr::eq(self.ptr, other.ptr)
@@ -167,14 +161,13 @@ impl Hash for SharedBytes {
     }
 }
 
-/// Guards of the 2026-11-21 audit, area A8 (`audit/A8.md`, A8-26).
+/// Reference-counting and zeroed-handle regression tests for [`SharedBytes`].
 #[cfg(test)]
 mod audit_a8_tests {
     use super::*;
 
-    /// A clone and the `Arc` handed out share the caller's allocation; the
-    /// bytes outlive every handle but the last; a zeroed handle is empty and
-    /// frees nothing.
+    /// Verifies that clones share the caller's allocation, data outlives early
+    /// handle drops, and a zeroed handle is empty and does not deallocate.
     #[test]
     fn clones_share_one_allocation_that_outlives_the_first_handle() {
         let arc: Arc<[u8]> = Arc::from(&b"font bytes"[..]);

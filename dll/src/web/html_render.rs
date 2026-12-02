@@ -1,11 +1,8 @@
-//! Render azul DOM tree to HTML with a CSS stylesheet built from the StyledDom cascade.
+//! Renders an Azul `Dom` to HTML with `#az_N` CSS rules from the `StyledDom` cascade.
 //!
-//! **Architecture**: Azul runs its full CSS cascade on the server (Dom → StyledDom),
-//! resolving ALL conditions (OS, theme, viewport, container, language). The computed
-//! styles are then emitted as `#az_N { ... }` rules. Only interactive pseudo-states
-//! (`:hover`, `:focus`, `:active`) remain as CSS rules for the browser.
-//!
-//! Images are collected and served at `/az/img/{id}`, fonts at `/az/font/{id}`.
+//! Resolves conditional rules (`@media`, OS, theme, language) server-side; only interactive
+//! pseudo-states (`:hover`, `:focus`, `:active`) remain in CSS. Images are served at
+//! `/az/img/{id}` and fonts at `/az/font/{id}`.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -60,12 +57,8 @@ pub struct RenderOutput {
     pub callbacks: Vec<DiscoveredCallback>,
 }
 
-/// Render the initial full HTML page for a route.
-///
-/// 1. Calls the layout callback → `Dom`
-/// 2. Runs Azul's full cascade → `StyledDom` (all conditions resolved server-side)
-/// 3. Walks the StyledDom and emits HTML + `#az_N` stylesheet rules from computed styles
-/// 4. Pseudo-states (`:hover`, `:focus`, `:active`) emitted as CSS rules for the browser
+/// Renders the initial full HTML page for a route (`Dom` -> `StyledDom` -> HTML + CSS),
+/// resolving static cascade conditions server-side while keeping pseudo-state rules.
 pub fn render_initial_page(
     app_data: &RefAny,
     layout_callback: &LayoutCallback,
@@ -76,24 +69,11 @@ pub fn render_initial_page(
     active_route: Option<&RouteMatch>,
     bundled_fonts: &[azul_core::resources::NamedFont],
 ) -> RenderOutput {
-    // M8.7c-3 hydration snapshot. Pulled from app_data so the wasm
-    // client can reconstruct a valid RefAny in linear memory before
-    // calling user callbacks. type_id matches what the C-side
-    // AZ_REFLECT_JSON macro hashed at compile time; `json` is the
-    // user's toJson(refany) serialization (the same one validate()
-    // checks at startup).
-    //
-    // M9-review: convert `type_id` from native to synthetic space.
-    // The C-side `_MyDataModel_RttiTypeId = (uint64_t)&_RttiTypePtrId`
-    // captures the NATIVE address of `_RttiTypePtrId`. The cb's
-    // lifted `adrp + add` computes the SAME identifier via
-    // synth_base + file_offset → a SYNTH address. For `isType` to
-    // succeed, both sides need the same value; we translate the
-    // server's natively-captured type_id into synth space here.
+    // Extract hydration snapshot (`type_id` + serialized JSON) so the wasm client can rebuild
+    // `RefAny` before invoking callbacks, translating native addresses into synth space to match
+    // lifted `adrp + add` computations.
     let native_type_id = app_data.get_type_id();
-    // Translate the natively-captured type_id into the lifter's synth-address
-    // space so the wasm-side `isType` matches. Without the transpiler there is no
-    // synth space (and no symbol_table module), so the native id is used as-is.
+    // Map `type_id` into synth space when `web-transpiler` is enabled so wasm `isType` checks match.
     #[cfg(feature = "web-transpiler")]
     let hydrate_type_id = super::symbol_table::get()
         .and_then(|t| t.native_to_synth(native_type_id as usize))
@@ -105,12 +85,8 @@ pub fn render_initial_page(
         azul_core::json::OptionJson::Some(j) => format!("{}", j),
         azul_core::json::OptionJson::None => String::from("null"),
     };
-    // The app registers `set_deserialize_fn` in its `main()`, which never runs
-    // in the guest — so the client can only learn the address from here. Ship
-    // it in SYNTH space (same translation the type_id gets) and let the loader
-    // reconstruct the model from `json` instead of the raw byte image, which is
-    // only meaningful for POD state (see doc/web-json-hydrate-plan.md). `0`
-    // means "no reflection registered" and keeps the raw-bytes path.
+    // Ship `set_deserialize_fn` in synth space (`0` if unreflected, keeping the raw-bytes path)
+    // because `main()` does not run in the guest.
     let native_deser_fn = app_data.get_deserialize_fn();
     #[cfg(feature = "web-transpiler")]
     let hydrate_deser_fn = if native_deser_fn == 0 {
@@ -123,12 +99,7 @@ pub fn render_initial_page(
     };
     #[cfg(not(feature = "web-transpiler"))]
     let hydrate_deser_fn = native_deser_fn as u64;
-    // S1 generic hydration: embed the model's exact byte image
-    // so the JS bootstrap can rebuild ANY plain-old-data model (the legacy
-    // "json" int only covered hello-world's 4-byte counter — a larger model
-    // got a 4-byte allocation and every field past offset 4 corrupted the
-    // bump heap). Models holding native pointers (AzString etc.) still need
-    // the user's fromJson path; raw bytes are correct for POD state.
+    // Embed raw bytes for plain-old-data models (types with native pointers use `fromJson` instead).
     let (hydrate_size, hydrate_bytes_hex) = {
         let len = app_data.get_data_len();
         let ptr = app_data.get_data_ptr() as *const u8;
@@ -150,12 +121,7 @@ pub fn render_initial_page(
         active_route,
     );
 
-    // Was `if cfg!(debug_assertions)` around a raw eprintln walk, justified as
-    // "only in debug builds to avoid polluting production stderr". That made
-    // the two profiles do different amounts of WORK — this walks the entire
-    // DOM — and put the diagnostic out of reach precisely where you would want
-    // it, on a deployed server. `log::debug!` is off by default and turns on
-    // with AZ_LOG=debug, in either profile. Same behaviour, opt-in either way.
+    // Gate DOM tree logging on `log::debug!` (`AZ_LOG=debug`) rather than build profile.
     if log::log_enabled!(log::Level::Debug) {
         let mut debug_counter = 0;
         debug_print_dom(&dom, 0, &mut debug_counter);
@@ -203,14 +169,8 @@ pub fn render_initial_page(
         ctx.fonts.len(),
     );
 
-    // 4. Generate preload hints + loader JS now that the walk has populated `ctx.callbacks`. The
-    //    preload hints list every discovered callback's `/az/cb/{name}.{hash}.wasm` URL so the
-    //    browser warms its cache; the server still answers each one with a tiny stub (or 404) until
-    //    the remill-based lift in Phase C is wired up.
-    //
-    //    M8.3 also adds a `/az/layout/{name}.{hash}.wasm` hint for the
-    //    route's layout callback so the browser fetches it in parallel
-    //    with the per-callback modules.
+    // 4. Generate preload hints for discovered callbacks (`/az/cb/...`) and layout (`/az/layout/...`),
+    //    plus loader JS.
     let layout_cb_name = super::resolve_fn_ptr(layout_callback.cb as usize).name;
     let layout_cb_hash = super::fnv1a64_hex(layout_cb_name.as_bytes());
     let layout_preload_hint = format!(
@@ -230,15 +190,7 @@ pub fn render_initial_page(
     // 5. Build stylesheet
     let stylesheet = build_stylesheet(&ctx);
 
-    // M8.7c-3 hydration payload. The wasm bootstrap reads this
-    // block, allocates a wasm-side AzRefAny + RefCount +
-    // RefCountInner + user-data tree, and uses the resulting ptr
-    // as the refany arg when invoking user callbacks.
-    //
-    // Encoding: a single JSON object with the type_id (as a decimal
-    // string — JS Number can't hold u64 losslessly so we BigInt-parse)
-    // and the user's toJson serialization. For hello-world.c the
-    // serialization is just the integer counter.
+    // Embed hydration JSON (`type_id` as decimal string for JS BigInt precision, plus `toJson` data).
     let hydrate_block = format!(
         r#"<script id="az-hydrate" type="application/json">{{"type_id":"{}","json":{},"size":{},"bytes":"{}","deserialize_fn":{}}}</script>"#,
         hydrate_type_id, hydrate_json, hydrate_size, hydrate_bytes_hex, hydrate_deser_fn,
@@ -295,7 +247,7 @@ fn build_stylesheet(ctx: &RenderContext) -> String {
     parts.join("\n")
 }
 
-/// State accumulated during StyledDom → HTML rendering.
+/// State accumulated during `StyledDom` -> HTML rendering.
 struct RenderContext {
     node_counter: usize,
     callback_count: usize,
@@ -429,13 +381,8 @@ impl RenderContext {
         attrs
     }
 
-    /// `<transient-window>` on the web: there is no OS popup to open, so the
-    /// node stays a `<div>` inside the page, positioned by its UA CSS
-    /// (`position: absolute; top: 100%` — emitted from the cascade like any
-    /// other computed style), shown or hidden by `open`, and placed on the
-    /// requested edge of its parent. `dismiss=outside|escape` is served by
-    /// one page-level listener that flips `data-open` on an outside click /
-    /// Escape — the same light-dismiss contract as the native popup.
+    /// Emits `<transient-window>` attributes and edge positioning CSS, enabling the page-level
+    /// `dismiss=outside|escape` listener when needed.
     fn transient_window_attrs(&mut self, nd: &NodeData, attrs: &mut String) {
         let NodeType::TransientWindow(cfg) = &nd.node_type else {
             return;
@@ -456,7 +403,7 @@ impl RenderContext {
             TransientAnchor::Viewport => {
                 "position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:2147483000;"
             }
-            // A dialog window: centred in the page's top layer.
+            // Dialog window: centered in the page's top layer.
             TransientAnchor::Dialog => {
                 "position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);\
                  z-index:2147483000;"
@@ -503,16 +450,8 @@ impl RenderContext {
         attrs.push_str(&format!(" src=\"/az/img/{}\"", img_id));
     }
 
-    /// Append callback data attributes for both Phase-0 server-side execution
-    /// and the M4 client-side WASM dispatch path.
-    ///
-    /// Emits:
-    ///   - `data-az-cb="<node_idx>"` — synthetic node ID (server-side route lookup key for `POST
-    ///     /az/exec/{id}`).
-    ///   - `data-az-ev="<event_name>"` — JS event type (`click`, `mouseenter`, …) derived from the
-    ///     first callback's EventFilter. loader_js binds the listener under this name.
-    ///   - `data-az-wasm="/az/cb/<sym>.<hash>.wasm"` — URL of the per-callback WASM module.
-    ///     loader_js fetches + instantiates this on DOMContentLoaded, dispatches on click.
+    /// Appends callback attributes (`data-az-cb`, `data-az-ev`, `data-az-wasm`) for server-side
+    /// and client-side WASM event dispatch.
     fn emit_callback_attrs(&mut self, nd: &NodeData, az_id: usize, attrs: &mut String) {
         if nd.callbacks.as_ref().is_empty() {
             return;
@@ -575,27 +514,12 @@ impl RenderContext {
         children_html
     }
 
-    /// Emit CSS rules for a node from the property cache.
-    ///
-    /// - `computed_values[node]` → base rule `#az_N { ... }` (fully cascade-resolved)
-    /// - `css_props[node]` with state=Hover → `#az_N:hover { ... }` (browser-interactive)
-    /// - `css_props[node]` with state=Focus → `#az_N:focus { ... }` etc.
+    /// Emits base (`#az_N`) and interactive pseudo-state (`:hover`, `:focus`, etc.) CSS rules
+    /// for a node from `cache`.
     fn emit_css_from_cache(&mut self, cache: &CssPropertyCache, node_idx: usize, az_id: usize) {
-        // Base computed styles (all conditions already resolved by Azul).
-        //
-        // TWO SOURCES, because no single one holds them all: `computed_values`
-        // is INHERITABLE-only by invariant (see `CssPropertyCache`), so the
-        // node's own non-inherited properties — display, margin, padding,
-        // position — come from the Normal-state entries of `cascaded_props`
-        // (which is also where `apply_ua_css` puts the UA defaults) and
-        // `css_props` (author rules), in that cascade order. Reading only
-        // `computed_values` here used to work because the cascade stored every
-        // property in it; it no longer does, and emitting a page with no
-        // `display` or `margin` would be silently wrong.
-        //
-        // A `system:` colour keyword is resolved against the cascade's own
-        // context before it is written out: the browser knows neither the
-        // keyword nor its token (which reads as a transparent colour).
+        // Base styles combine inheritable properties (`computed_values`) with normal-state
+        // non-inherited properties (`cascaded_props`, `css_props`) in cascade order, resolving
+        // `system:` color keywords to concrete values for browser CSS.
         let ctx = cache.dynamic_context.as_deref();
         let css_of = |p: &azul_css::props::property::CssProperty| {
             p.clone().resolve_system_colors(ctx).format_css()
@@ -704,7 +628,7 @@ fn call_layout(
         // The web target has no system bars to avoid.
         safe_area: azul_css::system::SafeAreaInsets::default(),
         display_features: azul_core::display_features::DisplayFeatures::none(),
-        // A page cannot grab system-wide keys: nothing is ever held.
+        // Browser pages cannot register system-wide hotkeys.
         global_hotkeys: azul_core::global_hotkey::GlobalHotkeyInfoVec::from_const_slice(&[]),
         window_id: &window_state.window_id,
     };
@@ -778,14 +702,7 @@ fn debug_print_dom(dom: &Dom, depth: usize, counter: &mut usize) {
     }
 }
 
-/// Generate `<link rel="preload">` hints for WASM assets.
-///
-/// Per-route: emits one `/az/mini.{hash}.wasm` hint (always) plus one
-/// `/az/cb/{name}.{hash}.wasm` hint per *unique* callback symbol discovered
-/// while rendering this route. The callback hints currently resolve to a
-/// 404 — the server side has no bytes to hand back until Phase C's
-/// remill lift is wired in — but emitting them gives the browser a name
-/// to cache against and matches the URL scheme `server.rs` already serves.
+/// Generates `<link rel="preload">` hints for `mini.wasm` and each unique discovered callback.
 fn generate_preload_hints(mini_wasm: &[u8], discovered: &[DiscoveredCallback]) -> String {
     let mut hints = String::new();
     if !mini_wasm.is_empty() {
@@ -1066,15 +983,11 @@ fn event_filter_to_js_name(event: &azul_core::events::EventFilter) -> &'static s
             FocusEventFilter::VirtualKeyUp => "keyup",
             _ => "click",
         },
-        // S1 : Window-filter callbacks previously fell through
-        // to "click" — a resize cb registered as a click handler. Window
-        // kinds dispatch by BROADCAST in AzStartup_dispatchEvent (no bbox
-        // target), keyed off these names.
+        // Window-filter events dispatch by broadcast in `AzStartup_dispatchEvent` using these names.
         EventFilter::Window(w) => match w {
             WindowEventFilter::Resized => "resize",
             WindowEventFilter::Scroll => "scroll",
-            // `MouseOver` is the ENTRY event now, so it maps to the DOM
-            // event of the same name; movement is `MouseMove`.
+            // `MouseOver` maps to DOM `mouseover` (entry); movement maps to `MouseMove`.
             WindowEventFilter::MouseOver => "mouseover",
             WindowEventFilter::MouseMove => "mousemove",
             WindowEventFilter::MouseDown | WindowEventFilter::LeftMouseDown => "mousedown",
@@ -1087,12 +1000,8 @@ fn event_filter_to_js_name(event: &azul_core::events::EventFilter) -> &'static s
             WindowEventFilter::VirtualKeyUp => "keyup",
             WindowEventFilter::FocusReceived => "focus",
             WindowEventFilter::FocusLost => "blur",
-            // 9d-i-a: the pointer-lock pair. Neither is a DOM event a node
-            // can listen for by itself - the loader synthesises both from
-            // `document`'s `pointerlockchange` and the locked `pointermove`'s
-            // `movementX/Y` - so the names only have to agree with
-            // `azEvNameToKind` in loader_js.rs, which is what registers the
-            // node for the broadcast.
+            // Pointer-lock events synthesized by the JS loader from `pointerlockchange` and locked
+            // `pointermove` deltas; names must match `azEvNameToKind` in `loader_js.rs`.
             WindowEventFilter::RawMouseMotion => "rawmousemotion",
             WindowEventFilter::PointerLockChange => "pointerlockchange",
             _ => "click",
@@ -1108,12 +1017,8 @@ html, body { width: 100%; height: 100%; }
 .az-transient-window[data-open="false"] { display: none; }
 "#;
 
-/// Light dismiss for `<transient-window>` on the web: a press outside an open
-/// popup (and outside its anchor, which toggles it itself) closes every
-/// `dismiss=outside` and `dismiss=outside-only` popup; Escape closes
-/// `dismiss=outside` and `dismiss=escape` ones (an `outside-only` popup's
-/// content answers Escape itself). Mirrors the native engine's rules — see
-/// `common::transient`.
+/// Light-dismiss JS listener for `<transient-window>` matching `common::transient` rules
+/// (`dismiss=outside|outside-only|escape`).
 const TRANSIENT_DISMISS_JS: &str = r#"
 (function(){
   function openPopups(){return Array.prototype.slice.call(document.querySelectorAll('.az-transient-window[data-open="true"]'));}

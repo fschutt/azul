@@ -127,6 +127,15 @@ pub struct AppFrame {
 
 impl AppFrame {
     /// A frame of `body` under `header`, with no sidebar, Preview, footer or sheet.
+    ///
+    /// # Arguments
+    ///
+    /// * `header` - Header parameter (`Dom`, for example `Dom::create_div()`).
+    /// * `body` - Body parameter (`Dom`, for example `Dom::create_div()`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `AppFrame` instance ready for configuration or use.
     #[must_use]
     pub const fn create(header: Dom, body: Dom) -> Self {
         Self {
@@ -214,11 +223,7 @@ impl AppFrame {
         self
     }
 
-    /// How far the body, the Preview and the footer keep from the left edge in this frame: a
-    /// phone's rail (18 px) or handle (16 px) stands beside them below the tab row; 0 on a
-    /// desktop (the sidebar is a column of the frame there), with the drawer open (it pushes
-    /// everything aside) and with no sidebar. What the app hands the ribbon's content as its
-    /// inset, so that the tab content clears the rail as well.
+    /// Left horizontal inset in pixels reserved for a phone rail (`18` px) or handle (`16` px) below the tab row (`0` on desktop, with no sidebar, or when the drawer is open), suitable for aligning ribbon tab content.
     #[must_use]
     pub fn rail_inset(&self) -> f32 {
         self.sidebar.as_ref().map_or(0.0, |sb| {
@@ -241,6 +246,10 @@ impl AppFrame {
     }
 
     /// The frame's DOM: it fills its parent (`width: 100%`, `height: 100%`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `AppFrame::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         build(self)

@@ -558,6 +558,12 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     ("set_display_preset",        None),
     // `WindowFlags::tab_content_hidden`: what the tab strip's chevron flips, and what it reads back.
     ("toggle_tab_content",        None),
+    // `CallbackInfo::set_accessibility_override` / `set_system_language_override`: what the user's
+    // accessibility settings and the system's language are for THIS window, whatever the platform
+    // says - the test hook of the typed preferences and an app's own large-text mode. The engine
+    // then decides what the change costs (a restyle, or a rebuild of `layout()` where it read them).
+    ("set_system_accessibility",  None),
+    ("set_system_language",       None),
 
     // -- ALLOW: HARNESS CONTROL --------------------------------------------
     ("mount",                     None),
@@ -602,6 +608,9 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     ("get_theme",                 None),
     ("get_display_features",      None),
     ("get_tab_content",           None),
+    // The settings and the language the window takes from the system, as the typed preferences say them.
+    ("get_system_accessibility",  None),
+    ("get_system_language",       None),
     ("get_selection_state",       None),
     ("dump_selection_manager",    None),
     ("get_scroll_states",         None),

@@ -1,11 +1,7 @@
-//! WebRender on a GL context the shell made: the one bring-up the phone shells' GPU paths share (Android over EGL, iOS
-//! over EAGL) and the GLES host test runs, and the steps of a GPU frame. It is the block the X11 shell writes inline
-//! (`x11/mod.rs`, "GPU rendering initialized"), as functions that return what failed and at which stage instead of
-//! falling back in the middle of a window's construction, so that the shell decides what a failure means.
+//! Shared WebRender GL initialization, frame submission, and teardown for EGL/EAGL shells and host GLES tests.
 //!
-//! The stages are those of `gpu_select::GpuStage`, the names of the GPU path's diagnostics and of the `AZ_GPU_FAIL` hook:
-//! `probe` (the context is OpenGL ES 3 with a texture large enough), `renderer` (`create_webrender_instance`),
-//! `document` (the render API), `shaders` (the engine's own GL programs compile), `frame` (a frame that did not render).
+//! Returns stage-tagged errors (`GpuStage`: `Probe`, `Renderer`, `Document`, `Shaders`, `Frame`)
+//! matching `AZ_GPU_FAIL` rather than falling back mid-construction.
 
 use std::{panic::AssertUnwindSafe, path::Path, rc::Rc};
 
@@ -30,8 +26,7 @@ use crate::desktop::{
     wr_translate2::{self, AsyncHitTester, Notifier, PartialPresentDamage, WrRenderApi},
 };
 
-/// Whether this target is a phone or a tablet: the platform default of text antialiasing is grayscale there (its panel turns and
-/// often has no RGB stripes), as `azul_layout::cpurender::TEXT_AA_DEFAULT` says for the CPU renderer.
+/// True on mobile targets where platform default text antialiasing is grayscale (`TEXT_AA_DEFAULT`).
 pub const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 
 /// How WebRender draws text: what `AppConfig::text_antialiasing` asks for, decided as the CPU renderer decides it
@@ -51,10 +46,8 @@ impl Default for GpuTextRendering {
     }
 }
 
-/// The text WebRender draws for an app's `TextAntialiasMode`. `PlatformDefault` is what the platform's own text does, LCD on
-/// a desktop and grayscale on a `phone`; the other modes mean the same on every platform. Without this the renderer drew LCD
-/// text wherever the device had dual-source blending (a phone's GPU has it) whatever the app asked for, colour fringes on a
-/// panel that turns, while the CPU renderer drew grayscale text next to it.
+/// Maps `TextAntialiasMode` to WebRender text flags (`PlatformDefault` uses LCD subpixel AA on
+/// desktop and grayscale on phones to match the CPU renderer and avoid color fringes on rotating panels).
 #[must_use]
 pub const fn webrender_text_aa(mode: TextAntialiasMode, phone: bool) -> GpuTextRendering {
     match mode {
@@ -170,16 +163,14 @@ fn device_size(px: (u32, u32)) -> DeviceIntSize {
     )
 }
 
-/// Makes the renderer, its API and the document for the GL context that is current on this thread.
+/// Initializes WebRender, its render API, and the root document on the current GL context.
 ///
-/// `plan` is what a test run made fail on purpose (`AZ_GPU_FAIL`); the stages it is asked about are `probe`, `renderer`,
-/// `document` and `shaders`, in that order. An empty plan fails nothing.
-///
-/// Nothing is left behind on a failure: a renderer that was made is `deinit`ed before the failure returns.
+/// Evaluates `plan` (`AZ_GPU_FAIL` stages: `probe`, `renderer`, `document`, `shaders`) and deinits
+/// any partially created renderer on failure.
 ///
 /// # Errors
 ///
-/// The stage that failed and the cause.
+/// Returns [`GpuFallback`] naming the failing stage and cause.
 pub fn init_webrender(
     gl: &Rc<GenericGlContext>,
     options: &WindowCreateOptions,
@@ -208,8 +199,7 @@ pub fn init_webrender(
     let (program_cache, shader_cache) =
         wr_translate2::create_program_cache_with_status(gl, params.shader_cache_dir);
 
-    // The renderer. Inside a catch: a driver that makes the device layer panic must be a fallback, not a dead process
-    // (where panics abort, there is nothing to catch and this is the same call).
+    // Catch panics from driver/device creation so callers can fall back cleanly.
     let created = std::panic::catch_unwind(AssertUnwindSafe(|| {
         webrender::create_webrender_instance(
             gl.clone(),
@@ -246,9 +236,8 @@ pub fn init_webrender(
     let document_id = wr_translate2::translate_document_id_wr(wr_document);
     let id_namespace = wr_translate2::translate_id_namespace_wr(render_api.get_namespace_id());
 
-    // The engine's own GL context: compiles its programs at once, so a driver that rejects them is found here and not in
-    // the middle of the first frame. A software stack skips them by construction. (Before the hit tester is asked for: a
-    // bring-up that ends here has asked nothing of WebRender's backend thread that nobody would be left to take.)
+    // Compile engine GL programs immediately (skipped for software GL) before requesting the
+    // hit tester so a shader failure tears down cleanly.
     let gl_ptr = GlContextPtr::new(renderer_type, gl.clone());
     let shaders_fail = plan.fails(GpuStage::Shaders);
     if shaders_fail
@@ -320,11 +309,8 @@ pub fn install(common: &mut CommonWindowState, parts: GpuParts) -> GpuDevice {
     }
 }
 
-/// Takes the renderer away from the window the way WebRender requires (`Renderer::deinit` in a current context) and
-/// forgets what only that renderer knew: the keys, the display lists it holds, the GL textures of the app's callbacks.
-///
-/// The GL context must be current on the calling thread when the renderer is still there. Calling this twice is
-/// harmless.
+/// Tears down the window's WebRender instance and document GL textures with the GL context current;
+/// idempotent if already released.
 pub fn release(common: &mut CommonWindowState) {
     if let Some(document) = common.document_id {
         crate::desktop::gl_texture_integration::remove_document_textures(&document);
@@ -339,9 +325,8 @@ pub fn release(common: &mut CommonWindowState) {
     common.gl_context_ptr = OptionGlContextPtr::None;
 }
 
-/// Makes the window ready for a NEW renderer after the old one is gone (a context that was lost, a renderer that was
-/// released to give the GPU memory back): the registries of fonts and images name keys of the old renderer, and the
-/// retained-frame bookkeeping says what the old one holds, so they are cleared, and the next pass sends everything.
+/// Clears stale font/image registries and retained-frame state after a context loss or release so
+/// the next layout pass resubmits a full frame.
 pub fn forget_renderer_state(common: &mut CommonWindowState) {
     common.renderer_resources = RendererResources::default();
     if let Some(window) = common.layout_window.as_mut() {
@@ -394,25 +379,23 @@ pub fn submit_lightweight(common: &mut CommonWindowState, who: &str) -> bool {
     }
 }
 
-/// What a rendered frame was made of: how much WebRender drew (a frame with nothing in it draws nothing, and the swap that follows
-/// shows an empty buffer).
+/// Draw-call and render-target counts produced by [`render_frame`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RenderOutcome {
     /// Draw calls of the frame.
     pub draw_calls: usize,
-    /// Colour render targets (the picture cache tiles and groups) it drew.
+    /// Color render targets (picture cache tiles and groups) drawn.
     pub color_targets: usize,
     /// Alpha render targets (clip masks, blurs) it drew.
     pub alpha_targets: usize,
 }
 
-/// Draws the frame WebRender has built into the framebuffer that is bound (the window's surface, or the offscreen one
-/// of a test): takes the update in, draws, and says what went wrong. `buffer_age` is the age of the back buffer
-/// (`EglSession::buffer_age`), 0 when unknown.
+/// Updates and renders the pending WebRender frame into the bound framebuffer using `buffer_age`
+/// (`0` if unknown).
 ///
 /// # Errors
 ///
-/// No renderer, or the errors WebRender reported for the frame (stage `frame`).
+/// Returns [`GpuFallback`] at `GpuStage::Frame` if no renderer is active or `renderer.render` fails.
 pub fn render_frame(
     common: &mut CommonWindowState,
     framebuffer_px: (u32, u32),

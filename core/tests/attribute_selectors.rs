@@ -243,7 +243,7 @@ fn empty_target_value_never_matches_substring_ops() {
 
 #[test]
 fn id_attribute_selector_uses_attributes_storage() {
-    // `#foo` lives in the same `attributes` vec as `[id="foo"]`, so the
+    // `#foo` is stored in the same `attributes` vec as `[id="foo"]`, so the
     // attribute matcher must agree with the id matcher.
     let dom = convert_dom_into_compact_dom(
         Dom::create_div().with_ids_and_classes(vec![IdOrClass::Id("foo".into())].into()),

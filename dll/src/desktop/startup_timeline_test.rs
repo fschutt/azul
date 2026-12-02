@@ -22,11 +22,10 @@ fn timeline_with_sink() -> StartupTimeline {
     StartupTimeline::new(true, Instant::now(), None).with_sink(collect)
 }
 
-/// A real `/proc/<pid>/stat` line whose command holds spaces and parentheses: the fields count
-/// from the LAST `)`, so field 22 (`starttime`) is the 20th after it.
+/// Parses `/proc/<pid>/stat` lines containing spaces/parentheses by counting from the
+/// last `)` so field 22 (`starttime`) is the 20th token after it.
 ///
-/// Mutation: counting from the first `)`; counting fields from the start of the line; an off by
-/// one in the index.
+/// Mutation: counting from the first `)`, from line start, or off-by-one field index.
 #[test]
 fn the_start_ticks_are_field_22_after_the_last_parenthesis_of_proc_stat() {
     let stat = "12345 (my (weird) app) S 1 12345 12345 0 -1 4194560 1000 0 0 0 5 3 0 0 20 0 8 0 \
@@ -73,11 +72,10 @@ fn the_uptime_is_the_first_number_of_proc_uptime_in_microseconds() {
     assert_eq!(proc_uptime_us("1.x 1"), None);
 }
 
-/// The age is the uptime minus the start: 1000 ticks at 100 per second started at 10 s; read at
-/// 10.25 s that is 250 ms. A uptime that is smaller (the 10 ms tick rounds the start up) is no age,
-/// not a wrapped one; a tick rate of 0 has no answer.
+/// Computes process age from uptime minus start ticks (clamping smaller uptimes to none
+/// instead of wrapping, and returning none when tick rate is 0).
 ///
-/// Mutation: ticks and seconds mixed up; a wrapping subtraction; the rate not divided.
+/// Mutation: mixing ticks and seconds, wrapping subtraction, or omitting rate division.
 #[test]
 fn the_age_of_a_process_is_the_uptime_minus_its_start_ticks() {
     assert_eq!(age_from_proc_us(1_000, 100, 10_250_000), Some(250_000));
@@ -115,10 +113,9 @@ fn the_start_of_a_kinfo_proc_is_its_leading_timeval() {
     assert_eq!(kinfo_proc_start_unix_us(&kinfo(1, 0)), Some(1_000_000));
 }
 
-/// A buffer that is too short, a zero start (the kernel had nothing) and a microsecond field out of
-/// range answer None.
+/// Rejects short buffers, zero start timestamps, and out-of-range microseconds (`>= 1_000_000`).
 ///
-/// Mutation: a short buffer sliced anyway; a zero start accepted; `usec >= 1_000_000` accepted.
+/// Mutation: slicing short buffers, accepting zero start, or accepting `usec >= 1_000_000`.
 #[test]
 fn a_kinfo_proc_without_a_sane_start_has_none() {
     assert_eq!(kinfo_proc_start_unix_us(&[0u8; 8]), None);
@@ -128,9 +125,9 @@ fn a_kinfo_proc_without_a_sane_start_has_none() {
     assert_eq!(kinfo_proc_start_unix_us(&kinfo(-5, 1)), None);
 }
 
-/// Windows: a FILETIME counts 100 ns ticks from 1601; the Unix epoch is 116444736000000000 of them.
+/// Converts Windows `FILETIME` (100 ns ticks since 1601; Unix epoch at 116444736000000000) to Unix microseconds.
 ///
-/// Mutation: ticks taken as microseconds; the epoch offset of 1900; a time before 1970 wrapped.
+/// Mutation: treating ticks as microseconds, using 1900 epoch offset, or wrapping pre-1970 values.
 #[test]
 fn a_filetime_becomes_unix_microseconds() {
     let epoch: u64 = 116_444_736_000_000_000;
@@ -182,9 +179,9 @@ fn this_process_has_a_start_time_where_the_os_gives_one() {
     }
 }
 
-/// OFF costs nothing and records nothing: no mark, no detail built, no layout counted, no table.
+/// Disabled timeline does not record marks, invoke detail closures, increment layout counts, or emit tables.
 ///
-/// Mutation: `mark` records when off; the detail closure runs when off; the layout counter goes up.
+/// Mutation: recording marks, running detail closures, or incrementing layout counts when disabled.
 #[test]
 fn a_timeline_that_is_off_records_nothing_and_builds_nothing() {
     let t = StartupTimeline::disabled().with_sink(collect);
@@ -236,10 +233,9 @@ fn marks_are_in_the_order_they_were_made_with_a_clock_that_does_not_go_back() {
     assert!(t.at_us_of("three").is_some());
 }
 
-/// The first present, the first event and the first a11y tree are marked ONCE, by whoever is first,
-/// from any thread.
+/// One-shot marks (`mark_once`) are recorded once across all threads.
 ///
-/// Mutation: a second mark of the same name; `mark_once` true twice; two threads both winning.
+/// Mutation: duplicate same-name marks, `mark_once` succeeding twice, or cross-thread races winning twice.
 #[test]
 fn a_once_mark_is_made_once_even_from_two_threads() {
     let t = std::sync::Arc::new(StartupTimeline::new(true, Instant::now(), None));
@@ -281,11 +277,9 @@ fn every_layout_pass_is_counted_and_says_why_it_ran() {
     assert_eq!(marks[3].detail, "#2 passes=2");
 }
 
-/// The table prints once, at the first present; what is marked after it prints as one line each,
-/// with its time and the thread; nothing prints before.
+/// Prints the summary table once at first present and single-line marks afterward, with no prior output.
 ///
-/// Mutation: the table printed twice; a late mark that prints nothing; a mark before the table that
-/// prints.
+/// Mutation: printing the table twice, omitting late marks, or printing before first present.
 #[test]
 fn the_table_prints_once_and_later_marks_print_as_single_lines() {
     let t = timeline_with_sink();
@@ -335,10 +329,9 @@ fn the_table_prints_once_and_later_marks_print_as_single_lines() {
     assert!(late[0].contains("fonts=768"), "{late:?}");
 }
 
-/// The step column counts from the previous mark of the SAME thread: a worker's mark between two
-/// main-thread marks does not shorten the main thread's step.
+/// Step duration measures from the previous mark on the same thread (interleaved worker marks do not reset it).
 ///
-/// Mutation: the step taken from the previous mark of any thread.
+/// Mutation: computing step from the previous mark across any thread.
 #[test]
 fn the_step_of_a_mark_counts_from_the_previous_mark_of_its_own_thread() {
     let marks = vec![
@@ -450,10 +443,9 @@ fn times_count_from_the_process_start_when_the_os_said_it() {
     );
 }
 
-/// The JSON is one object a script can parse: quotes and control characters in a detail are
-/// escaped, the marks keep their order, the headline numbers are named.
+/// JSON output escapes quotes/control characters, preserves mark order, and names headline fields.
 ///
-/// Mutation: an unescaped quote; the headline missing; the times not from the process start.
+/// Mutation: unescaped quotes, missing headline fields, or times not offset from process start.
 #[test]
 fn the_json_escapes_what_it_holds_and_names_the_headline_numbers() {
     assert_eq!(
@@ -513,10 +505,9 @@ fn the_json_escapes_what_it_holds_and_names_the_headline_numbers() {
     assert!(off.contains("\"marks\":[]"), "{off}");
 }
 
-/// The headline line is short (logcat cuts an entry at 4 KB: a harness must still find the first present, the
-/// process start and the renderer) and has no marks; the marks are a line of their own; the whole object is both.
+/// Keeps the headline JSON line compact (within Android logcat's 4 KB line cap) and separate from the marks line.
 ///
-/// Mutation: the numbers after the marks; the marks inside the headline; the renderer left out of the headline.
+/// Mutation: emitting headline fields after marks, embedding marks in the headline, or omitting renderer.
 #[test]
 fn the_headline_json_is_short_and_comes_before_the_marks() {
     let age = ProcessAge {
@@ -598,10 +589,9 @@ fn a_timeline_made_for_the_process_starts_with_the_library_entry_at_zero() {
     assert!(off.is_empty() && !off.enabled());
 }
 
-/// The first present marks itself once and prints the table with it; a second present prints
-/// nothing.
+/// First present records once and prints the summary table; subsequent presents emit no output.
 ///
-/// Mutation: the table printed at every present; the mark made twice; nothing printed.
+/// Mutation: printing the table on every present, recording duplicate marks, or suppressing all output.
 #[test]
 fn the_first_present_prints_the_table_once() {
     let t = timeline_with_sink();

@@ -104,6 +104,15 @@ pub struct ToDoTask {
 
 impl ToDoTask {
     /// An open task `id` titled `title`, with no date.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id value as `u64` (for example `0` or `1`).
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ToDoTask` instance ready for configuration or use.
     #[must_use]
     pub const fn create(id: u64, title: AzString) -> Self {
         Self {
@@ -184,6 +193,16 @@ pub struct ToDoBarEvent {
 }
 
 /// Callback invoked for an action in the bar.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `ToDoBarEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ToDoBarOnEventCallbackType = extern "C" fn(RefAny, CallbackInfo, ToDoBarEvent) -> Update;
 impl_widget_callback!(
     ToDoBarOnEvent,
@@ -220,8 +239,7 @@ pub struct ToDoBar {
     pub task_text: AzString,
     /// The tasks, in order.
     pub tasks: ToDoTaskVec,
-    /// What the bar is CALLED, for assistive technology; "To-Do bar" when
-    /// unset.
+    /// Accessible name for assistive technology (defaults to `"To-Do bar"` when unset).
     pub accessibility_name: OptionString,
     /// A day was picked.
     pub on_pick: OptionToDoBarOnEvent,
@@ -231,13 +249,12 @@ pub struct ToDoBar {
     pub on_appointment: OptionToDoBarOnEvent,
     /// The calendar: the month shown and the day picked.
     pub calendar: DatePickerState,
-    /// Today, ringed in the calendar; `None` rings nothing.
+    /// Date highlighted with a ring in the calendar, or `None` to leave no date highlighted.
     pub today: OptionDatePickerState,
     /// The weekday the calendar's rows start on (Sunday unless set; a
     /// calendar app passes its own, so the bar's weeks are its weeks).
     pub week_start: DatePickerWeekStart,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Explicit widget theme (`with_theme`), or `None` to follow the app theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
@@ -318,6 +335,16 @@ pub(crate) static TODO_BAR_FIXED_BASE: &[CssPropertyWithConditions] = &[
 impl ToDoBar {
     /// A bar whose calendar shows `year`/`month` with `day` picked, with no
     /// appointments and no tasks.
+    ///
+    /// # Arguments
+    ///
+    /// * `year` - Year value as `u32` (for example `0` or `1`).
+    /// * `month` - Month value as `u32` (for example `0` or `1`).
+    /// * `day` - Day value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ToDoBar` instance ready for configuration or use.
     #[must_use]
     pub fn create(year: u32, month: u32, day: u32) -> Self {
         Self {
@@ -342,7 +369,7 @@ impl ToDoBar {
         self.today = OptionDatePickerState::Some(DatePickerState { year, month, day });
     }
 
-    /// [`Self::set_today`] for the builder chain.
+    /// Builder method for `set_today`.
     #[must_use]
     pub const fn with_today(mut self, year: u32, month: u32, day: u32) -> Self {
         self.set_today(year, month, day);
@@ -354,7 +381,7 @@ impl ToDoBar {
         self.week_start = week_start;
     }
 
-    /// [`Self::set_week_start`] for the builder chain.
+    /// Builder method for `set_week_start`.
     #[must_use]
     pub const fn with_week_start(mut self, week_start: DatePickerWeekStart) -> Self {
         self.set_week_start(week_start);
@@ -366,7 +393,7 @@ impl ToDoBar {
         self.appointments = appointments;
     }
 
-    /// [`Self::set_appointments`] for the builder chain.
+    /// Builder method for `set_appointments`.
     #[must_use]
     pub fn with_appointments(mut self, appointments: StringVec) -> Self {
         self.set_appointments(appointments);
@@ -378,7 +405,7 @@ impl ToDoBar {
         self.appointments_empty = text;
     }
 
-    /// [`Self::set_appointments_empty`] for the builder chain.
+    /// Builder method for `set_appointments_empty`.
     #[must_use]
     pub fn with_appointments_empty(mut self, text: AzString) -> Self {
         self.set_appointments_empty(text);
@@ -391,7 +418,7 @@ impl ToDoBar {
         self.task_text = text;
     }
 
-    /// [`Self::set_task_line`] for the builder chain.
+    /// Builder method for `set_task_line`.
     #[must_use]
     pub fn with_task_line(mut self, placeholder: AzString, text: AzString) -> Self {
         self.set_task_line(placeholder, text);
@@ -403,7 +430,7 @@ impl ToDoBar {
         self.tasks = tasks;
     }
 
-    /// [`Self::set_tasks`] for the builder chain.
+    /// Builder method for `set_tasks`.
     #[must_use]
     pub fn with_tasks(mut self, tasks: ToDoTaskVec) -> Self {
         self.set_tasks(tasks);
@@ -415,7 +442,7 @@ impl ToDoBar {
         self.accessibility_name = OptionString::Some(name);
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -427,7 +454,7 @@ impl ToDoBar {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -435,11 +462,25 @@ impl ToDoBar {
     }
 
     /// A day was picked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ToDoBarOnEventCallback` invoked by `ToDoBar::set_on_pick` (`ToDoBarOnEventCallback` callback wrapper).
     pub fn set_on_pick<C: Into<ToDoBarOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_pick = OptionToDoBarOnEvent::Some(ToDoBarOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_pick`] for the builder chain.
+    /// Builder method for `set_on_pick`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ToDoBarOnEventCallback` invoked by `ToDoBar::with_on_pick` (`ToDoBarOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ToDoBar` with `on pick` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_pick<C: Into<ToDoBarOnEventCallback>>(mut self, data: RefAny, cb: C) -> Self {
         self.set_on_pick(data, cb);
@@ -447,11 +488,25 @@ impl ToDoBar {
     }
 
     /// A task was added, checked or opened.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ToDoBarOnEventCallback` invoked by `ToDoBar::set_on_task` (`ToDoBarOnEventCallback` callback wrapper).
     pub fn set_on_task<C: Into<ToDoBarOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_task = OptionToDoBarOnEvent::Some(ToDoBarOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_task`] for the builder chain.
+    /// Builder method for `set_on_task`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ToDoBarOnEventCallback` invoked by `ToDoBar::with_on_task` (`ToDoBarOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ToDoBar` with `on task` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_task<C: Into<ToDoBarOnEventCallback>>(mut self, data: RefAny, cb: C) -> Self {
         self.set_on_task(data, cb);
@@ -459,11 +514,25 @@ impl ToDoBar {
     }
 
     /// An appointment was clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ToDoBarOnEventCallback` invoked by `ToDoBar::set_on_appointment` (`ToDoBarOnEventCallback` callback wrapper).
     pub fn set_on_appointment<C: Into<ToDoBarOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_appointment = OptionToDoBarOnEvent::Some(ToDoBarOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_appointment`] for the builder chain.
+    /// Builder method for `set_on_appointment`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ToDoBarOnEventCallback` invoked by `ToDoBar::with_on_appointment` (`ToDoBarOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ToDoBar` with `on appointment` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_appointment<C: Into<ToDoBarOnEventCallback>>(
         mut self,
@@ -482,10 +551,11 @@ impl ToDoBar {
         s
     }
 
-    /// The bar's DOM. The look comes from the theme module
-    /// (`themes::flat::todo_bar` / `themes::flora::todo_bar`); `None`
-    /// carries both looks, each in its `@theme(<name>)` block, and the app
-    /// theme picks.
+    /// Builds the to-do bar DOM styled for the configured or active app theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `ToDoBar::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

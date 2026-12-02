@@ -1,17 +1,11 @@
-//! The user's session as the platform reports it - the screen locked or
-//! unlocked, the machine about to sleep or awake again - pushed into the app's
-//! `azul_layout::managers::device_events::SessionLog`, which every window's
-//! next pass delivers as a `SessionChange` event at its root.
+//! Platform session state observer (screen lock/unlock, sleep/wake), forwarding events into
+//! `azul_layout::managers::device_events::SessionLog` for delivery as `SessionChange` at window roots.
 //!
-//! - macOS: NSWorkspace's sleep, wake and session notifications, and the
-//!   distributed `com.apple.screenIsLocked` / `com.apple.screenIsUnlocked`.
-//! - Windows: `WM_POWERBROADCAST` and `WM_WTSSESSION_CHANGE` in the window
-//!   procedure; a window asks for the latter once
-//!   ([`windows::register_window`]).
-//! - Linux: logind's `PrepareForSleep` and the session's `Lock` / `Unlock`
-//!   signals on the system bus.
+//! - macOS: `NSWorkspace` sleep/wake/session notifications and `com.apple.screenIsLocked` / `Unlocked`.
+//! - Windows: `WM_POWERBROADCAST` and `WM_WTSSESSION_CHANGE` (registered once via `windows::register_window`).
+//! - Linux: logind `PrepareForSleep` and session `Lock` / `Unlock` D-Bus signals.
 //!
-//! Elsewhere nothing reports it, and no `SessionChange` arrives.
+//! Other platforms do not emit `SessionChange` events.
 
 use azul_core::events::SessionChange;
 use azul_layout::managers::device_events::SessionLog;

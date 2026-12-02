@@ -1,13 +1,9 @@
-//! Golden tests of the CSS code generators: ONE shared set of stylesheets,
-//! printed by every binding language's backend and compared with
-//! `tests/codegen_goldens/<lang>/<case>.<ext>` (plus the standalone project
-//! of the `basic` case under `<lang>/project/`).
+//! Golden tests comparing all language codegen backends against
+//! `tests/codegen_goldens/<lang>/<case>.<ext>` (and `<lang>/project/` for `basic`).
 //!
-//! Run: `cargo test -p azul-css --features codegen --test codegen_goldens`.
-//! After an intended output change, rewrite the files with
-//! `AZ_BLESS=1 cargo test -p azul-css --features codegen --test codegen_goldens`
-//! and review the diff. A missing golden file is a failure (never a silent
-//! pass), with the bless command in the message.
+//! Run `cargo test -p azul-css --features codegen --test codegen_goldens`, or set
+//! `AZ_BLESS=1` to regenerate golden files after an intended output change.
+//! Missing golden files always fail.
 
 use std::{fs, path::PathBuf};
 

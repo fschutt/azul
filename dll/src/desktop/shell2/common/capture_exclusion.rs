@@ -1,16 +1,15 @@
-//! Keeping a window out of screen captures (`WindowFlags::exclude_from_capture`): the one decision every shell
-//! makes about it, and the values the platforms take. Pure: no window, no system call.
+//! Pure decision logic for window capture exclusion (`WindowFlags::exclude_from_capture`).
 //!
-//! macOS sets the window's sharing type, Windows its display affinity; X11 and Wayland give a program no
-//! way to do it, so their shells do not call anything.
+//! Maps flag changes to platform values on macOS and Windows; X11 and Wayland expose no
+//! programmatic capture-exclusion API and ignore this flag.
 
 use azul_core::window::WindowFlags;
 
-/// What a shell tells the system after the flags of a window changed: `None` when nothing is to be told,
-/// `Some(on)` when the window is to be kept out of captures (`on`) or shown to them again (`!on`).
+/// Computes whether to update capture exclusion: `None` when unchanged, or `Some(excluded)`
+/// when transitioning.
 ///
-/// `previous` is `None` for a window that has just been created: one that does not ask is left as the system
-/// made it, one that asks is told once.
+/// When `previous` is `None` (new window), only `true` triggers a call so unexcluded windows
+/// keep the system default.
 #[must_use]
 pub fn exclusion_to_apply(previous: Option<&WindowFlags>, current: &WindowFlags) -> Option<bool> {
     match previous {

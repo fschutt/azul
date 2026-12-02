@@ -1,11 +1,8 @@
-//! What the platform needs held for multicast packets to arrive at all.
+//! Platform multicast lock management.
 //!
-//! Android: its Wi-Fi chip drops multicast frames to save power unless the app holds a
-//! `WifiManager.MulticastLock` (and declares `android.permission.CHANGE_WIFI_MULTICAST_STATE`, a normal
-//! permission granted at install: scripts/android/AndroidManifest.xml has it). The lock belongs to
-//! the engine that asked: it is created per engine through JNI and released when the engine is
-//! dropped, so two engines hold two locks and nothing is shared. Everywhere else there is nothing
-//! to hold.
+//! On Android, holds a per-engine `WifiManager.MulticastLock` via JNI (requiring
+//! `android.permission.CHANGE_WIFI_MULTICAST_STATE` in `scripts/android/AndroidManifest.xml`) so the
+//! Wi-Fi chip does not drop multicast frames; releases it on drop. No-op on other platforms.
 
 use super::discovery::Held;
 

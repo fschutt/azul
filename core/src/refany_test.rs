@@ -121,7 +121,7 @@ mod audit_tests {
         assert!(a2.replace_contents(RefAny::new(2i32)));
     }
 
-    // ---- Miri-focused unit tests -------------------------------------------
+    // Miri-focused unit tests
     // These exercise the pure-Rust memory behavior of each unsafe path so Miri
     // can detect UB (bad provenance, misalignment, use-after-free, leaks,
     // refcount corruption). No FFI, no threads, no OS calls; tiny allocations.
@@ -172,7 +172,7 @@ mod audit_tests {
                 let c = b.clone();
                 assert_eq!(c.get_ref_count(), 3);
             }
-            // c dropped -> back to 2, nothing freed yet.
+            // c dropped -> back to 2, payload not freed yet.
             assert_eq!(a.get_ref_count(), 2);
             assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 0);
         }
@@ -225,7 +225,7 @@ mod audit_tests {
         assert!(rc.can_be_shared_mut());
     }
 
-    // MIRI: get_type_id_static reads TypeId via from_raw_parts and folds ALL
+    // MIRI: get_type_id_static reads TypeId via from_raw_parts and folds all
     // bytes. Same type -> same id (stable within a run); distinct types differ.
     #[test]
     fn miri_type_id_static_stable_and_distinct() {
@@ -358,9 +358,9 @@ mod autotest_generated {
         assert_eq!(*r, value);
     }
 
-    // ---- RefAny::new_c — raw C-ABI constructor, malformed/boundary inputs ----
+    // RefAny::new_c -- raw C-ABI constructor, malformed/boundary inputs
 
-    // A NULL pointer with a non-zero length is the classic FFI mistake: copying
+    // A null pointer with a non-zero length is the classic FFI mistake: copying
     // from it would be UB, so `new_c` must panic instead of reading it.
     #[test]
     #[should_panic(expected = "NULL pointer passed for non-ZST type")]
@@ -414,9 +414,9 @@ mod autotest_generated {
         ));
     }
 
-    // len == 0 is the ZST path: NULL data pointer is legal, `align` is ignored
-    // (even a nonsensical 0), nothing is allocated, and a ZST still downcasts
-    // (via a dangling-but-aligned reference — there are no bytes to read).
+    // len == 0 is the ZST path: null data pointer is legal, `align` is ignored
+    // (even a nonsensical 0), no allocation occurs, and a ZST still downcasts
+    // (via a dangling-but-aligned reference -- there are no bytes to read).
     #[test]
     fn new_c_zero_len_null_ptr_is_a_clean_zst() {
         let mut a = RefAny::new_c(
@@ -464,8 +464,8 @@ mod autotest_generated {
         assert_eq!(*a.downcast_ref::<u64>().unwrap(), value);
     }
 
-    // The runtime guard is the type ID, nothing else: a matching size, name and
-    // destructor must NOT be enough to downcast if the ID differs by one bit.
+    // The runtime guard is only the type ID: a matching size, name, and
+    // destructor must not be enough to downcast if the ID differs by one bit.
     #[test]
     fn new_c_wrong_type_id_rejects_downcast() {
         let value: u64 = 0x0102_0304_0506_0708;
@@ -537,7 +537,7 @@ mod autotest_generated {
         assert_eq!(b.get_type_name().as_str(), "");
     }
 
-    // ---- RefAny::new — post-construction invariants ----
+    // RefAny::new -- post-construction invariants
 
     #[test]
     fn new_invariants_hold() {
@@ -579,7 +579,7 @@ mod autotest_generated {
     }
 
     // Large + heavily over-aligned payload: the alignment recorded at
-    // construction must be honoured by the allocation, or every downcast would
+    // construction must be honored by the allocation, or every downcast would
     // hand out a misaligned reference.
     #[test]
     fn new_large_over_aligned_payload_round_trips() {
@@ -595,7 +595,7 @@ mod autotest_generated {
         assert!(r.0.iter().all(|&b| b == 0xAB));
     }
 
-    // ---- numeric limits / round-trip ----
+    // Numeric limits / round-trip
 
     #[test]
     fn integer_limits_round_trip() {
@@ -678,7 +678,7 @@ mod autotest_generated {
         });
     }
 
-    // ---- setters: 0 / 1 / usize::MAX (never dereferenced by azul-core) ----
+    // Setters: 0 / 1 / usize::MAX (never dereferenced by azul-core)
 
     #[test]
     fn set_serialize_fn_zero_and_extremes() {
@@ -698,7 +698,7 @@ mod autotest_generated {
         assert_eq!(a.get_serialize_fn(), 0);
         assert!(!a.can_serialize());
 
-        // The fn pointer lives in the SHARED inner, so a clone's setter is
+        // The fn pointer lives in the shared inner, so a clone's setter is
         // visible through the original.
         let mut b = a.clone();
         b.set_serialize_fn(42);
@@ -734,7 +734,7 @@ mod autotest_generated {
 
     // `set_update_fn` only *stores* the address; a bogus value must round-trip
     // and must be resettable to 0. (Deliberately no `downcast_mut` while the
-    // observer is bogus — `downcast_mut` transmutes and CALLS it.)
+    // observer is bogus -- `downcast_mut` transmutes and calls it.)
     #[test]
     fn set_update_fn_zero_and_extremes() {
         let mut a = RefAny::new(1u32);
@@ -781,7 +781,7 @@ mod autotest_generated {
         }
         assert_eq!(UPDATE_CALLS.load(Ordering::SeqCst), 1);
         assert_eq!(UPDATE_LEN.load(Ordering::SeqCst), 4);
-        // The observer saw 7, not 9: it runs BEFORE the borrow is handed out.
+        // The observer saw 7, not 9: it runs before the borrow is handed out.
         assert_eq!(UPDATE_PRE_VALUE.load(Ordering::SeqCst), 7);
 
         // A wrong-type downcast must not fire it.
@@ -806,7 +806,7 @@ mod autotest_generated {
         assert_eq!(UPDATE_CALLS.load(Ordering::SeqCst), 1);
     }
 
-    // ---- predicates ----
+    // Predicates
 
     #[test]
     fn is_type_true_false_and_extremes() {
@@ -875,7 +875,7 @@ mod autotest_generated {
         assert!(!a.can_deserialize());
     }
 
-    // ---- getters ----
+    // Getters
 
     #[test]
     fn get_ref_count_tracks_clones_and_borrow_guards() {
@@ -958,7 +958,7 @@ mod autotest_generated {
         assert_eq!(RefAny::new(1u32).get_type_name().as_str(), "u32");
     }
 
-    // ---- RefCount: construction, downcast, clone/drop balance ----
+    // RefCount: construction, downcast, clone/drop balance
 
     #[test]
     fn refcount_new_downcast_and_clone_lifecycle() {
@@ -1046,11 +1046,11 @@ mod autotest_generated {
         assert!(a.downcast_mut::<i64>().is_some());
     }
 
-    // ---- get_type_id_static ----
+    // get_type_id_static
 
-    // The u64 type ID is the ONLY runtime guard against a wrong-type downcast,
-    // so distinct types must not collide (this is what folding ALL TypeId bytes
-    // buys us) and it must be stable within a process run.
+    // The u64 type ID is the only runtime guard against a wrong-type downcast,
+    // so distinct types must not collide (requiring all TypeId bytes to be
+    // folded) and it must be stable within a process run.
     #[test]
     fn type_id_static_is_stable_and_collision_free() {
         let ids = [
@@ -1093,7 +1093,7 @@ mod autotest_generated {
         assert_eq!(RefAny::get_type_id_static::<u8>(), ids[0]);
     }
 
-    // ---- clone / instance ids ----
+    // Clone / instance ids
 
     #[test]
     fn root_instance_id_is_zero_and_clones_are_distinct() {
@@ -1108,7 +1108,7 @@ mod autotest_generated {
         assert_eq!(a.get_ref_count(), 3);
     }
 
-    // ---- replace_contents ----
+    // replace_contents
 
     #[test]
     fn replace_contents_zst_and_value_transitions() {
@@ -1169,7 +1169,7 @@ mod autotest_generated {
     }
 
     // The serialize/deserialize/update hooks are part of the replaced metadata:
-    // after a replacement they describe the NEW value, not the old one.
+    // after a replacement they describe the new value, not the old one.
     #[test]
     fn replace_contents_resets_the_fn_pointers_to_the_new_value() {
         let mut a = RefAny::new(1u32);
@@ -1204,7 +1204,7 @@ mod autotest_generated {
         assert_eq!(a.downcast_ref::<String>().unwrap().as_str(), "s");
     }
 
-    // ---- destructor robustness / concurrency ----
+    // Destructor robustness / concurrency
 
     // `default_custom_destructor` is `extern "C"`: a panic from the payload's
     // `Drop` must be caught there, not unwound across the FFI boundary (UB).
@@ -1253,27 +1253,14 @@ mod autotest_generated {
         assert_eq!(shared.get_ref_count(), 1);
     }
 
-    /// A RELEASED `RefAny` — one whose `RefCount` has been dropped, which nulls
-    /// the pointer on purpose so a second C-side delete is a no-op — must be
-    /// safe to INTERROGATE from Rust. It used to abort the process instead:
-    /// `get_type_id` walked straight into `RefCount::downcast`'s assertion, and
-    /// the release build is `panic = "abort"`, so a stale callback data pointer
-    /// took the whole app down on an ordinary focus change (device report,
-    /// 2026-09-01). The answer is "nothing here", not death.
+    /// A released `RefAny` (whose `RefCount` was dropped and nulled so repeated C-side deletes are
+    /// no-ops) must return safe fallback values from `get_type_id`, `get_type_name`, and `downcast_*`
+    /// without panicking or aborting.
     #[test]
     fn a_released_refany_answers_instead_of_aborting() {
         let mut released = RefAny::new(7u32);
-        // Take the LIVE `RefCount` out and let it drop: that is the real
-        // release path -- it frees the `RefCountInner` and runs the payload's
-        // destructor -- and what it leaves behind is exactly what a C-side
-        // `AzRefCount_delete` leaves, a null ptr with the decrement already
-        // done.
-        //
-        // This used to stomp `ptr` in place instead. `RefAny::drop` is empty
-        // and `RefCount::drop` early-returns on a null ptr, so nothing was ever
-        // freed: Miri reported both the `RefCountInner` and the `u32` payload
-        // as leaked, correctly, and the Heavy Tests job failed on it the first
-        // time it got to run.
+        // Drop the live `RefCount` to free `RefCountInner` and the payload, leaving a null
+        // pointer matching what `AzRefCount_delete` produces without leaking.
         drop(core::mem::replace(
             &mut released.sharing_info,
             RefCount {
@@ -1297,16 +1284,15 @@ mod autotest_generated {
     }
 }
 
-/// A3-window-42: the table of the allocations a rebuild's merges dropped is asked by address.
+/// Address-keyed lookup of allocations dropped during DOM rebuild merges.
 #[cfg(test)]
 mod audit_a3_window_tests {
     use super::*;
 
-    /// A merge that dropped A for B and a later one that dropped B for C: every clone of A or
-    /// of B ends at C; a merge of an allocation that is known already changes nothing; a
-    /// `RefAny` of another allocation is left alone.
-    /// Mutation: `by_address` not filled in `replace` (no lookup finds its entry: no holder is
-    /// repointed).
+    /// Verifies transitive replacement chains (A -> B -> C), idempotent re-merges, and
+    /// preservation of unrelated `RefAny` allocations.
+    ///
+    /// Mutation: omitting `by_address` insertion in `replace` leaves holders un-repointed.
     #[test]
     fn a_dropped_dataset_leads_on_to_what_finally_replaced_it() {
         let (a, b, c) = (RefAny::new(1_u8), RefAny::new(2_u8), RefAny::new(3_u8));
@@ -1341,10 +1327,8 @@ mod audit_a3_window_tests {
         assert!(core::ptr::eq(held.sharing_info.ptr, e.sharing_info.ptr));
     }
 
-    /// The lookups of a rebuild with `merges` merging nodes: one per `RefAny` asked about and
-    /// one more to see where its replacement leads, whatever the number of merges. They were
-    /// a search of the merges each (800 merges: 640,000 pointer compares to collect them and
-    /// as many again per pass over the holders).
+    /// `Repointing::repoint` resolves merged allocations in O(1) lookups per `RefAny`,
+    /// independent of the total number of merges.
     #[test]
     fn a_lookup_among_the_merges_of_a_rebuild_does_not_search_them() {
         let probes = |merges: usize| {

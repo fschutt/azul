@@ -1,31 +1,14 @@
-//! Application / dock / taskbar icon, set at runtime from an icon-registry spec.
+//! Runtime application, dock, and window icons resolved from an icon-registry spec.
 //!
-//! Same pipeline as the tray: a spec resolves through the icon registry, renders
-//! as a DOM, and comes out as RGBA — so an app icon can be any registered icon,
-//! including one a custom resolver expresses as an SVG or an emoji.
+//! Specs render through the icon registry pipeline to RGBA, supporting registered, SVG, or
+//! emoji icons. Operations return [`IconOutcome`] because platforms differ in what is settable:
 //!
-//! # What "app icon" means per platform, and what it does NOT mean
-//!
-//! The parts that shape this API:
-//!
-//! * **The Windows EXE icon cannot be changed at runtime.** `BeginUpdateResource` documents that
-//!   the target "cannot be currently executing", and rewriting resources invalidates Authenticode
-//!   anyway. What IS settable is the *window* icon (title bar, Alt+Tab, and the taskbar button of a
-//!   running, un-pinned window). A pinned taskbar entry shows the shortcut's icon and is not ours.
-//! * **macOS windows have no icon** beyond the document proxy icon, which only exists when the
-//!   window represents a file. So `set_window_icon` is a no-op there by design rather than being
-//!   faked through the proxy-icon button.
-//! * **macOS `applicationIconImage` is explicitly temporary** — Apple's word. It is process-local
-//!   and resets on next launch; persisting it requires an `NSDockTilePlugIn`, which is banned from
-//!   the App Store. This does not touch the bundle: `NSWorkspace.setIcon:forFile:` would, and it
-//!   breaks the code signature ("app is damaged" on Ventura+), so it is deliberately not offered.
-//! * **Wayland cannot set a window icon from pixels** unless the compositor implements
-//!   `xdg-toplevel-icon-v1` — which Mutter/GNOME still does not in 2026. The fallback is
-//!   `set_app_id` + a matching `.desktop` file, i.e. no runtime pixels at all.
-//!
-//! Everything here therefore reports what it actually did rather than returning
-//! `()`, so a caller can tell "set" from "silently nothing" — which is exactly
-//! how the Wayland generic-icon bug survives in other toolkits.
+//! - Windows: EXE resources cannot be updated at runtime without invalidating Authenticode; only
+//!   live/unpinned window icons are settable.
+//! - macOS: windows have no runtime icon (only document proxy icons), so window icons are no-ops;
+//!   `NSApplication.applicationIconImage` is process-local and temporary across launches.
+//! - Wayland: without `xdg-toplevel-icon-v1` (unsupported by Mutter/GNOME), window icons come
+//!   from the `.desktop` file matched by `app_id`, not runtime pixels.
 
 /// What a platform managed to do with an icon request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,14 +18,13 @@ pub enum IconOutcome {
     /// The platform has no such slot at all (a macOS window icon, a Wayland
     /// window icon with no `xdg-toplevel-icon-v1`). Not an error.
     Unsupported,
-    /// The spec resolved to nothing, or no icon registry has been published.
+    /// The spec produced no icon, or no icon registry is registered.
     NotFound,
 }
 
-/// Set the application icon — the macOS Dock tile, and on other platforms the
-/// process-wide default window icon.
+/// Sets the application icon (macOS Dock tile, or process-wide default window icon elsewhere).
 ///
-/// `spec` is an icon-registry spec, exactly as an `<icon>` node takes.
+/// `spec` is an icon-registry spec matching `<icon>`.
 pub fn set_app_icon(
     spec: &str,
     provider: &azul_core::icon::SharedIconProvider,
@@ -66,11 +48,9 @@ pub fn set_app_icon(
     }
 }
 
-/// Set the Dock/taskbar badge — macOS `NSDockTile.badgeLabel`.
+/// Sets the Dock or taskbar badge (`NSDockTile.badgeLabel` on macOS; `None` clears it).
 ///
-/// `None` clears it. Windows' equivalent is `ITaskbarList3::SetOverlayIcon`
-/// (an icon, not a string) and Linux's is a de-facto D-Bus interface; neither
-/// is wired yet, so both report `Unsupported`.
+/// Reports `Unsupported` on Windows and Linux.
 pub fn set_badge(label: Option<&str>) -> IconOutcome {
     #[cfg(target_os = "macos")]
     {
@@ -86,11 +66,9 @@ pub fn set_badge(label: Option<&str>) -> IconOutcome {
 #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
 pub(crate) use linux::default_window_icons;
 
-/// The X11 backend on a macOS host (`x11-macos`) reads this at window
-/// creation like it does on Linux, but nothing fills it there: the macOS
-/// `run()` does not route `App::set_app_icon` to X11 windows (an XQuartz
-/// window's Dock tile belongs to XQuartz, not to this process), so there is no
-/// process-default `_NET_WM_ICON`.
+/// Returns `None` on non-Linux X11 hosts (`x11-macos`).
+///
+/// `App::set_app_icon` does not populate `_NET_WM_ICON` on macOS because XQuartz owns X11 window Dock tiles.
 #[cfg(all(az_x11, not(target_os = "linux")))]
 pub(crate) fn default_window_icons() -> Option<std::sync::Arc<Vec<(u32, u32, Vec<u8>)>>> {
     None
@@ -102,9 +80,9 @@ mod linux {
 
     use super::IconOutcome;
 
-    /// The rendered app icon, kept for windows created AFTER `set_app_icon`.
-    /// `(width, height, RGBA8)` per size. X11 window creation reads this when
-    /// the window options carry no icon of their own.
+    /// Rendered app icon (`(width, height, RGBA8)` per size) for windows created after `set_app_icon`.
+    ///
+    /// X11 window creation falls back to this when window options carry no icon.
     static DEFAULT_ICONS: Mutex<Option<Arc<Vec<(u32, u32, Vec<u8>)>>>> = Mutex::new(None);
 
     /// The process-default window icon (set via `App::set_app_icon`), for the
@@ -113,16 +91,9 @@ mod linux {
         DEFAULT_ICONS.lock().ok().and_then(|g| g.clone())
     }
 
-    /// X11: render the spec at the sizes `_NET_WM_ICON` consumers actually
-    /// use and set it on every live window + park it for future ones. The WM
-    /// picks the size (titlebar wants 16-32, Alt-Tab / taskbar previews want
-    /// 48-128).
+    /// Renders `spec` at standard `_NET_WM_ICON` sizes (16, 32, 48, 128) for live and future X11 windows.
     ///
-    /// Wayland windows are left alone: without `xdg-toplevel-icon-v1` (which
-    /// KWin < 6.1 and all Mutter lack) there is no pixel path at all — the
-    /// icon comes from the `.desktop` file matched by `app_id`, and
-    /// pretending otherwise is how the generic-icon bug survives in other
-    /// toolkits. The outcome reflects what actually happened.
+    /// Leaves Wayland windows untouched because pixel icons require `xdg-toplevel-icon-v1` (absent on KWin < 6.1 and Mutter).
     pub(super) fn set_app_icon(
         spec: &str,
         provider: &azul_core::icon::SharedIconProvider,
@@ -180,12 +151,7 @@ mod macos {
 
     use super::IconOutcome;
 
-    /// Rendered once at 1024 so the Dock never has to upscale. `NSImage.size` is
-    /// set in POINTS by `nsimage_from_rgba`, and the pixel/point ratio is the
-    /// scale factor, so one large representation covers every display.
-    ///
-    /// Mission Control and the About panel ask for larger sizes than the 128pt
-    /// Dock tile, which is why this is not simply 256.
+    /// Rendered at 1024 px (512 pt) so Mission Control, the About panel, and 128 pt Dock tiles never upscale.
     const APP_ICON_PIXELS: u32 = 1024;
     const APP_ICON_POINTS: u32 = 512;
 
@@ -213,12 +179,8 @@ mod macos {
         };
 
         let app = NSApplication::sharedApplication(mtm);
-        // NOT a template image, unlike the status item: the Dock tile is drawn
-        // in full colour and is never tinted by AppKit.
-        //
-        // Note macOS 26 enforces a squircle for BUNDLE icons but draws a runtime
-        // applicationIconImage exactly as supplied — so a caller wanting the
-        // native look has to draw the rounded square itself. We do not impose one.
+        // Full-color image (not a template image, so AppKit never tints it).
+        // macOS 26 enforces a squircle on bundle icons only, leaving runtime applicationIconImage unclipped.
         unsafe { app.setApplicationIconImage(Some(&image)) };
         IconOutcome::Applied
     }
@@ -234,10 +196,7 @@ mod macos {
                 Some(l) => tile.setBadgeLabel(Some(&NSString::from_str(l))),
                 None => tile.setBadgeLabel(None),
             }
-            // MANDATORY. NSDockTile does not redraw itself: "In order to
-            // initiate drawing in the view, you must call -[NSDockTile
-            // display]". Omitting this is the single most common "my dock icon
-            // doesn't update" cause.
+            // Required: NSDockTile does not redraw automatically after setBadgeLabel.
             tile.display();
         }
         IconOutcome::Applied

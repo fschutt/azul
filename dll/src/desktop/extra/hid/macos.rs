@@ -1,43 +1,9 @@
-//! macOS generic-HID backend via `IOHIDManager`.
+//! macOS generic HID backend via `dlopen`-loaded `IOHIDManager` and CoreFoundation.
 //!
-//! Everything is resolved AT RUNTIME with `dlopen`, like the ScreenCaptureKit
-//! and CoreGraphics-TCC paths beside it: nothing here is a link-time
-//! dependency, so a build that never touches HID pays nothing and a system
-//! missing a symbol degrades instead of failing to launch.
-//!
-//! # Input Monitoring is the defining constraint
-//!
-//! `IOHIDManagerOpen` returns `kIOReturnNotPermitted` unless the user has
-//! granted **Input Monitoring** in System Settings, and that permission gates
-//! ALL HID access - not just keyboards, despite what its description says. So
-//! on a machine where it has not been granted, this backend reports no devices
-//! and no reports, which is correct behaviour rather than a failure.
-//!
-//! `IOHIDCheckAccess` (10.15+) is used to ask BEFORE opening, so the common
-//! denied case is a quiet log rather than an error path. `IOHIDRequestAccess`
-//! is still never called FROM HERE: this backend must not raise a privacy
-//! dialog on its own initiative just because an app linked it. 9f-i-a-i gave
-//! the app a way to ask instead - subscribing to
-//! `Capability::InputMonitoring` calls `request_input_monitoring` below, which
-//! is an explicit request rather than a side effect of enumerating devices.
-//!
-//! # Signatures
-//!
-//! Taken from the real SDK headers on the build machine
-//! (`MacOSX.sdk/.../IOKit.framework/Headers/hid/`), not from memory:
-//!
-//! ```c
-//! IOHIDManagerRef IOHIDManagerCreate(CFAllocatorRef, IOOptionBits);
-//! void   IOHIDManagerSetDeviceMatching(IOHIDManagerRef, CFDictionaryRef);
-//! IOReturn IOHIDManagerOpen(IOHIDManagerRef, IOOptionBits);
-//! CFSetRef IOHIDManagerCopyDevices(IOHIDManagerRef);
-//! void   IOHIDManagerRegisterInputReportCallback(IOHIDManagerRef, IOHIDReportCallback, void*);
-//! void   IOHIDManagerScheduleWithRunLoop(IOHIDManagerRef, CFRunLoopRef, CFStringRef);
-//! CFTypeRef IOHIDDeviceGetProperty(IOHIDDeviceRef, CFStringRef);
-//! typedef void (*IOHIDReportCallback)(void* context, IOReturn result, void* sender,
-//!                                     IOHIDReportType type, uint32_t reportID,
-//!                                     uint8_t* report, CFIndex reportLength);
-//! ```
+//! `IOHIDManagerOpen` requires macOS Input Monitoring TCC permission for all HID devices;
+//! `IOHIDCheckAccess` (10.15+) is checked before opening so denied hosts report no devices
+//! quietly instead of failing. `IOHIDRequestAccess` is never triggered implicitly here and
+//! runs only via [`request_input_monitoring`] when the app subscribes to `Capability::InputMonitoring`.
 
 use std::{ffi::c_void, sync::OnceLock};
 
@@ -82,12 +48,9 @@ fn iokit() -> Option<&'static IoKit> {
         .as_ref()
 }
 
-/// `kIOHIDAccessType`, all three values - the permission layer needs the
-/// tri-state, not just "granted".
+/// macOS Input Monitoring TCC permission state (`kIOHIDAccessType`).
 ///
-/// `Unknown` is what a machine that has never been asked reports, and it is
-/// distinct from `Denied`: an app may prompt for the first and must not for
-/// the second.
+/// `Unknown` indicates the app has never prompted and may request access; `Denied` must not re-prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputMonitoringAccess {
     Granted,
@@ -95,11 +58,7 @@ pub enum InputMonitoringAccess {
     Unknown,
 }
 
-/// Ask the system whether Input Monitoring is granted, WITHOUT prompting.
-///
-/// `Granted` when `IOHIDCheckAccess` is missing (pre-10.15), where no TCC gate
-/// existed - the same rule the screen-capture preflight beside this uses, so an
-/// older system is never blocked by a check it cannot answer.
+/// Checks Input Monitoring permission via `IOHIDCheckAccess` without prompting; returns `Granted` on pre-10.15 systems.
 #[must_use]
 pub fn input_monitoring_access() -> InputMonitoringAccess {
     let Some(k) = iokit() else {
@@ -120,18 +79,9 @@ pub fn input_monitoring_access() -> InputMonitoringAccess {
     }
 }
 
-/// Raise the system's Input Monitoring prompt.
+/// Triggers the system Input Monitoring prompt (`IOHIDRequestAccess`) when explicitly requested by the app.
 ///
-/// THE ONLY CALLER IS AN EXPLICIT `Capability::InputMonitoring` SUBSCRIBE, and
-/// that is the whole point of 9f-i-a-i. This backend still never prompts on its
-/// own initiative just because an app linked it - the app has to ask, exactly
-/// as it does for Camera or Microphone.
-///
-/// `IOHIDRequestAccess` returns immediately; the user's answer arrives later
-/// and the next `input_monitoring_access` poll picks it up. macOS shows the
-/// prompt only once per app, so a second call on a denied system does nothing
-/// visible - which is why the permission layer must not treat silence as a
-/// failure.
+/// Returns immediately; the prompt is shown at most once per app, so subsequent calls on a denied host are silent.
 pub fn request_input_monitoring() -> bool {
     let Some(k) = iokit() else {
         return false;
@@ -141,7 +91,7 @@ pub fn request_input_monitoring() -> bool {
             .lib
             .get::<unsafe extern "C" fn(u32) -> bool>(b"IOHIDRequestAccess\0")
         else {
-            // Pre-10.15: nothing to request, because nothing gates it.
+            // Pre-10.15 has no Input Monitoring gate.
             return true;
         };
         request(REQUEST_TYPE_LISTEN_EVENT)
@@ -247,23 +197,15 @@ unsafe fn release(k: &IoKit, obj: CFTypeRef) { unsafe {
     }
 }}
 
-// ─── The manager ──────────────────────────────────────────────────────
+// Manager and device cache
 
-/// The live `IOHIDManagerRef`, kept resident so its run-loop source stays
-/// scheduled. Raw pointer behind a lock: `IOHIDManagerRef` is a CF object,
-/// not `Send`, but it is only ever touched from the main thread - the
-/// capability pump - and the lock exists to satisfy the static, not to make
-/// concurrent use safe.
+/// Resident `IOHIDManagerRef` scheduled on the main run loop (stored behind a `Mutex` for `Sync`; only accessed on the main thread).
 static MANAGER: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
 
-/// The devices whose identity we resolved, keyed by `IOHIDDeviceRef`, so the
-/// report callback can name the sender without re-reading its properties on
-/// every report (a CF round trip per report at up to 1000 Hz).
+/// Cached `HidDevice` metadata keyed by `IOHIDDeviceRef` to avoid per-report CF property lookups.
 static DEVICE_BY_REF: std::sync::Mutex<Vec<(usize, HidDevice)>> = std::sync::Mutex::new(Vec::new());
 
-/// `IOHIDReportCallback`. Runs on the run loop, i.e. the main thread, so it
-/// only parks into the channel - the pump folds it in later. `context` is the app's
-/// [`HidChannel`](azul_layout::managers::hid::HidChannel) [`enumerate`] registered it with.
+/// `IOHIDReportCallback` running on the main run loop and forwarding reports to the `HidChannel` context.
 extern "C" fn input_report_callback(
     context: *mut c_void,
     result: IOReturn,
@@ -325,9 +267,7 @@ pub fn enumerate(channel: &std::sync::Arc<azul_layout::managers::hid::HidChannel
     }
 
     if !access_granted(k) {
-        // The NORMAL outcome on a machine where the user has not granted
-        // Input Monitoring. Published as an empty list so `get_hid_devices()`
-        // answers definitively rather than looking like it never ran.
+        // Publish an empty list when Input Monitoring is denied so `get_hid_devices()` settles cleanly.
         crate::plog_info!(
             "[hid] Input Monitoring not granted - no HID devices will be reported. Grant it in \
              System Settings > Privacy & Security > Input Monitoring."
@@ -350,9 +290,7 @@ pub fn enumerate(channel: &std::sync::Arc<azul_layout::managers::hid::HidChannel
             return;
         }
 
-        // NULL matching dictionary = every HID device. Narrowing it here would
-        // defeat the point: this backend exists for the devices azul does NOT
-        // model, so it cannot know what to match on.
+        // NULL matching dictionary captures all HID devices.
         if let Ok(set_matching) = k
             .lib
             .get::<unsafe extern "C" fn(CFTypeRef, CFTypeRef)>(b"IOHIDManagerSetDeviceMatching\0")
@@ -378,9 +316,7 @@ pub fn enumerate(channel: &std::sync::Arc<azul_layout::managers::hid::HidChannel
             return;
         }
 
-        // Identity for every device, resolved ONCE. The report callback looks
-        // the sender up in this map rather than re-reading CF properties at up
-        // to 1000 Hz.
+        // Cache resolved device metadata once so the report callback skips CF lookups at 1000 Hz.
         let mut devices = Vec::new();
         let mut by_ref = Vec::new();
         if let (Ok(copy_devices), Ok(set_get_count), Ok(set_get_values)) = (
@@ -401,9 +337,7 @@ pub fn enumerate(channel: &std::sync::Arc<azul_layout::managers::hid::HidChannel
                         }
                         let vendor_id = int_property(k, dref, b"VendorID") as u16;
                         let product_id = int_property(k, dref, b"ProductID") as u16;
-                        // `kIOHIDSerialNumberKey` (8f-i-a-i); a device without
-                        // one is told apart by its own IOHIDDeviceRef, which
-                        // is unique among the devices present.
+                        // Fall back to the unique `IOHIDDeviceRef` pointer when `SerialNumber` is absent.
                         let serial = string_property(k, dref, b"SerialNumber");
                         let instance = HidDevice::instance_for(
                             vendor_id,
@@ -435,9 +369,7 @@ pub fn enumerate(channel: &std::sync::Arc<azul_layout::managers::hid::HidChannel
         }
         channel.set_devices(devices);
 
-        // Reports arrive through the RUN LOOP, which is why there is no
-        // `poll()` on this platform: the callback fires on the main thread
-        // between frames and parks into the same channel the Linux sweep uses.
+        // Reports arrive asynchronously via the main run loop callback (`poll()` is a no-op on macOS).
         if let (Ok(register), Ok(schedule), Ok(current_loop), Ok(default_mode)) = (
             k.lib.get::<unsafe extern "C" fn(
                 CFTypeRef,
@@ -465,18 +397,13 @@ pub fn enumerate(channel: &std::sync::Arc<azul_layout::managers::hid::HidChannel
     }
 }
 
-/// No-op on macOS: reports are delivered by the run loop, not polled.
-///
-/// The Linux backend sweeps its file descriptors here because hidraw has no
-/// callback; IOKit does, so a sweep would have nothing to read.
+/// No-op on macOS; input reports are delivered by the main run loop callback.
 pub fn poll() {}
 
 /// `kIOHIDReportTypeFeature`
 const IOHID_REPORT_TYPE_FEATURE: u32 = 2;
 
-/// A feature report of the device with identity `instance` (8f-i-a-i-b-i):
-/// `IOHIDDeviceGetReport(device, kIOHIDReportTypeFeature, id, buf, &len)` on
-/// the `IOHIDDeviceRef` the manager matched.
+/// Reads a feature report (`kIOHIDReportTypeFeature`) for the device matching `instance`.
 #[must_use]
 pub fn feature_report(instance: u64, report_id: u8, len: usize) -> Option<Vec<u8>> {
     if len == 0 {

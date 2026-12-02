@@ -33,7 +33,7 @@ fn the_window_choice_outranks_the_session_and_the_legacy_backend_choice() {
     assert_eq!(backend(Some("X11"), None, &wayland), Some(BackendType::X11), "any case");
     let x11 = session(&[("DISPLAY", ":0")]);
     assert_eq!(backend(Some("wayland"), None, &x11), Some(BackendType::Wayland));
-    // AZ_WINDOW wins over the legacy AZ_BACKEND=x11|wayland
+    // AZ_WINDOW takes precedence over AZ_BACKEND=x11|wayland.
     assert_eq!(backend(Some("x11"), Some("wayland"), &wayland), Some(BackendType::X11));
 }
 
@@ -42,7 +42,7 @@ fn the_legacy_backend_choice_counts_only_for_x11_and_wayland() {
     let wayland = session(&[("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")]);
     assert_eq!(backend(None, Some("x11"), &wayland), Some(BackendType::X11));
     assert_eq!(backend(None, Some("Wayland"), &session(&[("DISPLAY", ":0")])), Some(BackendType::Wayland));
-    // the render values of AZ_BACKEND say nothing about the windowing system
+    // Renderer values in AZ_BACKEND do not select a windowing system.
     for render in ["cpu", "gpu", "auto", "headless"] {
         assert_eq!(backend(None, Some(render), &wayland), Some(BackendType::Wayland), "{render}");
     }

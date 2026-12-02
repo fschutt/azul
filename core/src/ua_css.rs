@@ -1,34 +1,9 @@
-//! User-Agent Default Stylesheet for Azul
+//! Default User-Agent CSS rules applied before author stylesheets (`get_ua_property`,
+//! `get_ua_default`, and themed scrollbar/root text defaults).
 //!
-//! This module provides the default CSS styling that browsers apply to HTML elements
-//! before any author stylesheets are processed. It ensures consistent baseline behavior
-//! across all applications.
-//!
-//! The user-agent stylesheet serves several critical functions:
-//!
-//! 1. **Prevents Layout Collapse**: Ensures root elements (`<html>`, `<body>`) have default
-//!    dimensions so that percentage-based child sizing can work correctly.
-//!
-//! 2. **Establishes Display Types**: Defines the default `display` property for all HTML elements
-//!    (e.g., `<div>` is `block`, `<span>` is `inline`).
-//!
-//! 3. **Provides Baseline Typography**: Sets reasonable defaults for font sizes, margins, and text
-//!    styling for headings, paragraphs, and other text elements.
-//!
-//! 4. **Normalizes Browser Behavior**: Incorporates principles from normalize.css to provide
-//!    consistent rendering across different platforms.
-//!
-//! # Licensing
-//!
-//! Based on principles from [normalize.css](https://github.com/necolas/normalize.css)
-//! (MIT License, Copyright Nicolas Gallagher and Jonathan Neal).
-//! This is NOT a direct copy but incorporates its principles and approach.
-//!
-//! # References
-//!
-//! - CSS 2.1 Specification: https://www.w3.org/TR/CSS21/
-//! - HTML Living Standard: https://html.spec.whatwg.org/
-//! - normalize.css: https://necolas.github.io/normalize.css/
+//! Establishes baseline HTML `display` values, typography/margins, form/table defaults,
+//! and OS/theme-aware scrollbar and link styles (informed by CSS 2.1, the HTML Living Standard,
+//! and normalize.css).
 
 use azul_css::{
     css::CssPropertyValue,
@@ -78,12 +53,11 @@ use azul_css::{
 
 use crate::dom::{AttributeType, NodeData, NodeType};
 
-/// `white-space: pre` — the `<pre>` default (HTML rendering §15.3.3).
+/// `white-space: pre` -- `<pre>` default (HTML rendering section 15.3.3).
 static WHITE_SPACE_PRE: CssProperty = CssProperty::WhiteSpace(CssPropertyValue::Exact(
     azul_css::props::style::StyleWhiteSpace::Pre,
 ));
-/// `font-variant-numeric: tabular-nums` — a `::marker` (CSS Lists 3 s3.1), so
-/// the numbers of a list line up.
+/// `font-variant-numeric: tabular-nums` -- aligns `::marker` numbers (CSS Lists 3 s3.1).
 static FONT_VARIANT_NUMERIC_TABULAR: CssProperty =
     CssProperty::FontVariantNumeric(CssPropertyValue::Exact(
         azul_css::props::basic::font::StyleFontVariantNumeric {
@@ -91,14 +65,13 @@ static FONT_VARIANT_NUMERIC_TABULAR: CssProperty =
             ..azul_css::props::basic::font::StyleFontVariantNumeric::NORMAL
         },
     ));
-/// `white-space: pre-wrap` — `<textarea>` (HTML rendering §15.5.14) and every
-/// editing host (see [`get_ua_editing_host_property`]).
+/// `white-space: pre-wrap` -- `<textarea>` (HTML rendering section 15.5.14) and
+/// editing hosts ([`get_ua_editing_host_property`]).
 static WHITE_SPACE_PRE_WRAP: CssProperty = CssProperty::WhiteSpace(CssPropertyValue::Exact(
     azul_css::props::style::StyleWhiteSpace::PreWrap,
 ));
-/// `overflow-wrap: break-word` — editable text wraps an overlong word instead
-/// of running it out of the box (the textarea / contenteditable default in
-/// every engine).
+/// `overflow-wrap: break-word` -- wraps overlong words inside `<textarea>` and
+/// `contenteditable` elements.
 static OVERFLOW_WRAP_BREAK_WORD: CssProperty = CssProperty::OverflowWrap(
     CssPropertyValue::Exact(azul_css::props::style::StyleOverflowWrap::BreakWord),
 );
@@ -127,12 +100,8 @@ static DISPLAY_INLINE_BLOCK: CssProperty =
     CssProperty::Display(CssPropertyValue::Exact(LayoutDisplay::InlineBlock));
 
 /// display: none
-// <transient-window> UA defaults. `position: absolute; top: 100%` is the web
-// fallback in full: a closed popup is display:none, an open one is a block
-// anchored to the bottom edge of its parent. The NATIVE path does not read
-// these — it positions a real surface from the anchor edge instead — but they
-// are the same statement in two dialects, so an app that opts into neither
-// gets a popup that opens below its anchor on every target.
+// `<transient-window>` UA fallback: `position: absolute; top: 100%` anchors open popups
+// below their parent when native surface positioning is not used.
 static POSITION_ABSOLUTE: CssProperty = CssProperty::Position(CssPropertyValue::Exact(
     azul_css::props::layout::position::LayoutPosition::Absolute,
 ));
@@ -404,7 +373,7 @@ static BORDER_SPACING_2PX: CssProperty = CssProperty::BorderSpacing(CssPropertyV
     },
 ));
 
-/// The table's border colour: gray (a `<table border>`'s outset frame).
+/// Table border color: gray (for `<table border>`).
 static TABLE_BORDER_GRAY: ColorU = ColorU {
     r: 128,
     g: 128,
@@ -436,15 +405,8 @@ static LIST_STYLE_TYPE_DISC: CssProperty =
 static LIST_STYLE_TYPE_DECIMAL: CssProperty =
     CssProperty::ListStyleType(CssPropertyValue::Exact(StyleListStyleType::Decimal));
 
-// --- HR Element Defaults ---
-// HTML Living Standard 15.3.11 "The hr element" (Chrome draws exactly this):
-//   hr { color: gray; border-style: inset; border-width: 1px;
-//        margin-block: 0.5em; margin-inline: auto; overflow: hidden; }
-// A 2px rule - the top and the bottom border around no content - as wide as
-// its block (`width` auto), centred when an author narrows it. `overflow:
-// hidden` is left out: the box is empty, and a clip would give every rule a
-// clip of its own. (It was the top border alone at `width: 100%`: 1px short
-// of Chrome, and a rule with a side margin overflowed its block by it.)
+// HR defaults (HTML 15.3.11): gray 1px inset top/bottom border, 0.5em block margin,
+// auto inline margin (centered when narrowed; omits `overflow: hidden` to avoid extra clips).
 
 /// margin-top: 0.5em (for hr)
 static MARGIN_TOP_0_5EM: CssProperty =
@@ -482,7 +444,7 @@ static BORDER_RIGHT_STYLE_INSET: CssProperty =
         inner: BorderStyle::Inset,
     }));
 
-/// The hr's `color: gray` - its borders' colour (`currentcolor`).
+/// Default `hr` color (`gray`), used as its border `currentcolor`.
 static HR_GRAY: ColorU = ColorU {
     r: 128,
     g: 128,
@@ -490,9 +452,7 @@ static HR_GRAY: ColorU = ColorU {
     a: 255,
 };
 
-/// The hr's colour on a DARK window: a subtle divider, like the platforms'
-/// own separators on dark (#5a5a5a), where the light rule's mid grey would
-/// read as a bright bar.
+/// Dark-mode `hr` border color (`#5a5a5a`) so dividers remain subtle on dark surfaces.
 static HR_GRAY_DARK: ColorU = ColorU {
     r: 90,
     g: 90,
@@ -518,7 +478,7 @@ static BORDER_RIGHT_COLOR_GRAY: CssProperty =
         inner: HR_GRAY,
     }));
 
-/// border-*-color for hr on a DARK window (`HR_GRAY_DARK`)
+/// border-*-color for `hr` on a dark window (`HR_GRAY_DARK`).
 static BORDER_TOP_COLOR_GRAY_DARK: CssProperty =
     CssProperty::BorderTopColor(CssPropertyValue::Exact(StyleBorderTopColor {
         inner: HR_GRAY_DARK,
@@ -559,18 +519,11 @@ static BREAK_INSIDE_AVOID: CssProperty = CssProperty::break_inside(BreakInside::
 /// Avoids a page break after the element (useful for headings)
 static BREAK_AFTER_AVOID: CssProperty = CssProperty::break_after(PageBreak::Avoid);
 
-/// padding-inline-start: 40px (default for <li>)
+/// `padding-inline-start: 40px` for `<li>` (CSS Lists Module Level 3).
 ///
-/// Creates space for list markers in the inline-start direction (left in LTR, right in RTL)
-/// padding-inline-start: 40px for list items per CSS Lists Module Level 3
-/// Applied to <li> items to create gutter space for `::marker` pseudo-elements
-///
-/// NOTE: This should be on the list items, not the container, because:
-///
-/// 1. `::marker` pseudo-elements are children of <li>, not <ul>/<ol>
-/// 2. The marker needs to be positioned relative to the list item's content box
-/// 3. Padding on <li> creates space between the marker and the text content TODO: Change to
-///    `PaddingInlineStart` once logical property resolution is implemented
+/// Applied to `<li>` rather than `<ul>`/`<ol>` so `::marker` children have gutter space
+/// relative to the list item's content box. (Uses `PaddingLeft` until logical property
+/// resolution supports `PaddingInlineStart`.)
 static PADDING_INLINE_START_40PX: CssProperty =
     CssProperty::PaddingLeft(CssPropertyValue::Exact(LayoutPaddingLeft {
         inner: PixelValue::const_px(40),
@@ -580,11 +533,8 @@ static PADDING_INLINE_START_40PX: CssProperty =
 static TEXT_DECORATION_UNDERLINE: CssProperty =
     CssProperty::TextDecoration(CssPropertyValue::Exact(StyleTextDecoration::Underline));
 
-// --- Phrasing and flow content (HTML Living Standard, rendering 15.3.3 / 15.3.4) ---
-//
-// What mail HTML leans on: `<em>` is italic, `<s>` struck through, `<code>`
-// monospace, a `<blockquote>` indented, a link blue. The XML loaders read the
-// legacy `<strike>` as `s` and `<tt>` as `code` (`tag_to_node_type`).
+// Phrasing and flow content defaults (HTML rendering 15.3.3 / 15.3.4); XML loaders
+// map legacy `<strike>` -> `s` and `<tt>` -> `code` in `tag_to_node_type`.
 
 /// `address, cite, dfn, em, i, var { font-style: italic }`
 static FONT_STYLE_ITALIC: CssProperty =
@@ -617,10 +567,7 @@ static MARGIN_RIGHT_40PX: CssProperty =
         inner: PixelValue::const_px(40),
     }));
 
-/// `small, sub, sup { font-size: smaller }`. CSS Fonts leaves the ratio to
-/// the UA; 0.83em is the step the heading table uses (`h5`) and the browsers'
-/// 1/1.2 - the value an author's `font-size: smaller` parses to, so the two
-/// are the same size.
+/// `small, sub, sup { font-size: smaller }` (`0.83em`, matching `h5` and `1/1.2`).
 static FONT_SIZE_SMALLER: CssProperty =
     CssProperty::FontSize(CssPropertyValue::Exact(StyleFontSize {
         inner: azul_css::props::basic::font::FONT_SIZE_SMALLER,
@@ -670,8 +617,7 @@ static LINK_COLOR: CssProperty = CssProperty::TextColor(CssPropertyValue::Exact(
     },
 }));
 
-/// The link colour in the DARK mode: #9E9EFF, the browsers' dark
-/// `LinkText` - #0000EE is unreadable on a dark background.
+/// Dark-mode link color (`#9E9EFF`, readable alternative to `#0000EE`).
 static LINK_COLOR_DARK: CssProperty =
     CssProperty::TextColor(CssPropertyValue::Exact(StyleTextColor {
         inner: ColorU {
@@ -724,8 +670,7 @@ static BUTTON_BORDER_COLOR: ColorU = ColorU {
     a: 255,
 };
 
-/// Border color for a native button on a DARK window: #5a5a5a. The light
-/// rule's #c8c8c8 is chosen for a white surface and glares on a dark one.
+/// Dark-mode button border color (`#5a5a5a`, muted alternative to `#c8c8c8`).
 static BUTTON_BORDER_COLOR_DARK: ColorU = ColorU {
     r: 90,
     g: 90,
@@ -814,10 +759,8 @@ static BORDER_RIGHT_WIDTH_1PX: CssProperty =
 /// # Returns
 ///
 /// `Some(CssProperty)` if a default value is defined for this combination, otherwise `None`.
-// Exhaustive (node-type, property-type) → default-value lookup table: many
-// element types share a default (e.g. all block elements → DISPLAY_BLOCK). One
-// arm per (NT, PT) case is intentional for readability; merging into giant
-// or-patterns would collapse the UA stylesheet table.
+// Exhaustive `(NodeType, CssPropertyType)` -> default-value lookup table; one arm per
+// `(NT, PT)` pair is kept explicit for readability.
 #[allow(clippy::match_same_arms)]
 #[allow(clippy::too_many_lines)] // large but cohesive: single-purpose parser/builder/dispatch (one branch per input variant)
 #[must_use]
@@ -829,33 +772,24 @@ pub fn get_ua_property(
     use NodeType as NT;
 
     match (node_type, property_type) {
-        // Body Element - CRITICAL for preventing layout collapse
+        // Body element (block display required to prevent layout collapse)
         (NT::Body, PT::Display) => Some(&DISPLAY_BLOCK),
-        // NOTE: Body does NOT have width: 100% in standard UA CSS - it inherits from ICB
-        // (NT::Body, PT::Height) => Some(&HEIGHT_100_PERCENT),
+        // Body inherits width from the ICB rather than declaring `width: 100%`.
         (NT::Body, PT::MarginTop) => Some(&MARGIN_TOP_8PX),
         (NT::Body, PT::MarginBottom) => Some(&MARGIN_BOTTOM_8PX),
         (NT::Body, PT::MarginLeft) => Some(&MARGIN_LEFT_8PX),
         (NT::Body, PT::MarginRight) => Some(&MARGIN_RIGHT_8PX),
 
-        // Block-level Elements
-        // NOTE: Do NOT set width: 100% here! Block elements have width: auto by default
-        // in CSS spec. width: auto for blocks means "fill available width" but it's NOT
-        // the same as width: 100%. The difference is critical for flexbox: width: auto
-        // allows flex-grow/flex-shrink to control sizing, while width: 100% prevents it.
+        // Block elements default to `width: auto` (not `100%`) so flexbox `flex-grow`/`flex-shrink`
+        // can size them properly.
         (NT::Div, PT::Display) => Some(&DISPLAY_BLOCK),
-        // <transient-window>: see the statics' comment. `display` is resolved
-        // per node from `TransientWindowConfig::open` in the layout tree, so
-        // the UA value here is only the OPEN case's block-ness; a closed one is
-        // cut out before display is consulted.
+        // `<transient-window>`: layout resolves open/closed visibility from
+        // `TransientWindowConfig::open`; this `block` default applies when open.
         (NT::TransientWindow(_), PT::Display) => Some(&DISPLAY_BLOCK),
         (NT::TransientWindow(_), PT::Position) => Some(&POSITION_ABSOLUTE),
         (NT::TransientWindow(_), PT::Top) => Some(&TOP_100_PERCENT),
         (NT::P, PT::Display) => Some(&DISPLAY_BLOCK),
-        // REMOVED - blocks have width: auto by default
-        // (NT::Div, PT::Width) => Some(&WIDTH_100_PERCENT),
-        // REMOVED - blocks have width: auto by default
-        // (NT::P, PT::Width) => Some(&WIDTH_100_PERCENT),
+        // Block elements omit `width: 100%` (default is `auto`).
         (NT::P, PT::MarginTop) => Some(&MARGIN_TOP_1EM),
         (NT::P, PT::MarginBottom) => Some(&MARGIN_BOTTOM_1EM),
         (NT::Main, PT::Display) => Some(&DISPLAY_BLOCK),
@@ -941,16 +875,13 @@ pub fn get_ua_property(
 
         // Inline Elements
         (NT::Span, PT::Display) => Some(&DISPLAY_INLINE),
-        // CSS 2.2 s12.1: `::before` and `::after` are inline unless their
-        // rule says otherwise; so is the `::marker` an inline list item
-        // starts with, which keeps the space after its number (CSS Lists 3
-        // s3.1's `white-space: pre`).
+        // CSS 2.2 s12.1 / CSS Lists 3 s3.1: `::before`, `::after`, and `::marker`
+        // default to `inline` (`::marker` preserves trailing whitespace with `pre`).
         (NT::Before | NT::After | NT::Marker, PT::Display) => Some(&DISPLAY_INLINE),
         (NT::Marker, PT::WhiteSpace) => Some(&WHITE_SPACE_PRE),
         (NT::Marker, PT::FontVariantNumeric) => Some(&FONT_VARIANT_NUMERIC_TABULAR),
         (NT::A, PT::Display) => Some(&DISPLAY_INLINE),
-        // No underline here: only a LINK (`<a href>`) is underlined, see
-        // `get_ua_link_property`.
+        // Only hyperlinks (`<a href>`) get underlines; see `get_ua_link_property`.
         (NT::Strong, PT::Display) => Some(&DISPLAY_INLINE),
         (NT::Strong, PT::FontWeight) => Some(&FONT_WEIGHT_BOLDER),
         (NT::Em, PT::Display) => Some(&DISPLAY_INLINE),
@@ -978,11 +909,8 @@ pub fn get_ua_property(
         (NT::Sub, PT::Display) => Some(&DISPLAY_INLINE),
         (NT::Sub, PT::VerticalAlign) => Some(&VERTICAL_ALIGN_SUB),
         (NT::Sub, PT::FontSize) => Some(&FONT_SIZE_SMALLER),
-        // The marks of a footnote (CSS Generated Content for Paged Media).
-        // The draft's default style sheet makes the call a superscript with
-        // `font-variant-position: super` at `font-size: 100%`; this engine
-        // has no `font-variant-position`, so this user agent's default is
-        // the superscript of `<sup>`: raised and smaller.
+        // Footnote calls default to superscript (`vertical-align: super`, smaller size)
+        // since `font-variant-position: super` is not implemented.
         (NT::FootnoteCall, PT::Display) => Some(&DISPLAY_INLINE),
         (NT::FootnoteCall, PT::VerticalAlign) => Some(&VERTICAL_ALIGN_SUPER),
         (NT::FootnoteCall, PT::FontSize) => Some(&FONT_SIZE_SMALLER),
@@ -1027,9 +955,8 @@ pub fn get_ua_property(
         (NT::Hr, PT::BorderLeftColor) => Some(&BORDER_LEFT_COLOR_GRAY),
         (NT::Hr, PT::BorderRightColor) => Some(&BORDER_RIGHT_COLOR_GRAY),
 
-        // Table Elements
-        // Per CSS Fragmentation Level 3: table ROWS should avoid breaks inside
-        // Tables themselves should NOT have break-inside: avoid (they can span pages)
+        // Table elements (CSS Fragmentation Level 3): rows avoid internal page breaks,
+        // while tables themselves may break across pages.
         (NT::Table, PT::Display) => Some(&DISPLAY_TABLE),
         (NT::Table, PT::BoxSizing) => Some(&BOX_SIZING_BORDER_BOX),
         (NT::Table, PT::BorderSpacing) => Some(&BORDER_SPACING_2PX),
@@ -1037,7 +964,7 @@ pub fn get_ua_property(
         (NT::Table, PT::BorderRightColor) => Some(&TABLE_BORDER_RIGHT_COLOR),
         (NT::Table, PT::BorderBottomColor) => Some(&TABLE_BORDER_BOTTOM_COLOR),
         (NT::Table, PT::BorderLeftColor) => Some(&TABLE_BORDER_LEFT_COLOR),
-        // NOTE: Removed break-inside: avoid from Table - tables CAN break across pages
+        // Tables may break across pages (`break-inside` omitted).
         (NT::PageBreak, PT::Display) => Some(&DISPLAY_BLOCK),
         (NT::PageBreak, PT::BreakBefore) => Some(&BREAK_BEFORE_PAGE),
         (NT::THead, PT::Display) => Some(&DISPLAY_TABLE_HEADER_GROUP),
@@ -1045,7 +972,7 @@ pub fn get_ua_property(
         (NT::THead, PT::BreakInside) => Some(&BREAK_INSIDE_AVOID),
         (NT::TBody, PT::Display) => Some(&DISPLAY_TABLE_ROW_GROUP),
         (NT::TBody, PT::VerticalAlign) => Some(&VERTICAL_ALIGN_MIDDLE),
-        // NOTE: Removed break-inside: avoid from TBody - tbody CAN break across pages
+        // `tbody` may break across pages (`break-inside` omitted).
         (NT::TFoot, PT::Display) => Some(&DISPLAY_TABLE_FOOTER_GROUP),
         (NT::TFoot, PT::VerticalAlign) => Some(&VERTICAL_ALIGN_MIDDLE),
         (NT::TFoot, PT::BreakInside) => Some(&BREAK_INSIDE_AVOID),
@@ -1110,13 +1037,8 @@ pub fn get_ua_property(
         (NT::Style, PT::Display) => Some(&DISPLAY_NONE),
         (NT::Link, PT::Display) => Some(&DISPLAY_NONE),
 
-        // Special Elements
-        // <br> is an inline-level element that forces a line break WITHIN the
-        // inline formatting context (HTML §4.5.28). Giving it `display: block`
-        // made `<p>text<br>more</p>` split into three stacked block boxes (an
-        // extra empty <br> box between two anonymous paragraphs), over-advancing
-        // vertically and, inside a table cell, dropping the line after the break.
-        // As inline it is turned into a hard `LineBreak` by the IFC collectors.
+        // `<br>` must remain `inline` (HTML 4.5.28) so IFC collectors turn it into a hard
+        // `LineBreak` rather than splitting surrounding text into anonymous block boxes.
         (NT::Br, PT::Display) => Some(&DISPLAY_INLINE),
         // Images are replaced elements - inline-block so they respect width/height
         (NT::Image(_), PT::Display) => Some(&DISPLAY_INLINE_BLOCK),
@@ -1125,12 +1047,8 @@ pub fn get_ua_property(
         (NT::Video, PT::Display) => Some(&DISPLAY_INLINE),
         (NT::Audio, PT::Display) => Some(&DISPLAY_INLINE),
         (NT::Canvas, PT::Display) => Some(&DISPLAY_INLINE),
-        // An SVG SHAPE is a painted box, not inline content. The default
-        // display is `inline`, and `paint_node_background_and_border` skips
-        // inline boxes on purpose - their backgrounds belong to text layout,
-        // which knows nothing about these - so a shape's fill was dropped and
-        // an SVG in a DOM painted nothing at all. Block is what an absolutely
-        // positioned box is anyway (CSS blockifies `position: absolute`).
+        // SVG shapes must be `block` so background/fill painting does not skip them
+        // as inline boxes.
         (
             NT::SvgPath
             | NT::SvgCircle
@@ -1143,39 +1061,25 @@ pub fn get_ua_property(
             | NT::SvgUse,
             PT::Display,
         ) => Some(&DISPLAY_BLOCK),
-        // `<defs>` and friends define, they do not draw. `<desc>` DESCRIBES
-        // the drawing - an icon theme's file carries one, and it was rendered
-        // as prose beside the glyph, the same defect as the `<metadata>`
-        // block the XML builder now drops.
+        // Non-rendered SVG definition/metadata elements (`<defs>`, `<desc>`, etc.).
         (
             NT::SvgDefs | NT::SvgSymbol | NT::SvgClipPathElement | NT::SvgDesc,
             PT::Display,
         ) => Some(&DISPLAY_NONE),
-        // An `<svg>` is a REPLACED element, like `<img>` above - inline-level,
-        // but with a box of its own. `inline` is what it used to be, and an
-        // inline box has no width or height, so the intrinsic size the parser
-        // now takes off `viewBox`/`width`/`height` was inert and the element
-        // took no space at all: an SVG in a DOM laid out as nothing and
-        // painted nothing.
+        // `<svg>` is an inline-level replaced element (`inline-block`) so `viewBox`/`width`/`height`
+        // intrinsic dimensions apply.
         (NT::Svg, PT::Display) => Some(&DISPLAY_INLINE_BLOCK),
         // VirtualView is a block-level replaced element (like div) — must be block
         // so it participates in flex layout (flex-grow, etc.)
         (NT::VirtualView, PT::Display) => Some(&DISPLAY_BLOCK),
-        // A VirtualView exists to virtualize scrollable content, so scrolling
-        // is its DEFAULT: `auto` gets it a scroll id (wheel target) and — via
-        // the virtual-size-aware necessity rule — a scrollbar exactly when
-        // the published `virtual_scroll_size` overflows the viewport. A VV
-        // that must NOT wheel-scroll (the map pans+zooms, the video widget)
-        // opts out explicitly with `overflow: hidden`, which both already do.
+        // `VirtualView` defaults to `overflow: auto` so overflowing virtual content gets
+        // scroll handling and scrollbars; widgets that handle wheel input override with `hidden`.
         (NT::VirtualView, PT::OverflowX) => Some(&OVERFLOW_X_AUTO),
         (NT::VirtualView, PT::OverflowY) => Some(&OVERFLOW_Y_AUTO),
 
         // Icon Elements - inline-block so they have width/height but flow inline
         (NT::Icon(_), PT::Display) => Some(&DISPLAY_INLINE_BLOCK),
-        // A web view is azul's iframe: an inline replaced element (HTML
-        // 15.4.1), inline-block here like `<img>` so its 300x150 (or the size
-        // CSS gives it) holds in a line. No border: an app's sign-in panel
-        // draws its own frame, if any.
+        // `<webview>` is an inline-block replaced element (HTML 15.4.1) with no default border.
         (NT::WebView(_), PT::Display) => Some(&DISPLAY_INLINE_BLOCK),
 
         (NT::SelectOption, PT::Display) => Some(&DISPLAY_NONE),
@@ -1240,23 +1144,9 @@ pub fn get_ua_property(
         (NT::Dir, PT::MarginTop) => Some(&MARGIN_TOP_1EM),
         (NT::Dir, PT::MarginBottom) => Some(&MARGIN_BOTTOM_1EM),
 
-        // Html (root) Element
-        //
-        // In browsers, the viewport itself provides scrolling when <html> overflows.
-        // Since Azul has no separate viewport scroll mechanism, we set `height: 100%`
-        // on the <html> element so it fills the Initial Containing Block (the viewport).
-        // This constrains child elements like <body> to the viewport height, enabling
-        // overflow:scroll on <body> to create scrollable content areas.
-        //
-        // Without this, <html> has height:auto and grows to fit all content,
-        // making container_size == content_size, which results in a useless 100% scrollbar.
+        // Root `<html>` element (`height: 100%` is omitted here because the jump table currently
+        // mis-dispatches child `Text`/`Button` height queries onto the `(Html, Height)` arm).
         (NT::Html, PT::Display) => Some(&DISPLAY_BLOCK),
-        // ⚠ DIAG (2026-06-02, REVERT): the lifted get_ua_property jump table mis-dispatches
-        // (Text/Button, Height) → THIS (Html, Height) arm → children wrongly get height:100%
-        // → fill parent (600) instead of content. Commenting it out tests whether removing the
-        // ONLY HEIGHT_100_PERCENT producer makes the children auto-height (confirms the chain).
-        // REAL fix = the node_type jump-table dispatch/table-mirror in the lift, not this.
-        // (NT::Html, PT::Height) => Some(&HEIGHT_100_PERCENT),
 
         // Universal fallback for display property
         // Per CSS spec, unknown/custom elements should default to inline
@@ -1268,22 +1158,10 @@ pub fn get_ua_property(
     }
 }
 
-/// Every property type the UA sheet can answer.
+/// Shared list of all CSS property types provided by the UA stylesheet.
 ///
-/// For the cascade passes that walk the table per node:
-/// `CssPropertyCache::apply_ua_css` (the `cascaded_props` / `computed_values`
-/// reader) and the compact-cache builder (`apply_ua_css_to_compact`, the
-/// layout fast path).
-///
-/// ONE list for both, on purpose. Each pass used to carry its own copy with
-/// the instruction to keep them in sync, and they were not: the compact list
-/// had the three non-top button border edges and `TextColor`, the cascaded
-/// list had `FontFamily` and the heading `break-*` defaults, and neither had
-/// everything — so the two readers disagreed about a node's computed value
-/// depending on which one a getter happened to ask (the `VirtualView` overflow
-/// default was the first instance found). A type only one pass can store is
-/// harmless in the other: `apply_css_property_to_compact` ignores what has no
-/// compact slot, and a cascaded entry nothing reads costs one push.
+/// Consumed by both `CssPropertyCache::apply_ua_css` and `apply_ua_css_to_compact` so
+/// cascaded values and the compact layout cache always agree on UA defaults.
 pub static UA_PROPERTY_TYPES: &[CssPropertyType] = &[
     // Tier1 enum properties
     CssPropertyType::Display,
@@ -1351,33 +1229,18 @@ pub static UA_PROPERTY_TYPES: &[CssPropertyType] = &[
     CssPropertyType::TextDecoration,
     CssPropertyType::Cursor,
     CssPropertyType::ListStyleType,
-    // Counters: the UA sheet resets `list-item` on <ol>/<ul> so each list
-    // restarts numbering. Without these here the has_counter fast-path bit
-    // stays unset for list containers, compute_counters skips the reset, and
-    // the list-item counter runs globally (a <ul> then <ol> numbered 1,2 then
-    // 3,4 instead of restarting at 1).
+    // Required so `has_counter` tracks `<ol>`/`<ul>` `list-item` resets per list.
     CssPropertyType::CounterReset,
     CssPropertyType::CounterIncrement,
     // `::marker { font-variant-numeric: tabular-nums }`.
     CssPropertyType::FontVariantNumeric,
 ];
 
-/// The UA defaults of the DOCUMENT ROOT (the node at index 0), themed.
+/// Returns themed document-root UA defaults (for node index 0), currently the inherited
+/// root text `color` from [`UA_ROOT_TEXT_COLOR_CSS`] (defaults to light mode when `ctx` is `None`).
 ///
-/// These are the defaults that hold for the whole document and reach every
-/// node by inheritance rather than by node type — today that is the inherited
-/// text colour, `color`, from [`UA_ROOT_TEXT_COLOR_CSS`]: black on a light
-/// window, near-white on a dark one. Keyed on the root's POSITION, not on
-/// `<body>`/`<html>`: a body-rooted subtree appended under another document
-/// must keep inheriting its new parent's colour, and a document rooted in a
-/// `<div>` (tests, popups) needs the default as much as one rooted in
-/// `<body>`.
-///
-/// Consumed by the same three readers as [`get_ua_property_themed`], so the
-/// default is IN the resolved style (`cascaded_props` on the root,
-/// `computed_values` below it, the compact text tier everywhere) and no
-/// paint-time reader has to invent it. `None` for the context answers the
-/// light table, like the per-type resolver.
+/// Keyed by root position rather than `<body>`/`<html>` so appended subtrees inherit from
+/// their host and root `<div>` fragments still receive the default across all style readers.
 #[must_use]
 pub fn get_ua_root_property_themed(
     property_type: CssPropertyType,
@@ -1393,16 +1256,11 @@ pub fn get_ua_root_property_themed(
         .map(|prop| &prop.property)
 }
 
-/// THE UA default for one node and one property: the per-type table
-/// ([`get_ua_property_themed`]) or, on the document root, the document-wide
-/// table ([`get_ua_root_property_themed`]).
+/// Resolves the UA default for `node` and `property_type` across all style readers
+/// (`apply_ua_css`, compact cache, and `get_property_slow`).
 ///
-/// The one lookup all three readers share — `CssPropertyCache::apply_ua_css`,
-/// the compact-cache builder and `get_property_slow`'s last-resort fallback —
-/// so they cannot disagree about a default. `is_root` is "node index 0".
-///
-/// Order: the element's own row first (`<pre contenteditable>` keeps `pre`),
-/// then the editing-host defaults, then the document root's.
+/// Checks per-element defaults, link defaults, editing-host defaults, and document-root defaults
+/// (`is_root` = index 0) in order.
 #[must_use]
 pub fn get_ua_default(
     node: &NodeData,
@@ -1434,8 +1292,7 @@ pub fn get_ua_default(
         })
 }
 
-/// Is `node` a LINK - the `:link` of the UA sheet: an `<a>` with an `href`
-/// (HTML 4.8.1: without one it is a placeholder, not a hyperlink).
+/// Returns `true` if `node` is an `<a>` element with an `href` attribute (HTML 4.8.1 `:link`).
 #[must_use]
 pub fn is_link(node: &NodeData) -> bool {
     matches!(node.node_type, NodeType::A)
@@ -1446,14 +1303,10 @@ pub fn is_link(node: &NodeData) -> bool {
             .any(|a| matches!(a, AttributeType::Href(_)))
 }
 
-/// UA defaults of a LINK ([`is_link`]):
-/// `:link { color: #0000EE; cursor: pointer; text-decoration: underline }`
-/// (HTML rendering 15.3.4).
+/// Returns themed UA defaults for hyperlinks (`color`, `cursor: pointer`, `text-decoration: underline`).
 ///
-/// The colour is themed - #9E9EFF in the dark mode, where #0000EE cannot be
-/// read. An `<a>` without an `href` is a placeholder and gets none of them (the
-/// mail sanitizer drops the hrefs it cannot follow, and Chrome shows those
-/// anchors plain).
+/// Uses `#0000EE` in light mode and `#9E9EFF` in dark mode; placeholder `<a>` tags without `href`
+/// receive no link styles.
 #[must_use]
 pub fn get_ua_link_property(
     property_type: CssPropertyType,
@@ -1469,24 +1322,10 @@ pub fn get_ua_link_property(
     }
 }
 
-/// UA defaults of an EDITING HOST (a `contenteditable` node), inherited by
-/// everything inside it.
+/// Returns inherited UA defaults for `contenteditable` editing hosts.
 ///
-/// `white-space: pre-wrap`, because an editor must show exactly what the user
-/// typed. Under the initial `normal`, CSS Text 3 removes a space at the end of
-/// a line and collapses a run of spaces to one. The typed space then had no
-/// position, so the caret did not move and nothing repainted until the next
-/// letter. `pre-wrap` preserves every space and HANGS the trailing ones: they
-/// keep their advance for the caret but do not count toward fitting the line
-/// (CSS Text 3 §4.1.2). Browsers get there by rewriting typed spaces to NBSP
-/// under `normal` (Gecko, `WebKit`) or by forcing `pre-wrap` on
-/// `contenteditable=plaintext-only` (Chromium); whatwg/html#11350 proposes
-/// exactly this UA rule, `<textarea>` has always had it, and the editor
-/// frameworks (`ProseMirror`, Lexical) require it on their root. azul stores
-/// plain spaces, so it takes the UA rule. Author CSS overrides it.
-///
-/// `overflow-wrap: break-word`: an overlong word in an editor wraps instead of
-/// overflowing the box (Chromium's contenteditable default).
+/// These are `white-space: pre-wrap` (preserving and hanging trailing spaces for caret movement,
+/// CSS Text 3 section 4.1.2) and `overflow-wrap: break-word` (overridable by author CSS).
 #[must_use]
 pub fn get_ua_editing_host_property(
     property_type: CssPropertyType,
@@ -1498,24 +1337,8 @@ pub fn get_ua_editing_host_property(
     }
 }
 
-/// [`get_ua_property`], with the theme taken into account.
-///
-/// The UA sheet is a static table, which is what keeps the property cache a
-/// pure function of node type — but a handful of its defaults are COLOURS, and
-/// a colour default cannot be one constant: a button border or an `<hr>` rule
-/// chosen for a white window is wrong on a dark one. Those few resolve through
-/// here: with a dark context they answer their dark twin, otherwise the plain
-/// table. The inherited text colour has the same shape in
-/// [`UA_ROOT_TEXT_COLOR_CSS`], answered by [`get_ua_root_property_themed`].
-///
-/// This pair is THE themed UA table. All three readers go through it —
-/// `apply_ua_css` (cascaded/computed values), the compact-cache builder (the
-/// layout fast path) and `get_property_slow`'s last-resort fallback — so a
-/// theme flip changes the same answer everywhere, and a getter that asks the
-/// compact tier gets what the slow path would have said.
-///
-/// `None` for the context means "no window yet" and falls back to the light
-/// table, which is what every caller did before this existed.
+/// Theme-aware wrapper around [`get_ua_property`] for color defaults (e.g. button borders,
+/// `<hr>` rules), falling back to light defaults when `ctx` is `None`.
 #[must_use]
 pub fn get_ua_property_themed(
     node_type: &NodeType,
@@ -1546,47 +1369,7 @@ pub fn get_ua_property_themed(
     get_ua_property(node_type, property_type)
 }
 
-// ============================================================================
-// UA Scrollbar Defaults — individual CssPropertyWithConditions
-// ============================================================================
-//
-// These rules define the default scrollbar appearance per OS and theme,
-// using the same `@os` / `@theme` condition system as author CSS.
-// Each entry is a single CSS property (scrollbar-color or scrollbar-width)
-// with its conditions.  Rules are evaluated first-match-wins per property type.
-//
-// Conceptually equivalent to:
-//
-//   @os macos                { scrollbar-width: thin; }
-//   @os ios                  { scrollbar-width: thin; }
-//   @os android              { scrollbar-width: thin; }
-//   /* default */            { scrollbar-width: auto; }
-//
-//   @os macos                { -azul-scrollbar-visibility: when-scrolling; }
-//   @os ios                  { -azul-scrollbar-visibility: when-scrolling; }
-//   @os android              { -azul-scrollbar-visibility: when-scrolling; }
-//   /* default */            { -azul-scrollbar-visibility: always; }
-//
-//   @os macos                { -azul-scrollbar-fade-delay: 500ms; }
-//   @os ios                  { -azul-scrollbar-fade-delay: 500ms; }
-//   @os android              { -azul-scrollbar-fade-delay: 300ms; }
-//   /* default */            { -azul-scrollbar-fade-delay: 0; }
-//
-//   @os macos                { -azul-scrollbar-fade-duration: 200ms; }
-//   @os ios                  { -azul-scrollbar-fade-duration: 200ms; }
-//   @os android              { -azul-scrollbar-fade-duration: 150ms; }
-//   /* default */            { -azul-scrollbar-fade-duration: 0; }
-//
-//   @os macos @theme dark    { scrollbar-color: rgba(180,180,180,0.78) rgba(40,40,40,0.31); }
-//   @os macos @theme light   { scrollbar-color: rgba(80,80,80,0.78) rgba(200,200,200,0.31); }
-//   @os windows @theme dark  { scrollbar-color: #6e6e6e #202020; }
-//   @os windows @theme light { scrollbar-color: #828282 #f1f1f1; }
-//   @os ios @theme dark      { scrollbar-color: rgba(255,255,255,0.4) transparent; }
-//   @os ios @theme light     { scrollbar-color: rgba(0,0,0,0.4) transparent; }
-//   @os android @theme dark  { scrollbar-color: rgba(255,255,255,0.3) transparent; }
-//   @os android @theme light { scrollbar-color: rgba(0,0,0,0.3) transparent; }
-//   @theme dark              { scrollbar-color: #646464 #2d2d2d; }
-//   /* default */            { scrollbar-color: #c1c1c1 #f1f1f1; }
+// UA scrollbar defaults using `@os` / `@theme` conditions (evaluated first-match-wins per property).
 
 /// Helper to create a const `scrollbar-color` `CssProperty`.
 const fn scrollbar_color(thumb: ColorU, track: ColorU) -> CssProperty {
@@ -1622,7 +1405,7 @@ const fn scrollbar_fade_duration(ms: u32) -> CssProperty {
 /// `scrollbar-width`, `-azul-scrollbar-visibility`,
 /// `-azul-scrollbar-fade-delay`, `-azul-scrollbar-fade-duration`).
 pub(crate) static UA_SCROLLBAR_CSS: &[CssPropertyWithConditions] = &[
-    // ── scrollbar-width per OS ──────────────────────────────────────────
+    // scrollbar-width per OS
     // macOS → thin (overlay)
     CssPropertyWithConditions::with_single_condition(
         scrollbar_width(LayoutScrollbarWidth::Thin),
@@ -1640,7 +1423,7 @@ pub(crate) static UA_SCROLLBAR_CSS: &[CssPropertyWithConditions] = &[
     ),
     // default → auto (classic)
     CssPropertyWithConditions::simple(scrollbar_width(LayoutScrollbarWidth::Auto)),
-    // ── scrollbar-visibility per OS ─────────────────────────────────────
+    // scrollbar-visibility per OS
     // macOS → overlay (show only when scrolling)
     CssPropertyWithConditions::with_single_condition(
         scrollbar_visibility(ScrollbarVisibilityMode::WhenScrolling),
@@ -1658,7 +1441,7 @@ pub(crate) static UA_SCROLLBAR_CSS: &[CssPropertyWithConditions] = &[
     ),
     // default → always visible (classic)
     CssPropertyWithConditions::simple(scrollbar_visibility(ScrollbarVisibilityMode::Always)),
-    // ── scrollbar-fade-delay per OS ─────────────────────────────────────
+    // scrollbar-fade-delay per OS
     CssPropertyWithConditions::with_single_condition(
         scrollbar_fade_delay(500),
         &[DynamicSelector::Os(OsCondition::MacOS)],
@@ -1673,7 +1456,7 @@ pub(crate) static UA_SCROLLBAR_CSS: &[CssPropertyWithConditions] = &[
     ),
     // default → 0 (no fade)
     CssPropertyWithConditions::simple(scrollbar_fade_delay(0)),
-    // ── scrollbar-fade-duration per OS ──────────────────────────────────
+    // scrollbar-fade-duration per OS
     CssPropertyWithConditions::with_single_condition(
         scrollbar_fade_duration(200),
         &[DynamicSelector::Os(OsCondition::MacOS)],
@@ -1688,8 +1471,8 @@ pub(crate) static UA_SCROLLBAR_CSS: &[CssPropertyWithConditions] = &[
     ),
     // default → 0 (instant)
     CssPropertyWithConditions::simple(scrollbar_fade_duration(0)),
-    // ── scrollbar-color per OS + theme ──────────────────────────────────
-    // macOS dark: light grey thumb on dark semi-transparent track
+    // scrollbar-color per OS + theme
+    // macOS dark: light gray thumb on dark semi-transparent track
     CssPropertyWithConditions::with_single_condition(
         scrollbar_color(
             ColorU {
@@ -1710,7 +1493,7 @@ pub(crate) static UA_SCROLLBAR_CSS: &[CssPropertyWithConditions] = &[
             DynamicSelector::Mode(azul_css::dynamic_selector::ModeCondition::Dark),
         ],
     ),
-    // macOS light: dark grey thumb on light semi-transparent track
+    // macOS light: dark gray thumb on light semi-transparent track
     CssPropertyWithConditions::with_single_condition(
         scrollbar_color(
             ColorU {
@@ -1885,25 +1668,10 @@ pub struct ResolvedUaScrollbar {
     pub fade_duration: ScrollbarFadeDuration,
 }
 
-/// Evaluate UA scrollbar CSS rules against a `DynamicSelectorContext`.
-///
-/// Iterates `UA_SCROLLBAR_CSS` and picks the first matching entry per
-/// property type.  Unconditional fallback entries in the table guarantee
-/// that every field resolves.
-/// The default `color` for text that inherits none, as a static table the
-/// dynamic context resolves.
-///
-/// A UA default cannot be one constant: black text is correct on the light
-/// window background and invisible on the dark one, and which of those the
-/// window has is not known until a `DynamicSelectorContext` exists. Declaring
-/// BOTH here — the plain rule and its `@theme dark` variant — keeps the table
-/// static (so the UA property cache stays a pure function of node type) and
-/// defers the choice to the same evaluation step the scrollbar defaults use.
-///
-/// Ordered most-specific first, like [`UA_SCROLLBAR_CSS`].
+/// Default inherited text `color` table evaluated against `DynamicSelectorContext`
+/// (dark-mode light text vs. unconditional black fallback), ordered most-specific first.
 pub(crate) static UA_ROOT_TEXT_COLOR_CSS: &[CssPropertyWithConditions] = &[
-    // Dark window background -> near-white text, matching the platform's own
-    // "label" colour rather than pure white, which glares.
+    // Dark window background -> near-white text (avoiding pure-white glare).
     CssPropertyWithConditions::with_single_condition(
         CssProperty::TextColor(CssPropertyValue::Exact(
             StyleTextColor {
@@ -1923,14 +1691,8 @@ pub(crate) static UA_ROOT_TEXT_COLOR_CSS: &[CssPropertyWithConditions] = &[
     ))),
 ];
 
-/// The inherited-text-colour default for `ctx`'s theme, as a value.
-///
-/// The cascade consumes the same table through
-/// [`get_ua_root_property_themed`], so after a cascade has run this answer is
-/// already in every node's resolved style; the remaining callers are the
-/// `debug_assert!`-guarded paint-time fallbacks, which should never be
-/// reached on a cascaded DOM. Falls back to the CSS initial value if the
-/// table somehow matches nothing, so this can never return "no colour".
+/// Evaluates the inherited root text color for `ctx`, falling back to
+/// `DEFAULT_TEXT_COLOR` if no rule matches.
 #[must_use]
 pub fn evaluate_ua_root_text_color(
     ctx: &DynamicSelectorContext,

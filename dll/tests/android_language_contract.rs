@@ -1,17 +1,10 @@
-//! The Android shell hands the phone's language to the engine, at the start and when it changes.
+//! Source-level contract verifying Android forwards system locale changes to the engine.
 //!
-//! The style `App::create` makes of the platform defaults says `en-US` for every phone, and nothing read the
-//! device's language: a German phone showed English (the 2026-11-26 emulator pictures, apps that register
-//! bundles for `en` and `de`). The shell reads the activity's configuration (the NDK's language and country),
-//! makes the BCP 47 tag of it with the engine's `SystemLanguage::from_platform_tag` (host-tested in
-//! `css/src/system_language_test.rs`: the tag matrix of en-US, en_US, de-DE, pt-BR, an empty tag, `und`, the
-//! old Java codes) and puts it into the style the window is made with, and into the style it adopts when the
-//! configuration changes (the manifest lists `locale`: the activity is not recreated, the engine translates
-//! the laid-out text again in place or builds `layout()` again when it read the locale).
+//! Reads the framework's locale list (`Configuration.getLocales()` through JNI, else `AConfiguration`
+//! language/country), maps it via `SystemLanguage::from_platform_tag`, and injects it at window creation, on
+//! `ConfigChanged` (with manifest `locale` handling), at every resume and in the once-a-second read.
 //!
-//! What only the device can run is pinned by reading the source, like the other android_*.rs files:
-//!
-//!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_language_contract.rs -o /tmp/t && /tmp/t
+//! Run: `CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_language_contract.rs -o /tmp/t && /tmp/t`
 
 use std::{fs, path::Path};
 
@@ -40,11 +33,17 @@ fn function<'a>(code: &'a str, name: &str) -> &'a str {
 }
 
 #[test]
-fn the_language_is_made_of_the_configurations_language_and_country_by_the_engines_function() {
+fn the_language_is_made_of_the_frameworks_tag_or_the_configurations_language_and_country_by_the_engines_function() {
     let code = shell();
+    let tag = function(&code, "language_tag");
+    assert!(
+        tag.contains("read_language_tag("),
+        "the framework's own list of locales (JNI: Configuration.getLocales), which the system updates before it tells the activity"
+    );
+    assert!(tag.contains(".language()"), "else the NDK's AConfiguration_getLanguage");
+    assert!(tag.contains(".country()"), "and its country");
     let language_of = function(&code, "language_of");
-    assert!(language_of.contains(".language()"), "the NDK's AConfiguration_getLanguage");
-    assert!(language_of.contains(".country()"), "and its country");
+    assert!(language_of.contains("language_tag("), "the tag of the phone's first language");
     assert!(
         language_of.contains("SystemLanguage::from_platform_tag"),
         "the tag is made by the engine's host-tested function, not by a copy of it in the shell"
@@ -77,24 +76,32 @@ fn a_changed_language_is_adopted_by_the_engine_and_not_by_the_shell() {
     let code = shell();
     let event: String = {
         let start = code.find("MainEvent::ConfigChanged").expect("the shell handles ConfigChanged");
-        code[start..].chars().take(1200).collect()
+        code[start..].chars().take(1500).collect()
     };
     assert!(
-        event.contains("adopt_language(app, window)"),
-        "a configuration change re-reads the language (the manifest lists `locale`: no restart)"
+        event.contains("adopt_preferences(app, window)"),
+        "a configuration change re-reads the language with the other settings (the manifest lists `locale`: no restart)"
     );
-    let adopt = function(&code, "adopt_language");
-    assert!(adopt.contains("language_of("));
+    let adopt = function(&code, "adopt_preferences");
+    assert!(adopt.contains("language_of("), "the language is read with the preferences");
     assert!(
-        adopt.contains("snapshot_window_state_baseline("),
-        "snapshot -> mutate -> pass, like every other OS-sourced change"
+        adopt.contains("adopt_reported_and_tell("),
+        "the engine adopts the reported language and the preferences as one change and tells it: the shell does not translate anything"
     );
+}
+
+#[test]
+fn the_once_a_second_read_and_the_resume_read_the_language_too() {
+    let code = shell();
+    let main_loop = function(&code, "android_main");
     assert!(
-        adopt.contains("adopt_system_style("),
-        "the engine relocalizes in place or rebuilds layout(): the shell does not translate anything"
+        main_loop.contains("preference_watch.due()") && main_loop.contains("adopt_preferences("),
+        "the preference watch reads the settings and the language each second, whether or not the activity was told"
     );
+    let handle = function(&code, "handle_poll_event");
+    let resume = &handle[handle.find("MainEvent::Resume").expect("the shell handles Resume")..];
     assert!(
-        adopt.contains("system_style.language == language"),
-        "no pass for a configuration change that is not a language change (density, font scale)"
+        resume.chars().take(400).collect::<String>().contains("adopt_preferences(app, window)"),
+        "Settings is another activity: what the person changed there is read at the resume"
     );
 }

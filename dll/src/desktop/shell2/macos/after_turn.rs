@@ -1,18 +1,8 @@
-//! Work that runs once, right after the current turn of a run loop.
+//! Coalesced run-loop work executed once at the start of the next run-loop turn.
 //!
-//! A frame's accessibility update used to reach the platform adapter inside
-//! `drawRect:` and again after every NSEvent of a burst: accesskit's macOS
-//! adapter diffs the update and posts its notifications there, per changed
-//! node, on the thread that is drawing. An [`AfterTurn`] collects the windows
-//! that have an update parked and hands each one over ONCE, at the start of
-//! the run loop's next turn - after the draw call returned, however many
-//! layout passes and events asked for it in between (each pass folds its
-//! patch into the one parked update, `A11yManager::publish`).
-//!
-//! The hand-over is a version-0 source of the run loop, in the common modes
-//! (live resize and menu tracking included): the run loop performs a
-//! signalled version-0 source at the start of a turn, before timers, so a
-//! request made in a draw call runs as soon as that call is over.
+//! [`AfterTurn`] batches per-window requests (such as accessibility updates posted from
+//! `drawRect:` or event bursts) into a signalled CoreFoundation version-0 run-loop source in
+//! common modes so each pending window is delivered once after the current draw/turn finishes.
 
 use core::ffi::c_void;
 use std::sync::{
@@ -82,12 +72,11 @@ extern "C" fn perform(info: *mut c_void) {
 }
 
 impl AfterTurn {
-    /// An after-turn hand-over on `run_loop` (a `CFRunLoopRef`), in the
-    /// common modes. Kept for the life of the process.
+    /// Creates a process-lifetime `AfterTurn` source on `run_loop` in common modes.
     ///
     /// # Safety
     ///
-    /// `run_loop` is a live run loop; `deliver` then runs on its thread.
+    /// `run_loop` must be a live `CFRunLoopRef`; `deliver` runs on its thread.
     pub unsafe fn on(run_loop: *mut c_void, deliver: fn(usize)) -> &'static Self {
         let after_turn: &'static Self = Box::leak(Box::new(Self {
             source: AtomicUsize::new(0),
@@ -204,7 +193,7 @@ mod tests {
         );
         assert_eq!(DELIVERED_IN_DRAW.load(Ordering::SeqCst), 0);
 
-        // A later turn without a request hands over nothing.
+        // Verify subsequent turns with no requests do not invoke delivery.
         unsafe {
             CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, 1);
         }

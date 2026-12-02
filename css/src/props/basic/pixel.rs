@@ -1,14 +1,9 @@
 //! CSS length and pixel value types, parsing, and unit resolution.
 //!
-//! Defines `PixelValue` (a numeric value + CSS unit like px, em, rem, %),
-//! `ResolutionContext` (contextual information for resolving relative units),
-//! and `PropertyContext` (which property is being resolved, affecting % and em semantics).
-//!
-//! **Resolution paths:**
-//! - `resolve_with_context()` — the correct method for new code; properly distinguishes em vs rem,
-//!   and resolves % based on property type per the CSS spec.
-//! - `to_pixels_internal()` — legacy fallback used by `prop_cache.rs`; does not distinguish rem
-//!   from em. Marked `#[doc(hidden)]`.
+//! Defines `PixelValue`, `ResolutionContext`, and `PropertyContext`. New code
+//! should call `resolve_with_context()` (which distinguishes `em`/`rem` and
+//! resolves `%` by property); `to_pixels_internal()` is a `#[doc(hidden)]`
+//! legacy fallback for `prop_cache.rs`.
 
 use alloc::string::{String, ToString};
 
@@ -23,7 +18,7 @@ use crate::{
 };
 
 /// Default font size in pixels (16px), matching the CSS "medium" keyword
-/// and all major browser defaults (CSS 2.1 §15.7).
+/// and browser defaults (CSS 2.1 section 15.7).
 pub const DEFAULT_FONT_SIZE: f32 = 16.0;
 
 /// Conversion factor from points to pixels (1pt = 1/72 inch, 1in = 96px, therefore 1pt = 96/72 px)
@@ -32,29 +27,17 @@ pub const PT_TO_PX: f32 = 96.0 / 72.0;
 /// CSS px per inch (CSS Values 3, section 5.2: `1in = 96px`).
 pub const IN_TO_PX: f32 = 96.0;
 
-/// Centimetres per inch (`1in = 2.54cm`).
+/// Centimeters per inch (`1in = 2.54cm`).
 pub const CM_PER_IN: f32 = 2.54;
 
-/// Millimetres per inch (`1in = 25.4mm`).
+/// Millimeters per inch (`1in = 25.4mm`).
 pub const MM_PER_IN: f32 = 25.4;
 
-/// The px of `number` units of an ABSOLUTE length unit (CSS Values 3,
-/// section 5.2): `1in = 96px`, `1cm = 96px / 2.54`, `1mm = 96px / 25.4`,
-/// `1pt = 96px / 72`.
+/// Converts an absolute CSS length unit (`in`, `cm`, `mm`, `pt`) to pixels per
+/// CSS Values 3 section 5.2, returning `None` for context-dependent units.
 ///
-/// `None` for a unit that needs a context (a font size, a
-/// containing block, a viewport).
-///
-/// THE conversion of the absolute units for the cascade (`prop_cache.rs`)
-/// and the compact cache (`compact.rs`), which both call it: a font size is
-/// one number of px whichever of the two a reader asks. The factors are the
-/// ones [`PixelValue::to_pixels_internal`] and
-/// [`PixelValue::resolve_with_context`] spell out, in the same order of
-/// operations (bit-identical results). The match names every unit: a new
-/// `SizeMetric` does not compile until it is given an answer here. (The pica
-/// and the quarter-millimetre have no `SizeMetric`: the parser stores them
-/// as the points and millimetres they are an exact multiple of,
-/// `parse_pixel_value_inner`.)
+/// Shared by `prop_cache.rs` and `compact.rs` with arithmetic matching
+/// [`PixelValue::resolve_with_context`] and [`PixelValue::to_pixels_internal`].
 #[inline]
 #[must_use]
 pub fn absolute_length_to_px(metric: SizeMetric, number: f32) -> Option<f32> {
@@ -74,30 +57,21 @@ pub fn absolute_length_to_px(metric: SizeMetric, number: f32) -> Option<f32> {
     }
 }
 
-/// A normalized percentage value (0.0 = 0%, 1.0 = 100%)
-///
-/// This type prevents double-division bugs by making it explicit that the value
-/// is already normalized to the 0.0-1.0 range. When you have a `NormalizedPercentage`,
-/// you should multiply it directly with the containing block size, NOT divide by 100 again.
+/// Normalized percentage factor (`0.0 = 0%`, `1.0 = 100%`) to avoid
+/// double-division by 100 when multiplying against a containing block size.
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(transparent)]
 pub struct NormalizedPercentage(f32);
 
 impl NormalizedPercentage {
-    /// Create a new percentage value from a normalized float (0.0-1.0)
-    ///
-    /// # Arguments
-    /// * `value` - A normalized percentage where 0.0 = 0% and 1.0 = 100%
+    /// Creates a percentage from a normalized float (`0.0 = 0%`, `1.0 = 100%`).
     #[inline]
     #[must_use]
     pub const fn new(value: f32) -> Self {
         Self(value)
     }
 
-    /// Create a percentage from an unnormalized value (0-100 scale)
-    ///
-    /// This divides by 100 internally, so you should use this when converting
-    /// from CSS percentage syntax like "50%" which is stored as 50.0.
+    /// Creates a normalized percentage from a `0.0..=100.0` CSS percentage value.
     #[inline]
     #[must_use]
     pub fn from_unnormalized(value: f32) -> Self {
@@ -111,10 +85,7 @@ impl NormalizedPercentage {
         self.0
     }
 
-    /// Resolve this percentage against a containing block size
-    ///
-    /// This multiplies the normalized percentage by the containing block size.
-    /// For example, 50% (0.5) of 640px = 320px.
+    /// Multiplies this normalized percentage by `containing_block_size`.
     #[inline]
     #[must_use]
     pub fn resolve(self, containing_block_size: f32) -> f32 {
@@ -185,21 +156,11 @@ impl PhysicalSize {
     }
 }
 
-/// Context information needed to properly resolve CSS units (em, rem, %) to pixels.
+/// Context required to resolve relative CSS units (`em`, `rem`, `%`, viewport) to pixels.
 ///
-/// This struct contains all the contextual information that `PixelValue::resolve()`
-/// needs to correctly convert relative units according to the CSS specification:
-///
-/// - **em** units: For most properties, em refers to the element's own computed font-size. For the
-///   font-size property itself, em refers to the parent's computed font-size.
-///
-/// - **rem** units: Always refer to the root element's computed font-size.
-///
-/// - **%** units: Percentage resolution depends on the property:
-///   - Width/height: relative to containing block dimensions
-///   - Margin/padding: relative to containing block width (even top/bottom!)
-///   - Border-radius: relative to element's own border box dimensions
-///   - Font-size: relative to parent's font-size
+/// - `em`: element's own computed font-size, or parent's for `font-size` itself
+/// - `rem`: root element's computed font-size
+/// - `%`: containing block size (or element's own box for `border-radius` / `transform`)
 #[derive(Debug, Copy, Clone)]
 pub struct ResolutionContext {
     /// The computed font-size of the current element (for em in non-font properties)
@@ -218,10 +179,8 @@ pub struct ResolutionContext {
     /// May be None during first layout pass before size is determined
     pub element_size: Option<PhysicalSize>,
 
-    /// Is the element in a VERTICAL writing mode (`vertical-rl`/`vertical-lr`)?
-    /// css-writing-modes-4 §7.2: margin/padding percentages resolve against
-    /// the containing block's INLINE size - the physical HEIGHT in vertical
-    /// modes. Physical width/height percentages are unaffected.
+    /// Whether the element uses vertical writing mode (`vertical-rl`/`vertical-lr`),
+    /// where margin/padding percentages resolve against physical height (CSS Writing Modes 4 section 7.2).
     pub vertical_writing_mode: bool,
 
     /// The viewport size in CSS pixels (for vw, vh, vmin, vmax units)
@@ -293,7 +252,9 @@ pub enum PropertyContext {
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct PixelValue {
+    /// Unit metric (`Px`, `Pt`, `Em`, `Rem`, `Percent`, etc.) interpreting `number`.
     pub metric: SizeMetric,
+    /// Numeric magnitude paired with `metric`.
     pub number: FloatValue,
 }
 
@@ -302,11 +263,7 @@ impl PixelValue {
         self.number = FloatValue::new(self.number.get() * scale_factor);
     }
 
-    /// Whether this value resolves to pixels with NO context.
-    ///
-    /// True for `px`, `pt`, `in`, `cm`, `mm`. False for `em`, `rem`, `%` and
-    /// the viewport units, all of which need something the value itself does
-    /// not carry.
+    /// Returns `true` if this value resolves to pixels without layout context (`px`, `pt`, `in`, `cm`, `mm`), and `false` for relative units (`em`, `rem`, `%`, viewport units).
     #[must_use]
     pub const fn is_absolute(&self) -> bool {
         matches!(
@@ -315,20 +272,7 @@ impl PixelValue {
         )
     }
 
-    /// Resolve to pixels WITHOUT a context, or `None` if this value needs one.
-    ///
-    /// The honest form for the many values that are absolute by construction -
-    /// a safe-area inset, a scrollbar width, a border reported by the system
-    /// theme. `CallbackInfo::get_safe_area_insets()` hands back
-    /// `OptionPixelValue`, and before this the only way out was
-    /// `p.number.get()`, which silently returns `24` for `24em` as readily as
-    /// for `24px`: correct only because the caller happened to know the value
-    /// was absolute.
-    ///
-    /// Returning `None` rather than a number is the point. A relative unit has
-    /// no pixel value until something supplies the reference, so answering
-    /// with one would be inventing it - which is exactly how
-    /// `to_pixels_internal` reports viewport units as `0.0`.
+    /// Resolves an absolute CSS length to pixels without layout context, returning `None` for relative or viewport units.
     #[must_use]
     pub fn to_pixels_absolute(&self) -> OptionF32 {
         if self.is_absolute() {
@@ -340,22 +284,7 @@ impl PixelValue {
         }
     }
 
-    /// Resolve to pixels, supplying the reference each relative unit needs.
-    ///
-    /// - `percent_resolve` - the 100% reference for `%`
-    /// - `em_resolve` - the element's own font size, for `em`
-    /// - `rem_resolve` - the root font size, for `rem`
-    ///
-    /// Absolute units ignore all three, so an absolute value can be resolved
-    /// with zeroes - though [`Self::to_pixels_absolute`] says that more
-    /// clearly.
-    ///
-    /// # Viewport units
-    ///
-    /// `vw`/`vh`/`vmin`/`vmax` resolve to `0.0` here, because this signature
-    /// carries no viewport. That is a documented limitation of this entry
-    /// point rather than a correct answer; the engine's own resolution path
-    /// handles them.
+    /// Resolves this value to pixels using `percent_resolve`, `em_resolve`, and `rem_resolve` (`vw`/`vh`/`vmin`/`vmax` return `0.0` without viewport context; use `to_pixels_absolute` for context-free values).
     #[must_use]
     pub fn to_pixels(&self, percent_resolve: f32, em_resolve: f32, rem_resolve: f32) -> f32 {
         self.to_pixels_internal(percent_resolve, em_resolve, rem_resolve)
@@ -399,6 +328,7 @@ impl fmt::Display for PixelValue {
 }
 
 impl PixelValue {
+    /// Creates a zero pixel value.
     #[inline]
     #[must_use]
     pub const fn zero() -> Self {
@@ -422,18 +352,8 @@ impl PixelValue {
         Self::const_from_metric(SizeMetric::Em, value)
     }
 
-    /// Creates an em value from a fractional number in const context.
-    ///
-    /// # Arguments
-    /// * `pre_comma` - The integer part (e.g., 1 for 1.5em)
-    /// * `post_comma` - The fractional part as digits (e.g., 5 for 0.5em, 83 for 0.83em)
-    ///
-    /// # Examples
-    /// ```
-    /// // 1.5em = const_em_fractional(1, 5)
-    /// // 0.83em = const_em_fractional(0, 83)
-    /// // 1.17em = const_em_fractional(1, 17)
-    /// ```
+    /// Creates an `em` value from integer and fractional digits in `const` context
+    /// (e.g., `const_em_fractional(1, 5)` for `1.5em`).
     #[inline]
     #[must_use]
     pub const fn const_em_fractional(pre_comma: isize, post_comma: isize) -> Self {
@@ -496,12 +416,7 @@ impl PixelValue {
         }
     }
 
-    /// Creates a `PixelValue` from a fractional number in const context.
-    ///
-    /// # Arguments
-    /// * `metric` - The size metric (Px, Em, Pt, etc.)
-    /// * `pre_comma` - The integer part
-    /// * `post_comma` - The fractional part as digits
+    /// Creates a `PixelValue` from `metric`, integer part `pre_comma`, and fractional digits `post_comma`.
     #[inline]
     #[must_use]
     pub const fn const_from_metric_fractional(
@@ -515,12 +430,14 @@ impl PixelValue {
         }
     }
 
+    /// Creates a pixel value in px units.
     #[inline]
     #[must_use]
     pub fn px(value: f32) -> Self {
         Self::from_metric(SizeMetric::Px, value)
     }
 
+    /// Creates a pixel value in em units.
     #[inline]
     #[must_use]
     pub fn em(value: f32) -> Self {
@@ -545,24 +462,28 @@ impl PixelValue {
         Self::from_metric(SizeMetric::Mm, value)
     }
 
+    /// Creates a pixel value in pt units.
     #[inline]
     #[must_use]
     pub fn pt(value: f32) -> Self {
         Self::from_metric(SizeMetric::Pt, value)
     }
 
+    /// Creates a pixel value in percent.
     #[inline]
     #[must_use]
     pub fn percent(value: f32) -> Self {
         Self::from_metric(SizeMetric::Percent, value)
     }
 
+    /// Creates a pixel value in rem units.
     #[inline]
     #[must_use]
     pub fn rem(value: f32) -> Self {
         Self::from_metric(SizeMetric::Rem, value)
     }
 
+    /// Creates a pixel value from a metric and value.
     #[inline]
     #[must_use]
     pub fn from_metric(metric: SizeMetric, value: f32) -> Self {
@@ -594,11 +515,7 @@ impl PixelValue {
         }
     }
 
-    /// Returns the value of the `SizeMetric` as a normalized percentage (0.0 = 0%, 1.0 = 100%)
-    ///
-    /// Returns `Some(NormalizedPercentage)` if this is a percentage value, `None` otherwise.
-    /// The returned `NormalizedPercentage` is already normalized to 0.0-1.0 range,
-    /// so you should multiply it directly with the containing block size.
+    /// Returns `Some(NormalizedPercentage)` in `0.0..=1.0` if this value uses `%`, or `None`.
     #[inline]
     #[must_use]
     pub fn to_percent(&self) -> Option<NormalizedPercentage> {
@@ -616,11 +533,7 @@ impl PixelValue {
         absolute_length_to_px(self.metric, self.number.get())
     }
 
-    /// Internal fallback method for converting to pixels with manual % resolution.
-    ///
-    /// Used internally by prop_cache.rs resolve_property_dependency().
-    ///
-    /// **DO NOT USE directly!** Use `resolve_with_context()` instead for new code.
+    /// Legacy internal pixel conversion used by `prop_cache.rs`; prefer [`Self::resolve_with_context`].
     #[doc(hidden)]
     #[inline]
     #[must_use]
@@ -647,18 +560,11 @@ impl PixelValue {
         }
     }
 
-    /// Resolve this value to pixels using proper CSS context.
+    /// Resolves this value to CSS pixels using full element and viewport context.
     ///
-    /// This is the **CORRECT** way to resolve CSS units. It properly handles:
-    /// - em units: Uses element's own font-size (or parent's for font-size property)
-    /// - rem units: Uses root element's font-size
-    /// - % units: Uses property-appropriate reference (containing block width/height, element size,
-    ///   etc.)
-    /// - Absolute units: px, pt, in, cm, mm (already correct)
-    ///
-    /// # Arguments
-    /// * `context` - Resolution context with font sizes and dimensions
-    /// * `property_context` - Which property we're resolving for (affects % and em resolution)
+    /// - `em`: element's `font-size`, or parent's for `PropertyContext::FontSize`
+    /// - `rem`: `context.root_font_size`
+    /// - `%`: target dimension determined by `property_context`
     #[inline]
     #[must_use]
     pub fn resolve_with_context(
@@ -674,7 +580,7 @@ impl PixelValue {
             SizeMetric::Cm => self.number.get() * 96.0 / 2.54,
             SizeMetric::Mm => self.number.get() * 96.0 / 25.4,
 
-            // Em units - CRITICAL: different resolution for font-size vs other properties
+            // Em units: font-size resolves against parent, other properties against element.
             SizeMetric::Em => {
                 let reference_font_size = if property_context == PropertyContext::FontSize {
                     // Em on font-size refers to parent's font-size (CSS 2.1 §15.7)
@@ -686,7 +592,7 @@ impl PixelValue {
                 self.number.get() * reference_font_size
             }
 
-            // Rem units - ALWAYS refer to root font-size (CSS Values 3)
+            // Rem units always refer to root font-size (CSS Values 3).
             SizeMetric::Rem => self.number.get() * context.root_font_size,
 
             // Viewport units - refer to viewport dimensions (CSS Values 3 §6.2)
@@ -728,14 +634,10 @@ impl PixelValue {
                     // +spec:box-model:66e123 - margin/padding % resolved against inline size (=
                     // width in horizontal-tb) +spec:width-calculation:bef810 -
                     // margin percentages refer to containing block width (even top/bottom)
-                    // Margins: ALWAYS containing block WIDTH, even for top/bottom! (CSS 2.1 §8.3)
                     // +spec:width-calculation:d78514 - margin percentages refer to width of
-                    // containing block Padding: ALWAYS containing block WIDTH,
-                    // even for top/bottom! (CSS 2.1 §8.4)
+                    // containing block (CSS 2.1 §8.3 / §8.4: inline size of containing block).
                     PropertyContext::Margin | PropertyContext::Padding => {
-                        // CSS3 (writing-modes-4 §7.2) upgrades CSS 2.1's
-                        // "always width" to "the INLINE size": physical width
-                        // in horizontal-tb, physical HEIGHT in vertical-rl/lr.
+                        // CSS Writing Modes 4 §7.2: inline size is height in vertical-rl/lr, else width.
                         if context.vertical_writing_mode {
                             context.containing_block_size.height
                         } else {
@@ -743,7 +645,7 @@ impl PixelValue {
                         }
                     }
 
-                    // Border-width: % is NOT valid per CSS spec (CSS Backgrounds 3 §4.1)
+                    // Border-width: % is not valid per CSS spec (CSS Backgrounds 3 §4.1)
                     // Return 0.0 if someone tries to use % on border-width
                     PropertyContext::BorderWidth => 0.0,
 
@@ -791,6 +693,7 @@ pub static THICK_BORDER_THICKNESS: PixelValue = PixelValue {
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct PixelValueNoPercent {
+    /// Underlying non-percentage CSS `PixelValue`.
     pub inner: PixelValue,
 }
 
@@ -825,11 +728,7 @@ impl ::core::fmt::Debug for PixelValueNoPercent {
 }
 
 impl PixelValueNoPercent {
-    /// Internal conversion to pixels (no percent support).
-    ///
-    /// Used internally by prop_cache.rs.
-    ///
-    /// **DO NOT USE directly!** Use `resolve_with_context()` on inner value instead.
+    /// Legacy internal pixel conversion (no `%` support) for `prop_cache.rs`; prefer `resolve_with_context`.
     #[doc(hidden)]
     #[inline]
     #[must_use]
@@ -881,9 +780,13 @@ pub struct PixelNoValueGivenError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssPixelValueParseErrorOwned {
+    /// Parse error `empty string` while parsing `css pixel value`.
     EmptyString,
+    /// Parse error `no value given` while parsing `css pixel value`.
     NoValueGiven(PixelNoValueGivenError),
+    /// Parse error `value parse err` while parsing `css pixel value`.
     ValueParseErr(ParseFloatErrorWithInput),
+    /// Parse error `invalid pixel value` while parsing `css pixel value`.
     InvalidPixelValue(AzString),
 }
 
@@ -955,11 +858,7 @@ fn parse_pixel_value_inner<'a>(
         }
     }
 
-    // The font-relative units without a `SizeMetric` of their own: `ex` (the
-    // x-height) and `ch` (the advance of "0"). A length is resolved here
-    // without its font, so they take the fallback CSS Values 4 (6.1.1) gives
-    // when the font's measure is not at hand, half an em each - wherever the
-    // caller accepts em at all. (Gmail indents every quote by `0.8ex`.)
+    // Font-relative `ex` and `ch` fallback to 0.5em without font metrics (CSS Values 4 s6.1.1).
     if match_values.iter().any(|(_, m)| *m == SizeMetric::Em) {
         for unit in ["ex", "ch"] {
             if let Some(value) = input.strip_suffix(unit) {
@@ -975,13 +874,7 @@ fn parse_pixel_value_inner<'a>(
         }
     }
 
-    // The absolute units without a `SizeMetric` of their own (CSS Values 3,
-    // section 5.2): the pica, `1pc = 12pt`, and the quarter-millimetre,
-    // `1Q = 0.25mm`. Each is kept as the unit it is an exact multiple of,
-    // wherever the caller accepts that unit (`6pc` is `72pt`, 96 px). They
-    // used to be no length at all: the declaration was dropped. Only a
-    // number in front of the unit makes it one; anything else keeps the
-    // error it had.
+    // Absolute `pc` (12pt) and `Q`/`q` (0.25mm) normalize to `Pt` and `Mm` (CSS Values 3 s5.2).
     for (unit, metric, factor) in [
         ("pc", SizeMetric::Pt, 12.0_f32),
         ("Q", SizeMetric::Mm, 0.25_f32),
@@ -1011,8 +904,8 @@ pub fn parse_pixel_value(input: &str) -> Result<PixelValue, CssPixelValueParseEr
     parse_pixel_value_inner(
         input,
         &[
-            // ORDER IS LOAD-BEARING: matching is by `strip_suffix`, first hit wins, so
-            // any unit that is a SUFFIX of another must come after it.
+            // Suffix order matters: `strip_suffix` picks the first match, so
+            // units that are a suffix of another must come after it.
             ("px", SizeMetric::Px),
             ("rem", SizeMetric::Rem), // before "em" ("rem" ends with "em")
             ("em", SizeMetric::Em),
@@ -1039,7 +932,7 @@ pub fn parse_pixel_value_no_percent(
         inner: parse_pixel_value_inner(
             input,
             &[
-                // ORDER IS LOAD-BEARING -- see parse_pixel_value above.
+                // Suffix order matters; see `parse_pixel_value` above.
                 ("px", SizeMetric::Px),
                 ("rem", SizeMetric::Rem), // before "em" ("rem" ends with "em")
                 ("em", SizeMetric::Em),
@@ -1065,7 +958,8 @@ pub enum PixelValueWithAuto {
     Exact(PixelValue),
 }
 
-/// Parses a pixel value, but also tries values like "auto", "initial", "inherit" and "none"
+/// Parses a pixel value or CSS keyword (`auto`, `initial`, `inherit`, `none`).
+///
 /// # Errors
 ///
 /// Returns an error if `input` is not a valid CSS `pixel-value-with-auto` value.
@@ -1082,14 +976,9 @@ pub fn parse_pixel_value_with_auto(
     }
 }
 
-// ============================================================================
 // System Metric References (system:button-padding, system:button-radius, etc.)
-// ============================================================================
 
-/// Reference to a specific system metric value.
-/// These are resolved at runtime based on the user's system preferences.
-///
-/// CSS syntax: `system:button-padding`, `system:button-radius`, `system:titlebar-height`, etc.
+/// Runtime-resolved reference to a system metric (such as `system:button-padding`, `system:button-radius`, or `system:titlebar-height`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -1188,10 +1077,7 @@ impl FormatAsCssValue for SystemMetricRef {
     }
 }
 
-/// A pixel value reference that can be either a concrete value or a system metric.
-/// System metrics are lazily evaluated at runtime based on the user's system theme.
-///
-/// CSS syntax: `10px`, `1.5em`, `system:button-padding`, etc.
+/// Pixel value that resolves either to a fixed CSS length (such as `10px` or `1.5em`) or a runtime system metric (`system:...`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd)]
 #[repr(C, u8)]
 pub enum PixelValueOrSystem {
@@ -1214,13 +1100,13 @@ impl From<PixelValue> for PixelValueOrSystem {
 }
 
 impl PixelValueOrSystem {
-    /// Create a new `PixelValueOrSystem` from a concrete value.
+    /// Creates a `PixelValueOrSystem` from a concrete value.
     #[must_use]
     pub const fn value(v: PixelValue) -> Self {
         Self::Value(v)
     }
 
-    /// Create a new `PixelValueOrSystem` from a system metric reference.
+    /// Creates a `PixelValueOrSystem` from a system metric reference.
     #[must_use]
     pub const fn system(s: SystemMetricRef) -> Self {
         Self::System(s)
@@ -1353,7 +1239,7 @@ mod tests {
 
     #[test]
     fn test_resolve_with_context_percent_margin() {
-        // Margin % uses containing block WIDTH (even for top/bottom!)
+        // Margin % uses containing block width (even for top/bottom).
         let context = ResolutionContext {
             vertical_writing_mode: false,
             element_font_size: 16.0,
@@ -1494,7 +1380,7 @@ mod autotest_generated {
         SystemMetricRef::SafeAreaRight,
     ];
 
-    /// The values that historically break fixed-point encoders.
+    /// Boundary values for testing fixed-point encoders.
     const EXTREME_F32: [f32; 13] = [
         0.0,
         -0.0,
@@ -1573,7 +1459,7 @@ mod autotest_generated {
         }
     }
 
-    // ============================================================== parsers ===
+    // Parsers
 
     #[test]
     fn parse_pixel_value_rejects_empty_and_whitespace_only() {
@@ -1594,7 +1480,7 @@ mod autotest_generated {
     fn parse_pixel_value_rejects_a_bare_unit_with_no_number() {
         // Every suffix that is reachable as a bare token must report NoValueGiven
         // (i.e. "the unit is fine, the number is missing") rather than panicking.
-        // "vmin" is deliberately absent — see the vmin-shadowing test below.
+        // "vmin" is tested separately below.
         for unit in [
             "px", "rem", "em", "pt", "in", "mm", "cm", "vmax", "vw", "vh", "%",
         ] {
@@ -1613,10 +1499,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_pixel_value_vmin_is_shadowed_by_the_in_suffix() {
-        // FIXED (was a characterization of the bug): the suffix table used to test
-        // "in" BEFORE "vmin", so "5vmin" stripped the "in" and failed to parse the
-        // "5vm" remainder — every vmin length in a stylesheet was rejected. The table
-        // now orders "vmin"/"vmax" ahead of "in".
+        // Regression: "vmin"/"vmax" must precede "in" in the suffix table so "5vmin" parses.
         assert_eq!(
             parse_pixel_value("5vmin").unwrap(),
             PixelValue::from_metric(SizeMetric::Vmin, 5.0)
@@ -1743,10 +1626,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_pixel_value_inherits_rusts_float_keywords() {
-        // BUG-adjacent (spec conformance, characterized): `str::parse::<f32>`
-        // accepts "NaN"/"infinity", so CSS that no browser would accept is taken
-        // here. NaN sanitizes to 0px and infinity saturates, so nothing downstream
-        // sees a non-finite length -- but neither input should have parsed at all.
+        // `f32::from_str` accepts "NaN"/"infinity"; NaN sanitizes to 0px and infinity saturates.
         assert_eq!(parse_pixel_value("NaN").unwrap(), PixelValue::zero());
 
         let inf = parse_pixel_value("infinity").unwrap();
@@ -1757,9 +1637,7 @@ mod autotest_generated {
         assert_eq!(neg_inf, PixelValue::px(f32::NEG_INFINITY));
         assert!(neg_inf.number.get().is_finite() && neg_inf.number.get() < 0.0);
 
-        // "inf" is accepted too. The "in" (inches) suffix does NOT eat it: a suffix
-        // match needs the string to END in "in", and "inf" ends in "nf" -- so it
-        // falls through to the same `str::parse::<f32>()` path as "infinity" above.
+        // "inf" falls through to `f32::from_str` since it does not end in "in".
         let inf_short = parse_pixel_value("inf").unwrap();
         assert_eq!(inf_short, PixelValue::px(f32::INFINITY));
         assert!(inf_short.number.get().is_finite() && inf_short.number.get() > 0.0);
@@ -1877,7 +1755,7 @@ mod autotest_generated {
             CssPixelValueParseError::EmptyString
         );
         assert!(parse_pixel_value_no_percent("\u{1F600}").is_err());
-        // FIXED: "5vmin" now parses (the suffix table orders "vmin" before "in").
+        // Regression: "5vmin" parses cleanly since "vmin" precedes "in".
         assert_eq!(
             parse_pixel_value_no_percent("5vmin").unwrap().inner,
             PixelValue::from_metric(SizeMetric::Vmin, 5.0)
@@ -1960,10 +1838,7 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn parse_pixel_value_or_system_rejects_malformed_system_refs() {
-        // DOC BUG (characterized): the doc comment on `parse_pixel_value_or_system`
-        // and on `PixelValueOrSystem` advertises `system:button-padding`, but
-        // `from_css_str` only knows the -horizontal / -vertical spellings, so the
-        // documented example is rejected.
+        // `from_css_str` only accepts `-horizontal`/`-vertical` variants, not bare `system:button-padding`.
         assert!(matches!(
             parse_pixel_value_or_system("system:button-padding").unwrap_err(),
             CssPixelValueParseError::InvalidPixelValue("system:button-padding")
@@ -2004,7 +1879,7 @@ mod autotest_generated {
         assert!(parse_pixel_value_or_system(&long).is_err());
     }
 
-    // ============================================== parse-error round-trips ===
+    // Parse-error round-trips
 
     #[test]
     fn parse_errors_survive_the_owned_round_trip() {
@@ -2037,7 +1912,7 @@ mod autotest_generated {
         }
     }
 
-    // ============================================================= numeric ===
+    // Numeric
 
     #[test]
     fn float_constructors_never_leak_a_non_finite_value() {
@@ -2137,10 +2012,7 @@ mod autotest_generated {
 
     #[test]
     fn const_constructors_are_usable_up_to_the_documented_isize_bound() {
-        // `const_new` scales by 1000 in isize space, so MAX_SAFE_CONST is the
-        // largest input that does not overflow the multiply. (Anything beyond it
-        // -- e.g. `const_px(isize::MAX)` -- overflows: a debug panic and a
-        // release wrap. Not exercised here because the two builds disagree.)
+        // `const_new` scales by 1000 in `isize` space; inputs beyond `MAX_SAFE_CONST` overflow.
         for v in [0, 1, -1, MAX_SAFE_CONST, MIN_SAFE_CONST] {
             let px = PixelValue::const_px(v);
             assert!(
@@ -2200,8 +2072,8 @@ mod autotest_generated {
             1.523
         ));
 
-        // A pathological fraction must still land somewhere finite. (isize::MIN is
-        // NOT exercised: negating it overflows inside the digit-counting code.)
+        // A pathological fraction must still land somewhere finite (`isize::MIN` is
+        // not exercised: negating it overflows inside the digit-counting code).
         let extreme = PixelValue::const_from_metric_fractional(SizeMetric::Px, 0, isize::MAX);
         assert!(extreme.number.get().is_finite());
     }
@@ -2212,8 +2084,7 @@ mod autotest_generated {
         doubled.scale_for_dpi(2.0);
         assert_eq!(doubled, PixelValue::px(20.0));
 
-        // Scaling compounds (it is not idempotent) -- worth pinning, since a
-        // double-applied DPI scale is a classic layout bug.
+        // Scaling compounds (not idempotent); verify double DPI scaling multiplies.
         doubled.scale_for_dpi(2.0);
         assert_eq!(doubled, PixelValue::px(40.0));
 
@@ -2314,11 +2185,7 @@ mod autotest_generated {
         assert_eq!(nan_t.number.get(), 0.0);
     }
 
-    /// The gap this closes: an app handed an `OptionPixelValue` (which is what
-    /// `get_safe_area_insets()` returns) had NO sanctioned way to reach a
-    /// number. `p.number.get()` worked only because the caller happened to
-    /// know the value was absolute - it reports `24` for `24em` just as
-    /// readily, and no type says otherwise.
+    /// Verifies `to_pixels_absolute` resolves absolute units while rejecting relative ones.
     #[test]
     fn to_pixels_absolute_resolves_absolute_units_and_refuses_relative_ones() {
         for (v, expected) in [
@@ -2338,9 +2205,7 @@ mod autotest_generated {
         }
     }
 
-    /// A relative unit has no pixel value until something supplies the
-    /// reference, so answering with a number would be INVENTING one - which is
-    /// precisely how `to_pixels_internal` reports every viewport unit as 0.0.
+    /// Verifies `to_pixels_absolute` returns `None` for context-dependent relative units.
     #[test]
     fn to_pixels_absolute_returns_none_for_every_context_dependent_unit() {
         for v in [
@@ -2429,8 +2294,7 @@ mod autotest_generated {
         ));
         assert_eq!(PT_TO_PX, 96.0 / 72.0);
 
-        // em and rem read different resolves (this legacy path is the one that
-        // historically conflated them, so pin that they are separate arguments).
+        // `em` and `rem` read separate arguments in `to_pixels_internal`.
         assert_eq!(
             PixelValue::em(2.0).to_pixels_internal(0.0, 10.0, 100.0),
             20.0
@@ -2440,8 +2304,7 @@ mod autotest_generated {
             200.0
         );
 
-        // % divides by 100 exactly once (the double-division bug this module's
-        // NormalizedPercentage exists to prevent).
+        // `%` divides by 100 once (matching `NormalizedPercentage`).
         assert_eq!(
             PixelValue::percent(50.0).to_pixels_internal(800.0, 16.0, 16.0),
             400.0
@@ -2534,7 +2397,7 @@ mod autotest_generated {
         assert_eq!(PixelValueNoPercent::default().inner, PixelValue::zero());
     }
 
-    // =================================================== getters/predicates ===
+    // Getters and predicates
 
     #[test]
     fn to_percent_is_some_only_for_the_percent_metric() {
@@ -2621,8 +2484,7 @@ mod autotest_generated {
         let ctx = distinct_context(); // element 32 / parent 8 / root 4, block 800x600,
                                       // element 200x100, viewport 1000x500
 
-        // em: the element's own font-size, EXCEPT on font-size, where it is the
-        // parent's. Getting this backwards is the classic CSS 2.1 §15.7 bug.
+        // `em` uses the element's own font-size except on `font-size`, which uses parent's (CSS 2.1 s15.7).
         assert_eq!(
             PixelValue::em(2.0).resolve_with_context(&ctx, PropertyContext::Margin),
             64.0
@@ -2812,8 +2674,7 @@ mod autotest_generated {
         assert!(PixelValue::from_metric(SizeMetric::Vw, 10.0)
             .resolve_with_context(&nan_vp, PropertyContext::Width)
             .is_nan());
-        // NOTE: f32::min/max return the non-NaN operand, so vmin/vmax against a
-        // half-NaN viewport silently pick the finite axis instead of poisoning.
+        // `f32::min`/`max` return the finite operand, so half-NaN viewports pick the finite axis.
         let half_nan_vp = ResolutionContext {
             vertical_writing_mode: false,
             viewport_size: PhysicalSize::new(f32::NAN, 500.0),
@@ -2881,7 +2742,7 @@ mod autotest_generated {
         assert!(nan.to_logical().block_size.is_infinite());
     }
 
-    // ======================================== serializers and round-trips ===
+    // Serializers and round-trips
 
     #[test]
     fn every_rendering_of_a_pixel_value_agrees() {
@@ -2914,9 +2775,7 @@ mod autotest_generated {
 
     #[test]
     fn display_never_leaks_nan_or_infinity_into_css() {
-        // A stylesheet containing "NaNpx" would be a serializer bug. The isize
-        // encoding is what prevents it -- pin that for every metric and every
-        // pathological input.
+        // Fixed-point encoding guarantees formatting never emits "NaNpx".
         for metric in ALL_METRICS {
             for v in EXTREME_F32 {
                 let s = PixelValue::from_metric(metric, v).to_string();
@@ -3021,9 +2880,7 @@ mod autotest_generated {
 
     #[test]
     fn ord_is_lexicographic_by_metric_then_number_not_by_resolved_size() {
-        // PixelValue derives Ord over (metric, number). That means 100px sorts
-        // BELOW 1em even though it is far larger once resolved. Anything that
-        // sorts or range-queries these values needs to know that.
+        // `PixelValue` derives `Ord` over `(metric, number)`, so `100px < 1em` syntactically.
         assert!(PixelValue::px(100.0) < PixelValue::em(1.0));
         assert!(PixelValue::px(1.0) < PixelValue::px(2.0));
         assert!(PixelValue::percent(1.0) > PixelValue::mm(9999.0));
@@ -3044,7 +2901,7 @@ mod autotest_generated {
         );
     }
 
-    // ====================================================== system metrics ===
+    // System metrics
 
     #[test]
     fn system_metric_ref_css_strings_round_trip() {
@@ -3057,7 +2914,7 @@ mod autotest_generated {
             assert_eq!(r.to_string(), css, "Display must match as_css_str");
             assert_eq!(as_css_value(r), css);
 
-            // from_css_str takes the name WITHOUT the prefix.
+            // `from_css_str` expects the metric name without the `system:` prefix.
             let name = css.strip_prefix("system:").unwrap();
             assert_eq!(
                 SystemMetricRef::from_css_str(name),
@@ -3197,11 +3054,7 @@ mod autotest_generated {
         }
     }
 
-    /// `ex` and `ch` lengths parse with the fallback CSS Values 4 (6.1.1)
-    /// gives where the font's own measure is not at hand: half an em each.
-    /// Gmail indents every quote with `margin: 0 0 0 0.8ex` and
-    /// `padding-left: 1ex`; refused, the whole margin declaration was
-    /// dropped and the blockquote fell back to the 40px UA margin.
+    /// Verifies `ex` and `ch` parse as `0.5em` per CSS Values 4 section 6.1.1.
     #[test]
     fn ex_and_ch_lengths_are_half_an_em() {
         assert_eq!(parse_pixel_value("0.8ex").unwrap(), PixelValue::em(0.4));

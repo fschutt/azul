@@ -1,6 +1,5 @@
-//! Tests of `egl_gles` that need no EGL library: what a missing one says, and how a failure reads. The context, the
-//! surface and the swap are exercised by the GLES host test (`gles_host_test`) on a runner with Mesa, and on the
-//! emulator by the phone QA.
+//! Unit tests for `egl_gles` error reporting without requiring a host EGL library.
+//! Context, surface, and swap paths are covered by `gles_host_test` (Mesa) and emulator QA.
 
 use super::*;
 

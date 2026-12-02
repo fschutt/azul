@@ -1,35 +1,8 @@
-//! Pure-functional image resampling: the reference scaler.
+//! Pure-functional image resampling and frame fan-out (`sample`, `resample_rgba`, `resample_frame_rect`).
 //!
-//! ONE piece of sampling math, shared by the places that must agree on how an
-//! image is resized:
-//!
-//! - the CPU rasterizer's on-screen image blit (display),
-//! - the capture pipeline producing a consumer's requested size — a local 100×200 preview AND a
-//!   remote 500×200 stream cut from ONE captured frame, so the camera is read once and sampled per
-//!   consumer,
-//! - anywhere a `RawImage` must be resized without pulling in the `image` crate.
-//!
-//! THE CONTRACT: every output pixel is a PURE function of the source and its
-//! own destination coordinates ([`sample`]). A caller may therefore compute
-//! any subset of the output on any thread — the whole-image [`resample_rgba`]
-//! is just the serial walk, and a future threaded or platform-accelerated
-//! backend (Accelerate / vImage on macOS, MPS on the GPU) plugs in behind the
-//! same signature. This module is the portable fallback and the golden
-//! reference the tests pin; no threading lives here on purpose.
-//!
-//! QUALITY: nearest-neighbour aliases badly on a downscale (the capture
-//! preview's shimmer). [`sample`] area-averages a bounded grid of taps across
-//! each destination pixel's source footprint on a downscale, and bilinearly
-//! interpolates on an upscale — so a huge source feeding a tiny preview only
-//! reads the pixels its taps land on, never the whole image.
-//!
-//! FRAMES keep their format ([`resample_frame_rect`]): a BGRA capture is
-//! scaled as BGRA and an NV12 one as NV12 (its Y plane and its Cb,Cr plane
-//! each on their own), so no frame pays a swizzle or a YCbCr conversion on
-//! its way to a tile or an encoder. A cut to another aspect ratio crops the
-//! centre ([`cover_crop`]) instead of squashing, and a fan-out cuts every
-//! consumer from the smallest frame already made that covers it
-//! ([`fan_out`]).
+//! Downscales use bounded tap area-averaging and upscales use bilinear interpolation; 1:1 is nearest.
+//! Frame operations preserve source formats (BGRA/RGBA/NV12 planar Y + CbCr) and center-crop
+//! mismatched aspect ratios ([`cover_crop`], [`fan_out`]).
 
 #[cfg(not(feature = "std"))]
 use crate::float_math::FloatMath as _;
@@ -41,11 +14,7 @@ use crate::{
 };
 use azul_css::U8Vec;
 
-/// The most taps taken along ONE axis of a destination pixel's footprint.
-/// Caps area-averaging cost at `MAX_TAPS²` reads per output pixel regardless
-/// of how extreme the downscale is (a 40× downscale still costs 16 taps, not
-/// 1600) — a bounded box filter, not a true area integral, which is the right
-/// trade for a live preview.
+/// Maximum taps sampled per axis for downscale area-averaging, capping reads at `MAX_TAPS * MAX_TAPS` per output pixel.
 const MAX_TAPS: u32 = 4;
 
 /// A straight-RGBA view over tightly-packed image bytes, addressed per pixel
@@ -63,7 +32,7 @@ pub struct SrcImage<'a> {
     pub height: u32,
 }
 
-/// Bytes per pixel for the PACKED formats [`SrcImage::pixel`] can read.
+/// Bytes per pixel for the packed formats [`SrcImage::pixel`] can read.
 ///
 /// `None` for a format this scaler does not sample (16-bit / float /
 /// two-channel) and for the planar NV12 formats, which are sampled plane by
@@ -80,7 +49,7 @@ pub const fn bytes_per_pixel(format: RawImageFormat) -> Option<usize> {
 
 impl SrcImage<'_> {
     /// Whether this scaler can sample the view's format and its `bytes` are
-    /// long enough for `width × height`.
+    /// long enough for `width x height`.
     #[must_use]
     pub fn is_sampleable(&self) -> bool {
         if self.format.is_nv12() {
@@ -98,7 +67,7 @@ impl SrcImage<'_> {
 
     /// One source pixel as straight RGBA, clamped to the image edge (so a tap
     /// off the border repeats the border, never reads out of bounds). Returns
-    /// opaque black for an unsupported format or a truncated buffer — callers
+    /// opaque black for an unsupported format or a truncated buffer -- callers
     /// gate on [`Self::is_sampleable`] first. An NV12 pixel is its own luma
     /// with the chroma of its 2x2 block, converted by the one YCbCr table
     /// (`YuvCoefficients`).
@@ -126,7 +95,7 @@ impl SrcImage<'_> {
             RawImageFormat::BGRA8 => [b[i + 2], b[i + 1], b[i], b[i + 3]],
             RawImageFormat::RGB8 => [b[i], b[i + 1], b[i + 2], 255],
             RawImageFormat::BGR8 => [b[i + 2], b[i + 1], b[i], 255],
-            // R8: replicated to RGB with an OPAQUE alpha (a coverage/luma
+            // R8: replicated to RGB with an opaque alpha (a coverage/luma
             // plane is not a transparency plane).
             RawImageFormat::R8 => [b[i], b[i], b[i], 255],
             _ => [0, 0, 0, 255],
@@ -179,8 +148,7 @@ impl SrcRect {
         }
     }
 
-    /// This rect clipped to a `width x height` source; `None` when nothing of
-    /// it is left.
+    /// This rect clipped to a `width x height` source; `None` when empty.
     #[must_use]
     pub fn clamped_to(self, width: u32, height: u32) -> Option<Self> {
         if self.x >= width || self.y >= height {
@@ -197,15 +165,10 @@ impl SrcRect {
     }
 }
 
-/// The centred part of a `sw x sh` source with the aspect ratio of `dw x dh`
-/// (CSS `object-fit: cover`).
+/// Centered crop of a `sw x sh` source matching the `dw x dh` aspect ratio (`object-fit: cover`).
 ///
-/// The whole height of a source that is wider than asked for, the whole width
-/// of one that is taller. `even` keeps the origin, and every side the crop
-/// CUTS, on even pixels, so an NV12 crop covers whole chroma pairs; a side that
-/// spans the whole source keeps the source's own (possibly odd) extent, whose
-/// last chroma pair the source's layout holds - so a same-size cut is the whole
-/// frame, a copy. A zero size anywhere gives the whole source.
+/// When `even` is true, cropped origins and extents align to even pixels for NV12 chroma pairs
+/// while preserving full-source dimensions when a side is uncropped; zero dimensions return the full source.
 #[must_use]
 #[allow(clippy::cast_possible_truncation)] // results are <= sw / sh, which are u32
 pub fn cover_crop(sw: u32, sh: u32, dw: u32, dh: u32, even: bool) -> SrcRect {
@@ -250,7 +213,7 @@ pub fn cover_crop(sw: u32, sh: u32, dw: u32, dh: u32, even: bool) -> SrcRect {
 /// of a `src_w x src_h` grid of `C`-channel samples, read through `read`
 /// (which clamps to the grid's edge).
 ///
-/// THE sampling math, for every channel count: [`sample`] (straight RGBA of
+/// Core sampling math for every channel count: [`sample`] (straight RGBA of
 /// any format), the frame planes of [`resample_frame_rect`] (4 channels of a
 /// BGRA or RGBA frame as they are, 1 for NV12 luma, 2 for NV12 chroma).
 /// Area-averages a bounded tap grid on a downscale, bilinear on an upscale,
@@ -280,9 +243,8 @@ fn sample_with<const C: usize, F: Fn(i32, i32) -> [u8; C]>(
         return bilinear_with(read, cx - 0.5, cy - 0.5);
     }
 
-    // Downscale on at least one axis: average a grid of taps spread across the
-    // footprint [cx ± scale_x/2] × [cy ± scale_y/2]. An axis that is actually
-    // an UPSCALE (scale < 1) takes a single centred tap.
+    // Downscale on at least one axis: average a grid of taps spread across
+    // [cx +/- scale_x/2] x [cy +/- scale_y/2]; an upscaled axis takes a single centered tap.
     let nx = (scale_x.ceil() as u32).clamp(1, MAX_TAPS);
     let ny = (scale_y.ceil() as u32).clamp(1, MAX_TAPS);
     let mut acc = [0u32; C];
@@ -305,11 +267,9 @@ fn sample_with<const C: usize, F: Fn(i32, i32) -> [u8; C]>(
     out
 }
 
-/// The straight-RGBA value of destination pixel `(dx, dy)` when `src` is
-/// resampled to `dst_w × dst_h`.
+/// Pure straight-RGBA sample at destination pixel `(dx, dy)` for a `dst_w x dst_h` resample.
 ///
-/// PURE — depends only on its arguments, so any subset of the destination can
-/// be evaluated on any thread. Area-averages a bounded tap grid on a
+/// Safe to evaluate across threads; area-averages a bounded tap grid on a
 /// downscale (kills aliasing), bilinear on an upscale (no blocky enlargement),
 /// nearest at 1:1.
 #[must_use]
@@ -356,9 +316,9 @@ fn bilinear_with<const C: usize, F: Fn(i32, i32) -> [u8; C]>(
     out
 }
 
-/// Resample `src` to a tightly-packed `dst_w × dst_h` RGBA8 buffer.
+/// Resample `src` to a tightly-packed `dst_w x dst_h` RGBA8 buffer.
 ///
-/// The serial whole-image walk over [`sample`] — the convenience path for a
+/// Serial whole-image walk over [`sample`] -- convenience path for a
 /// one-off `RawImage` resize to straight RGBA. Returns an empty `Vec` for a
 /// zero destination or an unsampleable source. Frames (which keep their
 /// format) go through [`resample_frame_rect`].
@@ -459,7 +419,7 @@ impl Plane<'_> {
 /// has the asked size is row copies. Empty for a zero size, an empty crop or an
 /// unsampleable source.
 ///
-/// THE whole-frame scaler of the capture pipeline ([`ResampleFn`]); the
+/// Whole-frame scaler for the capture pipeline ([`ResampleFn`]); the
 /// dll may register a platform one with the same contract.
 #[must_use]
 #[allow(clippy::cast_possible_wrap)] // crop sizes are bounded by the source's u32 size
@@ -563,13 +523,12 @@ pub fn resample_frame(src: &SrcImage<'_>, dst_w: u32, dst_h: u32) -> Vec<u8> {
 ///
 /// [`resample_frame_rect`] is the portable one; the dll may register a
 /// platform-accelerated one (Accelerate/vImage on macOS) with the same
-/// signature — see `widgets::capture_common::register_frame_resampler`. Every
+/// signature -- see `widgets::capture_common::register_frame_resampler`. Every
 /// implementation must be a pure function of its inputs so the fan-out can run
 /// per consumer on any thread.
 pub type ResampleFn = fn(&SrcImage<'_>, SrcRect, u32, u32) -> Vec<u8>;
 
-/// The smallest capture size that covers every requested size: the per-axis
-/// maximum. Zero-sized entries are ignored; `None` when nothing is left.
+/// Smallest capture size covering all requested sizes (per-axis max), ignoring zero sizes; `None` if none remain.
 ///
 /// "Client Bob wants 500x200, the local preview is 100x200" -> capture at
 /// 500x200: every consumer is then a downscale of the captured frame (never
@@ -586,9 +545,8 @@ pub fn covering_size<I: IntoIterator<Item = (u32, u32)>>(sizes: I) -> Option<(u3
 /// Cut `src` to `width x height` with `resample`, in the
 /// [`frame_output_format`] of `src.format`.
 ///
-/// A source of another aspect ratio gives its centre ([`cover_crop`];
-/// even-aligned for NV12) instead of being squashed, and a crop that already
-/// has the asked size is a row copy — the common "the camera already captures
+/// A source of another aspect ratio uses its center ([`cover_crop`];
+/// even-aligned for NV12) instead of stretching, and a matching crop is a row copy -- the common "camera already captures
 /// at the largest consumer's size" case.
 #[must_use]
 pub fn cut(src: &SrcImage<'_>, width: u32, height: u32, resample: ResampleFn) -> Vec<u8> {
@@ -599,16 +557,11 @@ pub fn cut(src: &SrcImage<'_>, width: u32, height: u32, resample: ResampleFn) ->
     resample(src, crop, width, height)
 }
 
-/// Cut ONE captured frame to every consumer's requested size.
+/// Cuts a captured frame to each consumer's requested size in largest-first order.
 ///
-/// A cascade, largest first: each consumer is cut from the smallest frame
-/// already made that covers it (else from `src`), so "720p capture, 360p and
-/// 180p renditions" is 720 -> 360 -> 180, each pass smaller than the last,
-/// instead of every rendition re-reading the full capture. Invalid consumers
-/// (zero size, the reserved preview id) and failed cuts are skipped, so the
-/// result may be shorter than the input; it keeps the consumers' order, and
-/// requests are matched by `ConsumerFrame::consumer.id`. Every frame is in the
-/// [`frame_output_format`] of `src.format`.
+/// Each consumer is resampled from the smallest already-produced frame covering its size
+/// (or `src` otherwise). Invalid consumers (zero size, reserved preview ID) and failed cuts
+/// are skipped; outputs preserve input consumer order and `frame_output_format(src.format)`.
 #[must_use]
 pub fn fan_out(
     src: &SrcImage<'_>,
@@ -659,7 +612,7 @@ pub fn fan_out(
     made.into_iter().flatten().collect()
 }
 
-/// `width x height` scaled DOWN (never up) to fit `max_w x max_h`, the
+/// `width x height` scaled down (never up) to fit `max_w x max_h`, the
 /// aspect ratio kept, at least one pixel per axis; `(0, 0)` for an empty
 /// size or an empty box.
 #[must_use]
@@ -681,11 +634,8 @@ pub fn fit_within(width: u32, height: u32, max_w: u32, max_h: u32) -> (u32, u32)
     (w, h)
 }
 
-/// A copy of `image` scaled down to fit `max_w x max_h` ([`fit_within`]) as
-/// straight RGBA8 - a thumbnail, sampled by [`resample_rgba`].
-///
-/// `None` for a source the scaler cannot read (16-bit, float or two-channel
-/// pixels) and for an empty one.
+/// Returns an RGBA8 copy scaled down to fit within `max_w x max_h` via [`fit_within`] and
+/// [`resample_rgba`], or `None` for empty or unsupported formats (16-bit, float, or two-channel).
 #[must_use]
 pub fn thumbnail(image: &RawImage, max_w: u32, max_h: u32) -> Option<RawImage> {
     let width = u32::try_from(image.width).ok()?;
@@ -694,12 +644,10 @@ pub fn thumbnail(image: &RawImage, max_w: u32, max_h: u32) -> Option<RawImage> {
     resized(image, w, h)
 }
 
-/// A copy of `image` resampled to exactly `width x height` as straight RGBA8.
+/// Returns an RGBA8 copy resampled to `width x height` via [`resample_rgba`] without preserving
+/// aspect ratio ([`thumbnail`] keeps it).
 ///
-/// Up or down, the aspect NOT kept ([`thumbnail`] keeps it), sampled by
-/// [`resample_rgba`] (area-averaging down, bilinear up). `None` for a source
-/// the scaler cannot read (16-bit, float or two-channel pixels, a buffer
-/// shorter than its size), for an empty one and for a zero size.
+/// Returns `None` for zero sizes, empty images, truncated buffers, or unsupported formats.
 #[must_use]
 pub fn resized(image: &RawImage, width: u32, height: u32) -> Option<RawImage> {
     let bytes: &[u8] = match &image.pixels {
@@ -742,12 +690,9 @@ mod tests {
         }
     }
 
-    // --- thumbnails --------------------------------------------------------
+    // Thumbnails
 
-    /// An app that sizes its own buffer by the thumbnail rule (a video
-    /// decoder's output, a monitor) asks `RawImage::fit_within` - the C API
-    /// face of [`fit_within`] - instead of keeping a copy of it (AzVideoCut
-    /// did, in f32, DEDUP_OFFICE D15).
+    /// Verifies `RawImage::fit_within` computes aspect-preserving thumbnail dimensions.
     #[test]
     fn raw_image_fit_within_is_the_thumbnail_rule_as_a_size() {
         use crate::{geom::PhysicalSizeU32, resources::RawImage};
@@ -803,10 +748,7 @@ mod tests {
         assert!(thumbnail(&hdr, 2, 2).is_none(), "a float image is not sampled");
     }
 
-    /// `RawImage::create_rgba8` is the RGBA8 image four apps spelled out
-    /// field by field, and `RawImage::resized` scales one to an exact size,
-    /// up or down - AzVideoCut's monitor and bin had their own nearest
-    /// sampler for it (DEDUP_OFFICE D15 / A7).
+    /// Verifies `RawImage::create_rgba8` and `RawImage::resized` scale to exact dimensions.
     #[test]
     fn an_rgba8_image_resizes_to_exactly_the_size_asked_for() {
         use crate::resources::{RawImage, RawImageData};
@@ -833,7 +775,7 @@ mod tests {
         assert!(empty.resized(4, 4).is_none(), "nothing to sample");
     }
 
-    // --- consumers ---------------------------------------------------------
+    // Consumers
 
     #[test]
     fn the_covering_size_is_the_per_axis_max_ignoring_zero_entries() {
@@ -857,7 +799,7 @@ mod tests {
         let consumers = [
             FrameConsumer::new(7, 2, 1),  // Bob, a downscale
             FrameConsumer::new(8, 4, 2),  // the recorder at the captured size -> copy
-            FrameConsumer::new(0, 4, 2),  // the preview id is NOT a fan-out consumer
+            FrameConsumer::new(0, 4, 2),  // the preview id is not a fan-out consumer
             FrameConsumer::new(9, 0, 10), // a zero size is skipped
         ];
         let cuts = fan_out(&src, &consumers, resample_frame_rect);
@@ -978,8 +920,8 @@ mod tests {
 
     #[test]
     fn a_solid_source_survives_any_scale_unchanged() {
-        // A 3x3 of a single colour resamples to that colour at any size, both
-        // directions — no averaging drift, no edge darkening.
+        // A 3x3 of a single color resamples to that color at any size, both
+        // directions -- no averaging drift, no edge darkening.
         let px = [90u8, 110, 130, 200];
         let mut bytes = Vec::new();
         for _ in 0..9 {
@@ -1023,9 +965,9 @@ mod tests {
         assert_eq!(out, [128, 128, 128, 128]);
     }
 
-    // --- frame formats: BGRA stays BGRA, NV12 stays NV12 --------------------
+    // Frame formats: BGRA stays BGRA, NV12 stays NV12
 
-    /// A `w x h` NV12 frame of one colour (`y`, `cb`, `cr`).
+    /// A `w x h` NV12 frame of one color (`y`, `cb`, `cr`).
     fn solid_nv12(w: u32, h: u32, y: u8, cb: u8, cr: u8) -> Vec<u8> {
         let layout = crate::resources::Nv12Layout::new(w as usize, h as usize);
         let mut bytes = alloc::vec![y; layout.y_len()];
@@ -1038,7 +980,7 @@ mod tests {
 
     #[test]
     fn an_nv12_pixel_reads_as_its_rgb_with_the_chroma_of_its_block() {
-        // 2x2, video range: black, white / grey, white over neutral chroma.
+        // 2x2, video range: black, white / gray, white over neutral chroma.
         let bytes = [16u8, 235, 126, 235, 128, 128];
         let src = SrcImage {
             bytes: &bytes,
@@ -1115,11 +1057,8 @@ mod tests {
 
     #[test]
     fn a_cut_to_another_aspect_crops_the_centre_instead_of_squashing() {
-        // A 16:9 camera frame shown in a 3:2 tile, or a 4:3 camera sent as a
-        // 16:9 rendition: stretching squashes faces. The cut keeps the
-        // aspect of what was asked for and takes the centre of the source
-        // (CSS `object-fit: cover`).
-        // 4x2: an outer column of blue on each side of two green columns.
+        // Center-crop preserves aspect ratio instead of stretching (CSS `object-fit: cover`).
+        // 4x2: outer blue columns flanking two green columns.
         let blue = [0u8, 0, 255, 255];
         let green = [0u8, 255, 0, 255];
         let mut bytes = Vec::new();
@@ -1161,7 +1100,7 @@ mod tests {
     #[test]
     fn each_rendition_is_cut_from_the_smallest_frame_that_covers_it() {
         // One capture, three consumers: 640x360, 320x180 and 160x90. Each is
-        // ONE downscale, and each from the smallest frame already made that
+        // one downscale, and each from the smallest frame already made that
         // covers it - not three full-size passes over the capture.
         let bytes = [50u8, 60, 70, 255].repeat(1280 * 720);
         let src = SrcImage {
@@ -1203,14 +1142,8 @@ mod tests {
 
     #[test]
     fn a_same_size_cut_of_an_odd_sized_nv12_frame_is_a_copy_not_a_resample() {
-        // A 641x361 screen capture shown in a 641x361 tile (odd device sizes
-        // are ordinary): the crop is the whole frame, and the frame's own
-        // NV12 layout already holds a chroma pair for its last column and
-        // its last row. The even alignment is for a crop INSIDE the frame,
-        // whose origin and size must land on chroma pairs; applied to the
-        // whole frame it cut it to 640x360, so every frame was resampled
-        // (an upscale by one pixel) instead of copied, and a column and a
-        // row of the picture were lost.
+        // Same-size odd dimensions keep the full frame (NV12 layout already includes
+        // the trailing chroma pair), whereas interior crops align to even chroma pairs.
         assert_eq!(
             cover_crop(641, 361, 641, 361, true),
             SrcRect::full(641, 361)

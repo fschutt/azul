@@ -1,15 +1,9 @@
-//! High-level types and functions related to CSS parsing.
+//! High-level CSS parser producing [`Css`] stylesheets and recoverable warnings.
 //!
-//! Main entry point: [`new_from_str`] parses a CSS string into a [`Css`] value
-//! plus a list of recoverable warnings. Errors are downgraded to warnings so
-//! that partially-valid CSS still produces usable output.
-//!
-//! Supports `@media`, `@theme`, `@os`, `@lang`, and `@container`
-//! at-rules, CSS nesting, CSS variables (`var(--name, default)`), and
-//! comma-separated selector lists. Tokenisation is delegated to `azul_simplecss`.
-//!
-//! Most error types come in borrowed/owned pairs (e.g. `CssParseError<'a>` /
-//! `CssParseErrorOwned`) so they can be returned across the FFI boundary.
+//! [`new_from_str`] delegates tokenization to `azul_simplecss` and downgrades syntax/property
+//! errors into warnings so partially valid CSS still yields usable rules. Supports `@media`,
+//! `@theme`, `@os`, `@lang`, `@container`, nesting, `var(...)` chains, and FFI borrowed/owned
+//! error pairs.
 use alloc::{collections::BTreeMap, string::ToString, vec::Vec};
 use core::{fmt, num::ParseIntError};
 
@@ -37,8 +31,11 @@ impl From<azul_simplecss::ErrorPos> for CssSyntaxErrorPos {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct CssSyntaxInvalidAdvance {
+    /// Expected minimum byte index or advance count during tokenization.
     pub expected: isize,
+    /// Total available input length in bytes.
     pub total: usize,
+    /// Current parser cursor position when the unexpected EOF occurred.
     pub pos: CssSyntaxErrorPos,
 }
 
@@ -107,8 +104,11 @@ pub struct CssParseError<'a> {
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct CssParseErrorOwned {
+    /// Source CSS snippet or line text containing the parse failure.
     pub css_string: AzString,
+    /// Structured parse error variant describing what failed.
     pub error: CssParseErrorInnerOwned,
+    /// Byte or line/column range where the error occurred.
     pub location: ErrorLocationRange,
 }
 
@@ -134,12 +134,10 @@ impl CssParseErrorOwned {
     }
 }
 
-/// Clamps a byte offset into `s` so it is in-bounds AND on a UTF-8 char boundary,
-/// rounding DOWN to the nearest boundary.
+/// Clamps a byte offset into `s` down to the nearest UTF-8 char boundary within bounds.
 ///
-/// Error locations are recorded as raw byte offsets and are reachable from public,
-/// unvalidated fields, so they cannot be fed to a slice directly: an out-of-range or
-/// mid-character offset panics. Every error-reporting path routes through here.
+/// Error locations hold unvalidated byte offsets reachable from public fields, so every
+/// error-reporting slice must route through here to avoid panicking.
 #[must_use]
 fn clamp_to_char_boundary(s: &str, pos: usize) -> usize {
     let mut pos = pos.min(s.len());
@@ -157,10 +155,8 @@ impl<'a> CssParseError<'a> {
             self.location.start.original_pos,
             self.location.end.original_pos,
         );
-        // `location` is a pub field on a pub struct and `CssParseErrorOwned::to_shared`
-        // rebuilds one without revalidating, so start/end are NOT trustworthy: they can
-        // sit past the end, be reversed, or land inside a multi-byte char. A raw slice
-        // panics on all three -- while merely *displaying* an error. Clamp instead.
+        // `location` is public and `CssParseErrorOwned::to_shared` does not revalidate bounds,
+        // so clamp start/end to valid UTF-8 char boundaries before slicing.
         let start = clamp_to_char_boundary(self.css_string, start);
         let end = clamp_to_char_boundary(self.css_string, end);
         let (start, end) = (start.min(end), start.max(end));
@@ -186,11 +182,8 @@ pub enum CssParseErrorInner<'a> {
     /// A certain property has an unknown key, for example: `alsdfkj: 500px` = `unknown CSS key
     /// "alsdfkj: 500px"`
     UnknownPropertyKey(&'a str, &'a str),
-    /// `var()` can't be used on properties that expand to multiple values, since they would be
-    /// ambiguous and degrade performance - for example `margin: var(--blah)` would be ambiguous
-    /// because it's not clear when setting the variable, whether all sides should be set,
-    /// instead, you have to use `margin-top: var(--blah)`, `margin-bottom: var(--baz)` in order
-    /// to work around this limitation.
+    /// `var()` cannot be used on multi-value shorthand properties (use per-side longhands like
+    /// `margin-top` instead).
     VarOnShorthandProperty {
         key: CombinedCssPropertyType,
         value: &'a str,
@@ -213,16 +206,25 @@ pub struct VarOnShorthandPropertyError {
     pub value: AzString,
 }
 
+/// Detailed CSS parse failure discriminant explaining the exact syntax, selector, property, or dynamic expression error.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
 pub enum CssParseErrorInnerOwned {
+    /// Lexical or structural CSS syntax error.
     ParseError(CssSyntaxError),
+    /// Missing closing brace `}` before end of CSS input.
     UnclosedBlock,
+    /// CSS declaration or rule could not be parsed as valid stylesheet syntax.
     MalformedCss,
+    /// Failure parsing a dynamic `var(...)` or runtime-evaluated CSS expression.
     DynamicCssParseError(DynamicCssParseErrorOwned),
+    /// Failure parsing a CSS pseudo-selector (such as `:nth-child(...)`).
     PseudoSelectorParseError(CssPseudoSelectorParseErrorOwned),
+    /// Invalid HTML/XML node tag name inside a CSS selector.
     NodeTypeTag(NodeTypeTagParseErrorOwned),
+    /// Unrecognized CSS property name.
     UnknownPropertyKey(UnknownPropertyKeyError),
+    /// CSS custom property `var(...)` used on an unsupported shorthand property.
     VarOnShorthandProperty(VarOnShorthandPropertyError),
 }
 
@@ -353,12 +355,17 @@ pub struct UnknownSelectorError {
     pub suggestion: OptionString,
 }
 
+/// Owned parse error returned when parsing a `css pseudo selector` CSS value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssPseudoSelectorParseErrorOwned {
+    /// Empty argument passed to `:nth-child(...)`.
     EmptyNthChild,
+    /// Unsupported or unknown CSS pseudo-class selector.
     UnknownSelector(UnknownSelectorError),
+    /// Malformed `An+B` pattern inside `:nth-child(...)`.
     InvalidNthChildPattern(AzString),
+    /// Non-integer coefficient or constant inside `:nth-child(...)`.
     InvalidNthChild(crate::props::basic::error::ParseIntError),
 }
 
@@ -422,10 +429,13 @@ impl<'a> From<CssParsingError<'a>> for DynamicCssParseError<'a> {
     }
 }
 
+/// Owned parse error returned when parsing a `dynamic css` CSS value fails.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
 pub enum DynamicCssParseErrorOwned {
+    /// Malformed expression inside dynamic CSS braces.
     InvalidBraceContents(AzString),
+    /// Unexpected token or type encountered in dynamic CSS value.
     UnexpectedValue(CssParsingErrorOwned),
 }
 
@@ -479,15 +489,10 @@ const fn is_combinator(selector: &CssPathSelector) -> bool {
     )
 }
 
-/// Appends a generated pseudo-element to a selector being parsed:
-/// `.go:hover::after` becomes `.go > ::after:hover`.
+/// Appends a generated pseudo-element to a selector path (e.g. `.go:hover::after` -> `.go > ::after:hover`).
 ///
-/// The pseudo-element is a node of its own, its host's first or last child,
-/// made before the cascade, so a child combinator and its node type select
-/// it. It is a part of its host and takes the host's interaction states, so
-/// the host compound's state pseudo-classes move onto it, and the rule takes
-/// part in that state's cascade pass like any rule ending in `:hover`. A bare
-/// `::before` has any element for its host.
+/// Moves host interaction-state pseudo-classes onto the generated pseudo-element node so it
+/// cascades with its host's states; a bare `::before` attaches to `*`.
 pub fn push_generated_pseudo_element(path: &mut Vec<CssPathSelector>, tag: NodeTypeTag) {
     let compound = path.iter().rposition(is_combinator).map_or(0, |i| i + 1);
     let mut states = Vec::new();
@@ -511,9 +516,7 @@ pub fn push_generated_pseudo_element(path: &mut Vec<CssPathSelector>, tag: NodeT
     path.extend(states);
 }
 
-/// The pseudo-element of a selector that is nothing but one (a bare
-/// `::before` parses as `* > ::before`), so that a nested one can attach to
-/// its parent rule.
+/// Returns the generated pseudo-element tag when `path` is a bare pseudo-element (`* > ::before`).
 const fn bare_generated_pseudo_element(path: &[CssPathSelector]) -> Option<NodeTypeTag> {
     match path {
         [CssPathSelector::Global, CssPathSelector::DirectChildren, CssPathSelector::Type(tag), ..]
@@ -539,10 +542,7 @@ pub fn pseudo_selector_from_str<'a>(
         // standard names; `:first` / `:last` are azul's short ones.
         "first" | "first-child" => Ok(CssPathPseudoSelector::First),
         "last" | "last-child" => Ok(CssPathPseudoSelector::Last),
-        // Pseudo-ELEMENT: `::placeholder`. The double colon is consumed by
-        // the selector tokenizer, so both spellings arrive here as the bare
-        // name; CSS 2.1 allowed a single colon for pseudo-elements and
-        // browsers still accept it, so both are taken.
+        // Pseudo-element `::placeholder`: accepts both double- and single-colon forms.
         "placeholder" | ":placeholder" => Ok(CssPathPseudoSelector::Placeholder),
         "hover" => Ok(CssPathPseudoSelector::Hover),
         "active" => Ok(CssPathPseudoSelector::Active),
@@ -749,11 +749,8 @@ impl ErrorLocation {
     /// Given an error location, returns the (line, column)
     #[must_use]
     pub fn get_line_column_from_error(&self, css_string: &str) -> (usize, usize) {
-        // `original_pos` is a pub field and, at Token::EndOfStream, `get_error_location`
-        // records it as exactly `css_string.len()` -- so `- 1` lands INSIDE the final
-        // character whenever the stylesheet ends in a multi-byte char, and an
-        // out-of-range value is trivially constructible. Both used to panic here, i.e.
-        // simply Display-ing a parse error on Unicode CSS would abort.
+        // `original_pos` is public and equals `css_string.len()` at `Token::EndOfStream`,
+        // so clamp `original_pos - 1` to a valid char boundary before slicing.
         let error_location =
             clamp_to_char_boundary(css_string, self.original_pos.saturating_sub(1));
         let (mut line_number, mut total_characters) = (0, 0);
@@ -801,16 +798,8 @@ impl fmt::Display for CssParseError<'_> {
 /// always receives a (possibly empty) stylesheet.
 #[must_use]
 pub fn new_from_str(css_string: &str) -> (Css, Vec<CssParseWarnMsg<'_>>) {
-    // ONE tokenizer pass. `@keyframes` rides `azul_simplecss`'s native
-    // at-rule handling (`AtRule("keyframes")` + `AtStr(name)` + the nesting
-    // stack): the main loop switches into a stop-collection mode at the
-    // block's `{` and back out at its matching `}`. Percent stop selectors
-    // (`50%`, `62.5%, to`) tokenize natively since azul-simplecss 0.2.1 —
-    // the old TEXTUAL pre-extraction (find("@keyframes") + segment
-    // stitching) is gone, which also means `@keyframes` inside `@media` now
-    // PARSES (its keyframes join the flat list; the enclosing conditions do
-    // not gate keyframes yet) and a commented-out `@keyframes` is no longer
-    // seen at all.
+    // Single tokenizer pass; `@keyframes` uses native `AtRule("keyframes")` stop-collection mode
+    // between `{` and `}` (enclosing conditions do not gate keyframes yet).
     let mut keyframes: Vec<crate::css::Keyframes> = Vec::new();
     let segments = top_level_rule_segments(css_string);
     if segments.len() == 1 && segments[0] == (0, css_string.len()) {
@@ -849,15 +838,10 @@ pub fn new_from_str(css_string: &str) -> (Css, Vec<CssParseWarnMsg<'_>>) {
     )
 }
 
-/// The byte ranges of `css` between its TOP-LEVEL CDO (`<!--`) and CDC
-/// (`-->`) tokens, in order: the whole sheet, `[(0, len)]`, when it has none.
+/// Returns byte ranges of `css` between top-level CDO (`<!--`) and CDC (`-->`) tokens, or `[(0, len)]` if none.
 ///
-/// CSS Syntax 3, 5.4.1 "consume a list of rules" with the top-level flag set
-/// (the stylesheet itself): a CDO or CDC token is ignored. They exist so that
-/// `<style><!-- ... --></style>` hid a sheet from browsers that did not know
-/// `<style>`, and mail still writes them (Outlook wraps every stylesheet).
-/// Only the top level: inside a block (depth > 0), inside a comment and inside
-/// a string they are not tokens of their own, and stay where they are.
+/// Per CSS Syntax 3 section 5.4.1, top-level CDO/CDC tokens are ignored while occurrences inside
+/// blocks, comments, or strings stay untouched.
 fn top_level_rule_segments(css: &str) -> Vec<(usize, usize)> {
     let bytes = css.as_bytes();
     let mut segments = Vec::new();
@@ -909,10 +893,8 @@ fn top_level_rule_segments(css: &str) -> Vec<(usize, usize)> {
     segments
 }
 
-/// Map a keyframe stop selector to permille: `from` = 0, `to` = 1000,
-/// `<number>%` in `0..=100` = rounded tenths. Unknown selectors return
-/// `None` and are SKIPPED, matching the rule parser's warn-and-continue
-/// posture.
+/// Maps a keyframe stop selector to permille (`from` = 0, `to` = 1000, `<number>%` in
+/// `0..=100` = rounded tenths), returning `None` for unknown selectors.
 fn stop_selector_permille(sel: &str) -> Option<u16> {
     match sel {
         "from" => Some(0),
@@ -1014,7 +996,7 @@ impl CssPathParseErrorOwned {
     }
 }
 
-/// Parses a CSS path from a string (only the path,.no commas allowed)
+/// Parses a CSS path from a string (no commas allowed).
 ///
 /// ```rust
 /// # extern crate azul_css;
@@ -1061,10 +1043,8 @@ pub fn parse_css_path(input: &str) -> Result<CssPath, CssPathParseError<'_>> {
                 selectors.push(CssPathSelector::Global);
             }
             Token::TypeSelector(div_type) => match NodeTypeTag::from_str(div_type) {
-                // An unknown type selector must invalidate the whole path (Selectors L4:
-                // an invalid simple selector invalidates the selector), not be silently
-                // dropped — dropping it left a dangling combinator that matched every
-                // descendant of the previous selector.
+                // Unknown type selectors invalidate the entire path (Selectors L4) rather than
+                // leaving a dangling combinator.
                 Ok(nt) => selectors.push(CssPathSelector::Type(nt)),
                 Err(e) => return Err(CssPathParseError::NodeTypeTag(e)),
             },
@@ -1116,9 +1096,8 @@ pub fn parse_css_path(input: &str) -> Result<CssPath, CssPathParseError<'_>> {
 pub struct UnparsedCssRuleBlock<'a> {
     /// The css path (full selector) of the style ruleset
     pub path: CssPath,
-    /// `"justify-content" => "center"`, ONE value per property. Keyed by
-    /// name, so iterating the map is alphabetical: read the declarations
-    /// through [`UnparsedCssRuleBlock::in_source_order`].
+    /// `"justify-content" => "center"`, one value per property. Keyed by name, so read
+    /// declarations in source order via [`UnparsedCssRuleBlock::in_source_order`].
     pub declarations: BTreeMap<&'a str, (&'a str, ErrorLocationRange)>,
     /// Conditions from enclosing @-rules (@media, @lang, etc.)
     pub conditions: Vec<DynamicSelector>,
@@ -1133,12 +1112,10 @@ pub struct UnparsedCssRuleBlockOwned {
 }
 
 impl<'a> UnparsedCssRuleBlock<'a> {
-    /// The declarations in the order they were written: each one's location
-    /// starts at its byte offset in the source. The cascade takes the LAST of
-    /// two declarations that set the same longhand, so a shorthand and its
-    /// longhand must keep their source order (`padding-top: 5px; padding: 0`
-    /// ends at 0) - the map's alphabetical order let the longhand always win.
-    /// A repeated property counts from the position of the value it kept.
+    /// Returns declarations in source order (sorted by source byte offset).
+    ///
+    /// Preserving source order ensures later declarations override earlier ones across
+    /// shorthand/longhand pairs during cascade.
     #[must_use]
     pub fn in_source_order(&self) -> Vec<(&'a str, &'a str, ErrorLocationRange)> {
         let mut declarations: Vec<_> = self
@@ -1515,16 +1492,7 @@ fn parse_media_feature(feature: &str) -> Option<DynamicSelector> {
             }
         }
         "prefers-contrast" | "prefers-high-contrast" => {
-            if value.eq_ignore_ascii_case("more")
-                || value.eq_ignore_ascii_case("high")
-                || value.eq_ignore_ascii_case("active")
-            {
-                return Some(DynamicSelector::PrefersHighContrast(BoolCondition::True));
-            } else if value.eq_ignore_ascii_case("no-preference")
-                || value.eq_ignore_ascii_case("none")
-            {
-                return Some(DynamicSelector::PrefersHighContrast(BoolCondition::False));
-            }
+            return parse_contrast_feature(key, value);
         }
         "aspect-ratio" => {
             if let Some(ratio) = parse_ratio_value(value) {
@@ -1550,10 +1518,31 @@ fn parse_media_feature(feature: &str) -> Option<DynamicSelector> {
                 )));
             }
         }
-        _ => {}
+        // `forced-colors`, `prefers-reduced-transparency`, `inverted-colors`,
+        // `min-text-scale`, `prefers-bold-text`, ...: the accessibility preferences
+        other => {
+            return crate::accessibility::AccessibilityCondition::from_media_feature(other, value)
+                .map(DynamicSelector::Accessibility);
+        }
     }
 
     None
+}
+
+/// `prefers-contrast: <value>`: `more` / `high` (the older `PrefersHighContrast` selector), the
+/// `no-preference` that undoes it, and `less` / `custom` (the accessibility conditions).
+fn parse_contrast_feature(key: &str, value: &str) -> Option<DynamicSelector> {
+    if value.eq_ignore_ascii_case("more")
+        || value.eq_ignore_ascii_case("high")
+        || value.eq_ignore_ascii_case("active")
+    {
+        Some(DynamicSelector::PrefersHighContrast(BoolCondition::True))
+    } else if value.eq_ignore_ascii_case("no-preference") || value.eq_ignore_ascii_case("none") {
+        Some(DynamicSelector::PrefersHighContrast(BoolCondition::False))
+    } else {
+        crate::accessibility::AccessibilityCondition::from_media_feature(key, value)
+            .map(DynamicSelector::Accessibility)
+    }
 }
 
 /// Parses a pixel value like "800px" and returns the numeric value
@@ -1566,11 +1555,8 @@ fn parse_px_value(value: &str) -> Option<f32> {
             || value.parse::<f32>().ok(),
             |num_str| num_str.trim().parse::<f32>().ok(),
         )
-        // `str::parse::<f32>` accepts "NaN"/"inf"/"infinity"; the CSS <number-token>
-        // grammar does not (CSS Syntax L3 §4.3.6 — digits, no keywords). Letting a NaN
-        // through is not merely lax: `MinMaxRange` encodes "no bound" AS NaN, so
-        // `@media (min-width: NaN)` would silently become an unconditional match
-        // instead of an invalid feature. Reject non-finite at the source.
+        // Reject non-finite `f32::parse` values ("NaN", "inf", "infinity"): CSS numbers disallow
+        // them and `MinMaxRange` reserves `NaN` as its "no bound" sentinel.
         .filter(|v| v.is_finite())
 }
 
@@ -1662,12 +1648,8 @@ fn parse_container_feature(feature: &str) -> Option<DynamicSelector> {
     }
 }
 
-/// Parses @theme condition from the content following "@theme"
-/// Format: @theme(dark) or @theme dark - the colour scheme; any other name,
-/// @theme(flora) or @theme flora, is an app theme
-/// ([`DynamicSelector::from_theme_block_name`]). Before app themes existed an unknown
-/// name gave NO condition, and a nameless @-rule block applies
-/// unconditionally - so every widget's flora block painted in every app.
+/// Parses a `@theme` condition (`@theme(dark)` / `@theme dark` for color scheme, or an app
+/// theme name via [`DynamicSelector::from_theme_block_name`]).
 fn parse_theme_condition(content: &str) -> Option<DynamicSelector> {
     let content = content.trim();
     let inner = content
@@ -1714,15 +1696,9 @@ fn parse_lang_condition(content: &str) -> Option<DynamicSelector> {
     )))
 }
 
-/// Parses a CSS string (single-threaded) and returns the parsed rules in blocks
-///
-/// May return "warning" messages, i.e. messages that just serve as a warning,
-/// instead of being actual errors. These warnings may be ignored by the caller,
-/// but can be useful for debugging.
-// Beyond this CSS nesting depth, get_parent_paths clones the ever-growing
-// ancestor path every level (parse becomes O(depth^2) — a hang on adversarial
-// input like `div{` x 10_000), so deeper rules keep only their own local
-// selector. No realistic stylesheet nests this deep; this bounds parse time.
+/// Parses a CSS string (single-threaded) into rule blocks and recoverable warnings.
+// Caps CSS nesting depth so adversarial input (`div{` x 10_000) stays linear instead of cloning
+// O(depth^2) ancestor paths.
 const MAX_NESTING_DEPTH: usize = 1024;
 
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)] // large but cohesive: single-purpose
@@ -1780,10 +1756,7 @@ fn new_from_str_inner<'a>(
         }
     }
 
-    // `@keyframes` stop-collection mode state. While active, ALL tokens are
-    // routed to it (stop selectors are `from`/`to`/`NN%` type selectors,
-    // their blocks hold ordinary declarations) until the at-rule's own
-    // closing brace pops the capture into `keyframes_out`.
+    // State for `@keyframes` stop-collection mode until its closing brace pops into `keyframes_out`.
     struct KfCapture {
         name: String,
         stops: Vec<crate::css::KeyframeStop>,
@@ -1809,22 +1782,11 @@ fn new_from_str_inner<'a>(
     let mut pending_at_str_parts: Vec<String> = Vec::new();
     let mut keyframes_capture: Option<KfCapture> = None;
 
-    // `@page` mode state (CSS Paged Media 3, "@page"). While active, all
-    // tokens are routed to it until the rule's own closing brace. Of what an
-    // `@page` rule can hold, ONE thing is honoured: a nested `@footnote`
-    // rule (CSS Generated Content for Paged Media, "The footnote area": "A
-    // page area that can be used to display footnotes is described in the
-    // page context using an @footnote rule"), which becomes an ordinary
-    // rule block under the reserved path [`footnote_area_path`]. Margins
-    // and size declared in the `@page` rule itself, margin boxes
-    // (`@top-center`, ...) and every other nested rule are skipped, as the
-    // whole `@page` rule was before. A rule for a named page (`@page
-    // chapter`) is skipped whole, with a warning; a pseudo-page (`@page
-    // :first`) never gets here, the tokenizer stops at its `:`.
-    // the helper type sits next to the code that uses it
+    // State for `@page` blocks: collects nested `@footnote` declarations under
+    // [`footnote_area_path`]; skips `@page` descriptors, margin boxes, and named pages.
     #[allow(clippy::items_after_statements)]
     struct PageCapture<'a> {
-        /// The rule has a page selector: nothing of it is honoured.
+        /// True when the rule has an unsupported page selector and is skipped.
         ignored: bool,
         /// How many blocks are open inside the `@page` block.
         depth: usize,
@@ -1836,19 +1798,14 @@ fn new_from_str_inner<'a>(
     }
     let mut page_capture: Option<PageCapture<'a>> = None;
 
-    // Stack for nested selectors
-    // Each entry: (parent_paths, declarations, nesting_level)
-    // parent_paths: all accumulated paths at this level (for comma-separated selectors)
-    // declarations: current declarations at this level
+    // Stack of active nested selector scopes.
     let mut nesting_stack: Vec<NestingLevel<'a>> = Vec::new();
     // Current accumulated paths before BlockStart
     let mut current_paths: Vec<Vec<CssPathSelector>> = Vec::new();
     // Current declarations at current level
     let mut current_declarations: BTreeMap<&str, (&str, ErrorLocationRange)> = BTreeMap::new();
-    // Set when a selector in the pending selector list cannot be parsed (unknown type,
-    // pseudo-class/-element or malformed attribute selector). Per Selectors 4 §3.7 an
-    // invalid selector invalidates the whole rule: dropping only the unparseable part
-    // would widen the selector (`.word::selection` would match every `.word`).
+    // Invalidates the whole rule when any selector fails to parse (Selectors 4 section 3.7),
+    // preventing partial selectors from widening matches.
     let mut selector_invalid = false;
 
     // Safety: limit maximum iterations to prevent infinite loops
@@ -1899,11 +1856,8 @@ fn new_from_str_inner<'a>(
             Ok(token) => token,
             Err(e) => {
                 let error_location = get_error_location(tokenizer);
-                // An unclosed block that still contains a declaration makes the
-                // tokenizer raise UnexpectedEndOfStream while scanning past the last `;`
-                // for the missing `}`, BEFORE the loop ever reaches Token::EndOfStream.
-                // Emit the same dedicated "unclosed blocks" diagnostic that arm would,
-                // rather than a generic parse error, when we're still inside a block.
+                // Emit the dedicated "Unclosed blocks" warning when `UnexpectedEndOfStream`
+                // occurs while scanning inside an open block.
                 let warning = if block_nesting != 0 {
                     CssParseWarnMsgInner::MalformedStructure {
                         message: "Unclosed blocks at end of file",
@@ -2112,10 +2066,8 @@ fn new_from_str_inner<'a>(
                 }
             }
             Token::BlockStart => {
-                // `@keyframes <name> {` switches into stop-collection mode —
-                // no selector machinery, no condition stack (an ENCLOSING
-                // @media's conditions do not gate keyframes yet; they parse
-                // and join the flat list).
+                // `@keyframes <name> {` enters stop-collection mode without selector or
+                // enclosing-condition gating.
                 if pending_at_rule.is_some_and(|r| r.eq_ignore_ascii_case("page")) {
                     pending_at_rule = None;
                     // A page selector (`@page :first`, `@page chapter`):
@@ -2239,10 +2191,8 @@ fn new_from_str_inner<'a>(
                                 let mut result = Vec::new();
                                 for parent in &parent_paths {
                                     for child in &current_paths {
-                                        // A bare `::before` nested in a rule is the
-                                        // PARENT's pseudo-element, as a bare `:hover`
-                                        // is the parent's state (`with_css` wraps a
-                                        // node's own `::after { .. }` this way).
+                                        // A bare nested `::before`/`::after` attaches to the parent
+                                        // selector (e.g. from `with_css`).
                                         if let Some(tag) = bare_generated_pseudo_element(child) {
                                             let mut combined = parent.clone();
                                             push_generated_pseudo_element(&mut combined, tag);
@@ -2275,26 +2225,9 @@ fn new_from_str_inner<'a>(
                     });
                     current_paths.clear();
                 } else if opens_at_rule && !nesting_stack.is_empty() {
-                    // An @-rule NESTED in a rule block, with declarations
-                    // straight inside it (`div { color: red; @media (..) {
-                    // color: blue; } }`, and every inline style: `with_css`
-                    // wraps its string in `* { .. }`). Its declarations
-                    // belong to the PARENT's selectors under the @-rule's
-                    // conditions, so it gets a level of its own with the
-                    // parent's paths.
-                    //
-                    // SOURCE ORDER (CSS Nesting's nested declarations): the
-                    // parent's declarations so far come BEFORE the block, so
-                    // they are emitted here, under the parent's own
-                    // conditions (the stack below the @-rule just pushed);
-                    // what follows the block is emitted at the parent's `}`,
-                    // after it. The cascade takes the LAST matching
-                    // declaration of equal specificity, so the block
-                    // overrides the value before it and is overridden by one
-                    // after it. Set aside and emitted at the parent's `}`
-                    // instead, every plain declaration came after the block:
-                    // `color: #202020; @media (dark) { color: system:text; }`
-                    // stayed light under a dark theme.
+                    // A nested @-rule inside a rule block inherits the parent's selectors.
+                    // Emit declarations collected before this block now (under parent conditions)
+                    // and retain subsequent ones for the parent's `}` to preserve source order.
                     let parent_paths = get_parent_paths(&nesting_stack);
                     let before = std::mem::take(&mut current_declarations);
                     if !parent_paths.is_empty() && !before.is_empty() {
@@ -2438,12 +2371,8 @@ fn new_from_str_inner<'a>(
                     start: last_error_location,
                     end: get_error_location(tokenizer),
                 };
-                // An INVALID declaration is dropped and an earlier valid one of
-                // the same property stands. The block keeps ONE value per
-                // property, so a repeated property may replace the earlier
-                // value only once its own value is known to parse - otherwise
-                // `a: valid; a: invalid` lost both. (The kept value is parsed
-                // for real, with its warnings, in `css_blocks_to_stylesheet`.)
+                // Drop invalid repeat declarations before overwriting an earlier valid value for
+                // the same key; the kept value is fully parsed in `css_blocks_to_stylesheet`.
                 let invalid_repeat = if !key.starts_with("--")
                     && current_declarations.contains_key(key)
                 {
@@ -2511,12 +2440,8 @@ fn css_blocks_to_stylesheet<'a>(
 
         for (unparsed_css_key, unparsed_css_value, location) in unparsed_css_block.in_source_order()
         {
-            // A custom-property DEFINITION is a declaration of its own: the
-            // cascade stores it on the nodes the rule matches, under the
-            // rule's conditions, and resolves every `var()` against the
-            // nearest live one (design §7.3). It used to be collected into
-            // one flat map per stylesheet STRING and substituted here, blind
-            // to conditions and to every other stylesheet.
+            // Emit `--*` custom property definitions as `CssDeclaration::CustomProperty` so the
+            // cascade resolves `var()` against the nearest live definition.
             if let Some(name) = unparsed_css_key.strip_prefix("--") {
                 if crate::custom_properties::is_custom_property_name(name) {
                     declarations.push(CssDeclaration::CustomProperty(CssCustomProperty {
@@ -2591,8 +2516,7 @@ fn css_blocks_to_stylesheet<'a>(
     (parsed_css_blocks, warnings)
 }
 
-/// The warning a KEPT `box-shadow` list longer than the shadows a node keeps
-/// (`MAX_BOX_SHADOWS`, see `box_shadow_slots`) earns: its tail is dropped.
+/// Emits a warning when a retained `box-shadow` list exceeds `MAX_BOX_SHADOWS` (excess shadows are dropped).
 fn too_many_shadows<'a>(
     key: &'a str,
     value: &'a str,
@@ -2608,8 +2532,8 @@ fn too_many_shadows<'a>(
     (count > MAX_BOX_SHADOWS).then_some(CssParseWarnMsgInner::TooManyShadows { key, value, count })
 }
 
-/// The warning a KEPT `font-variation-settings` value that writes more distinct axis tags than a
-/// node keeps (`MAX_VARIATION_AXES`) earns: the tags after them are dropped as the value is read.
+/// Emits a warning when a retained `font-variation-settings` value exceeds `MAX_VARIATION_AXES`
+/// distinct axis tags (excess tags are dropped).
 fn too_many_variation_axes<'a>(
     key: &'a str,
     value: &str,
@@ -2623,8 +2547,8 @@ fn too_many_variation_axes<'a>(
     (count > MAX_VARIATION_AXES).then_some(CssParseWarnMsgInner::TooManyVariationAxes { key, count })
 }
 
-/// The warning a KEPT `font-feature-settings` value that writes more distinct feature tags than a
-/// node keeps (`MAX_FONT_FEATURES`) earns: the tags after them are dropped as the value is read.
+/// Emits a warning when a retained `font-feature-settings` value exceeds `MAX_FONT_FEATURES`
+/// distinct feature tags (excess tags are dropped).
 fn too_many_font_features<'a>(
     key: &'a str,
     value: &str,
@@ -2638,12 +2562,10 @@ fn too_many_font_features<'a>(
     (count > MAX_FONT_FEATURES).then_some(CssParseWarnMsgInner::TooManyFontFeatures { key, count })
 }
 
-/// A declaration's value without its `!important` flag (CSS Cascade 4, 6.4:
-/// `!` and then `important`, ASCII case-insensitive, white space allowed
-/// before and between). The value parsers do not know the flag: left on, it
-/// made every important declaration an invalid one, and mail CSS marks half
-/// its declarations important. Its precedence over inline declarations is
-/// not modelled - an important declaration cascades like a normal one.
+/// Strips a trailing `!important` flag (CSS Cascade 4 section 6.4, ASCII case-insensitive).
+///
+/// Value parsers do not accept `!important`, and `!important` precedence over inline styles is
+/// not modeled yet.
 fn strip_important(value: &str) -> &str {
     let trimmed = value.trim_end();
     let Some(cut) = trimmed.len().checked_sub("important".len()) else {
@@ -2668,9 +2590,8 @@ fn parse_declaration_resilient<'a>(
     let mut declarations = Vec::new();
 
     if let Some(combined_key) = CombinedCssPropertyType::from_str(unparsed_css_key, css_key_map) {
-        // `padding: env(safe-area-inset-top, 4px)` - unlike `var()`, an
-        // `env()` on a shorthand is NOT ambiguous: the fallback expands to
-        // the longhands and every one of them reads the same variable.
+        // `padding: env(safe-area-inset-top, 4px)` - unlike `var()`, an `env()` on a shorthand
+        // expands the fallback to all longhands so each reads the same variable.
         if let Some(env) = check_if_value_is_css_env(unparsed_css_value) {
             let (env_var, fallback) = env?;
             match parse_combined_css_property(combined_key, fallback) {
@@ -2685,24 +2606,20 @@ fn parse_declaration_resilient<'a>(
             }
             return Ok(declarations);
         }
-        // `padding: env(safe-area-inset-top, 4px) 8px`: an `env()` AMONG the
-        // shorthand's components feeds the longhands its position names.
+        // `padding: env(safe-area-inset-top, 4px) 8px`: `env()` among shorthand components feeds
+        // only the longhands for its position.
         if let Some(expanded) = expand_env_components(combined_key, unparsed_css_value) {
             return expanded;
         }
-        // A `var()` on a shorthand is ambiguous (which longhand gets which
-        // part of the value?) - unless the shorthand expands to ONE longhand
-        // (`background-color`), so the variable's value simply IS that
-        // longhand's.
+        // `var()` on a shorthand is ambiguous unless the shorthand expands to a single longhand
+        // (such as `background-color`).
         if let Some(chain) = parse_var_chain(unparsed_css_value) {
             let (names, fallback) = chain?;
             let refused = CssParseErrorInner::VarOnShorthandProperty {
                 key: combined_key,
                 value: unparsed_css_value,
             };
-            // `background: var(--bg)`: one layer or one colour, and both of its
-            // longhands read the whole value (a colour sets the layer and the
-            // colour, an image the layer).
+            // `background: var(--bg)`: one layer or one color, so both longhands read the variable.
             if combined_key == CombinedCssPropertyType::Background {
                 let defaults = parse_combined_css_property(combined_key, fallback.unwrap_or("initial"));
                 let defaults = match defaults {
@@ -2797,10 +2714,8 @@ fn var_declaration(names: &[&str], default_value: CssProperty) -> CssDeclaration
 /// fallback.
 type VarChain<'a> = (Vec<&'a str>, Option<&'a str>);
 
-/// A value that IS a `var()` call, peeled through fallbacks that are
-/// themselves `var()` calls: `var(--a, var(--b, 1px))` ->
-/// `(["a", "b"], Some("1px"))`, `var(--a)` -> `(["a"], None)`. `None` when
-/// the value is not a `var()` call; an error for a malformed one.
+/// Peels nested `var(--a, var(--b, 1px))` fallback chains into `(names, innermost_fallback)`,
+/// returning `None` if `value` is not a `var()` call or `Some(Err(..))` if malformed.
 fn parse_var_chain(
     unparsed_css_value: &str,
 ) -> Option<Result<VarChain<'_>, CssParseErrorInner<'_>>> {
@@ -2857,10 +2772,8 @@ pub fn parse_css_declaration<'a>(
     }
 }
 
-/// The declaration an `env()` value becomes: a `Dynamic` tagged with the
-/// variable (resolved by the cascade against the live insets) when the
-/// engine defines the name, or the fallback itself, statically, when it does
-/// not - CSS's "unknown environment variable, use the fallback".
+/// Builds a cascade-resolved `Dynamic` declaration for known `env()` variables, or a static
+/// fallback declaration when unknown.
 fn env_declaration(env_var: Option<EnvVariable>, fallback: CssProperty) -> CssDeclaration {
     match env_var {
         Some(v) => CssDeclaration::Dynamic(DynamicCssProperty {
@@ -2871,25 +2784,11 @@ fn env_declaration(env_var: Option<EnvVariable>, fallback: CssProperty) -> CssDe
     }
 }
 
-/// Recognises `env(<name> [, <fallback>])`, returning the variable (`None`
-/// for a name the engine does not define) and the fallback text.
+/// Parses a standalone `env(<name> [, <fallback>])` call or `system:` length reference.
 ///
-/// A known name without a fallback gets `0px` - the value browsers report
-/// for a safe-area inset on a device without one. An UNKNOWN name without a
-/// fallback is an error: CSS makes such a declaration invalid at
-/// computed-value time, and dropping it with a warning is the closest a
-/// parse-time decision can get.
-///
-/// Only a value that IS the `env()` call is recognised ([`is_one_call`]).
-/// `env()` nested in `calc()` or alongside other tokens (`10px env(...)`,
-/// `env(...) 10px`) is not - on a longhand, [`env_in_calc_declaration`]
-/// takes an `env()` inside a `calc()`, anything else falls through to the
-/// property's ordinary parser like before; on a shorthand,
-/// [`expand_env_components`] gives each such `env()` the longhands it
-/// stands for.
-///
-/// A `system:` length as the whole value (`system:titlebar-button-width`)
-/// is the same kind of reference, without a fallback of its own.
+/// Known names without a fallback default to `"0px"`, while unknown names without a fallback
+/// return an error. Compound expressions are handled by [`env_in_calc_declaration`] and
+/// [`expand_env_components`].
 fn check_if_value_is_css_env(
     unparsed_css_value: &str,
 ) -> Option<Result<(Option<EnvVariable>, &str), CssParseErrorInner<'_>>> {
@@ -2917,16 +2816,10 @@ fn check_if_value_is_css_env(
     })
 }
 
-/// A longhand whose value is one `calc()` with `env()` calls inside it:
-/// `width: calc(100% - env(titlebar-area-x, 0px))`. `env()` is a length to
-/// substitute before the value is parsed (CSS Environment Variables), so the
-/// declaration keeps the value as written - a `Dynamic` whose id is the
-/// [`ENV_DYNAMIC_ID_PREFIX`] and the value - and the cascade substitutes each
-/// call's live length and parses it again; its default is the value with
-/// every fallback (`0px` for a known name without one).
+/// Handles a longhand `calc(...)` containing `env(...)` calls (e.g. `calc(100% - env(...))`).
 ///
-/// `None` when the value is no such `calc()`. A value that does not parse
-/// with its fallbacks, or an unknown name without one, is refused.
+/// Validates the expression with fallback values (`"0px"` for known names without one) and emits
+/// a `Dynamic` declaration prefixed with [`ENV_DYNAMIC_ID_PREFIX`] for cascade substitution.
 fn env_in_calc_declaration(
     key: CssPropertyType,
     value: &str,
@@ -2963,20 +2856,10 @@ fn env_in_calc_declaration(
     })))
 }
 
-/// A shorthand whose value has `env()` calls AMONG its other components:
-/// `padding: env(safe-area-inset-top, 4px) 8px`. Every `env()` stands for
-/// its fallback while the shorthand expands, and each longhand an `env()`
-/// component feeds becomes that variable's `Dynamic` (the rest stay
-/// static): the top and bottom padding read the inset, left and right are
-/// 8px. A `system:` length component (`system:titlebar-height 8px`) is read
-/// the same way. `None` when no component is an `env()` call.
+/// Expands shorthands containing `env(...)` or `system:` length components (e.g. `padding: env(...) 8px`).
 ///
-/// Which longhands a component feeds: the value expands twice more, with two
-/// different lengths in the component's place (an `env()` value is a length),
-/// and the longhands that change are its own. Such a longhand must BE the
-/// component (the cascade swaps its whole value for the live length), so an
-/// `env()` inside a compound value (a shadow's offset) refuses the declaration
-/// instead of half-applying it.
+/// Probes with distinct lengths to identify which longhands each component feeds, turning only
+/// whole-value longhands into `Dynamic` declarations and rejecting partial compound uses.
 fn expand_env_components(
     key: CombinedCssPropertyType,
     value: &str,
@@ -3059,10 +2942,8 @@ fn expand_env_components(
         .collect()))
 }
 
-/// Whether `value` (trimmed) is ONE function call whose own `)` ends it:
-/// `env(a, 4px)` is, `env(a, 4px) 8px` and `var(--a) var(--b)` are not (the
-/// first `(`'s matching `)` is not the last byte). Nested parentheses and
-/// quoted strings inside the call are skipped.
+/// Returns true if `value` (trimmed) is a single function call whose matching `)` is the final
+/// byte, skipping nested parentheses and quoted strings.
 fn is_one_call(value: &str) -> bool {
     let Some(open) = value.find('(') else {
         return false;
@@ -3071,14 +2952,8 @@ fn is_one_call(value: &str) -> bool {
     crate::custom_properties::closing_paren(args).is_some_and(|close| close + 1 == args.len())
 }
 
-/// Recognises `var(--<name> [, <fallback>])`, returning the name (without
-/// `--`) and the fallback text, untrimmed; `None` for the fallback when the
-/// call declares none.
-///
-/// Only a value that IS the `var()` call is recognised ([`is_one_call`]) -
-/// `parse_parentheses` cuts at the LAST `)`, so trailing tokens (`var(--a)
-/// 1px`) would otherwise be dropped silently. A `var()` inside `calc()` or
-/// among other tokens falls through to the property's own parser.
+/// Parses a standalone `var(--<name> [, <fallback>])` call (via [`is_one_call`] so trailing
+/// tokens are not truncated), returning `(name, untrimmed_fallback)`.
 fn check_if_value_is_css_var(
     unparsed_css_value: &str,
 ) -> Option<Result<(&str, Option<&str>), CssParseErrorInner<'_>>> {
@@ -3095,10 +2970,7 @@ fn check_if_value_is_css_var(
     )
 }
 
-/// Whether the at-keyword `name` (without its `@`) names a page margin box
-/// (CSS Paged Media 3, "Page-Margin Boxes": `@top-left-corner` to
-/// `@right-bottom`, sixteen of them): each starts with the side of the page it
-/// sits on.
+/// Returns true if `name` (without `@`) names a CSS Paged Media 3 page-margin box.
 fn is_margin_box_rule(name: &str) -> bool {
     ["top-", "bottom-", "left-", "right-"].iter().any(|side| {
         name.get(..side.len())
@@ -3113,8 +2985,7 @@ fn is_margin_box_rule(name: &str) -> bool {
 /// "--main-bg-col"       => (Some("main-bg-col"), None)
 /// ```
 fn parse_css_variable_brace_contents(input: &str) -> Option<(&str, Option<&str>)> {
-    // The one splitter the cascade's substitution uses too (first TOP-LEVEL
-    // comma, the name must be a custom-property ident).
+    // Shared splitter with cascade substitution (splits at the first top-level comma).
     crate::custom_properties::split_var_arguments(input)
 }
 
@@ -3134,10 +3005,7 @@ mod autotest_generated {
     // helpers
     // ---------------------------------------------------------------------
 
-    /// Runs `f`, converting a panic into `Err(message)` so that a *panicking*
-    /// function under test produces a readable assertion failure instead of
-    /// tearing down the test binary. `[profile.test] panic = "unwind"` is set
-    /// in the workspace root `Cargo.toml`, so unwinding is available here.
+    /// Catches panics in `f` as `Err(message)` so panicking tests report failure cleanly.
     fn catch<R>(f: impl FnOnce() -> R) -> Result<R, String> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|e| {
             e.downcast_ref::<String>().cloned().unwrap_or_else(|| {
@@ -3196,9 +3064,7 @@ mod autotest_generated {
         "--",
     ];
 
-    // =====================================================================
     // parsers -> malformed / huge / boundary / unicode
-    // =====================================================================
 
     // --- pseudo_selector_from_str ----------------------------------------
 
@@ -3302,7 +3168,7 @@ mod autotest_generated {
                     "pseudo_selector_from_str({s:?}, {v:?}) panicked: {}",
                     r.unwrap_err()
                 );
-                // Nothing in HOSTILE is a real pseudo-selector name.
+                // No entry in `HOSTILE` is a valid pseudo-selector name.
                 assert!(
                     pseudo_selector_from_str(s, v).is_err(),
                     "pseudo_selector_from_str({s:?}, {v:?}) unexpectedly succeeded"
@@ -3742,13 +3608,8 @@ mod autotest_generated {
         assert!(parse_css_path(".x:nth-child(notanumber)").is_err());
     }
 
-    /// BUG (red): `parse_css_path` swallows an unknown type selector
-    /// (`if let Ok(nt) = NodeTypeTag::from_str(..)` with no `else`), so
-    /// `"div definitelynotatag"` parses as `[Type(Div), Children]` -- a path that
-    /// ends in a dangling descendant combinator and therefore matches *every*
-    /// descendant of `div`, silently widening the selector. It should either be
-    /// rejected (like `new_from_str_inner`, which emits a `SkippedRule` warning)
-    /// or not leave a trailing combinator behind.
+    /// Verifies that unknown type selectors in `parse_css_path` fail instead of leaving a
+    /// dangling descendant combinator.
     #[test]
     fn parse_css_path_unknown_type_tag_is_not_silently_dropped() {
         let parsed = parse_css_path("div definitelynotatag");
@@ -3907,11 +3768,8 @@ mod autotest_generated {
         }
     }
 
-    /// BUG (red): `MinMaxRange` uses `f32::NAN` as its "no bound" sentinel, and
-    /// `parse_px_value` happily parses `"NaN"` (Rust's `f32::from_str` accepts it).
-    /// So `@media (min-width: NaN)` produces a `ViewportWidth` whose `min()` is
-    /// `None` -- a viewport constraint that constrains nothing and therefore
-    /// matches *every* viewport, instead of the media query being rejected.
+    /// Verifies that `min-width: NaN` is rejected instead of turning into an unbounded
+    /// `MinMaxRange` wildcard.
     #[test]
     fn parse_media_feature_nan_width_does_not_erase_the_constraint() {
         for feature in ["min-width: NaN", "min-width: NaNpx", "max-width: nan"] {
@@ -3964,18 +3822,15 @@ mod autotest_generated {
     }
 
     /// f32 range boundaries: overflow saturates to +/-inf and underflow to zero
-    /// (that is `f32::from_str`'s documented behaviour) -- neither may panic.
+    /// (`f32::from_str` behavior) without panicking.
     #[test]
     fn parse_px_value_overflow_and_underflow_saturate_without_panicking() {
         assert_eq!(parse_px_value("-0"), Some(-0.0));
         assert_eq!(parse_px_value("1e-50"), Some(0.0));
         assert_eq!(parse_px_value("3.4e38px"), Some(3.4e38));
 
-        // FIXED: parse_px_value now rejects non-finite results (see
-        // parse_px_value_rejects_non_finite_values). "1e39" is valid CSS number
-        // *syntax* but overflows f32 to infinity, and an infinite length is exactly
-        // the non-finite value that would collide with MinMaxRange's NaN "no bound"
-        // sentinel — so it is rejected rather than saturated. (Was: Some(inf).)
+        // `parse_px_value` rejects non-finite results like `"1e39px"` so infinities cannot
+        // collide with `MinMaxRange`'s `NaN` sentinel.
         assert_eq!(parse_px_value("1e39px"), None);
 
         let huge_digits = "9".repeat(100_000);
@@ -3987,11 +3842,7 @@ mod autotest_generated {
         );
     }
 
-    /// BUG (red): `f32::from_str` accepts `"NaN"`, `"inf"` and `"infinity"`, none of
-    /// which are valid CSS `<length>` values. Because `MinMaxRange` encodes "no
-    /// bound" as `NaN`, letting a NaN through silently turns a constraint into a
-    /// wildcard (see `parse_media_feature_nan_width_does_not_erase_the_constraint`).
-    /// `parse_px_value` should reject non-finite values at the source.
+    /// Verifies that `parse_px_value` rejects non-finite floats (`NaN`, `inf`, `infinity`).
     #[test]
     fn parse_px_value_rejects_non_finite_values() {
         for input in [
@@ -4050,10 +3901,7 @@ mod autotest_generated {
         }
     }
 
-    /// BUG (red): the `den == 0.0` guard catches division by zero but not the
-    /// non-finite operands that produce NaN anyway -- `inf/inf` and `1/NaN` both
-    /// yield NaN, which then becomes MinMaxRange's "no bound" sentinel and turns
-    /// an `aspect-ratio` query into a wildcard.
+    /// Verifies that `parse_ratio_value` never returns `NaN` on non-finite operands like `inf/inf` or `1/NaN`.
     #[test]
     fn parse_ratio_value_never_returns_nan() {
         for input in ["NaN", "inf/inf", "NaN/1", "1/NaN", "-inf/inf", "inf/-inf"] {
@@ -4300,9 +4148,7 @@ mod autotest_generated {
         assert!(check_if_value_is_css_var("").is_none());
         assert!(check_if_value_is_css_var("calc(1px + 2px)").is_none());
 
-        // A var() without a fallback says so: the cascade then uses the
-        // property's initial value (it used to invent "none", which parsed for
-        // some properties and dropped the declaration for the rest).
+        // A `var()` without a fallback returns `None` so the cascade uses the initial value.
         match check_if_value_is_css_var("var(--main-bg-color)") {
             Some(Ok((id, fallback))) => {
                 assert_eq!(id, "main-bg-color");
@@ -4320,9 +4166,7 @@ mod autotest_generated {
             other => panic!("expected Some(Ok(..)), got {other:?}"),
         }
 
-        // Only a value that IS the var() call: trailing tokens are not
-        // silently dropped any more (`parse_parentheses` cuts at the LAST
-        // `)`, so `var(--a) 1px` used to read as `var(--a)`).
+        // Only standalone `var()` calls match; trailing tokens or chained calls do not match.
         assert!(check_if_value_is_css_var("var(--a) 1px").is_none());
         // A name is one ident: `var(--a) var(--b)` is not a reference to a
         // variable called `a) var(--b`.
@@ -4494,10 +4338,8 @@ mod autotest_generated {
 
     #[test]
     fn var_on_a_shorthand_with_one_longhand_is_accepted() {
-        // `background-color` expands to ONE longhand, so a variable there is
-        // not ambiguous; `background` sets the layer and the colour, and both
-        // read the variable - the design's own example
-        // (`background: var(--x, system:..)`).
+        // `background-color` expands to one longhand; `background` sets both content and color
+        // from the variable.
         let km = key_map();
         for (key, types) in [
             ("background-color", &[CssPropertyType::BackgroundColor][..]),
@@ -4565,9 +4407,7 @@ mod autotest_generated {
         ));
     }
 
-    // =====================================================================
     // numeric -> overflow / NaN / saturation / limits
-    // =====================================================================
 
     #[test]
     fn get_line_column_from_error_representative_values() {
@@ -4606,11 +4446,7 @@ mod autotest_generated {
         }
     }
 
-    /// BUG (red): `css_string[0..error_location]` is an unchecked slice. An
-    /// `original_pos` past the end of the string -- trivially reachable, since
-    /// `ErrorLocation` is a `pub` struct with a `pub` field and the method takes an
-    /// arbitrary `&str` -- panics with "byte index out of bounds" instead of
-    /// clamping.
+    /// Verifies that out-of-range `original_pos` values clamp instead of panicking.
     #[test]
     fn get_line_column_from_error_out_of_range_pos_does_not_panic() {
         let css = "div {}";
@@ -4628,11 +4464,8 @@ mod autotest_generated {
         }
     }
 
-    /// BUG (red): the same unchecked slice also ignores UTF-8 char boundaries.
-    /// `original_pos = css.len()` is exactly what `get_error_location` records at
-    /// `Token::EndOfStream`, so a stylesheet whose last character is multi-byte
-    /// makes `original_pos - 1` land *inside* that character and the slice panics
-    /// with "byte index is not a char boundary".
+    /// Verifies that `original_pos = css.len()` at the end of multibyte UTF-8 CSS clamps cleanly
+    /// to a char boundary.
     #[test]
     fn get_line_column_from_error_at_end_of_unicode_css_does_not_panic() {
         // "a\u{1F600}" is 5 bytes; the only char boundaries are 0, 1 and 5.
@@ -4650,9 +4483,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // getters / predicates -> invariants
-    // =====================================================================
 
     #[test]
     fn get_error_string_returns_the_trimmed_slice_between_start_and_end() {
@@ -4673,11 +4504,7 @@ mod autotest_generated {
         assert_eq!(err.get_error_string(), "");
     }
 
-    /// BUG (red): `get_error_string` slices `&self.css_string[start..end]` with no
-    /// validation. A location that is out of range, reversed, or lands inside a
-    /// multi-byte char panics. `CssParseError` is `pub` with `pub` fields (and is
-    /// rebuilt from an owned value by `CssParseErrorOwned::to_shared`, where nothing
-    /// re-checks the location against the string), so this is reachable.
+    /// Verifies that `get_error_string` clamps out-of-range, reversed, and mid-character spans.
     #[test]
     fn get_error_string_invalid_location_does_not_panic() {
         let cases: [(&str, ErrorLocationRange, &str); 3] = [
@@ -4732,10 +4559,7 @@ mod autotest_generated {
         }
     }
 
-    /// BUG (red): `Display for CssParseError` calls both `get_line_column_from_error`
-    /// and `get_error_string`, so it inherits their unchecked slicing. Formatting the
-    /// error for a stylesheet that ends in a multi-byte character panics -- i.e. the
-    /// *error reporting path* itself crashes on non-ASCII CSS.
+    /// Verifies that formatting `CssParseError` on CSS ending in a multibyte UTF-8 char does not panic.
     #[test]
     fn display_of_css_parse_error_with_unicode_css_does_not_panic() {
         let css = "p{}\u{1F600}"; // 7 bytes; boundaries at 0..=3 and 7
@@ -4804,9 +4628,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // round-trip -> to_contained() == to_shared()
-    // =====================================================================
 
     #[test]
     fn css_pseudo_selector_parse_error_round_trips() {
@@ -5030,9 +4852,7 @@ mod autotest_generated {
         assert_eq!(empty.to_contained().to_shared(), empty);
     }
 
-    // =====================================================================
     // other -> new_from_str / new_from_str_inner / css_blocks_to_stylesheet
-    // =====================================================================
 
     #[test]
     fn new_from_str_valid_minimal() {
@@ -5073,12 +4893,7 @@ mod autotest_generated {
         assert!(!warnings.is_empty(), "the unknown key should have warned");
     }
 
-    /// An `!important` declaration is not a broken one. Mail CSS marks half its
-    /// declarations important (Cerberus: `color: inherit !important`, every
-    /// responsive `width: 100% !important`); the value parser read the flag as part
-    /// of the value and dropped the declaration. The value parses without it (the
-    /// flag's precedence over inline styles is not modelled yet), in a sheet and
-    /// in a `style` attribute alike, `! important` and upper case included.
+    /// Verifies that `!important` declarations parse cleanly in stylesheets and inline styles.
     #[test]
     fn an_important_declaration_keeps_its_value() {
         let (css, warnings) = new_from_str(
@@ -5131,12 +4946,8 @@ mod autotest_generated {
         .is_err());
     }
 
-    /// `var()` is resolved by the CASCADE, under the live context and across
-    /// stylesheets (design §7.3): the parser keeps the `--boxw` definition as a
-    /// declaration and leaves the reference unresolved. The end-to-end
-    /// resolution of this very string is pinned in
-    /// `core/tests/custom_properties.rs`
-    /// (`a_definition_in_the_same_string_still_reaches_its_consumer`).
+    /// Keeps `--boxw` custom-property definitions and unresolved `var()` references intact for
+    /// cascade resolution (verified end-to-end in `core/tests/custom_properties.rs`).
     #[test]
     fn a_custom_property_definition_is_kept_and_its_reference_stays_dynamic() {
         let (css, warnings) = new_from_str(":root{--boxw:150px} .v{width:var(--boxw)}");
@@ -5222,10 +5033,7 @@ mod autotest_generated {
         );
     }
 
-    /// `--empty: ;` is a valid (empty) custom property. Up to azul-simplecss
-    /// 0.2.1 the tokenizer failed on an empty declaration value and the
-    /// WHOLE stylesheet was lost - one stray `x: ;` in a rice file dropped
-    /// every rule in it (fixed in 0.2.2).
+    /// Verifies that an empty custom property (`--empty: ;`) parses without dropping subsequent rules.
     #[test]
     fn an_empty_declaration_value_does_not_lose_the_stylesheet() {
         let (css, warnings) = new_from_str(".a { --empty: ; } .b { color: red; }");
@@ -5293,7 +5101,7 @@ mod autotest_generated {
              max-height: 100px; } @top-center { content: \"x\"; } } \
              div { height: 2px; }",
         );
-        // The margin box is skipped, and says so (nothing else does).
+        // Only the unsupported margin box produces a warning.
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
             matches!(
@@ -5316,7 +5124,7 @@ mod autotest_generated {
                 && has(CssPropertyType::MaxHeight),
             "{area:?}"
         );
-        // Nothing else of the `@page` rule became a declaration of anything.
+        // Non-`@footnote` descriptors inside `@page` are not emitted as declarations.
         assert!(!has(CssPropertyType::MarginTop) && !has(CssPropertyType::Content));
         assert_eq!(
             css.rules.as_slice()[2].path.selectors.as_ref().len(),
@@ -5368,10 +5176,8 @@ mod autotest_generated {
         );
     }
 
-    /// The shape a theme-aware inline style takes: plain declarations with a
-    /// nested `@media` block among them. The block's declarations belong to
-    /// the SAME selector under the block's condition; the ones around it stay
-    /// unconditional.
+    /// Verifies that a nested `@media` block inside an inline style keeps declarations in source
+    /// order under the same selector.
     #[test]
     fn an_at_rule_nested_in_a_rule_sits_between_the_declarations_around_it() {
         let css = crate::css::Css::parse_inline(
@@ -5389,9 +5195,7 @@ mod autotest_generated {
         };
         let rules: Vec<_> = css.rules.as_slice().iter().map(describe).collect();
 
-        // In SOURCE order: `color: red`, then the dark block, then `width:
-        // 5px` - the cascade takes the last matching declaration, so the
-        // block must come after what precedes it and before what follows it.
+        // Preserves source order (`color: red`, dark block, `width: 5px`) for cascade priority.
         let dark = |c: &Vec<DynamicSelector>| {
             c.contains(&DynamicSelector::Mode(crate::dynamic_selector::ModeCondition::Dark))
         };
@@ -5500,11 +5304,8 @@ mod autotest_generated {
 mod keyframes_tests {
     use super::*;
 
-    /// `@keyframes` nested inside `@media` PARSES since the native-tokenizer
-    /// rework (the textual extractor was top-level-only and left the block to
-    /// garble the rule stream). The keyframes join the flat list; rules
-    /// before/inside/after the media block stay intact. Enclosing conditions
-    /// do not gate keyframes yet (documented).
+    /// Verifies that `@keyframes` nested inside `@media` parses while preserving surrounding rules
+    /// (enclosing conditions do not gate keyframes yet).
     #[test]
     fn keyframes_inside_media_parse_and_rules_survive() {
         let css = r#"
@@ -5531,9 +5332,7 @@ mod keyframes_tests {
         assert_eq!(total_rules, 3, "p + div + span: {:#?}", parsed.rules);
     }
 
-    /// A commented-out `@keyframes` must NOT register. The old textual
-    /// scanner ran `find("@keyframes")` with no comment awareness and
-    /// extracted from INSIDE `/* .. */`; the tokenizer skips comments.
+    /// Verifies that `@keyframes` inside a CSS comment is ignored.
     #[test]
     fn keyframes_inside_comment_do_not_register() {
         let css = r#"
@@ -5565,9 +5364,7 @@ mod keyframes_tests {
         assert_eq!(kf[0].stops.as_ref()[1].props.as_ref().len(), 1);
     }
 
-    /// `@keyframes` parse + the rule parser skipping the block: the stops
-    /// come out sorted with their properties, and the rules AROUND the block
-    /// still parse as if it were not there (same count, same declarations).
+    /// Verifies that parsing `@keyframes` leaves surrounding rules intact.
     #[test]
     fn keyframes_parse_and_do_not_disturb_rules() {
         let css = r#"
@@ -5599,8 +5396,7 @@ mod keyframes_tests {
         );
         assert_eq!(stops[2].props.as_ref().len(), 2, "to: transform + width");
 
-        // The surrounding rules are intact — the block was skipped, not
-        // half-tokenised into junk selectors.
+        // Surrounding rules remain intact rather than being half-tokenized into junk selectors.
         let (no_kf, _) = new_from_str("div { width: 50px; } p { height: 10px; }");
         assert_eq!(parsed.rules.as_ref().len(), no_kf.rules.as_ref().len());
     }
@@ -5657,12 +5453,7 @@ mod keyframes_tests {
     }
 }
 
-/// `env()` — the CSS-facing half of the safe-area insets (ledger 10c-iv).
-///
-/// Until this landed `env(safe-area-inset-bottom)` was silently dropped as an
-/// invalid value (`parser2` had no `env` token at all). The parse contract:
-/// a known name becomes a `Dynamic` declaration tagged for the cascade, an
-/// unknown name is the fallback (statically) or nothing.
+/// Tests for CSS `env()` safe-area inset and `system:` length parsing.
 #[cfg(test)]
 mod env_tests {
     use super::*;
@@ -5791,8 +5582,7 @@ mod env_tests {
         let seven = parse_css_property(CssPropertyType::PaddingBottom, "7px").unwrap();
         assert_eq!(d.resolve_in_cascade(Some(&ctx)), Some(seven));
 
-        // A different edge on a different property: the value takes the
-        // PROPERTY's type, not the fallback's unit.
+        // Value takes the property's type rather than the fallback's unit.
         let w = only_declaration("div { width: env(safe-area-inset-left, 1em); }");
         ctx.safe_area_left = 20.5;
         let live_w = parse_css_property(CssPropertyType::Width, "20.5px").unwrap();
@@ -5908,16 +5698,13 @@ mod env_tests {
     fn plain_values_and_calc_wrapped_env_are_untouched_by_the_env_check() {
         assert!(check_if_value_is_css_env("100px").is_none());
         assert!(check_if_value_is_css_env("var(--x, 1px)").is_none());
-        // Not recognised (the value is not the env() call itself) - falls
-        // through to the ordinary parser, exactly as before this landed.
+        // Non-standalone `env()` inside `calc()` falls through to the regular value parser.
         assert!(check_if_value_is_css_env("calc(20px + env(safe-area-inset-bottom))").is_none());
     }
 }
 
-/// An invalid selector invalidates its whole rule (Selectors 4 §3.7). The parser used to
-/// drop only the unparseable part and keep the rest of the selector, which widened it:
-/// `.word::selection { color: #000 }` became `.word { color: #000 }` and turned text meant
-/// to be `color: transparent` black.
+/// Tests that invalid selectors invalidate the entire rule (Selectors 4 section 3.7) instead of
+/// matching partially.
 #[cfg(test)]
 mod invalid_selector_tests {
     use super::*;
@@ -5996,11 +5783,8 @@ mod invalid_selector_tests {
 
     #[test]
     fn first_child_and_last_child_are_the_standard_names_of_first_and_last() {
-        // CSS Selectors 3 s6.6.5.6/7: `:first-child` / `:last-child` are
-        // azul's `:first` / `:last`. Only the short names parsed, so every
-        // page's `td:first-child { .. }` rule was dropped as an unknown
-        // pseudo-class (WPT html/rendering/non-replaced-elements/tables/
-        // table-cell-width-s: its red first column never painted).
+        // `:first-child` and `:last-child` (CSS Selectors 3) map to `First` / `Last` alongside
+        // `:first` / `:last`.
         let (rules, warnings) = parse("td:first-child { width: 1px; } li:last-child { width: 2px; }");
         assert_eq!(warnings, 0, "both pseudo-classes parse");
         assert_eq!(paths(&rules), ["td:first", "li:last"]);

@@ -125,13 +125,13 @@ fn class_number(dom: &Dom, prefix: &str) -> Option<u8> {
 
 impl RichTextDoc {
     /// The document as an HTML fragment (a mail's `text/html` body goes
-    /// inside `<html><body>`; see [`doc_to_html`]).
+    /// inside `<html><body>`; see `doc_to_html`).
     #[must_use]
     pub fn to_html(&self) -> AzString {
         AzString::from(doc_to_html(self))
     }
 
-    /// The document as plain text (see [`doc_to_plain_text`]).
+    /// The document as plain text (see `doc_to_plain_text`).
     #[must_use]
     pub fn to_plain_text(&self) -> AzString {
         AzString::from(doc_to_plain_text(self))
@@ -139,12 +139,29 @@ impl RichTextDoc {
 
     /// Plain text as paragraphs, one per line, `>` quote marks as quote
     /// depth plus `extra_quote` (a reply quotes the original one deeper).
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    /// * `extra_quote` - Extra quote value as `u8` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A new `RichTextDoc` instance initialized via `create_from_plain_text` (for example `RichTextDoc::create_from_plain_text(...)`).
     #[must_use]
     pub fn create_from_plain_text(text: AzString, extra_quote: u8) -> Self {
         plain_text_to_doc(text.as_str(), extra_quote)
     }
 
-    /// HTML (a mail body, a paste) as a document (see [`html_to_doc`]).
+    /// HTML (a mail body, a paste) as a document (see `html_to_doc`).
+    ///
+    /// # Arguments
+    ///
+    /// * `html` - Html string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `RichTextDoc` instance initialized via `create_from_html` (for example `RichTextDoc::create_from_html(...)`).
     #[must_use]
     pub fn create_from_html(html: AzString) -> Self {
         html_to_doc(html.as_str())

@@ -1,18 +1,15 @@
-//! The words of a test's desktop: what a headless run's `DesktopState` says when the file named by
-//! `AZ_DESKTOP_STATE_FILE` exists (read at every query, so a test changes the desktop while the app runs).
+//! Parser for headless `DesktopState` override scripts (`AZ_DESKTOP_STATE_FILE`).
 //!
-//! One `key=value` a line; blank lines and lines starting with `#` are skipped:
+//! Reads `key=value` lines (skipping blanks and `#` comments) without filesystem or desktop I/O:
 //!
 //! ```text
-//! front=com.apple.Safari|Safari     the app in front (a bundle id, and a name after a `|`); `none`: not known
-//! pointer=100.5,200                 the pointer, points from the top left of the primary display; `none`
-//! locked=1                          the screen is locked (1, true, yes, on)
-//! asleep=0                          the display is asleep (0, false, no, off)
+//! front=com.apple.Safari|Safari     frontmost app bundle id and optional `|name` (or `none`)
+//! pointer=100.5,200                 pointer coordinates from primary top-left (or `none`)
+//! locked=1                          screen lock state (1, true, yes, on)
+//! asleep=0                          display sleep state (0, false, no, off)
 //! ```
 //!
-//! Pure text: nothing here reads a file or the desktop. What is wrong with the text is said in
-//! [`Script::problems`] and the rest is still read: a test's script is the test's own words and a typo in
-//! it is the test's to see, not the app's to crash on.
+//! Parse diagnostics are recorded in [`Script::problems`] while remaining lines are still processed.
 
 /// What a script says of the desktop.
 #[derive(Debug, Clone, PartialEq, Default)]

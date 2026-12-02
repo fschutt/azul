@@ -1,23 +1,13 @@
-//! macOS geolocation backend.
+//! macOS geolocation backend via `CLLocationManager`.
 //!
-//! macOS shares the `CLLocationManager` API with iOS — identical
-//! authorization model, delegate method names, and `CLLocation` payload —
-//! so this mirrors `geolocation/ios.rs`: a singleton retained
-//! `CLLocationManager` + an `AzulMacLocationDelegate` (`ClassDecl`), driven
-//! by `handle_event`, whose `locationManager:didUpdateLocations:` converts
-//! the newest `CLLocation` to a `LocationFix` and parks it in the app's
-//! `GeolocationChannel` (reached through `process_app`: the delegate's methods
-//! carry no context).
+//! Mirrors `geolocation/ios.rs` with a singleton `CLLocationManager` and
+//! `AzulMacLocationDelegate` (distinct class name to avoid ObjC runtime collisions),
+//! routing fixes into `GeolocationChannel` via `process_app`.
 //!
 //! macOS specifics:
-//! - `Info.plist` needs `NSLocationWhenInUseUsageDescription` (legacy `NSLocationUsageDescription`
-//!   for 10.14-).
-//! - Catalina+ requires the app to be signed/notarized or the prompt is denied outright.
-//! - Most Macs have no GPS; Apple fuses Wi-Fi BSSID + IP lookup, so accuracy is typically ~100 m.
-//!
-//! The delegate class name differs from the iOS one (`AzulMacLocationDelegate`
-//! vs `AzulLocationDelegate`) so the two never collide if both objc runtimes
-//! were ever loaded in one process.
+//! - `Info.plist` needs `NSLocationWhenInUseUsageDescription` (or `NSLocationUsageDescription` on 10.14-).
+//! - Catalina+ requires signing/notarization or authorization is denied immediately.
+//! - Most Macs fuse Wi-Fi BSSID and IP lookup (~100 m typical accuracy).
 
 #[cfg(target_os = "macos")]
 use std::ptr;
@@ -36,9 +26,7 @@ use objc::runtime::{Class, Object, Sel};
 #[cfg(target_os = "macos")]
 use objc::{class, msg_send, sel, sel_impl, Encode, Encoding};
 
-/// `CLLocationCoordinate2D` — `{ latitude: double, longitude: double }`.
-/// Defined locally so `msg_send!` can do the struct-return for
-/// `[CLLocation coordinate]` with no CoreLocation-sys dependency.
+/// Local `CLLocationCoordinate2D` (`{ latitude: double, longitude: double }`) for `msg_send!` struct returns.
 #[cfg(target_os = "macos")]
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
@@ -162,10 +150,9 @@ fn get_or_create_delegate_class() -> &'static Class {
     }
 }
 
-/// `locationManager:didUpdateLocations:` — convert the newest `CLLocation`
-/// to a `LocationFix` and park it. iOS/macOS sentinels: negative accuracy =
-/// invalid; `course`/`speed` < 0 = unknown; altitude valid only when
-/// `verticalAccuracy > 0`.
+/// `locationManager:didUpdateLocations:` callback converting the latest `CLLocation` into a `LocationFix`.
+///
+/// Apple sentinels: negative accuracy means invalid, negative `course`/`speed` means unknown, and altitude requires `verticalAccuracy > 0`.
 #[cfg(target_os = "macos")]
 extern "C" fn location_manager_did_update(
     _this: &Object,
@@ -208,15 +195,12 @@ extern "C" fn location_manager_did_update(
             timestamp_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis() as u64)
-                .unwrap_or(0), // MWA-C-geolocation: was hardcoded 0,
+                .unwrap_or(0),
         });
     }
 }
 
-/// `locationManagerDidChangeAuthorization:` (macOS 11+) — the user changed
-/// the location grant. Route the new `CLAuthorizationStatus` into the
-/// permission channel so the `PermissionManager` stays live, mirroring
-/// Android's `onRequestPermissionsResult`.
+/// `locationManagerDidChangeAuthorization:` (macOS 11+) callback forwarding `CLAuthorizationStatus` to `PermissionManager`.
 #[cfg(target_os = "macos")]
 extern "C" fn location_manager_did_change_auth(_this: &Object, _cmd: Sel, manager: *mut Object) {
     unsafe {
@@ -232,8 +216,7 @@ extern "C" fn location_manager_did_change_auth(_this: &Object, _cmd: Sel, manage
     }
 }
 
-/// CLAuthorizationStatus → PermissionState. Both `authorizedAlways` (3) and
-/// `authorizedWhenInUse` (4) are foreground-usable, so both map to Granted.
+/// Maps `CLAuthorizationStatus` (`authorizedAlways` = 3, `authorizedWhenInUse` = 4) to `PermissionState`.
 #[cfg(target_os = "macos")]
 fn auth_status_to_state(status: isize) -> PermissionState {
     match status {

@@ -1,15 +1,7 @@
-//! Shared datatypes for azul-* crates
+//! Core platform-independent datatypes for the Azul GUI toolkit (`no_std`-compatible).
 //!
-//! `azul-core` provides the platform-independent core types used throughout
-//! the Azul toolkit.
-//!
-//! Key modules include [`dom`] for DOM construction, [`callbacks`] for event
-//! callback types, [`styled_dom`] for the CSSOM, and [`window`] for OS
-//! windowing abstractions.
-//!
-//! This crate depends on [`azul_css`] for CSS property definitions and is
-//! consumed by `azul-layout`, `azul-dll`, and the platform shell crates.
-//! It supports `no_std` environments via `#![cfg_attr(not(feature = "std"), no_std)]`.
+//! Provides DOM (`dom`), CSSOM (`styled_dom`), callbacks (`callbacks`), resources, and
+//! windowing primitives built on [`azul_css`] for `azul-layout`, `azul-dll`, and shells.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 // Lint policy: deny correctness/safety issues, warn on style
@@ -97,17 +89,13 @@ pub mod macros;
 /// Debug logging system with category filtering.
 #[macro_use]
 pub mod debug;
-/// SQL database POD types — `DbValue` + `DbRows` (engine-agnostic). The
-/// `Db` handle + SQLite engine live in `azul_dll` behind `db-sqlite`.
+/// SQL database POD types -- `DbValue` and `DbRows` (SQLite engine lives in `azul_dll` behind `db-sqlite`).
 pub mod db;
 /// Unified `AZ_PROFILE` gate for memory and CPU profiling instrumentation.
 pub mod profile;
-/// What the environment asks of azul-core, as settings.
-///
-/// `AZ_LOG`, `AZ_PROFILE`, `AZ_SUPPRESS`, `AZ_TEXT_AA` and more, built from an
-/// `azul_css::env::EnvSource`: this crate reads no environment itself.
+/// Runtime settings parsed from `EnvSource` (`AZ_LOG`, `AZ_PROFILE`, `AZ_SUPPRESS`, `AZ_TEXT_AA`).
 pub mod settings;
-/// [`work_count::WorkCount`]: a count of the work a struct did, kept in the struct and read from it.
+/// [`work_count::WorkCount`]: per-struct work counter for performance tracking.
 pub mod work_count;
 /// `no_std`-friendly synchronization primitives.
 ///
@@ -213,7 +201,7 @@ pub mod sync {
 
 /// `no_std`-friendly default hasher used for change-detection hashing.
 ///
-/// In `std` builds this re-exports `std::hash::DefaultHasher` so behaviour
+/// In `std` builds this re-exports `std::hash::DefaultHasher` so behavior
 /// is unchanged. In `no_std` builds it provides a small deterministic
 /// `FxHasher`-style hasher implementing `core::hash::Hasher`. The values are
 /// only required to be stable within a single process run (they back diffing /
@@ -233,13 +221,9 @@ pub mod hash {
         const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
         const ROTATE: u32 = 5;
 
-        /// FxHasher-style hasher, in every build.
+        /// Fast non-cryptographic `FxHasher`-style hasher for in-process change detection and cache keys.
         ///
-        /// Not DoS-resistant: for in-process change detection and cache keys
-        /// over the app's own data. A layout fingerprints every inline
-        /// formatting context it visits, and `SipHash` (`std`'s
-        /// `DefaultHasher`) was a visible share of a 300-contact list's layout
-        /// (`AzContacts`, 2026-10-06).
+        /// Not DoS-resistant; replaces `SipHash` to avoid hashing overhead during layout fingerprinting.
         // Not Copy, like std's hashers: a copy would silently fork the state.
         #[allow(missing_copy_implementations)]
         #[derive(Debug, Default)]
@@ -314,80 +298,46 @@ pub mod app_theme;
 ///
 /// Read by the materials, their bevels and sheen, and light-following shadows.
 pub mod light;
-/// Host-language callback invoker registry.
-///
-/// The C-ABI surface managed-FFI bindings (Lua, Ruby, …) use to register one
-/// per-kind invoker + a single shared releaser, so callbacks can be created via
-/// `_createFromHostHandle` without the host having to generate trampolines for
-/// struct-by-value signatures their FFI library can't handle.
+/// Host-language callback invoker registry and C-ABI thunks for managed FFI bindings.
 #[macro_use]
-/// The host-invoker ABI: how a foreign-language binding routes a callback back into its runtime.
 pub mod host_invoker;
-/// Accessibility tree: roles, states and the actions assistive tech can invoke.
+/// Accessibility tree: roles, states, and actions exposed to assistive technology.
 pub mod a11y;
-/// Accessibility types for screen-reader integration (AccessKit).
-/// DOM-morph animation.
-///
-/// Interpolation core (springs + easing), FLIP geometry, and the keyed
-/// store of in-flight animations..
+/// DOM-morph animation: spring/easing interpolation, FLIP geometry, and active animation store.
 pub mod animation;
-/// Audio POD types — `AudioConfig` (stream format) + `AudioFrame` (interleaved
-/// f32 samples).
-///
-/// The unit captured from the mic, played back, and (P8) shared
-/// over UDP. Backend (rodio / cpal / AVAudioEngine / AAudio) lives dll-side.
+/// Audio POD types (`AudioConfig` and `AudioFrame`); platform audio backends live in `azul-dll`.
 pub mod audio;
-/// Biometric-auth POD types — `BiometricKind` + `BiometricResult` + `BiometricPrompt`.
-///
-/// Stateful manager lives in `azul_layout::managers::biometric`.
+/// Biometric-auth POD types (`BiometricKind`, `BiometricResult`, `BiometricPrompt`).
 pub mod biometric;
-/// Camera-capture POD types — `CaptureStreamId` + `CameraConfig` +
-/// `CameraFacing` + `StreamState` + … .
-///
-/// The stateful `CameraStream` /
-/// `CameraManager` (which own the shared `ImageRef` texture) live in
-/// `azul_layout::managers::camera`.
+/// Camera-capture POD types (`CaptureStreamId`, `CameraConfig`, `CameraFacing`, `StreamState`).
 pub mod camera;
 /// Converts `CssPropertyCache` into compact three-tier numeric cache.
 pub mod compact;
 /// Linear-time DOM diffing for incremental updates.
 pub mod diagnostics;
-/// DOM diffing: what changed between two `StyledDom`s, and how far it has to be re-solved.
+/// DOM diffing and invalidation scope calculation between `StyledDom` trees.
 pub mod diff;
-/// A phone's cutouts, rounded corners, system bars and fingerprint sensor, in window coordinates.
+/// Display cutouts, rounded corners, system bars, and fingerprint sensors in window coordinates.
 ///
 pub mod display_features;
 /// DOM construction: `Dom`, `NodeData`, `NodeType`, and the CSS-in-Rust API.
 pub mod dom;
 /// Drag context for text selection, scrollbar, node, and window drags.
+///
 pub mod drag;
 /// Event filtering: mouse, keyboard, window, and synthetic events.
 pub mod events;
-/// Form constraint validation - the `ValidityState` an `Invalid` event
-/// explains itself with. The rules live in `azul_layout::form`.
+/// Form constraint validation (`ValidityState`).
 pub mod form;
-/// Gamepad POD types — `GamepadId` + `GamepadButton` + `GamepadAxis` +
-/// `GamepadState`.
-///
-/// Stateful manager lives in `azul_layout::managers::gamepad`.
+/// Gamepad POD types (`GamepadId`, `GamepadButton`, `GamepadAxis`, `GamepadState`).
 pub mod gamepad;
-/// Generated content: the `::before` / `::after` nodes a `content` rule makes,
-/// their text and the counters it counts with.
+/// Generated content (`::before`/`::after` nodes, text, and CSS counters).
 pub mod generated_content;
-/// Geolocation POD types — `LocationFix` + `GeolocationProbeConfig`.
-///
-/// Stateful manager lives in `azul_layout::managers::geolocation`.
+/// Geolocation POD types (`LocationFix`, `GeolocationProbeConfig`).
 pub mod geolocation;
 /// Logical and physical coordinate types (`LogicalSize`, `PhysicalPosition`, etc.).
 pub mod geom;
-/// System-wide ("global") hotkey POD types and the accelerator parser.
-///
-/// `GlobalHotkey`, `HotkeyModifiers`, `GlobalHotkeyError` and the declaration
-/// vocabulary (`GlobalHotkeyCallbackData`, `GlobalHotkeyInfo`).
-///
-/// The App-owned manager that reconciles the declared set against the OS
-/// lives in `azul_layout::managers::global_hotkey`, the OS backends in
-/// `azul-dll` (`desktop/global_hotkey`).
+/// Global hotkey POD types (`GlobalHotkey`, `HotkeyModifiers`, `GlobalHotkeyError`) and accelerator parser.
 pub mod global_hotkey;
 /// OpenGL context wrappers, shader compilation, and textures.
 ///
@@ -400,10 +350,7 @@ pub mod glconst;
 pub mod gpu;
 /// Haptic feedback: vibration and force-feedback actuators.
 pub mod haptics;
-/// System sounds: the short sounds a platform plays for its own user interface.
-///
-/// Asked for by meaning (`TabChange`, `Error`, `Notification`), decided and recorded here, played
-/// by the shells.
+/// System sound identifiers and playback request primitives.
 pub mod sound;
 /// Raw HID device access (game controllers, tablets, custom peripherals).
 pub mod hid;
@@ -426,28 +373,15 @@ pub mod tls;
 /// Throwaway certificate authorities and a loopback TLS server, for tests only.
 #[cfg(all(feature = "tls-testing", not(target_arch = "wasm32")))]
 pub mod tls_testing;
-/// System-keyring POD types — `KeyringRequest` + `KeyringResult`, the protection levels
-/// (`KeyringProtection`) and the quiet probes (`KeyringNeed`, `KeyringSupport`).
-///
-/// Stateful manager lives in `azul_layout::managers::keyring`.
+/// System-keyring POD types (`KeyringRequest`, `KeyringResult`, `KeyringProtection`, `KeyringNeed`, `KeyringSupport`).
 pub mod keyring;
-/// What the layout reads of a node (its attribute table), and what a change of each part moves.
+/// Layout input classification and node-field metadata for DOM diffing and reuse.
 pub mod layout_inputs;
-/// Runtime log filtering: per-level and per-category atomics.
-///
-/// Parsed from `AZ_LOG` but changeable while the process runs. Logging is gated HERE and
-/// never by a cargo feature — see the module docs for the 2026-08-07 incident
-/// that made a compile-time gate delete the one diagnosis that was needed.
+/// Runtime log filtering via per-level and per-category atomics parsed from `AZ_LOG`.
 pub mod log_filter;
-/// Media playback POD types — the `PlaybackState` the six media events
-/// describe (11c).
-///
-/// Stateful manager lives in `azul_layout::managers::media_player`.
+/// Media playback POD types (`PlaybackState` and media playback event descriptors).
 pub mod media_player;
-/// The system media session — what the desktop's media widget shows.
-///
-/// The app-facing half of the media-key transport in
-/// `dll/desktop/extra/media_keys`.
+/// System media session integration types for desktop media controls.
 pub mod media_session;
 /// Menu system: context menus, dropdown menus, and menu bars.
 pub mod menu;
@@ -471,33 +405,23 @@ pub mod custom_property_cascade;
 pub mod refany;
 /// Resource management: font/image loading, caching, and garbage collection.
 pub mod resources;
-/// What only a TEST run may do, behind the cargo feature `test-hooks`.
-///
-/// The one place that reads the test switches (`AZ_BACKEND=headless` as a stand-in,
-/// `AZ_E2E_TEST`, `AZ_KEYRING`, ...).
+/// Runtime test-mode switches gated behind the `test-hooks` feature (`AZ_BACKEND`, `AZ_E2E_TEST`, `AZ_KEYRING`, ...).
 #[cfg(feature = "std")]
 pub mod run_mode;
 /// Scaling of raw images and video frames (thumbnails, consumer cuts).
 pub mod image_scale;
-/// Screen-capture POD types — `ScreenCaptureSource` + `ScreenCaptureConfig`.
-///
-/// Symmetric to the camera surface (a "dumb widget" in
-/// `azul_layout::widgets::screencap`); reuses `camera`'s capture status types.
+/// Screen-capture POD types (`ScreenCaptureSource`, `ScreenCaptureConfig`), sharing capture status types with `camera`.
 pub mod screencap;
 /// Text selection and cursor positioning for inline content.
 pub mod selection;
-/// Motion-sensor POD types — `SensorKind` + `SensorReading`.
-///
-/// Stateful manager lives in `azul_layout::managers::sensors`.
+/// Motion-sensor POD types (`SensorKind`, `SensorReading`).
 pub mod sensors;
-/// Pointer coordinate spaces as distinct, zero-cost newtypes.
+/// Pointer coordinate spaces as distinct, zero-cost newtypes and [`spaces::Inclusivity`].
 ///
-/// Window space, static layout space, border-box-local, content-box-local and
-/// scrolled content, plus the explicit ancestor-walk [`spaces::Inclusivity`].
 pub mod spaces;
 /// CSS cascade: selector matching, specificity, and property inheritance.
 pub mod style;
-/// `StyledDom` — the result of applying CSS to a DOM tree (the CSSOM).
+/// `StyledDom` CSSOM tree produced by applying CSS to a DOM.
 pub mod styled_dom;
 /// SVG rendering, path tessellation, and geometric operations.
 pub mod svg;
@@ -507,21 +431,12 @@ pub mod task;
 pub mod transform;
 /// Transient windows: menus, dropdowns and dialogs owned by a parent window.
 pub mod transient;
-/// System tray / status icon POD types.
-///
-/// Icon bitmaps, category/status and the tray event kinds. The OS plumbing
-/// lives in `azul-dll` (`desktop/tray`).
+/// System tray and status icon POD types (icons, status, and tray events).
 pub mod tray;
-/// Native desktop notification POD types.
+/// Native desktop notification POD types (notification content, actions, and events).
 ///
-/// The notification, its buttons and sound, and the events it reports back.
-/// The queues live in `azul-layout` (`managers::notification`), the OS
-/// plumbing in `azul-dll` (`desktop/notifications`) - the tray's split.
 pub mod notification;
-/// App lifecycle POD type (`LifecycleEvent`): sent to the background, brought back, short of memory, about to end.
-///
-/// The queue and the handler live in `azul-layout` (`managers::lifecycle`), the shells raise the events
-/// (`azul-dll`, `desktop/lifecycle`) - the tray's split.
+/// Application lifecycle POD types (`LifecycleEvent`).
 pub mod lifecycle;
 /// Built-in user-agent default stylesheet.
 pub mod ua_css;
@@ -529,25 +444,16 @@ pub mod ua_css;
 pub mod ui_solver;
 /// URL POD type (`Url`/`UrlParseError`); parsing gated behind the `url` feature.
 pub mod url;
-/// Video-playback POD types — `VideoConfig` (source URL + autoplay/loop).
-///
-/// Same "dumb widget" architecture (`azul_layout::widgets::video`); decoded
-/// via vk-video into the shared GL texture.
+/// Video-playback POD types (`VideoConfig`) for hardware-decoded shared textures.
 pub mod video;
-/// `<webview>` POD types: the node's configuration, the events a web view
-/// reports and the commands an app sends it.
-///
-/// The engine half lives in `azul_layout::managers::webview`, the native
-/// views in `azul-dll` (`shell2/common/webview.rs` and each backend).
+/// `<webview>` configuration, event, and command POD types.
 pub mod webview;
 /// Window configuration, input state, and platform-specific options.
+///
 pub mod window;
 /// XML and XHTML parsing for declarative UI definitions.
 pub mod xml;
-/// Markup, a DOM and component libraries → source code in every binding
-/// language (the DOM half of the code generator; azul-css has the CSS half).
-/// Only with the `codegen` feature.
-///
+/// DOM and component-library lowering to codegen IR (requires the `codegen` feature).
 #[cfg(feature = "codegen")]
 pub mod codegen;
 
@@ -570,19 +476,11 @@ mod autotest_generated {
 
     use super::{hash::DefaultHasher, sync::OnceLock, FastBTreeSet, OrderedMap};
 
-    // NOTE: `sync::OnceLock` and `hash::DefaultHasher` are *aliases*: with the
-    // (default) `std` feature they re-export `std::sync::OnceLock` /
-    // `std::hash::DefaultHasher`; without it they resolve to the hand-written
-    // `no_std` shims in this file. Tests below are split accordingly:
-    //   * un-gated  -> the API contract BOTH impls must satisfy,
-    //   * cfg-gated -> behaviour that is specific to one impl.
-    // `DefaultHasher::add` is private to the private `hash::nostd` module, so it
-    // is not nameable from here; `write_u64` forwards to it 1:1 and is used as
-    // the proxy for the numeric/overflow cases.
+    // `sync::OnceLock` and `hash::DefaultHasher` re-export std types under `std` and fall back
+    // to `no_std` shims otherwise; un-gated tests cover the shared contract while cfg-gated tests
+    // cover impl-specific behavior. `write_u64` proxies the private `DefaultHasher::add`.
 
-    // ---------------------------------------------------------------
-    // OnceLock — constructor / getter invariants
-    // ---------------------------------------------------------------
+    // OnceLock: constructor and getter invariants
 
     #[test]
     fn oncelock_new_is_empty() {
@@ -618,7 +516,7 @@ mod autotest_generated {
             }),
             7
         );
-        // The second/third call must return the FIRST value and never re-run `f`.
+        // Subsequent calls must return the first value and never re-run `f`.
         assert_eq!(
             *cell.get_or_init(|| {
                 calls.set(calls.get() + 1);
@@ -749,13 +647,8 @@ mod autotest_generated {
         assert!(winner < THREADS);
     }
 
-    // The `std` OnceLock documents that a panicking `f` leaves the cell
-    // *uninitialized* (and re-initializable) rather than poisoned.
-    //
-    // The `no_std` shim in this file does NOT hold this property: it leaves
-    // `state == BUSY`, so any later `get_or_init` spins forever. This test is
-    // therefore std-gated on purpose — running it under `no_std` would hang the
-    // test binary instead of failing it.
+    // `std::sync::OnceLock` leaves a panicked cell uninitialized rather than poisoned;
+    // the `no_std` shim leaves `state == BUSY` and spins, so this test is `std`-only.
     #[cfg(feature = "std")]
     #[test]
     fn oncelock_panicking_initializer_leaves_cell_reusable() {
@@ -773,9 +666,7 @@ mod autotest_generated {
         assert_eq!(*cell.get_or_init(|| 42), 42, "cell must still be usable");
     }
 
-    // ---------------------------------------------------------------
-    // DefaultHasher — construction / determinism
-    // ---------------------------------------------------------------
+    // DefaultHasher: construction and determinism
 
     fn hash_bytes(bytes: &[u8]) -> u64 {
         let mut h = DefaultHasher::new();
@@ -838,10 +729,7 @@ mod autotest_generated {
         assert_ne!(first, h.finish());
     }
 
-    // ---------------------------------------------------------------
-    // DefaultHasher — numeric limits / overflow (exercises the private `add`
-    // via its 1:1 forwarders `write_u64` / `write_usize` / `write_u8`)
-    // ---------------------------------------------------------------
+    // DefaultHasher: numeric limits and overflow (exercises private `add` via `write_*`)
 
     #[test]
     fn hasher_handles_integer_limits_without_panicking() {
@@ -902,9 +790,7 @@ mod autotest_generated {
         assert_eq!(a, h2.finish());
     }
 
-    // ---------------------------------------------------------------
-    // DefaultHasher — `write` chunking / boundaries / unicode
-    // ---------------------------------------------------------------
+    // DefaultHasher: `write` chunking, boundaries, and Unicode
 
     #[test]
     fn hasher_write_empty_slice_does_not_panic() {
@@ -936,15 +822,8 @@ mod autotest_generated {
         );
     }
 
-    // `write` must not swallow a trailing zero byte: `[1]` and `[1, 0]` are
-    // different inputs and must hash differently.
-    //
-    // The `no_std` shim FAILS this: it zero-pads the final `chunks(8)` chunk
-    // and mixes in no length, so `[1]` and `[1, 0]` both become the word
-    // `0x0000_0000_0000_0001` — a guaranteed collision for every pair of byte
-    // strings differing only in trailing zeros. Kept as a live assertion for
-    // the (default) `std` build and `ignore`d rather than weakened under
-    // `no_std`; see the autotest report.
+    // `write` must distinguish trailing zero bytes (`[1]` vs `[1, 0]`).
+    // The `no_std` shim zero-pads without mixing in length, so this test is ignored on `no_std`.
     #[cfg_attr(
         not(feature = "std"),
         ignore = "no_std DefaultHasher zero-pads without length mixing: hash([1]) == hash([1, 0])"
@@ -1023,10 +902,7 @@ mod autotest_generated {
         assert_ne!(digest(&("ab", "")), digest(&("a", "b")));
     }
 
-    // ---------------------------------------------------------------
-    // `no_std` shim internals: exact FxHasher-style formula of the private
-    // `add`, reached through its 1:1 forwarder `write_u64`.
-    // ---------------------------------------------------------------
+    // `no_std` shim internals: exact FxHasher formula of private `add` via `write_u64`
 
     #[cfg(not(feature = "std"))]
     #[test]
@@ -1061,9 +937,8 @@ mod autotest_generated {
     #[cfg(not(feature = "std"))]
     #[test]
     fn nostd_hasher_zero_is_an_absorbing_state() {
-        // Documented FxHasher weakness, asserted so it stays *intentional*:
-        // from a zero state, hashing zero words keeps the state at zero
-        // ((0.rotate_left(5) ^ 0) * SEED == 0).
+        // Documented FxHasher behavior: hashing zero words from zero state stays at zero
+        // (`(0.rotate_left(5) ^ 0) * SEED == 0`).
         let mut h = DefaultHasher::new();
         for _ in 0..64 {
             h.write_u64(0);
@@ -1082,7 +957,7 @@ mod autotest_generated {
     #[cfg(not(feature = "std"))]
     #[test]
     fn nostd_hasher_write_empty_slice_is_a_noop() {
-        // `chunks(8)` over an empty slice yields nothing, so the state is untouched.
+        // `chunks(8)` over an empty slice processes zero chunks, leaving state unchanged.
         let mut h = DefaultHasher::new();
         h.write(b"seed");
         let before = h.finish();
@@ -1090,9 +965,7 @@ mod autotest_generated {
         assert_eq!(h.finish(), before);
     }
 
-    // ---------------------------------------------------------------
-    // Public type aliases — ordering / dedup invariants
-    // ---------------------------------------------------------------
+    // Public type aliases: ordering and deduplication invariants
 
     #[test]
     fn ordered_map_iterates_in_key_order() {

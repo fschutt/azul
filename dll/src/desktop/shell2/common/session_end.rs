@@ -1,13 +1,8 @@
-//! The operating system asks the app to quit: a logout, a restart, a shutdown.
+//! OS session-end handling (logout, restart, shutdown).
 //!
-//! A quit is the title bar's close request sent to every window, so an app that holds unsaved
-//! work asks its question ("Save changes?", with Save, Don't Save and Cancel) instead of losing
-//! it. macOS asks through `applicationShouldTerminate:`. Windows sends every top-level window
-//! `WM_QUERYENDSESSION` and then `WM_ENDSESSION`. On Linux a session ends by sending the
-//! process `SIGTERM` (systemd, a session manager) or `SIGHUP` (the session's terminal went
-//! away): the run loop turns either into the same close request for every window, and the
-//! process ends once every window has closed. A window that vetoes keeps the app running; the
-//! session manager then shows it as one that holds the logout, or ends it later anyway.
+//! Turns platform termination notifications (`applicationShouldTerminate:` on macOS,
+//! `WM_QUERYENDSESSION`/`WM_ENDSESSION` on Windows, `SIGTERM`/`SIGHUP` on Unix) into
+//! close requests on each window so unsaved-work prompts can run or veto exit.
 
 use azul_core::window::WindowType;
 
@@ -22,17 +17,15 @@ pub const fn asks_before_session_end(window_type: WindowType) -> bool {
 mod signals {
     use core::sync::atomic::{AtomicBool, Ordering};
 
-    /// Raised by the signal handler, taken by the run loop. A signal handler may do nothing
-    /// but this: it runs between any two instructions of the UI thread.
+    /// Set by the async-signal-safe handler and consumed by the run loop.
     static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 
     extern "C" fn on_quit_signal(_signal: libc::c_int) {
         QUIT_REQUESTED.store(true, Ordering::SeqCst);
     }
 
-    /// Turns `SIGTERM` and `SIGHUP` into a quit request for the run loop. A signal the app
-    /// already handles itself (its disposition is not the default) is left alone. The signal
-    /// also wakes the loop: it interrupts the `poll(2)` the loop parks in.
+    /// Installs `SIGTERM` and `SIGHUP` handlers (if still `SIG_DFL`) to raise a quit request
+    /// and interrupt the run loop's `poll(2)`.
     pub fn install_quit_signal_handlers() {
         for signal in [libc::SIGTERM, libc::SIGHUP] {
             // SAFETY: plain sigaction calls with zeroed, then filled structs; the handler only

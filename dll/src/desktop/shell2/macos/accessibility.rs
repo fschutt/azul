@@ -1,10 +1,4 @@
-//! macOS accessibility integration via accesskit_macos
-//!
-//! This module handles the integration between Azul's accessibility tree
-//! and macOS's NSAccessibility API through accesskit_macos.
-//!
-//! When the `a11y` feature is disabled, a no-op stub implementation is
-//! provided so that call sites compile without conditional logic.
+//! macOS accessibility integration via `accesskit_macos` (provides no-op stubs when `a11y` is disabled).
 
 #[cfg(feature = "a11y")]
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -25,22 +19,16 @@ use crate::desktop::shell2::common::accessibility::A11yTreeFeed;
 /// Activation handler that provides the initial accessibility tree on demand
 struct TreeActivationHandler {
     feed: Arc<A11yTreeFeed>,
-    /// The `MacOSWindow` (its address, the token of `after_turn::a11y_delivery`)
-    /// that builds its tree on demand, or 0 for a window that builds it
-    /// eagerly: an activation then asks for a delivery, so that the tree is
-    /// handed over although no layout ran (A10-19).
+    /// Owning `MacOSWindow` pointer token for on-demand delivery (schedules delivery on
+    /// activation), or `0` for eager trees (A10-19).
     window: usize,
 }
 
 #[cfg(feature = "a11y")]
 impl accesskit::ActivationHandler for TreeActivationHandler {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
-        // Return None to let the adapter go through the Placeholder state first.
-        // When update_if_active() is later called with the real tree, the
-        // Placeholder → Active transition generates proper focus events
-        // (AXFocusedUIElementChanged) that VoiceOver needs to navigate correctly.
-        // Returning Some here would skip Placeholder and go directly Inactive → Active,
-        // which does NOT generate focus events.
+        // Return None so the adapter enters Placeholder first; Placeholder -> Active generates
+        // AXFocusedUIElementChanged focus events for VoiceOver, whereas Inactive -> Active skips them.
         self.feed.placeholder_requested();
         if self.window != 0 {
             // On the main thread, inside the client's query: only queued, the
@@ -77,17 +65,8 @@ pub struct MacOSAccessibilityAdapter {
 
 #[cfg(feature = "a11y")]
 impl MacOSAccessibilityAdapter {
-    /// Create a new accessibility adapter for a macOS NSView
-    ///
-    /// # Arguments
-    /// - `view`: Raw pointer to the NSView object
-    ///
-    /// # Returns
-    /// A new adapter instance that will handle bidirectional communication
-    /// between the app and screen readers
-    ///
-    /// `window` is the owning `MacOSWindow`'s address when it builds its tree
-    /// on demand (an activation then schedules a delivery), 0 otherwise.
+    /// Creates an accessibility adapter for `view`; pass non-zero `window` token for on-demand
+    /// delivery on activation (A10-19).
     pub fn new(view: *mut std::ffi::c_void, window: usize) -> Self {
         let (action_sender, action_receiver) = channel();
         let feed = A11yTreeFeed::new();
@@ -111,17 +90,7 @@ impl MacOSAccessibilityAdapter {
         }
     }
 
-    /// Update the accessibility tree with new state
-    ///
-    /// This should be called after each layout pass to synchronize
-    /// the OS accessibility system with the application state.
-    ///
-    /// # Arguments
-    /// - `tree_update`: The new tree state to submit
-    ///
-    /// # Note
-    /// This function is designed to be non-blocking. If the a11y lock cannot
-    /// be acquired immediately, the update is skipped to prevent UI hangs.
+    /// Submits `tree_update` after a layout pass (non-blocking; skips if the a11y lock is busy).
     pub fn update_tree(&mut self, tree_update: TreeUpdate) {
         crate::log_trace!(
             crate::desktop::shell2::common::debug_server::LogCategory::Platform,
@@ -147,10 +116,7 @@ impl MacOSAccessibilityAdapter {
         };
         let had_tree = tree_update.tree.is_some();
 
-        // Update active tree and RAISE events.
-        // QueuedEvents::raise() posts NSAccessibility notifications
-        // (e.g. AXFocusedUIElementChanged) that VoiceOver listens for.
-        // Without raising, VoiceOver never learns about tree changes.
+        // Update active tree and raise NSAccessibility events (e.g., AXFocusedUIElementChanged) for VoiceOver.
         let result = crate::desktop::recoverable_panic::catch(|| {
             self.adapter.update_if_active(|| tree_update)
         });
@@ -194,14 +160,8 @@ impl MacOSAccessibilityAdapter {
         self.feed.awaiting_tree()
     }
 
-    /// Hand the adapter an update that is built only if it wants one.
-    ///
-    /// `build(full)` runs INSIDE accesskit's `update_if_active`, which calls
-    /// it only while an assistive technology is active: with none, no node is
-    /// visited, the layout side's retained tree does not advance, and this is
-    /// one call that returns at once. `full` is true while the adapter holds
-    /// no tree (just activated, or it missed an update): the first update
-    /// after an activation is the whole tree.
+    /// Runs `build(full)` lazily inside `accesskit::update_if_active` only while assistive tech is
+    /// active (`full` is `true` after activation or a missed update).
     pub fn update_tree_on_demand(&mut self, build: impl FnOnce(bool) -> TreeUpdate) {
         ax_language::install();
         let full = self.feed.wants_full_tree();
@@ -267,13 +227,7 @@ impl MacOSAccessibilityAdapter {
         }
     }
 
-    /// Poll for action requests from assistive technologies
-    ///
-    /// This should be called regularly (e.g., in the event loop) to
-    /// check if screen readers have requested any actions.
-    ///
-    /// # Returns
-    /// An Option containing the decoded action request, or None if no actions pending
+    /// Polls for pending accessibility action requests from assistive technologies.
     pub fn poll_action(&self) -> Option<(DomId, NodeId, AccessibilityAction)> {
         let request = self.action_receiver.try_recv().ok()?;
         let (dom_id, node_id) =
@@ -283,17 +237,9 @@ impl MacOSAccessibilityAdapter {
     }
 }
 
-/// `AXLanguage` on every accessibility element: the language VoiceOver picks
-/// its voice by.
-///
-/// accesskit sets the language of a node only inside the attributed strings
-/// of text ranges, which labels and buttons do not have; an element itself
-/// answers `AXLanguage` with nothing, and VoiceOver reads German labels with
-/// the default voice. accesskit's element class (`AccessKitNode`) answers
-/// unknown attributes in `accessibilityAttributeValue:`; this wraps that
-/// method once the class exists and answers `AXLanguage` with the app's
-/// language (one per process: every window speaks the app's language), and
-/// every other attribute with accesskit's own answer.
+/// Hooks `AccessKitNode::accessibilityAttributeValue:` to return the app's `AXLanguage` for
+/// VoiceOver. `accesskit` sets language only on attributed text ranges, leaving labels and buttons
+/// without `AXLanguage`; unknown attributes fall through to the original implementation.
 #[cfg(feature = "a11y")]
 mod ax_language {
     use std::{

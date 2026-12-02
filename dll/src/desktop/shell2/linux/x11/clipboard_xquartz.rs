@@ -1,38 +1,19 @@
-//! The X11 backend's clipboard on a macOS host (`x11-macos`, XQuartz).
+//! X11 clipboard backend for macOS hosts (`x11-macos`, XQuartz).
 //!
-//! Same API as `clipboard.rs`, different transport. On Linux the X11 window
-//! owns and reads the X selections itself through the `x11-clipboard` crate.
-//! That crate is pure x11rb and would build on macOS, but it cannot be
-//! brought into ONLY the `x11-macos` build: `_internal_deps` enables the
-//! optional dependency named `x11-clipboard`, so declaring that name for macOS
-//! would compile it into every macOS build, and declaring the same package
-//! under a second name is refused by cargo ("depends on crate `x11-clipboard`
-//! multiple times with different names" - cargo resolves one package to one
-//! crate name per dependent, across target tables).
-//!
-//! So on a Mac the X11 window speaks to the pasteboard, and XQuartz does the
-//! rest: its pasteboard proxy mirrors CLIPBOARD to and from `NSPasteboard`
-//! (XQuartz > Settings > Pasteboard, on by default), so other X clients and
-//! macOS apps see a copy either way. PRIMARY - the select-then-middle-click
-//! idiom - stays inside this process: selecting text and middle-clicking
-//! within the app works, other X clients do not see it.
-//!
-//! What this means for reproducing bugs: everything up to the transport - the
-//! selection gestures, the Ctrl+C / Ctrl+V / middle-click paths through
-//! `common/event.rs` and `x11/events.rs` - is the Linux code. The worker
-//! thread, its deadlines and the multi-target probe of `clipboard.rs` are not
-//! exercised here; those still need a Linux X server.
+//! Shares the `clipboard.rs` API without `x11-clipboard` (whose optional feature name cannot be
+//! scoped solely to `x11-macos` targets). Instead, writes go through macOS `NSPasteboard`, which
+//! XQuartz mirrors to/from X `CLIPBOARD`, while `PRIMARY` (middle-click paste) remains
+//! process-local. Selection gestures and `common/event.rs` / `x11/events.rs` paths match Linux;
+//! worker-thread deadlines and multi-target probes remain Linux-only.
 
 use std::sync::Mutex;
 
 use rich_clipboard::{decode_payload, encode, ClipboardPayload, Platform, RichItem};
 
-/// The text most recently put on PRIMARY by this process. The only PRIMARY
-/// there is off Linux - see the module docs.
+/// Process-local `PRIMARY` selection buffer (no cross-process X selection on macOS).
 static LAST_PRIMARY: Mutex<Option<String>> = Mutex::new(None);
 
-/// Write text to the clipboard (CLIPBOARD, through the pasteboard) and to
-/// PRIMARY, as the X11 transport does.
+/// Writes `text` to the macOS pasteboard (`CLIPBOARD` via XQuartz) and process-local `PRIMARY`.
 pub fn write_to_clipboard(text: &str) -> Result<(), ClipboardError> {
     write_to_primary(text)?;
     let payload = encode(&RichItem::Text(text.to_owned()), Platform::MacOs)
@@ -44,8 +25,7 @@ pub fn write_to_clipboard(text: &str) -> Result<(), ClipboardError> {
     }
 }
 
-/// Claim PRIMARY with this text (the X11 select-to-copy idiom) - in-process
-/// only on this host.
+/// Stores `text` in the process-local `PRIMARY` selection (X11 select-to-copy).
 pub fn write_to_primary(text: &str) -> Result<(), ClipboardError> {
     let mut primary = LAST_PRIMARY
         .lock()
@@ -67,8 +47,7 @@ pub fn get_clipboard_content() -> Option<String> {
     item.plain_text().map(str::to_owned)
 }
 
-/// PRIMARY - the middle-click paste source: the text this process last
-/// selected.
+/// Returns the most recent process-local `PRIMARY` selection for middle-click paste.
 pub fn get_primary_content() -> Option<String> {
     LAST_PRIMARY.lock().ok().and_then(|g| g.clone())
 }
@@ -92,9 +71,7 @@ impl std::fmt::Display for ClipboardError {
 mod tests {
     use super::{get_primary_content, write_to_primary};
 
-    /// PRIMARY never leaves the process on this host, so a selection
-    /// followed by a middle click must round-trip through the parked copy
-    /// alone - there is no X selection to fall back on.
+    /// Verifies selection followed by middle-click paste round-trips via process-local `PRIMARY`.
     #[test]
     fn a_selection_is_what_a_middle_click_pastes() {
         write_to_primary("selected words").expect("parking PRIMARY cannot fail");

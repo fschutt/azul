@@ -4,12 +4,7 @@ pub use super::*;
 mod jq_recursion_tests {
     use super::*;
 
-    /// AUDIT 2026-07-08: a pointer with a very large number of components used to
-    /// overflow the stack via per-component recursion. Linear (non-wildcard)
-    /// descent is now iterative, so an over-long pointer against a shallow
-    /// document returns empty promptly with zero recursion instead of a deep call
-    /// chain. `serde_json`'s own 128-level parse cap keeps documents shallow, but
-    /// this guarantees the jq walk itself never blows the stack on a huge pointer.
+    /// Verifies iterative linear `jq` pointer descent handles deeply nested paths without stack overflow.
     #[test]
     #[cfg(feature = "serde-json")]
     fn huge_pointer_on_shallow_doc_returns_empty() {
@@ -57,18 +52,14 @@ mod jq_recursion_tests {
 mod autotest_generated {
     use super::*;
 
-    // ------------------------------------------------------------------
     // helpers
-    // ------------------------------------------------------------------
 
     fn az(s: &str) -> AzString {
         AzString::from(String::from(s))
     }
 
-    /// Build a `Json` by hand, bypassing the constructors. Used to feed the
-    /// accessors a *corrupt* value (e.g. `value_type: Array` whose internal
-    /// string is not parseable JSON) — reachable over FFI because every field
-    /// of `Json` / `JsonInternal` is `pub`.
+    /// Constructs a `Json` value directly (bypassing constructors) to test accessor behavior on
+    /// malformed FFI inputs (e.g. `value_type: Array` with invalid JSON payload).
     fn raw(value_type: JsonType, string_value: &str) -> Json {
         Json {
             value_type,
@@ -84,9 +75,7 @@ mod autotest_generated {
         2_f64.powi(63)
     }
 
-    // ==================================================================
-    // f64_as_i64  (numeric: zero / min_max / negative / overflow / nan_inf)
-    // ==================================================================
+    // f64_as_i64 (numeric: zero / min_max / negative / overflow / nan_inf)
 
     #[test]
     fn f64_as_i64_zero_and_negative_zero() {
@@ -99,7 +88,7 @@ mod autotest_generated {
     fn f64_as_i64_min_max_boundaries() {
         // -2^63 is exactly representable and is exactly i64::MIN.
         assert_eq!(f64_as_i64(-two_pow_63()), Some(i64::MIN));
-        // +2^63 is NOT a valid i64 — must be rejected rather than wrapping.
+        // +2^63 is not a valid i64 - must be rejected rather than wrapping.
         assert_eq!(f64_as_i64(two_pow_63()), None);
         // i64::MAX rounds *up* to 2^63 when cast to f64, so it is rejected too.
         // This is the documented reason the bound is `< 2^63` and not `<= MAX`.
@@ -154,9 +143,7 @@ mod autotest_generated {
         assert_eq!(f64_as_i64(f64::from_bits(1)), None);
     }
 
-    // ==================================================================
-    // Json::number / Json::integer  (numeric)
-    // ==================================================================
+    // Json::number / Json::integer (numeric)
 
     #[test]
     fn number_stores_nan_and_infinity_without_panicking() {
@@ -194,7 +181,7 @@ mod autotest_generated {
     fn integer_min_round_trips_but_max_does_not() {
         // i64::MIN == -2^63 is exactly representable in f64.
         assert_eq!(Json::integer(i64::MIN).as_i64(), OptionI64::Some(i64::MIN));
-        // i64::MAX is NOT: `value as f64` rounds it up to 2^63, which is out of
+        // i64::MAX is not: `value as f64` rounds it up to 2^63, which is out of
         // i64 range, so the value cannot be read back. Documented on the fn as
         // "silent precision loss" for |value| > 2^53.
         assert_eq!(Json::integer(i64::MAX).as_i64(), OptionI64::None);
@@ -217,9 +204,7 @@ mod autotest_generated {
         assert_eq!(Json::integer(-1).as_i64(), OptionI64::Some(-1));
     }
 
-    // ==================================================================
-    // constructors + predicates  (predicate: basic_true_false / edge_inputs)
-    // ==================================================================
+    // constructors + predicates (predicate: basic_true_false / edge_inputs)
 
     #[test]
     fn predicates_are_mutually_exclusive_for_every_type() {
@@ -297,9 +282,7 @@ mod autotest_generated {
         assert_eq!(j.as_string(), OptionString::Some(AzString::from(huge)));
     }
 
-    // ==================================================================
-    // getters  (getter: basic_access / edge_access)
-    // ==================================================================
+    // getters (getter: basic_access / edge_access)
 
     #[test]
     fn getters_return_none_on_type_mismatch() {
@@ -333,9 +316,7 @@ mod autotest_generated {
         assert_eq!(raw(JsonType::Object, "{not json").raw_string(), "{not json");
     }
 
-    // ==================================================================
-    // Display for Json  (round_trip / serializer)
-    // ==================================================================
+    // Display for Json (round_trip / serializer)
 
     #[test]
     fn display_scalar_values() {
@@ -351,7 +332,7 @@ mod autotest_generated {
 
     #[test]
     fn display_of_non_finite_numbers_is_not_json() {
-        // Characterization: Display is documented as human-readable, NOT JSON.
+        // Characterization: Display is documented as human-readable, not JSON.
         assert_eq!(alloc::format!("{}", Json::number(f64::NAN)), "NaN");
         assert_eq!(alloc::format!("{}", Json::number(f64::INFINITY)), "inf");
         assert_eq!(
@@ -365,7 +346,7 @@ mod autotest_generated {
     #[test]
     fn display_does_not_escape_strings() {
         // Documented caveat on the Display impl: embedded quotes/newlines are
-        // NOT escaped, so the output is deliberately not valid JSON.
+        // not escaped, so the output is deliberately not valid JSON.
         let j = Json::string("a\"b\nc");
         assert_eq!(alloc::format!("{j}"), "\"a\"b\nc\"");
     }
@@ -383,9 +364,7 @@ mod autotest_generated {
         assert_eq!(alloc::format!("{}", raw(JsonType::Array, "")), "");
     }
 
-    // ==================================================================
-    // JsonParseError::fmt  (serializer)
-    // ==================================================================
+    // JsonParseError::fmt (serializer)
 
     #[test]
     fn parse_error_display_with_and_without_position() {
@@ -424,9 +403,7 @@ mod autotest_generated {
         );
     }
 
-    // ==================================================================
-    // JsonKeyValue::create  (other: no_panic_smoke)
-    // ==================================================================
+    // JsonKeyValue::create (other: no_panic_smoke)
 
     #[test]
     fn key_value_create_preserves_key_and_value() {
@@ -447,9 +424,7 @@ mod autotest_generated {
         assert_eq!(kv.value.as_string(), OptionString::Some(az("v")));
     }
 
-    // ==================================================================
-    // copy_from_array  (numeric: zero / min_max / overflow)
-    // ==================================================================
+    // copy_from_array (numeric: zero / min_max / overflow)
 
     #[test]
     fn json_vec_copy_from_array_null_ptr_is_empty_even_at_usize_max_len() {
@@ -512,9 +487,7 @@ mod autotest_generated {
         assert_eq!(v.as_slice()[1].key.as_str(), "");
     }
 
-    // ==================================================================
-    // Json::parse / parse_bytes — malformed input
-    // ==================================================================
+    // Json::parse / parse_bytes - malformed input
 
     #[test]
     #[cfg(feature = "serde-json")]
@@ -670,7 +643,7 @@ mod autotest_generated {
                 .as_i64(),
             OptionI64::Some(i64::MIN)
         );
-        // i64::MAX is NOT: it rounds up to 2^63 on the f64 hop through
+        // i64::MAX is not: it rounds up to 2^63 on the f64 hop through
         // `Number::as_f64()`, so as_i64() reports None (silent precision loss).
         let max = Json::parse("9223372036854775807").expect("i64::MAX");
         assert_eq!(max.as_number(), OptionF64::Some(two_pow_63()));
@@ -719,9 +692,7 @@ mod autotest_generated {
         );
     }
 
-    // ==================================================================
-    // round trips  (round_trip: representative / edge / stable)
-    // ==================================================================
+    // round trips (round_trip: representative / edge / stable)
 
     #[cfg(feature = "serde-json")]
     fn round_trip_corpus() -> Vec<Json> {
@@ -782,12 +753,9 @@ mod autotest_generated {
     #[test]
     #[cfg(feature = "serde-json")]
     fn non_finite_numbers_do_not_survive_to_json_string() {
-        // BUG (characterized, not fixed here): `to_json_string()` promises valid
-        // JSON, but for a non-finite `number_value` it falls back to Rust's float
-        // Display and emits the bare tokens `NaN` / `inf` / `-inf`, which no JSON
-        // parser accepts. `to_serde_value()` handles the same input correctly by
-        // mapping it to `null`. Callers must therefore not assume
-        // `parse(to_json_string(x))` succeeds for a hand-built non-finite number.
+        // `to_json_string()` emits bare `NaN`/`inf`/`-inf` via Rust float Display (unlike
+        // `to_serde_value()`, which maps them to `null`), so callers cannot round-trip non-finite
+        // numbers through `parse(to_json_string(x))`.
         for (n, token) in [
             (f64::NAN, "NaN"),
             (f64::INFINITY, "inf"),
@@ -805,9 +773,7 @@ mod autotest_generated {
         }
     }
 
-    // ==================================================================
     // from_serde_value / to_serde_value
-    // ==================================================================
 
     #[test]
     #[cfg(feature = "serde-json")]
@@ -874,9 +840,7 @@ mod autotest_generated {
         );
     }
 
-    // ==================================================================
-    // Json::array / Json::object  (other: no_panic_smoke)
-    // ==================================================================
+    // Json::array / Json::object (other: no_panic_smoke)
 
     #[test]
     #[cfg(feature = "serde-json")]
@@ -932,15 +896,13 @@ mod autotest_generated {
         );
     }
 
-    // ==================================================================
-    // len / is_empty  (getter + predicate)
-    // ==================================================================
+    // len / is_empty (getter + predicate)
 
     #[test]
     #[cfg(feature = "serde-json")]
     fn len_is_zero_for_scalars_which_makes_is_empty_true() {
         // Characterization: len()/is_empty() are documented "for arrays/objects";
-        // for scalars they report 0 / true, so `is_empty()` is NOT "has no value".
+        // for scalars they report 0 / true, so `is_empty()` is not "has no value".
         for j in [
             Json::null(),
             Json::bool(true),
@@ -965,9 +927,7 @@ mod autotest_generated {
         assert_eq!(raw(JsonType::Array, "{\"a\":1}").len(), 0);
     }
 
-    // ==================================================================
     // get_index / get_key / keys / to_array / to_object
-    // ==================================================================
 
     #[test]
     #[cfg(feature = "serde-json")]
@@ -1069,9 +1029,7 @@ mod autotest_generated {
         assert!(raw(JsonType::Object, "[1]").to_object().is_none());
     }
 
-    // ==================================================================
     // to_json_string / to_string_pretty
-    // ==================================================================
 
     #[test]
     #[cfg(feature = "serde-json")]
@@ -1115,9 +1073,7 @@ mod autotest_generated {
         assert_eq!(raw(JsonType::Array, "").to_string_pretty().as_str(), "");
     }
 
-    // ==================================================================
-    // jq / jq_all  (other: no_panic_smoke)
-    // ==================================================================
+    // jq / jq_all (other: no_panic_smoke)
 
     #[test]
     #[cfg(feature = "serde-json")]
@@ -1172,7 +1128,7 @@ mod autotest_generated {
         let j = Json::parse("{\"a\":[{\"v\":1},{\"v\":2}],\"b\":{\"v\":3},\"c\":7}").expect("doc");
 
         assert_eq!(j.jq_all("/a/*/v").as_ref().len(), 2);
-        // A wildcard over an object iterates its values; scalars contribute nothing.
+        // A wildcard over an object iterates its values; scalars yield no matches.
         assert_eq!(j.jq_all("/*/v").as_ref().len(), 1);
         assert_eq!(j.jq_all("/*").as_ref().len(), 3);
         assert_eq!(j.jq_all("").as_ref().len(), 1);
@@ -1192,9 +1148,7 @@ mod autotest_generated {
         assert_eq!(j.jq_all(&many).as_ref().len(), 0);
     }
 
-    // ==================================================================
-    // jq_all_recursive_depth  (numeric: zero / min_max / overflow)
-    // ==================================================================
+    // jq_all_recursive_depth (numeric: zero / min_max / overflow)
 
     #[test]
     #[cfg(feature = "serde-json")]
@@ -1251,9 +1205,7 @@ mod autotest_generated {
     }
 }
 
-// ======================================================================
-// The order of an object's keys is the document's, not the alphabet's
-// ======================================================================
+// Object key order follows document order, not alphabetical
 #[cfg(test)]
 #[cfg(feature = "serde-json")]
 mod key_order_tests {

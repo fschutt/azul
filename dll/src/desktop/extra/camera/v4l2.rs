@@ -1,32 +1,21 @@
-//! Linux V4L2 camera capture backend for the capture seam, via libv4l2 loaded
-//! at runtime with `libloading` (NO build-time link, so it cross-compiles to
-//! every target and only fails - gracefully - at runtime if libv4l2 is absent).
+//! Linux V4L2 camera capture backend via runtime-loaded `libv4l2` (`libloading`, no static link).
 //!
-//! The dlopen rule, same as `audio/alsa.rs`: `libv4l2.so.0` (fall back to
-//! `libv4l2.so`) is opened lazily and dispatched through fn pointers. We drive
-//! the standard V4L2 capture flow (QUERYCAP / S_FMT / REQBUFS+mmap / STREAMON /
-//! QBUF+DQBUF / STREAMOFF) ourselves with hand-transcribed structs + `_IOWR`
-//! ioctl numbers. We request `V4L2_PIX_FMT_RGB24`; libv4l2 transparently
-//! converts most camera formats (YUYV, MJPEG, ...) to RGB24 for us, which we
-//! then expand to the seam's tightly-packed RGBA8.
+//! Lazily opens `libv4l2.so.0` (falling back to `libv4l2.so`) and drives V4L2 capture via
+//! `ioctl`/`mmap` (`QUERYCAP`, `S_FMT`, `REQBUFS`/`mmap`, `STREAMON`, `QBUF`/`DQBUF`, `STREAMOFF`).
+//! Requests `V4L2_PIX_FMT_RGB24` so libv4l2 converts native camera formats (YUYV, MJPEG, etc.),
+//! then expands rows to tightly packed RGBA8.
 //!
-//! Plugs into `capture_common::register_camera_backend`, so `CameraWidget`
-//! shows the real camera where `/dev/video*` exists; the worker falls back to
-//! its test pattern when `open` returns `0` (no libv4l2 / no device / format
-//! rejected).
+//! Plugs into `capture_common::register_camera_backend`; returning `0` from `open` falls back to
+//! the test pattern.
 
 use core::ffi::{c_char, c_int, c_long, c_ulong, c_void};
 use std::sync::OnceLock;
 
-// ---------------------------------------------------------------------------
 // libv4l2 runtime loader (dlopen, no static link).
-// ---------------------------------------------------------------------------
 
 type OffT = c_long;
 
-/// The handful of libv4l2 symbols the capture flow needs. libv4l2 mirrors the
-/// libc syscalls 1:1 but inserts its format-conversion layer, so we route
-/// open/close/ioctl/mmap/munmap through it rather than calling libc directly.
+/// Resolved `libv4l2` functions mirroring libc syscalls while applying libv4l2's format conversion.
 struct V4l2Fns {
     open: unsafe extern "C" fn(*const c_char, c_int) -> c_int,
     close: unsafe extern "C" fn(c_int) -> c_int,
@@ -53,9 +42,7 @@ fn v4l2() -> Option<&'static V4l2Fns> {
     .map(|(_, f)| f)
 }
 
-// ---------------------------------------------------------------------------
-// V4L2 ABI constants + ioctl numbers (stable Linux UAPI).
-// ---------------------------------------------------------------------------
+// V4L2 ABI constants and ioctl numbers (stable Linux UAPI).
 
 // open() flags.
 const O_RDWR: c_int = 0o2;
@@ -173,7 +160,7 @@ struct v4l2_streamparm {
 
 /// `V4L2_CAP_TIMEPERFRAME`: the device lets the frame interval be set.
 const V4L2_CAP_TIMEPERFRAME: u32 = 0x1000;
-// STREAMON / STREAMOFF take a plain `int` (the buffer type), via _IOW.
+// `VIDIOC_STREAMON` / `VIDIOC_STREAMOFF` take a plain `int` buffer type via `_IOW`.
 fn vidioc_streamon() -> c_ulong {
     ioc(
         IOC_WRITE,
@@ -191,10 +178,8 @@ fn vidioc_streamoff() -> c_ulong {
     )
 }
 
-// ---------------------------------------------------------------------------
 // V4L2 ABI structs (linux/videodev2.h). Sizes/offsets must match the kernel
 // UAPI exactly, since the ioctl numbers above encode `sizeof(struct)`.
-// ---------------------------------------------------------------------------
 
 #[repr(C)]
 struct v4l2_capability {
@@ -283,15 +268,13 @@ struct v4l2_buffer {
 }
 
 impl v4l2_buffer {
-    /// MMAP buffers carry the mmap `offset` in the low word of the `m` union.
+    /// Memory-mapped buffers store the `mmap` offset in the low word of the `m` union.
     fn offset(&self) -> u32 {
         self.m as u32
     }
 }
 
-// ---------------------------------------------------------------------------
 // Capture state behind the seam's `u64` handle.
-// ---------------------------------------------------------------------------
 
 /// One mmap'd capture buffer.
 struct MmapBuf {
@@ -309,11 +292,9 @@ struct V4l2Cam {
     buffers: Vec<MmapBuf>,
 }
 
-/// Open `/dev/video{index}` at `width` x `height`, requesting RGB24 (libv4l2
-/// converts the device's native format for us). Sets up mmap streaming and
-/// starts the stream. Returns a boxed `V4l2Cam` as the opaque handle, or `0` on
-/// any failure (no libv4l2, no device, format/streaming rejected) so the worker
-/// falls back to the test pattern.
+/// Opens `/dev/video{index}` at `width` x `height` in RGB24 and starts mmap streaming.
+///
+/// Returns an opaque `V4l2Cam` handle, or `0` on failure so the worker falls back to the test pattern.
 pub fn open(request: &azul_layout::widgets::capture_common::CaptureRequest) -> u64 {
     let (index, width, height, fps) = (request.index, request.width, request.height, request.fps);
     let f = match v4l2() {
@@ -346,9 +327,7 @@ pub fn open(request: &azul_layout::widgets::capture_common::CaptureRequest) -> u
             return 0;
         }
 
-        // Tear-down helper for the error paths below. Every caller hands the
-        // stage that failed so the fallback to the test pattern names its
-        // cause — these exits were previously fully silent.
+        // Tear-down helper that logs the failing stage before falling back to the test pattern.
         let fail = |fd: c_int, stage: &str| -> u64 {
             crate::plog_warn!(
                 "[camera] /dev/video{}: {} failed ({}) — the widget will show its test pattern",
@@ -489,10 +468,9 @@ pub fn open(request: &azul_layout::widgets::capture_common::CaptureRequest) -> u
     }
 }
 
-/// Capture the next frame: dequeue a filled mmap buffer, expand its RGB24 rows
-/// to tightly-packed RGBA8 into `out`, then re-queue the buffer. `Frame` on
-/// success, `Idle` when no frame arrived within ~1 s (a stalled device is
-/// not the end of the stream), `Ended` on an error (worker stops).
+/// Dequeues one mmap frame, converts RGB24 to RGBA8 in `out`, and re-queues the buffer.
+///
+/// Returns `Frame` on success, `Idle` after ~1 s without a frame, or `Ended` on error.
 pub fn read(handle: u64, out: &mut Vec<u8>) -> azul_layout::widgets::capture_common::CaptureRead {
     use azul_layout::widgets::capture_common::CaptureRead;
     let f = match v4l2() {
@@ -505,7 +483,7 @@ pub fn read(handle: u64, out: &mut Vec<u8>) -> azul_layout::widgets::capture_com
     };
 
     unsafe {
-        // Dequeue a filled buffer, retrying on EAGAIN (non-blocking fd).
+        // Dequeue a filled buffer, retrying on `EAGAIN` (non-blocking fd).
         let mut buf: v4l2_buffer = core::mem::zeroed();
         buf.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         buf.memory = V4L2_MEMORY_MMAP;
@@ -515,9 +493,8 @@ pub fn read(handle: u64, out: &mut Vec<u8>) -> azul_layout::widgets::capture_com
             if (f.ioctl)(cam.fd, vidioc_dqbuf(), &mut buf as *mut _ as *mut c_void) >= 0 {
                 break;
             }
-            // The fd is non-blocking; libv4l2 returns -1 with errno EAGAIN until
-            // a frame is ready. Retry a bounded number of times with a short
-            // sleep so we don't spin forever or block the worker indefinitely.
+            // The fd is non-blocking (`EAGAIN` until a frame is ready); bound retries
+            // so a stalled device yields `Idle` instead of spinning or blocking indefinitely.
             attempts += 1;
             if attempts > 200 {
                 // ~1 s without a frame: a stall, not end-of-stream.

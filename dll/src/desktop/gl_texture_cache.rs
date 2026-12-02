@@ -1,32 +1,9 @@
-//! OpenGL texture cache for external image support.
+//! Thread-local OpenGL texture cache for WebRender external images.
 //!
-//! This module manages OpenGL textures that are registered for use with WebRender's
-//! external image API. Textures are indexed by `ExternalImageId`, which is the single
-//! key type used by WebRender to reference external images.
-//!
-//! ## Architecture
-//!
-//! - Textures are stored as `DocumentId -> ExternalImageId -> TextureEntry`.
-//! - Callers compute the `ExternalImageId` from whatever stable identity they have (a (DomId,
-//!   NodeId) pair via `TextureSlotKey::to_external_image_id`, or an `ImageRefHash` via
-//!   `ExternalImageId { inner: hash.inner as u64 }`).
-//! - Old textures are cleaned up when their epoch is outdated.
-//!
-//! ## Why Stable IDs Matter
-//!
-//! WebRender caches display lists across frames. When a display list references an
-//! `ExternalImageId`, that ID must remain valid and point to the current texture.
-//! If we generate new IDs each frame, cached display lists will reference stale IDs.
-//!
-//! By computing `ExternalImageId` deterministically at the call site, the same DOM
-//! node (or the same `ImageRef`) always gets the same `ExternalImageId`, so
-//! WebRender's cached display lists always work.
-//!
-//! ## Safety
-//!
-//! The TEXTURE_CACHE uses `thread_local!` to enforce single-thread access at
-//! the type level. Textures require an OpenGL context, which is inherently
-//! single-threaded.
+//! Stores textures as `DocumentId -> ExternalImageId -> TextureEntry`, where callers derive
+//! deterministic `ExternalImageId` values (from `(DomId, NodeId)` or `ImageRefHash`) so
+//! WebRender's cached display lists remain valid across frames. Old textures are evicted once
+//! their epoch falls behind. Uses `thread_local!` because OpenGL contexts are single-threaded.
 
 use std::cell::RefCell;
 
@@ -38,10 +15,7 @@ use azul_core::{
     OrderedMap,
 };
 
-/// A stable key for identifying textures bound to a specific DOM node.
-///
-/// This is a small encoder helper: it packs `(DomId, NodeId)` into the single
-/// `ExternalImageId` keyspace used by the cache.
+/// Packs `(DomId, NodeId)` into the cache's `ExternalImageId` keyspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct TextureSlotKey {
     pub dom_id: DomId,
@@ -66,11 +40,8 @@ impl TextureSlotKey {
     }
 }
 
-/// The stable `ExternalImageId` of a background layer's callback frames: the
-/// same layer always draws under the same id, so a new frame of it is new
-/// pixels under the old id. The top bit is set, which neither the image ids
-/// (a counter) nor the node slots (`TextureSlotKey`: the DOM in the high and
-/// the node in the low 32 bits) ever do.
+/// Computes a stable `ExternalImageId` for a background layer's callback frames.
+/// Sets bit 63 to stay disjoint from counter-based image IDs and `(DomId, NodeId)` slot keys.
 pub(crate) fn background_texture_id(slot: &azul_core::resources::BackgroundSlot) -> ExternalImageId {
     use std::hash::{Hash, Hasher};
 
@@ -95,10 +66,7 @@ thread_local! {
     static TEXTURE_CACHE: RefCell<Option<OrderedMap<DocumentId, GlTextureStorage>>> = RefCell::new(None);
 }
 
-/// Insert or update a texture in the cache for a specific DOM node.
-///
-/// Returns the deterministic `ExternalImageId` derived from `(dom_id, node_id)`,
-/// so the same DOM node always references the same external image.
+/// Insert or update a texture for `(dom_id, node_id)`, returning its deterministic `ExternalImageId`.
 pub fn insert_texture_for_node(
     document_id: DocumentId,
     dom_id: DomId,
@@ -111,11 +79,7 @@ pub fn insert_texture_for_node(
     external_image_id
 }
 
-/// Insert or update a texture in the cache under a caller-supplied `ExternalImageId`.
-///
-/// Used when the caller already has a stable `ExternalImageId` (e.g. derived from an
-/// `ImageRefHash`). All texture insertions ultimately funnel through this function so
-/// the cache has a single keyspace.
+/// Insert or update a texture under a caller-supplied `ExternalImageId` (e.g. from `ImageRefHash`).
 pub fn insert_texture_by_id(
     document_id: DocumentId,
     external_image_id: ExternalImageId,
@@ -154,10 +118,8 @@ pub fn keep_alive(
     })
 }
 
-/// Remove all textures with epochs older than the threshold.
-///
-/// This is called after rendering to clean up textures from previous frames.
-/// We keep textures from the current and previous epoch for double-buffering safety.
+/// Remove textures from epochs older than the previous epoch, retaining the current and
+/// previous epochs for double-buffering safety.
 pub fn remove_old_epochs(document_id: &DocumentId, current_epoch: Epoch) {
     TEXTURE_CACHE.with(|cell| {
         let mut cache_opt = cell.borrow_mut();

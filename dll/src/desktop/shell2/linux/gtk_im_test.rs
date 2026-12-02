@@ -1,10 +1,7 @@
-//! libgtk-3 is handed the caret rectangle of a focused text field (X11 with no XIM, Wayland after text-input v3). It
-//! pulls in GDK, Pango, Cairo, GIO and about a hundred more libraries, so a window must not load it when it is
-//! created (the startup timeline measured that load on every start): the first caret position loads it.
+//! Source-level contract ensuring `libgtk-3` (GTK IM) is lazily loaded only on first caret use.
 //!
-//! A window cannot be created in a unit test (it needs a display server), so the sources say it: only the loader
-//! dlopens libgtk-3, and each shell calls the loader from exactly one place, the initialiser of the once-cell that
-//! holds the context.
+//! Loading `libgtk-3` pulls in GDK, Pango, Cairo, and GIO, so X11/Wayland windows must only
+//! invoke `gtk_im::load` inside a `OnceLock` initializer on first text-field caret positioning.
 
 const LOADER: &str = include_str!("gtk_im.rs");
 const X11: &str = include_str!("x11/mod.rs");

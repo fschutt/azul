@@ -1,7 +1,4 @@
-//! CSS `text-justify` property.
-//!
-//! Defines [`LayoutTextJustify`] and its parser [`parse_layout_text_justify`],
-//! used by the CSS property parsing pipeline.
+//! CSS `text-justify` property (`LayoutTextJustify` and `parse_layout_text_justify`).
 
 use alloc::string::{String, ToString};
 use core::fmt;
@@ -17,10 +14,14 @@ use crate::{
 #[repr(C)]
 #[derive(Default)]
 pub enum LayoutTextJustify {
+    /// CSS `text-justify: auto`.
     #[default]
     Auto,
+    /// CSS `text-justify: none`.
     None,
+    /// CSS `text-justify: inter-word`.
     InterWord,
+    /// CSS `text-justify: inter-character`.
     InterCharacter,
     /// Legacy value; the parser maps `"distribute"` to `InterCharacter` per spec.
     /// Retained for `#[repr(C)]` FFI backward compatibility.
@@ -62,9 +63,11 @@ impl fmt::Display for TextJustifyParseError<'_> {
     }
 }
 
+/// Owned parse error returned when parsing a CSS `text justify` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum TextJustifyParseErrorOwned {
+    /// Invalid or unrecognized `text justify` token.
     InvalidValue(AzString),
 }
 
@@ -89,6 +92,7 @@ impl TextJustifyParseErrorOwned {
 }
 
 /// Parses a `text-justify` CSS value string into a [`LayoutTextJustify`].
+///
 /// # Errors
 ///
 /// Returns an error if `input` is not a valid CSS `text-justify` value.
@@ -139,12 +143,7 @@ mod tests {
 mod autotest_generated {
     use super::*;
 
-    // ---------------------------------------------------------------------
-    // Variant table, kept honest by `justify_variant_index`: the match below
-    // is deliberately exhaustive (no `_` arm), so adding a variant to
-    // `LayoutTextJustify` is a compile error here rather than a silently
-    // untested variant in every loop of this module.
-    // ---------------------------------------------------------------------
+    // Exhaustive variant table checked by `justify_variant_index` (no wildcard arm).
 
     const ALL_JUSTIFY: [LayoutTextJustify; 5] = [
         LayoutTextJustify::Auto,
@@ -175,9 +174,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // parse_layout_text_justify — positive controls
-    // ---------------------------------------------------------------------
+    // parse_layout_text_justify - positive controls
 
     #[test]
     fn every_documented_keyword_parses_to_its_variant() {
@@ -226,9 +223,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // parse_layout_text_justify — empty / whitespace / trimming
-    // ---------------------------------------------------------------------
+    // parse_layout_text_justify - empty / whitespace / trimming
 
     #[test]
     fn empty_and_whitespace_only_input_is_rejected_with_an_empty_payload() {
@@ -255,10 +250,8 @@ mod autotest_generated {
         }
     }
 
-    /// `str::trim` is Unicode-aware, so keywords padded with Unicode
-    /// `White_Space` characters (NBSP, ideographic space, NEL) are accepted
-    /// even though CSS whitespace is only space/tab/LF/CR/FF. Pinned as the
-    /// *current* behaviour — it is more lenient than the spec, never stricter.
+    /// Pins current behavior: `str::trim` strips Unicode `White_Space` (NBSP,
+    /// ideographic space, NEL), which is more lenient than CSS whitespace.
     #[test]
     fn unicode_whitespace_padding_is_also_trimmed() {
         assert_eq!(
@@ -309,14 +302,10 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // parse_layout_text_justify — malformed input
-    // ---------------------------------------------------------------------
+    // parse_layout_text_justify - malformed input
 
-    /// CSS keywords are ASCII case-insensitive (css-values-4 §3.1), but this
-    /// parser matches case-sensitively and `parse_css_property` only trims
-    /// (it does not lower-case) before dispatching here. Pinned as the current
-    /// behaviour; see the report accompanying these tests.
+    /// Pins current case-sensitive matching (CSS Values 4 section 3.1 allows
+    /// ASCII case-insensitive keywords, whereas `parse_css_property` only trims).
     #[test]
     fn keyword_matching_is_case_sensitive() {
         for input in [
@@ -497,9 +486,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
     // Round trip: print_as_css_value <-> parse_layout_text_justify
-    // ---------------------------------------------------------------------
 
     #[test]
     fn every_printed_value_parses_back_to_the_same_variant() {
@@ -507,9 +494,8 @@ mod autotest_generated {
             let printed = j.print_as_css_value();
             let reparsed = parse_layout_text_justify(&printed);
             let expected = if j == LayoutTextJustify::Distribute {
-                // Documented, deliberate asymmetry: "distribute" is a legacy
-                // alias that computes to inter-character, so the round trip is
-                // lossy for exactly this one (FFI-only) variant.
+                // Deliberate asymmetry: "distribute" is an FFI-only legacy alias
+                // that computes to inter-character.
                 LayoutTextJustify::InterCharacter
             } else {
                 j
@@ -560,9 +546,7 @@ mod autotest_generated {
         assert_eq!(seen.len(), ALL_JUSTIFY.len());
     }
 
-    // ---------------------------------------------------------------------
     // FormatAsRustCode
-    // ---------------------------------------------------------------------
 
     #[cfg(feature = "codegen")]
     #[test]
@@ -579,9 +563,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
     // Enum invariants: Default, FFI discriminants, Ord / Hash
-    // ---------------------------------------------------------------------
 
     #[test]
     fn default_is_auto() {
@@ -592,10 +574,8 @@ mod autotest_generated {
         );
     }
 
-    /// The `Distribute` variant is documented as retained for `#[repr(C)]` FFI
-    /// backwards compatibility, which only holds if the discriminants keep
-    /// their values. Reordering the enum breaks every compiled C/Python
-    /// binding — so it must break this test first.
+    /// Ensures `#[repr(C)]` discriminants (including the legacy `Distribute`
+    /// variant) keep their exact FFI values.
     #[test]
     fn repr_c_discriminants_are_ffi_stable() {
         assert_eq!(LayoutTextJustify::Auto as u8, 0);
@@ -646,9 +626,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
     // TextJustifyParseError: Display + owned/borrowed conversions
-    // ---------------------------------------------------------------------
 
     /// Nasty payloads reused by the error tests below.
     const NASTY: [&str; 9] = [
@@ -697,7 +675,7 @@ mod autotest_generated {
 
         let huge = "x".repeat(1_000_000);
         let msg = TextJustifyParseError::InvalidValue(huge.as_str()).to_string();
-        // prefix + payload + suffix, with nothing truncated.
+        // prefix + payload + suffix without truncation.
         assert_eq!(
             msg.len(),
             "Invalid text-justify value: ''.".len() + huge.len()

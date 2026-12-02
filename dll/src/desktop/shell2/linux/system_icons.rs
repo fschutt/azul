@@ -1,33 +1,15 @@
-//! The `"system"` icon pack: the DESKTOP's own icons, loaded at startup.
+//! `"system"` icon pack loading freedesktop theme SVGs into live DOM subtrees at startup.
 //!
-//! A freedesktop icon theme is a directory of SVGs on disk
-//! (`/usr/share/icons/<theme>/actions/16/arrow-right.svg`), and the theme the
-//! session actually uses is already discovered
-//! (`SystemStyle::linux.icon_theme`). Loading a handful of them means a
-//! drop-down's arrow, a submenu's indicator and a tree's expander are the same
-//! shapes Qt and GTK draw, instead of the hardcoded glyphs azul reached for
-//! (`"▶"` in the menu renderer, which is a different weight, size and baseline
-//! from every native one).
-//!
-//! Breeze's icons are written to be recoloured — the paths carry
-//! `fill="currentColor"` — so ONE asset serves light and dark, tinted with the
-//! palette we already detected. `currentColor` is substituted textually before
-//! parsing, because it is a CSS cascade value and there is no cascade here.
-//!
-//! Registered under the pack name `system`, addressable either bare
-//! (`arrow-right`, first-match-wins across packs) or explicitly
-//! (`system:arrow-right`) when a name would otherwise collide with an app's
-//! own pack.
+//! Resolves `SystemStyle::linux.icon_theme`, substitutes GTK symbolic `#bebebe`, `.ColorScheme-*`
+//! rules, `currentColor`, and `<use>` references against the detected palette tint, and registers
+//! icons under `"system"` (accessible bare as `arrow-right` or qualified as `system:arrow-right`).
 
 use azul_core::icon::IconProviderHandle;
 use azul_css::{props::basic::color::ColorU, system::SystemStyle};
 
 use crate::desktop::platform_settings::PlatformEnv;
 
-/// The icons worth having: every one is a shape a widget draws today.
-///
-/// Kept small on purpose — this runs on the startup path, and each entry is a
-/// file probe plus an SVG rasterisation.
+/// Standard widget indicator icons probed at startup (kept minimal to limit startup I/O and SVG parsing).
 const WANTED: &[&str] = &[
     // Indicators: submenu arrows, drop-down chevrons, tree expanders,
     // spinner steppers. Four shapes cover all of them.
@@ -38,7 +20,7 @@ const WANTED: &[&str] = &[
     // A menu's checked mark and a checkbox's tick.
     "checkmark",
     "dialog-ok",
-    // Close affordances: a toast's dismiss, an alert's ✕, a CSD close button.
+    // Close affordances: a toast's dismiss, an alert's x, a CSD close button.
     "window-close",
     "dialog-close",
     // Navigation, for back/forward affordances.
@@ -50,22 +32,16 @@ const WANTED: &[&str] = &[
     // A search field's magnifier and a hamburger.
     "edit-find",
     "application-menu",
-    // CSD window controls — the most-looked-at icons in the whole window.
+    // CSD window controls -- the most visible icons in the window.
     "window-minimize",
     "window-maximize",
     "window-restore",
 ];
 
-/// Where freedesktop themes live, most specific first.
-/// The size a `scalable` icon is drawn at when the theme states none.
-///
-/// freedesktop names its directories by NOMINAL size (`actions/16`), and that
-/// number is the size the icon was DESIGNED for - it is what the desktop draws
-/// it at, and what this app must lay it out at. `scalable` has no number, so
-/// an indicator-sized default stands in.
+/// Default nominal pixel size for `scalable` / `symbolic` directories without an explicit numeric size.
 const SCALABLE_NOMINAL_PX: u32 = 16;
 
-/// Every directory an icon may live in, paired with its NOMINAL size.
+/// Returns candidate icon directories paired with their nominal pixel size (most specific first).
 fn icon_theme_dirs(theme: &str, home: &str) -> Vec<(String, u32)> {
     let mut out = Vec::new();
     for root in [
@@ -74,18 +50,8 @@ fn icon_theme_dirs(theme: &str, home: &str) -> Vec<(String, u32)> {
         "/usr/share/icons".to_string(),
         "/usr/local/share/icons".to_string(),
     ] {
-        // The sizes a UI indicator is drawn at. 16 first: these are pixel-hinted
-        // designs, and the 16px variant is the one drawn beside 10-11pt text.
-        //
-        // BOTH directory orders, and the symbolic/scalable trees, because real
-        // themes disagree and we only read SVG. Breeze puts SVGs in
-        // `actions/16`; Mint-Y's `actions/{16,22,24}` are PNG-ONLY and its
-        // only SVGs are in `actions/symbolic`; Adwaita inverts the nesting
-        // entirely (`symbolic/actions`, `scalable/actions`, `16x16/actions`).
-        // Looking only in `{theme}/actions/{16,22,24,scalable}` found nothing
-        // at all in a Mint session, so every system icon silently fell back to
-        // the app's built-ins - at a different nominal size, which is what
-        // "the icons are scaled 2x" looks like.
+        // Search both `{theme}/actions/{size}` (Breeze) and `{theme}/{size}/actions` (Adwaita),
+        // including `symbolic` and `scalable` (Mint-Y only ships SVGs under `actions/symbolic`).
         for (size, nominal) in [
             ("16", 16),
             ("16x16", 16),
@@ -103,22 +69,7 @@ fn icon_theme_dirs(theme: &str, home: &str) -> Vec<(String, u32)> {
     out
 }
 
-/// Read one named icon out of the theme, following the theme's `Inherits`
-/// chain one level (Breeze Dark inherits Breeze, and only some icons are
-/// overridden in the dark variant).
-/// Returns the SVG source and the NOMINAL size of the directory it came from
-/// - the size the desktop draws this icon at. The bitmap is rasterised larger
-/// than that for crispness, so the nominal size has to travel with it or the
-/// icon lays out at its oversampled bitmap size (see
-/// `azul_layout::icon::register_image_icon_sized`).
-/// What OTHER desktops call the same indicator.
-///
-/// [`WANTED`] uses the freedesktop/Breeze spellings, and GNOME-lineage themes
-/// - which is what a Mint, Ubuntu or Fedora desktop actually ships - name half
-/// of them differently. On Mint 22.2 that cost 7 of 17 icons: `arrow-up` does
-/// not exist anywhere in the Mint-Y -> Adwaita chain, `go-up` does; `checkmark`
-/// does not, `object-select` does; `application-menu` does not, `open-menu`
-/// does. Each list is tried in order after the canonical name.
+/// GNOME/Adwaita fallback icon names for freedesktop/Breeze canonical names in [`WANTED`].
 fn icon_name_aliases(name: &str) -> &'static [&'static str] {
     match name {
         "arrow-up" => &["go-up", "pan-up"],
@@ -135,19 +86,11 @@ fn icon_name_aliases(name: &str) -> &'static [&'static str] {
     }
 }
 
-/// The file's bytes, the directory's nominal pixel size, and whether it came
-/// out of a SYMBOLIC tree - which decides whether its placeholder foreground
-/// is substituted (see [`recolour_symbolic_palette`]).
+/// Reads `(svg_bytes, nominal_px, is_symbolic)` across `theme`'s `Inherits` chain; `is_symbolic`
+/// controls placeholder palette substitution in `recolour_symbolic_palette`.
 fn read_icon_svg(theme: &str, name: &str, home: &str) -> Option<(Vec<u8>, u32, bool)> {
-    // The WHOLE inheritance chain, not one level. Mint-Y-Sand inherits
-    // `Mint-Y,Adwaita,gnome,hicolor` and ships no `actions` icons of its own,
-    // so stopping at the first parent stopped exactly one theme short of the
-    // one that has the file. Bounded and visited-checked: `Inherits=` is
-    // user-editable and can be cyclic.
-    // EVERY name on the `Inherits=` line, breadth-first - not just the first.
-    // Mint-Y-Sand inherits `Mint-Y,Adwaita,gnome,hicolor`, and the icons its
-    // own tree lacks are in Adwaita, the SECOND entry: following only the
-    // first left 7 of 17 indicators unresolved.
+    // Walk the full breadth-first `Inherits=` chain (bounded and cycle-checked) because child
+    // themes like Mint-Y-Sand rely on secondary ancestors like Adwaita.
     let mut chain = alloc::vec![theme.to_string()];
     let mut seen = alloc::vec![theme.to_ascii_lowercase()];
     let mut cursor = 0usize;
@@ -170,19 +113,12 @@ fn read_icon_svg(theme: &str, name: &str, home: &str) -> Option<(Vec<u8>, u32, b
     for candidate in core::iter::once(name).chain(icon_name_aliases(name).iter().copied()) {
         for step in &chain {
             for (dir, nominal) in icon_theme_dirs(step, home) {
-                // `foo-symbolic.svg` is how the symbolic trees spell `foo`, and
-                // a symbolic icon is the one meant for exactly this job: a
-                // small, single-colour UI indicator that takes the desktop's
-                // foreground.
+                // Probe both `<name>.svg` and `<name>-symbolic.svg` (symbolic flag if filename or dir is symbolic).
                 for file in [
                     alloc::format!("{dir}/{candidate}.svg"),
                     alloc::format!("{dir}/{candidate}-symbolic.svg"),
                 ] {
                     if let Ok(bytes) = std::fs::read(&file) {
-                        // Either marker counts: freedesktop themes spell it
-                        // both ways - Mint-Y keeps the window controls in
-                        // `actions/symbolic/` AND names them `-symbolic.svg`,
-                        // while some themes only do one.
                         let symbolic =
                             file.ends_with("-symbolic.svg") || dir.contains("/symbolic");
                         return Some((bytes, nominal, symbolic));
@@ -243,39 +179,14 @@ fn icon_theme_parent(theme: &str, home: &str) -> Option<String> {
     None
 }
 
-/// The recursion limit for reference resolution.
-///
-/// An icon that references itself (`<use href="#a">` inside `#a`) is malformed
-/// but perfectly possible, and this code reads FILES FROM DISK that no build
-/// of ours produced. A bound is not defensive programming here, it is the only
-/// thing between a broken theme and a hung startup.
+/// Recursion depth limit when inlining `<use href="#id">` references in untrusted theme SVGs.
 const MAX_REFERENCE_DEPTH: usize = 8;
 
-/// Pre-resolve everything an icon points at, so the markup that reaches the
-/// DOM stands on its own.
-///
-/// A freedesktop icon is not a flat drawing. It carries an embedded
-/// stylesheet (`.ColorScheme-Text { color:#232629; }`), its paths take their
-/// paint from it indirectly (`style="fill:currentColor"` + a
-/// `class="ColorScheme-Text"`), and it may pull shapes in through
-/// `<use href="#id">`. None of those resolve by themselves here: the SVG-to-DOM
-/// path builds nodes, not a cascade, so a `currentColor` that is never
-/// substituted falls through to SVG's default of opaque BLACK - which is
-/// exactly how every themed icon came out black on a dark panel.
-///
-/// So the references are resolved FIRST, in the source:
-///
-/// * `.ColorScheme-Text` is repointed at the palette tint, while `NegativeText` / `PositiveText` /
-///   `NeutralText` keep the colours their author chose (a close button is red on purpose);
-/// * every element's `currentColor` becomes the colour ITS class names, not a single global
-///   substitution - that is what kept the negative red;
-/// * `<use href="#id">` is replaced by the element it names, recursively, to
-///   [`MAX_REFERENCE_DEPTH`].
-///
-/// `url(#gradient)` references are deliberately LEFT ALONE: the definitions
-/// travel with the document, and the DOM renderer resolves them properly
-/// (`SvgNodeData::{LinearGradient, RadialGradient, GradientStop}`) - flattening
-/// them here would throw away the one thing that path does better.
+/// Pre-resolves SVG references so the resulting markup renders standalone as a DOM subtree:
+/// - Inlines `<use href="#id">` up to [`MAX_REFERENCE_DEPTH`]
+/// - Rewrites `.ColorScheme-Text` to `tint` while keeping semantic classes (`NegativeText`, etc.)
+/// - Replaces unclassed `currentColor` with `tint` and strips classed `currentColor` inline attrs
+/// - Leaves `url(#gradient)` intact for DOM gradient rendering (`SvgNodeData`).
 fn resolve_svg_references(svg: &[u8], tint: ColorU) -> Vec<u8> {
     let Ok(text) = core::str::from_utf8(svg) else {
         return svg.to_vec();
@@ -287,25 +198,12 @@ fn resolve_svg_references(svg: &[u8], tint: ColorU) -> Vec<u8> {
     resolve_current_color(&recoloured, &classes, &hex).into_bytes()
 }
 
-/// Turn the icon's `.ColorScheme-* { color: … }` rules into `fill` rules, with
-/// `ColorScheme-Text` repointed at the palette tint.
-///
-/// The rules are KEPT as rules rather than folded into each element, and that
-/// is the point: the fill then comes from the CASCADE, so a `:hover` or
-/// `:focus` rule - the icon's own, or one a widget adds around it - simply
-/// works. Baking the colour into every element's inline style made the glyph
-/// a fixed picture that nothing downstream could restyle, which is why a
-/// desktop's close button could never turn red on hover.
-///
-/// `color` becomes `fill` because that is the property an SVG shape paints
-/// with here (`fill` is an accepted spelling of `background-color`); the
-/// authored `color` would set text colour and paint nothing.
+/// Rewrites `.ColorScheme-* { color: ... }` rules to `fill` rules (with `ColorScheme-Text` set
+/// to `tint`), keeping CSS rules intact so `:hover`/`:focus` overrides work via cascade.
 fn rewrite_color_scheme_rules(text: &str, classes: &[(String, String)]) -> String {
     let mut out = text.to_string();
     for (name, value) in classes {
-        // Rewrite `.<name> { … color: <old> … }` in place. Only the FIRST
-        // declaration block per class is touched, which is the only one a
-        // freedesktop icon has.
+        // Rewrite the first `.<name> { ... color: <old> ... }` block in place.
         let Some(class_at) = out.find(&alloc::format!(".{name}")) else {
             continue;
         };
@@ -324,24 +222,8 @@ fn rewrite_color_scheme_rules(text: &str, classes: &[(String, String)]) -> Strin
     out
 }
 
-/// The GTK SYMBOLIC PALETTE: the placeholder colours a `*-symbolic.svg`
-/// paints with, so that whoever draws it can substitute its own.
-///
-/// `gtk-encode-symbolic-svg` fixes four: `#bebebe` is the FOREGROUND, and
-/// `#4e9a06` / `#f57900` / `#cc0000` are success / warning / error. Only the
-/// foreground is substituted here - azul has no palette entry for the other
-/// three, and the values the icon's author chose are already the right ones,
-/// so rewriting them would be inventing a colour rather than resolving a
-/// reference.
-///
-/// `read_icon_svg` has always PREFERRED `<name>-symbolic.svg` for exactly
-/// this reason ("a small, single-colour UI indicator that takes the desktop's
-/// foreground") and nothing ever took it: the glyph kept the placeholder. On
-/// Mint-Y that is `#bebebe` on an `#ececec` titlebar - the maximize square
-/// washed out, and the minimize bar (8 units by 1) invisible.
-///
-/// Applied ONLY to a file that came out of a symbolic tree. A full-colour
-/// icon's grey is a grey its artist meant.
+/// GTK symbolic foreground placeholder (`#bebebe`), substituted with `tint` for symbolic trees
+/// only; semantic colors (`#4e9a06`, `#f57900`, `#cc0000`) and full-color icons stay intact.
 const SYMBOLIC_FOREGROUND: &str = "#bebebe";
 
 fn recolour_symbolic_palette(svg: &[u8], tint: ColorU) -> Vec<u8> {
@@ -368,12 +250,8 @@ fn hex_of(c: ColorU) -> String {
     alloc::format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
 }
 
-/// The `.ColorScheme-*` class colours declared in the icon's own `<style>`
-/// block, with `ColorScheme-Text` repointed at the palette tint.
-///
-/// Everything else keeps its authored value: `NegativeText` is the red a
-/// close/delete icon is drawn in, and repainting it in the window's text
-/// colour would erase the one thing that marks it as destructive.
+/// Extracts `.ColorScheme-*` class colors from `<style>`, repointing `ColorScheme-Text` to `tint_hex`
+/// while preserving semantic colors such as `NegativeText`.
 fn color_scheme_classes(text: &str, tint_hex: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut rest = text;
@@ -397,12 +275,7 @@ fn color_scheme_classes(text: &str, tint_hex: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Replace `currentColor` inside each element with the colour that element's
-/// `class` resolves to (falling back to the tint).
-///
-/// Scoped per element rather than globally: a single document mixes
-/// `ColorScheme-Text` paths with `ColorScheme-NegativeText` ones, and one
-/// blanket substitution paints the whole icon in the same colour.
+/// Resolves `currentColor` per element based on its `class` (falling back to `tint_hex`).
 fn resolve_current_color(text: &str, classes: &[(String, String)], tint_hex: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -412,14 +285,10 @@ fn resolve_current_color(text: &str, classes: &[(String, String)], tint_hex: &st
         let end = rest.find('>').map_or(rest.len(), |e| e + 1);
         let (tag, after) = rest.split_at(end);
         if element_color(tag, classes).is_some() {
-            // The element names a class, and that class now carries the fill.
-            // Its inline `currentColor` has to GO rather than be substituted:
-            // an inline declaration beats a class rule, so leaving it there
-            // would pin the colour and defeat every `:hover` rule downstream.
+            // Strip inline `currentColor` so the class rule controls paint and `:hover` can override it.
             out.push_str(&strip_current_color_declarations(tag));
         } else {
-            // No class to inherit from: SVG's `currentColor` has nothing to
-            // resolve against here, so the palette tint stands in.
+            // Unclassed element: substitute `currentColor` with the palette tint directly.
             out.push_str(&tag.replace("currentColor", tint_hex));
         }
         rest = after;
@@ -445,7 +314,7 @@ fn strip_current_color_declarations(tag: &str) -> String {
     out
 }
 
-/// The colour one element's `class` attribute resolves to.
+/// Returns the color resolved from an element's `class` attribute.
 fn element_color(tag: &str, classes: &[(String, String)]) -> Option<String> {
     let class_at = tag.find("class=")?;
     let after = &tag[class_at + "class=".len()..];
@@ -458,11 +327,7 @@ fn element_color(tag: &str, classes: &[(String, String)]) -> Option<String> {
         .find_map(|n| classes.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone()))
 }
 
-/// Replace `<use href="#id">` with the element it names, to `depth` levels.
-///
-/// The DOM path models `<use>` (`SvgNodeData::Use`) but resolving it needs the
-/// document, which the icon renderer does not hand it - so the reference is
-/// pre-resolved here, where the whole file is in scope.
+/// Inlines `<use href="#id">` elements up to `depth` levels while the full SVG document is in scope.
 fn inline_use_elements(text: &str, depth: usize) -> String {
     if depth == 0 || !text.contains("<use") {
         return text.to_string();
@@ -480,8 +345,7 @@ fn inline_use_elements(text: &str, depth: usize) -> String {
                 out.push_str(&target);
                 substituted = true;
             }
-            // A dangling reference: drop the `<use>` rather than emit markup
-            // pointing at nothing.
+            // Drop dangling `<use>` references.
             None => {}
         }
         rest = after;
@@ -509,12 +373,7 @@ fn referenced_id(tag: &str) -> Option<String> {
     None
 }
 
-/// The full source of the element carrying `id`, children included.
-///
-/// A depth counter over `<`/`>` rather than a parse: the input is already
-/// well-formed XML by the time it gets here (the theme ships it, and a
-/// malformed file simply fails to parse later), and this runs once per icon at
-/// startup.
+/// Extracts the full XML subtree for `id` using tag-depth scanning (assumes theme XML is well-formed).
 fn element_with_id(text: &str, id: &str) -> Option<String> {
     let needle = alloc::format!("id=\"{id}\"");
     let at = text.find(&needle)?;
@@ -550,11 +409,7 @@ fn element_with_id(text: &str, id: &str) -> Option<String> {
     Some(rest[..cursor].to_string())
 }
 
-/// Load the desktop's icons into the `"system"` pack.
-///
-/// Best-effort by design: a session with no icon theme, a theme that ships no
-/// SVGs, or a build without the rasteriser simply registers nothing, and every
-/// caller keeps the glyph fallback it already had.
+/// Loads desktop theme icons into the `"system"` pack (best-effort; missing themes leave callers with built-in glyphs).
 pub fn register_system_icons(
     provider: &mut IconProviderHandle,
     style: &SystemStyle,
@@ -590,16 +445,7 @@ pub fn register_system_icons(
     );
 }
 
-/// Re-read the desktop's icons into a LIVE provider after a theme change.
-///
-/// `register_system_icons` runs once, at `App::create`, against the provider
-/// handle the config owns - and the artwork it produces is theme-dependent
-/// twice over: KDE ships `breeze` and `breeze-dark` as two directories, and
-/// the tint comes from the palette. A session that switched to dark kept
-/// serving the light-tinted set, which is dark glyphs on a dark panel.
-///
-/// Cheap when nothing moved: the render cache is keyed by (theme, tint), so a
-/// call that changes neither costs one map lookup and a clone of the handles.
+/// Refreshes `"system"` pack icons on a live provider when theme or tint changes (`rendered_icons` cache makes no-op calls cheap).
 pub(crate) fn refresh_system_icons(
     provider: &azul_core::icon::SharedIconProvider,
     style: &SystemStyle,
@@ -616,8 +462,7 @@ pub(crate) fn refresh_system_icons(
     let (icons, from_cache) =
         rendered_icons(theme.as_str(), tint, env.home().unwrap_or_default());
     if from_cache {
-        // Same theme AND same tint: what is registered is already right, and
-        // re-registering would only flush the resolution cache for nothing.
+        // Cache hit on `(theme, tint)`: keep existing registered icons without flushing caches.
         return;
     }
     let mut count = 0usize;
@@ -639,28 +484,10 @@ pub(crate) fn refresh_system_icons(
     );
 }
 
-/// One prepared icon: its name and its self-contained SVG markup.
-///
-/// MARKUP, not pixels. The icon is spliced into the DOM as a live `<svg>`
-/// subtree, so it scales with the display instead of being resampled from a
-/// bitmap, and - the reason this changed - CSS reaches it: a `:hover` on the
-/// button recolours the glyph, which a rasterised icon can never do.
+/// Prepared `(name, resolved_svg_markup)` spliced as a live `<svg>` DOM subtree so DPI scaling and CSS `:hover` work.
 type PreparedIcon = (String, String);
 
-/// The rendered icon set for a theme, CACHED BY THEME.
-///
-/// Keyed by `(icon theme, tint)` because both change together and both change
-/// the pixels: KDE ships `breeze` and `breeze-dark` as two directories, and a
-/// colour-scheme switch repoints `Icons/Theme` at the other one AND moves the
-/// foreground colour the icons are tinted with. Without the key, a session
-/// that started light kept serving light-tinted icons after the switch -
-/// dark glyphs on a dark panel.
-///
-/// Cached rather than re-read because this is not cheap: a file probe per
-/// icon, an XML parse, a layout pass and a rasterisation, times
-/// `WANTED.len()`. A switch BACK to the previous theme re-renders rather than
-/// serving a stale entry - the cache holds one theme, which is the only one
-/// that can be on screen.
+/// Prepares and caches the icon pack keyed by `(icon_theme, tint)` so theme/palette switches invalidate cleanly.
 fn rendered_icons(theme: &str, tint: ColorU, home: &str) -> (Vec<PreparedIcon>, bool) {
     use std::sync::Mutex;
 
@@ -677,15 +504,7 @@ fn rendered_icons(theme: &str, tint: ColorU, home: &str) -> (Vec<PreparedIcon>, 
         }
     }
 
-    // THROUGH THE SAME RESOLUTION as every theme icon, not raw.
-    //
-    // This glyph is written here rather than read from the theme, and it was
-    // pushed straight into the pack while the loop below resolved everything
-    // else - so its `.ColorScheme-Text { color: … }` rule was never turned
-    // into a `fill`, and its `fill:currentColor` never resolved. It parsed, it
-    // laid out, it had a viewBox and a size, and it painted NOTHING: the close
-    // button was simply missing from the title bar while minimize and maximize
-    // were there.
+    // Resolve titlebar-close through the SVG pipeline so `.ColorScheme-Text` / `currentColor` convert to `fill`.
     let close_glyph = String::from_utf8(resolve_svg_references(
         titlebar_close_glyph(tint).as_bytes(),
         tint,
@@ -696,10 +515,7 @@ fn rendered_icons(theme: &str, tint: ColorU, home: &str) -> (Vec<PreparedIcon>, 
         let Some((svg, _nominal_px, symbolic)) = read_icon_svg(theme, name, home) else {
             continue;
         };
-        // A symbolic icon's `#bebebe` is a PLACEHOLDER, not a colour, so it is
-        // substituted before the `.ColorScheme-*` / `currentColor` references
-        // are resolved - those are the KDE spelling of the same idea, and an
-        // icon may carry either.
+        // Substitute symbolic `#bebebe` placeholder before resolving `.ColorScheme-*` / `currentColor`.
         let svg = if symbolic {
             recolour_symbolic_palette(&svg, tint)
         } else {
@@ -715,26 +531,8 @@ fn rendered_icons(theme: &str, tint: ColorU, home: &str) -> (Vec<PreparedIcon>, 
     (out, false)
 }
 
-/// The TITLEBAR's close glyph: a plain cross, in the titlebar text colour.
-///
-/// Not the theme's `window-close`, and that is the point. A freedesktop theme
-/// draws `window-close` as a red circled X - correct for the ACTION ("close
-/// this document", in a menu or a task manager), wrong for a window control,
-/// which is why a titlebar built from it reads as permanently alarmed. KDE
-/// does not use a second icon for the hover state either: its window buttons
-/// do not come from the icon theme at all (`breezedecoration.so` paints them),
-/// as a plain cross in the titlebar's foreground colour with a RED BACKGROUND
-/// on hover - the colour already detected as
-/// `TitlebarMetrics::close_button_hover_background`.
-///
-/// So the resting glyph is neutral and the red is the button's hover fill,
-/// which is what every desktop actually does. The cross is drawn here rather
-/// than lifted out of the theme's file: the artwork in an icon theme is
-/// licensed work, and a symmetric X of round numbers is not something to
-/// copy.
-///
-/// It carries `.ColorScheme-Text` like every theme icon, so the same tinting
-/// and the same `:hover` restyling apply to it.
+/// Neutral cross glyph for the titlebar close button using `.ColorScheme-Text` (theme `window-close`
+/// is a red document-close icon, whereas window controls supply red via hover fill).
 fn titlebar_close_glyph(tint: ColorU) -> String {
     alloc::format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
@@ -746,38 +544,14 @@ fn titlebar_close_glyph(tint: ColorU) -> String {
     )
 }
 
-/// One theme SVG -> a live DOM subtree.
-///
-/// NOT a bitmap. The XML parser maps `<path>`, `<use>`, `<linearGradient>` and
-/// `<stop>` onto real DOM nodes, an `<svg>` carries its viewBox and intrinsic
-/// size, and a shape's `fill`/`stroke` are ordinary CSS clipped to the
-/// geometry - so an icon can simply BE part of the document. Three things fall
-/// out of that, and all three were wrong with a raster:
-///
-///   * it scales with the display instead of being resampled from a fixed bitmap, so a 16px glyph
-///     is sharp at any DPI and any zoom;
-///   * CSS reaches it. A `:hover` on the button recolours the glyph, which is how a desktop's close
-///     button turns red - a rasterised icon has its colours baked and can never do it;
-///   * there is nothing to cache, invalidate or garbage-collect on the GPU.
+/// Parses SVG markup into a live DOM subtree (scalable at any DPI and restylable by CSS `:hover`).
 fn icon_dom(markup: &str) -> Option<azul_core::dom::Dom> {
     let parsed = azul_layout::xml::parse_xml(markup).ok()?;
     Some(unwrap_icon_document(azul_layout::xml::dom_from_parsed_xml(parsed)))
 }
 
-/// An icon is a SUBTREE, not a document.
-///
-/// `str_to_dom_unstyled` wraps whatever it parses in `<html><body>`, because
-/// its job is to turn a string into a page. An icon's `<svg>` is then spliced
-/// into a button WITH that wrapper - and `<body>` carries the UA margin of
-/// 8px on every side, so a 16x16 glyph inside a 32x24 window control was
-/// pushed to (8, 8) of a box whose centre is (8, 4): measured on the widgets
-/// demo, the maximize square sat 4px below the middle of its button and the
-/// close glyph, which is azul's own markup and not a themed file, sat
-/// somewhere else again.
-///
-/// The wrapper is peeled off while it is a single-child `<html>` or `<body>`,
-/// and the document's stylesheet travels with what is left - an icon that
-/// declared its colours in a `<style>` block must keep them.
+/// Strips single-child `<html>`/`<body>` wrappers from parsed SVG DOM while preserving accumulated
+/// `<style>` CSS (avoids `<body>`'s 8 px UA margin inside icon slots).
 fn unwrap_icon_document(dom: azul_core::dom::Dom) -> azul_core::dom::Dom {
     use azul_core::dom::NodeType;
 
@@ -819,14 +593,9 @@ mod tests {
         String::from_utf8(resolve_svg_references(svg.as_bytes(), TINT)).unwrap()
     }
 
-    /// Breeze's icons are authored for recolouring - the paths say
-    /// `fill="currentColor"` and the stylesheet sets `.ColorScheme-Text`.
-    /// Neither resolves by itself here, so the reference is resolved in the
-    /// SOURCE - but into the RULE, not onto the element.
-    ///
-    /// That is the difference between a glyph that can be restyled and a
-    /// fixed picture: an inline declaration beats a class rule, so a baked
-    /// `fill` would pin the colour and defeat every `:hover` a widget adds.
+    /// Breeze icons use `fill="currentColor"` with `.ColorScheme-Text` rules.
+    /// Resolve references in the CSS rule rather than baking an inline `fill`,
+    /// which would override `:hover` class styles.
     #[test]
     fn the_tint_lands_in_the_class_rule_not_on_the_element() {
         let text = resolved(
@@ -852,9 +621,8 @@ mod tests {
         );
     }
 
-    /// THE bug a single global substitution causes: one document mixes
-    /// `ColorScheme-Text` with `ColorScheme-NegativeText`, and a close icon is
-    /// red ON PURPOSE. Each class keeps its own colour.
+    /// Preserve distinct classes (e.g., `ColorScheme-Text` and
+    /// `ColorScheme-NegativeText`) so each keeps its own color.
     #[test]
     fn each_class_keeps_its_own_colour() {
         let text = resolved(
@@ -879,9 +647,8 @@ mod tests {
         assert!(text.contains(r#"class="ColorScheme-NegativeText""#));
     }
 
-    /// An element with no class still has to resolve to SOMETHING    /// An element with no class
-    /// still has to resolve to SOMETHING - the SVG default is opaque black, which is invisible
-    /// on a dark panel.
+    /// Elements without a class still resolve `currentColor` instead of
+    /// falling back to SVG's default opaque black.
     #[test]
     fn an_unclassed_element_falls_back_to_the_tint() {
         let text = resolved(r#"<svg><path style="fill:currentColor"/></svg>"#);
@@ -903,8 +670,7 @@ mod tests {
         assert!(!text.contains("<use"), "no unresolved <use> may survive");
     }
 
-    /// A `<use>` pointing at nothing must not leave markup addressing a
-    /// missing id, and must not loop.
+    /// Dangling or cyclic `<use>` references must be dropped cleanly without looping.
     #[test]
     fn a_dangling_or_self_referential_use_terminates() {
         let dangling = resolved(r##"<svg><use href="#nope"/></svg>"##);
@@ -915,9 +681,7 @@ mod tests {
         assert!(cyclic.contains("<svg"), "must still return markup");
     }
 
-    /// Gradients are LEFT ALONE on purpose: the definitions travel with the
-    /// document and the DOM renderer resolves them properly. Rewriting them
-    /// here would throw away the one thing that path does better.
+    /// Gradient definitions stay intact so the DOM renderer can resolve them.
     #[test]
     fn gradient_references_are_left_for_the_dom_renderer() {
         let text = resolved(
@@ -931,13 +695,8 @@ mod tests {
         );
     }
 
-    /// The whole point: a theme SVG becomes a live DOM subtree with real
-    /// shape nodes - not a bitmap, and not a stub.
-    ///
-    /// Asserted on the STRUCTURE rather than on pixels, because the structure
-    /// is what makes the rest possible: shape nodes are what the renderer
-    /// paints, what CSS can restyle on `:hover`, and what scales with the
-    /// display.
+    /// Theme SVGs parse into live DOM shape subtrees rather than bitmaps,
+    /// enabling CSS `:hover` restyling and display scaling.
     #[test]
     fn a_theme_svg_becomes_a_dom_with_shape_nodes() {
         let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
@@ -965,14 +724,8 @@ mod tests {
         assert_eq!(paths, 1, "and so does its shape");
     }
 
-    /// The titlebar's close glyph is a NEUTRAL cross, not the theme's red
-    /// circled X.
-    ///
-    /// `window-close` in an icon theme is the "close this document" ACTION and
-    /// is red at rest; a titlebar built from it reads as permanently alarmed.
-    /// The desktop's own titlebar draws a plain cross in the foreground colour
-    /// and supplies the red as a HOVER FILL, which is what the button style
-    /// does - so the glyph must carry the tint and nothing else.
+    /// The titlebar close glyph is a neutral cross using foreground color
+    /// rather than the red `window-close` action icon; hover fill provides the red.
     #[test]
     fn the_titlebar_close_glyph_is_neutral_and_takes_the_tint() {
         let glyph = titlebar_close_glyph(TINT);
@@ -989,13 +742,8 @@ mod tests {
             "it is classed like every theme icon, so the same tinting and the same :hover \
              restyling reach it: {glyph}"
         );
-        // ... and the icon that is actually REGISTERED paints.
-        //
-        // This used to resolve `glyph` by hand and assert the result parsed -
-        // which is not what the pack contained. The pack got the RAW glyph,
-        // `currentColor` never resolved, and the close button painted nothing
-        // while this test stayed green. Read the registered markup instead, so
-        // the premise is the shipped one.
+        // Read the registered markup directly so `currentColor` resolution matches
+        // what the icon pack actually ships.
         let (icons, _) = rendered_icons("definitely-not-a-real-theme", TINT, "/nonexistent-home");
         let (_, registered) = icons
             .iter()
@@ -1013,8 +761,7 @@ mod tests {
         assert!(icon_dom(registered).is_some(), "the glyph must parse");
     }
 
-    /// It is REGISTERED, under a name of its own - the theme's action icon
-    /// stays reachable for the decorative uses that want it.
+    /// The theme action icon remains registered under its own name.
     #[test]
     fn the_titlebar_glyph_is_registered_beside_the_theme_icons() {
         let (icons, _) = rendered_icons("definitely-not-a-real-theme", TINT, "/nonexistent-home");
@@ -1039,8 +786,7 @@ mod tests {
         );
     }
 
-    /// The search covers the per-size directories a freedesktop theme uses,
-    /// user themes before system ones — a user override must win.
+    /// Searches per-size freedesktop directories with user themes ahead of system themes.
     #[test]
     fn the_search_path_prefers_user_themes_and_covers_the_size_dirs() {
         let dirs = icon_theme_dirs("breeze-dark", "/home/user");
@@ -1057,15 +803,13 @@ mod tests {
         }
     }
 
-    /// Each directory carries the NOMINAL size freedesktop names it by - the
-    /// size the desktop draws that icon at, which has to survive the trip to
-    /// the icon provider or the icon lays out at its oversampled bitmap size.
+    /// Preserves the nominal freedesktop directory size so icons do not lay out
+    /// at their oversampled bitmap size.
     #[test]
     fn every_size_directory_reports_the_size_it_is_named_after() {
         for (dir, nominal) in icon_theme_dirs("breeze", "/home/user") {
-            // Both nestings are searched - `{theme}/actions/16` (Breeze) and
-            // `{theme}/16x16/actions` (Adwaita) - so the SIZE segment is
-            // whichever of the last two is not the category.
+            // Support both `{theme}/actions/16` (Breeze) and `{theme}/16x16/actions`
+            // (Adwaita) by picking the non-category segment as the nominal size.
             let mut tail = dir.rsplit('/');
             let last = tail.next().unwrap_or("");
             let prev = tail.next().unwrap_or("");
@@ -1087,9 +831,8 @@ mod tests {
         }
     }
 
-    /// Every indicator [`WANTED`] asks for must be reachable under SOME name a
-    /// GNOME-lineage theme actually ships, or it silently falls back to the
-    /// app's own icon at a different size.
+    /// Every entry in [`WANTED`] must resolve in GNOME-lineage themes rather than
+    /// falling back to the app icon.
     #[test]
     fn the_gnome_spellings_are_reachable_for_every_breeze_name() {
         for name in [
@@ -1111,10 +854,8 @@ mod tests {
         assert!(icon_name_aliases("application-menu").contains(&"open-menu"));
     }
 
-    /// The lookup only reads SVG, and themes disagree wildly about where SVGs
-    /// live. Mint-Y's `actions/{16,22,24}` are PNG-only and its SVGs are in
-    /// `actions/symbolic`; Adwaita nests the other way round. Searching one
-    /// layout found nothing on a Mint desktop.
+    /// Covers both SVG locations across themes: `actions/symbolic` (e.g., Mint-Y,
+    /// where `actions/{16,22,24}` are PNG-only) and `{theme}/{size}x{size}/actions`.
     #[test]
     fn the_search_covers_both_directory_nestings_and_the_symbolic_trees() {
         let dirs: Vec<String> = icon_theme_dirs("Mint-Y", "/home/user")
@@ -1131,18 +872,9 @@ mod tests {
         assert!(has("/Mint-Y/scalable/actions"), "Adwaita-style scalable");
         assert!(has("/Mint-Y/16x16/actions"), "Adwaita-style size dir");
     }
-    /// GTK's symbolic icons carry a PLACEHOLDER foreground, not a colour:
-    /// `#bebebe` is the documented stand-in that the consumer replaces with
-    /// its own foreground (the same contract `gtk-encode-symbolic-svg`
-    /// enforces, alongside `#4e9a06`/`#f57900`/`#cc0000` for
-    /// success/warning/error). `read_icon_svg` already prefers
-    /// `<name>-symbolic.svg` and says so - "a small, single-colour UI
-    /// indicator that takes the desktop's foreground" - but nothing ever
-    /// took it.
-    ///
-    /// MEASURED on Mint-Y (2026-09-22): the titlebar's maximize glyph drew
-    /// in `#bebebe` on an `#ececec` bar, and the minimize glyph - an 8x1 bar
-    /// - was invisible outright. Both files are exactly this shape.
+    /// GTK symbolic icons use `#bebebe` as the placeholder foreground color
+    /// (per `gtk-encode-symbolic-svg`, alongside `#4e9a06`/`#f57900`/`#cc0000`
+    /// for success/warning/error) and must be recolored to the desktop foreground.
     #[test]
     fn a_symbolic_icons_placeholder_foreground_becomes_the_desktops_colour() {
         // Mint-Y's window-minimize-symbolic.svg, cut down to the one path.
@@ -1159,10 +891,8 @@ mod tests {
         );
     }
 
-    /// The other three placeholders name SEMANTIC colours a desktop assigns
-    /// on its own; azul has no palette entry for them, and the values the
-    /// author chose are already the right ones. Leaving them alone is the
-    /// decision, so it is pinned.
+    /// Semantic status colors (`#4e9a06`/`#f57900`/`#cc0000`) are kept intact
+    /// because Azul has no separate palette entries for them.
     #[test]
     fn the_semantic_placeholders_keep_the_colours_their_author_chose() {
         let svg = r##"<svg><path style="fill:#cc0000"/><path style="fill:#4e9a06"/></svg>"##;
@@ -1171,25 +901,16 @@ mod tests {
         assert!(out.contains("#cc0000") && out.contains("#4e9a06"), "{out}");
     }
 
-    /// A NON-symbolic icon is full-colour artwork; a grey in it is a grey the
-    /// artist meant. The recolouring is reached only through the symbolic
-    /// flag `read_icon_svg` returns, and this pins that the function itself
-    /// is the only thing that ever rewrites a placeholder.
+    /// Non-symbolic full-color icons keep `#bebebe` unchanged; only icons marked
+    /// symbolic by `read_icon_svg` are recolored.
     #[test]
     fn the_recolouring_is_not_part_of_reference_resolution() {
         let out = resolved(r##"<svg><path style="fill:#bebebe"/></svg>"##);
         assert!(out.contains("#bebebe"), "{out}");
     }
 
-    /// An icon is a SUBTREE, not a document. `str_to_dom_unstyled` wraps what
-    /// it parses in `<html><body>` because its job is to make a page, and
-    /// `<body>` carries the UA 8px margin - which, inside a 32x24 window
-    /// control, pushed a 16x16 glyph to (8, 8) of a box whose centre is
-    /// (8, 4). MEASURED on the widgets demo, 2026-09-22: the icon's `<body>`
-    /// box came out at (548, 13.5) in a button at (540, 5.5).
-    ///
-    /// NEGATIVE CONTROL: return `dom_from_parsed_xml(parsed)` unchanged and
-    /// the root here is `Html`.
+    /// Icons are DOM subtrees, not full `<html><body>` documents whose UA
+    /// 8px `<body>` margin shifts small glyphs off-center inside window controls.
     #[test]
     fn an_icon_is_its_own_root_not_a_document_body() {
         use azul_core::dom::NodeType;
