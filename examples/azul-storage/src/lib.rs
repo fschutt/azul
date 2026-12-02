@@ -96,6 +96,8 @@ pub mod quarantine;
 /// what a device does with its memory of the drive after a restore. Pure.
 pub mod restore;
 pub mod s3;
+/// A drive over a tree of documents the platform keeps for the person (a folder the system granted to the app).
+pub mod saf;
 pub mod scoped;
 /// The one place for what a program keeps for a while and nobody asked for: private, named by
 /// its owner process, swept.
@@ -133,6 +135,9 @@ pub mod azul_transport;
 /// S3 over iroh through azul's iroh endpoint.
 #[cfg(feature = "azul")]
 pub mod azul_iroh;
+/// A tree of documents the platform keeps ([`saf::DocumentTree`]) over azul's `Documents`.
+#[cfg(feature = "azul")]
+pub mod azul_documents;
 
 /// The one tokio runtime the async back-ends (OpenDAL, the database drivers) run on.
 #[cfg(any(feature = "opendal", feature = "sql"))]

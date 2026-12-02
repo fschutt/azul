@@ -18,6 +18,7 @@
 #   selftest_check  AzSelfTest against the bindings of this api.json: cargo check (its lib, binary and tests)
 #   selftest_tests  the host tests of AzSelfTest, linked against the real library (a debug build of azul-dll)
 #   selftest_clippy  clippy -D warnings of AzSelfTest alone (--no-deps)
+#   storage    SafDrive (examples/azul-storage/src/saf.rs): its unit tests and the drive census, the adapter over azul's Documents, clippy
 #   contracts  the dll/tests source contracts of the work (they read the Java and Rust sources as text; cargo builds the crate first)
 #   python     scripts/test_documents_manifest.py (the filters and the plist generated from the app declarations) and the demo manifest checks
 # The workspace tests of css / core / layout / webrender in full (the gate before a push) and the Android / iOS compile checks
@@ -236,6 +237,23 @@ selftest_tests() {
   return "$code"
 }
 run selftest_tests selftest_tests
+
+storage() {
+  # SafDrive (a Drive over a granted tree of documents) and its adapter over azul's Documents: the unit tests against a tree in memory,
+  # the classification of every shipped Drive (drive_coverage), the adapter against the bindings of this api.json, the crate's lints
+  local code=0
+  cargo test -p azul-storage --lib --no-fail-fast -- saf drive_coverage 2>&1 | tee storage-tests.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  cargo run -r -p azul-doc -- codegen all || return 1
+  local stub
+  stub="$(mktemp -d)"
+  : > "$stub/libazul.so"
+  AZ_LINK_PATH="$stub/libazul.so" cargo check -p azul-storage --features azul || code=1
+  AZ_LINK_PATH="$stub/libazul.so" cargo clippy -p azul-storage --features azul --all-targets --no-deps -- -D warnings 2>&1 | tee storage-clippy.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  return "$code"
+}
+run storage storage
 
 contracts() {
   cargo run -r -p azul-doc -- codegen all || return 1
