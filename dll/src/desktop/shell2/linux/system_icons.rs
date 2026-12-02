@@ -86,48 +86,73 @@ fn icon_name_aliases(name: &str) -> &'static [&'static str] {
     }
 }
 
-/// Reads `(svg_bytes, nominal_px, is_symbolic)` across `theme`'s `Inherits` chain; `is_symbolic`
-/// controls placeholder palette substitution in `recolour_symbolic_palette`.
-fn read_icon_svg(theme: &str, name: &str, home: &str) -> Option<(Vec<u8>, u32, bool)> {
-    // Walk the full breadth-first `Inherits=` chain (bounded and cycle-checked) because child
-    // themes like Mint-Y-Sand rely on secondary ancestors like Adwaita.
-    let mut chain = alloc::vec![theme.to_string()];
-    let mut seen = alloc::vec![theme.to_ascii_lowercase()];
-    let mut cursor = 0usize;
-    while cursor < chain.len() && chain.len() < 16 {
-        let step = chain[cursor].clone();
-        cursor += 1;
-        for parent in icon_theme_parents(&step, home) {
-            let key = parent.to_ascii_lowercase();
-            if seen.contains(&key) {
-                continue;
+/// Where the icons of one theme are looked for: its `Inherits=` chain and, for each theme of the chain, those of its
+/// directories (`icon_theme_dirs`) that exist, in the order of the search.
+///
+/// Made once for all the icons of the pack. Each icon used to make its own: the chain again (the `index.theme` files read
+/// again) and the 64 directories of every theme of it opened for two file names each, of which a theme has two or three
+/// (a failed open each: thousands of them before the first frame, 40-80 ms on a Linux runner).
+struct ThemeSearch {
+    /// One entry for each theme of the chain, the theme itself first: its existing directories with their nominal sizes.
+    dirs: Vec<Vec<(String, u32)>>,
+}
+
+impl ThemeSearch {
+    fn new(theme: &str, home: &str) -> Self {
+        // Walk the full breadth-first `Inherits=` chain (bounded and cycle-checked) because child
+        // themes like Mint-Y-Sand rely on secondary ancestors like Adwaita.
+        let mut chain = alloc::vec![theme.to_string()];
+        let mut seen = alloc::vec![theme.to_ascii_lowercase()];
+        let mut cursor = 0usize;
+        while cursor < chain.len() && chain.len() < 16 {
+            let step = chain[cursor].clone();
+            cursor += 1;
+            for parent in icon_theme_parents(&step, home) {
+                let key = parent.to_ascii_lowercase();
+                if seen.contains(&key) {
+                    continue;
+                }
+                seen.push(key);
+                chain.push(parent);
             }
-            seen.push(key);
-            chain.push(parent);
         }
+        let dirs = chain
+            .iter()
+            .map(|step| {
+                icon_theme_dirs(step, home)
+                    .into_iter()
+                    .filter(|(dir, _)| std::path::Path::new(dir).is_dir())
+                    .collect()
+            })
+            .collect();
+        Self { dirs }
     }
 
-    // The canonical name first, everywhere, before any alias: a theme that
-    // ships `checkmark` must win over one further down the chain that only
-    // has `object-select`.
-    for candidate in core::iter::once(name).chain(icon_name_aliases(name).iter().copied()) {
-        for step in &chain {
-            for (dir, nominal) in icon_theme_dirs(step, home) {
-                // Probe both `<name>.svg` and `<name>-symbolic.svg` (symbolic flag if filename or dir is symbolic).
-                for file in [
-                    alloc::format!("{dir}/{candidate}.svg"),
-                    alloc::format!("{dir}/{candidate}-symbolic.svg"),
-                ] {
-                    if let Ok(bytes) = std::fs::read(&file) {
-                        let symbolic =
-                            file.ends_with("-symbolic.svg") || dir.contains("/symbolic");
-                        return Some((bytes, nominal, symbolic));
+    /// `(svg_bytes, nominal_px, is_symbolic)` of the icon `name` across the chain; `is_symbolic`
+    /// controls placeholder palette substitution in `recolour_symbolic_palette`.
+    fn read(&self, name: &str) -> Option<(Vec<u8>, u32, bool)> {
+        // The canonical name first, everywhere, before any alias: a theme that
+        // ships `checkmark` must win over one further down the chain that only
+        // has `object-select`.
+        for candidate in core::iter::once(name).chain(icon_name_aliases(name).iter().copied()) {
+            for dirs in &self.dirs {
+                for (dir, nominal) in dirs {
+                    // Probe both `<name>.svg` and `<name>-symbolic.svg` (symbolic flag if filename or dir is symbolic).
+                    for file in [
+                        alloc::format!("{dir}/{candidate}.svg"),
+                        alloc::format!("{dir}/{candidate}-symbolic.svg"),
+                    ] {
+                        if let Ok(bytes) = std::fs::read(&file) {
+                            let symbolic =
+                                file.ends_with("-symbolic.svg") || dir.contains("/symbolic");
+                            return Some((bytes, *nominal, symbolic));
+                        }
                     }
                 }
             }
         }
+        None
     }
-    None
 }
 
 /// Every entry of a theme's `Inherits=` line, in order.
@@ -511,8 +536,9 @@ fn rendered_icons(theme: &str, tint: ColorU, home: &str) -> (Vec<PreparedIcon>, 
     ))
     .unwrap_or_else(|_| titlebar_close_glyph(tint));
     let mut out: Vec<PreparedIcon> = vec![("titlebar-close".to_string(), close_glyph)];
+    let search = ThemeSearch::new(theme, home);
     for name in WANTED {
-        let Some((svg, _nominal_px, symbolic)) = read_icon_svg(theme, name, home) else {
+        let Some((svg, _nominal_px, symbolic)) = search.read(name) else {
             continue;
         };
         // Substitute symbolic `#bebebe` placeholder before resolving `.ColorScheme-*` / `currentColor`.
@@ -902,7 +928,7 @@ mod tests {
     }
 
     /// Non-symbolic full-color icons keep `#bebebe` unchanged; only icons marked
-    /// symbolic by `read_icon_svg` are recolored.
+    /// symbolic by `ThemeSearch::read` are recolored.
     #[test]
     fn the_recolouring_is_not_part_of_reference_resolution() {
         let out = resolved(r##"<svg><path style="fill:#bebebe"/></svg>"##);
@@ -922,4 +948,80 @@ mod tests {
         );
     }
 
+    /// A home directory of its own with the icon themes the test lays out under `.local/share/icons`.
+    struct FakeHome(std::path::PathBuf);
+
+    impl FakeHome {
+        fn new(label: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("azul-system-icons-{}-{label}", std::process::id()));
+            std::fs::create_dir_all(&root).expect("a directory for the test");
+            Self(root)
+        }
+
+        fn home(&self) -> &str {
+            self.0.to_str().expect("a UTF-8 path")
+        }
+
+        /// `<home>/.local/share/icons/<relative>` with `content`.
+        fn file(&self, relative: &str, content: &str) {
+            let path = self.0.join(".local/share/icons").join(relative);
+            std::fs::create_dir_all(path.parent().expect("a parent")).expect("directories for the file");
+            std::fs::write(path, content).expect("the file");
+        }
+    }
+
+    impl Drop for FakeHome {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The search of a theme finds what the search of every icon for itself found: the canonical name before any alias, in
+    /// the first theme that has it, the symbolic file of a directory, the theme's own file before the parent's.
+    #[test]
+    fn the_search_of_a_theme_keeps_the_order_of_the_search_of_an_icon() {
+        let fake = FakeHome::new("order");
+        // `Child` inherits `Parent` (and a theme that is not installed). It has the canonical `checkmark` in a size directory
+        // of the other nesting, the parent has the canonical name too and the alias `go-up` of `arrow-up`.
+        fake.file("Child/index.theme", "[Icon Theme]\nInherits=Parent,Missing\n");
+        fake.file("Child/actions/16/checkmark.svg", "<svg id=\"child-checkmark\"/>");
+        fake.file("Parent/index.theme", "[Icon Theme]\n");
+        fake.file("Parent/16x16/actions/checkmark.svg", "<svg id=\"parent-checkmark\"/>");
+        fake.file("Parent/16x16/actions/object-select.svg", "<svg id=\"parent-alias\"/>");
+        fake.file("Parent/symbolic/actions/go-up-symbolic.svg", "<svg id=\"parent-go-up\"/>");
+        let search = ThemeSearch::new("Child", fake.home());
+
+        let (bytes, nominal, symbolic) = search.read("checkmark").expect("the canonical name is there");
+        assert_eq!(String::from_utf8(bytes).unwrap(), "<svg id=\"child-checkmark\"/>", "the theme's own file first");
+        assert_eq!((nominal, symbolic), (16, false));
+
+        // In one theme the canonical name beats an alias that is there too (`object-select` is in the same directory).
+        let (bytes, ..) = ThemeSearch::new("Parent", fake.home()).read("checkmark").expect("the parent has it");
+        assert_eq!(String::from_utf8(bytes).unwrap(), "<svg id=\"parent-checkmark\"/>");
+
+        // `arrow-up` is nowhere by that name: the alias `go-up` is found in a symbolic directory, and says so.
+        let (bytes, nominal, symbolic) = search.read("arrow-up").expect("the alias is there");
+        assert_eq!(String::from_utf8(bytes).unwrap(), "<svg id=\"parent-go-up\"/>");
+        assert_eq!((nominal, symbolic), (SCALABLE_NOMINAL_PX, true));
+
+        assert!(search.read("window-restore").is_none(), "an icon no theme has is none");
+    }
+
+    /// The directories of a theme that are not there are not looked into: the chain holds the existing ones, in the order of
+    /// `icon_theme_dirs`, and a theme with none holds none.
+    #[test]
+    fn the_search_of_a_theme_holds_only_the_directories_that_exist() {
+        let fake = FakeHome::new("exist");
+        fake.file("Solo/index.theme", "[Icon Theme]\n");
+        fake.file("Solo/scalable/actions/list-add.svg", "<svg/>");
+        fake.file("Solo/actions/16/list-remove.svg", "<svg/>");
+        let search = ThemeSearch::new("Solo", fake.home());
+        assert_eq!(search.dirs.len(), 1, "no parents");
+        let names: Vec<&str> = search.dirs[0].iter().map(|(dir, _)| dir.rsplit("Solo/").next().unwrap_or("")).collect();
+        assert_eq!(names, ["actions/16", "scalable/actions"], "only the two that exist, the order of the search");
+
+        let none = ThemeSearch::new("Nothing-Installed", fake.home());
+        assert_eq!(none.dirs, vec![Vec::<(String, u32)>::new()], "the theme itself, no directory");
+        assert!(none.read("list-add").is_none());
+    }
 }
