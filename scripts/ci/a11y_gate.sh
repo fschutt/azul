@@ -14,6 +14,7 @@
 #   doc_check  azul-doc check (the double-drop invariant, the guide links) and azul-doc check layout
 #   widgets_check  the AzWidgets example type-checks over the C ABI (after the autofix step's api.json)
 #   dll_check  codegen of the bindings from the api.json as it stands, cargo check of azul-dll, the srcgate tests
+#   doc_tests  `cargo test -p azul-doc` (the e2e ops' classification, the guide link lint)
 #   dll_tests  the dll's headless window tests of the work (localization_headless, android_language_contract, touch floor)
 #   srcgate    the srcgate tests alone (the env gate, the speech gate, ...): no bindings needed, a few minutes
 # A step that fails does not stop the ones after it; the last lines are one `STEP <name> <exit>` each, and the exit code of the
@@ -162,6 +163,13 @@ srcgate() {
   return "${PIPESTATUS[0]}"
 }
 run srcgate srcgate
+
+# the tests of azul-doc: the e2e ops' classification (every `DebugEvent` variant has a row in `gene2e.rs::OP_POLICY`), the guide lints
+doc_tests() {
+  cargo test -p azul-doc --no-fail-fast 2>&1 | tee doc-tests.txt
+  return "${PIPESTATUS[0]}"
+}
+run doc_tests doc_tests
 
 # the headless window tests of the dll that stand for the work: the system's language and preferences adopted by a real
 # (headless) window with a real layout callback and Fluent resources, the Android shell's source contracts, the touch floor
