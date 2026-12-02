@@ -377,7 +377,7 @@ fn slider_row(app: &RefAny, st: &AppState) -> Dom {
     Dom::create_div()
         .with_id(ids::SLIDER_ROW)
         .with_css(format!(
-            "display: flex; flex-direction: column; row-gap: 2px; padding: 4px 16px 8px 16px; \
+            "display: flex; flex-direction: column; flex-shrink: 0; row-gap: 2px; padding: 4px 16px 8px 16px; \
              min-height: {}px; background: system:window-background; \
              border-top: 1px solid system:separator;",
             chrome::SLIDER_ROW_PX
