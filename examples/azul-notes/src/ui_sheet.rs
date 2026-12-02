@@ -35,6 +35,30 @@ pub(crate) fn command(action: SheetAction, trashed: bool) -> Action {
     }
 }
 
+/// The rows of a page's right-click menu on a desktop - what a long press offers a phone - as (the words' key, the command): a page in the
+/// Trash starts with Restore, and its red row deletes it for good.
+#[must_use]
+pub(crate) fn page_rows(trashed: bool) -> Vec<(&'static str, Action)> {
+    let mut rows = Vec::with_capacity(nav::SHEET.len() + 1);
+    if trashed {
+        rows.push(("aznotes-restore", Action::Restore));
+    }
+    for row in &nav::SHEET {
+        let text = if row.action == SheetAction::Delete && trashed { "aznotes-delete-forever" } else { row.label };
+        rows.push((text, command(row.action, trashed)));
+    }
+    rows
+}
+
+/// The right-click menu of a page: the rows of [`page_rows`] as menu items.
+#[must_use]
+pub(crate) fn page_menu_items(app: &RefAny, trashed: bool) -> Vec<azul::menu::MenuItem> {
+    page_rows(trashed)
+        .into_iter()
+        .map(|(text, action)| actions::menu_item(app, text, action, false))
+        .collect()
+}
+
 /// The tag of the row that takes a page out of the Trash (only a page in the Trash has it).
 const RESTORE_TAG: usize = 100;
 

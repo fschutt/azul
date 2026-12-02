@@ -374,7 +374,25 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
                 jobs::open_note(info, app, s, &id);
                 s.sheet = Some(Sheet::Page(id));
             }
-            SidebarEventKind::RowStatusClicked | SidebarEventKind::RowCollabToggled => return Update::DoNothing,
+            // a right click on a page of a desktop's sidebar: the page opens and the menu offers what a long press offers a phone
+            SidebarEventKind::RowMenuRequested => {
+                let Some(NavTarget::Page(i)) = nav::target_of(event.tag) else {
+                    return Update::DoNothing;
+                };
+                if phone {
+                    return Update::DoNothing;
+                }
+                let Some(id) = page_id(s, i) else {
+                    return Update::DoNothing;
+                };
+                jobs::open_note(info, app, s, &id);
+                let trashed = s.library.get(&id).is_some_and(crate::model::Note::is_trashed);
+                info.open_menu(azul::menu::Menu::create(crate::ui_sheet::page_menu_items(app, trashed)));
+            }
+            // nothing here is dragged onto a row (a page moves by Move to...): no row takes a drop
+            SidebarEventKind::RowDropped | SidebarEventKind::RowStatusClicked | SidebarEventKind::RowCollabToggled => {
+                return Update::DoNothing;
+            }
         }
         Update::RefreshDom
     })

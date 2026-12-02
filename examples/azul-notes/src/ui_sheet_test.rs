@@ -31,3 +31,18 @@ fn a_chosen_tag_leads_to_its_command_in_either_sheet() {
     }
     assert_eq!(chosen(None, 1, false), None, "no sheet is open");
 }
+
+#[test]
+fn a_pages_right_click_menu_lists_the_rows_of_its_sheet_and_a_page_in_the_trash_starts_with_restore() {
+    let rows = page_rows(false);
+    assert_eq!(rows.len(), nav::SHEET.len());
+    for ((text, action), sheet_row) in rows.iter().zip(nav::SHEET.iter()) {
+        assert_eq!(*text, sheet_row.label);
+        assert_eq!(*action, command(sheet_row.action, false));
+    }
+    let in_trash = page_rows(true);
+    assert_eq!(in_trash.len(), nav::SHEET.len() + 1);
+    assert_eq!(in_trash[0], ("aznotes-restore", Action::Restore));
+    assert_eq!(in_trash.last().cloned(), Some(("aznotes-delete-forever", Action::DeleteForever)), "the red row of a page in the Trash");
+    assert_eq!(rows.last().map(|r| r.1.clone()), Some(Action::Trash));
+}
