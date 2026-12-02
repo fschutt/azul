@@ -1,21 +1,18 @@
-//! What the system hands the app to open: a file another app shared, "Open with" from a file manager, a link of a scheme the
-//! app declared (`mailto:`, `geo:`), a text shared to it.
+//! Data model of what the system asks the app to open: a file another app shared, "Open with" from a file manager, a link of a
+//! scheme the app declared (`mailto:`, `geo:`), a text shared to it.
 //!
-//! The data model only. The queue and the app's handler live in `azul-layout` (`managers::open_files`), the shells raise the
-//! requests (`azul-dll`, `desktop/extra/open_files`: Android's `onCreate` / `onNewIntent` intent, iOS's
-//! `application:openURL:options:`), and the app learns of them in the handler it installs with
-//! `CallbackInfo::set_open_handler`, which reads the request with `CallbackInfo::get_open_request`.
+//! The queue and the app's handler live in `azul-layout` (`managers::open_files`); the shells raise the requests (`azul-dll`,
+//! `desktop/extra/open_files`: Android's intent, iOS's `application:openURL:options:`). The app installs a handler with
+//! `CallbackInfo::set_open_handler` and reads the request with `CallbackInfo::get_open_request`.
 //!
-//! # Why the API has this shape
-//!
-//! * **A request, not a path.** The system gives the app a `content://` URI (Android) or a security-scoped URL (iOS), neither of
-//!   which `std::fs` can open. The engine therefore makes a WORKING COPY in the app's own folder (a worker thread, with limits)
-//!   and hands the app its path ([`OpenedItem::path`]) next to what the system said about the file ([`OpenedItem::name`],
-//!   [`OpenedItem::mime`], [`OpenedItem::size`]) and where it came from ([`OpenedItem::uri`]).
-//! * **Nothing is dropped.** An item that could not be copied (too large, the provider failed, the name was refused) is still an
-//!   item: it has no `path` and says why in [`OpenedItem::error`], so the app can tell the user.
-//! * **Held until the app listens.** The intent that cold-starts an app arrives before the app's first callback has installed its
-//!   handler: the request is kept (bounded) and delivered when the handler is set.
+//! - The system gives a `content://` URI (Android) or a security-scoped URL (iOS), neither of which `std::fs` can open. The engine
+//!   makes a working copy in the app's own folder (on a worker thread, with limits) and hands its path ([`OpenedItem::path`]) with
+//!   what the system said about the file ([`OpenedItem::name`], [`OpenedItem::mime`], [`OpenedItem::size`]) and where it came from
+//!   ([`OpenedItem::uri`]).
+//! - An item that could not be copied (too large, the provider failed, the name was refused) is still an item: it has no `path`
+//!   and says why in [`OpenedItem::error`].
+//! - The intent that cold-starts an app arrives before the app has installed its handler; the request is kept (bounded) and
+//!   delivered when the handler is set.
 
 use azul_css::{AzString, OptionString, OptionU64};
 
@@ -30,7 +27,7 @@ pub enum OpenAction {
     View,
     /// Edit it, and write it back where it came from if the app can (Android `ACTION_EDIT`, a file opened in place).
     Edit,
-    /// It was SHARED to the app (Android `ACTION_SEND` / `ACTION_SEND_MULTIPLE`): the app imports it (a mail attachment, a picture
+    /// It was shared to the app (Android `ACTION_SEND` / `ACTION_SEND_MULTIPLE`): the app imports it (a mail attachment, a picture
     /// from the gallery, a text from a browser).
     Send,
 }
@@ -64,7 +61,7 @@ pub struct OpenedItem {
     pub uri: AzString,
     /// A link: the URL. A text: the text. A file: empty.
     pub text: AzString,
-    /// A file: the WORKING COPY in the app's own folder, which `std::fs` and every decoder open; `None` when there is none
+    /// A file: the working copy in the app's own folder, which `std::fs` and every decoder open; `None` when there is none
     /// ([`OpenedItem::error`] says why). The copy is the app's: it may change or delete it.
     pub path: OptionString,
     /// Why this item has no `path` (too large for a copy, the provider could not be read, the name was refused); `None` when it has
@@ -171,7 +168,7 @@ pub struct OpenRequest {
     pub action: OpenAction,
     /// The items, in the order the system gave them (at most [`MAX_ITEMS`]; `skipped` counts the ones left out).
     pub items: OpenedItemVec,
-    /// This request is what STARTED the app (the app was not running): its first window is not up yet or just came up.
+    /// This request is what started the app (the app was not running): its first window is not up yet or just came up.
     pub launched_app: bool,
     /// How many items the system sent beyond the limit of [`MAX_ITEMS`] and the engine left out; `0` for nearly every request.
     pub skipped: u32,

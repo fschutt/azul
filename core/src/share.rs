@@ -1,27 +1,15 @@
-//! Handing a file, a text or a link to ANOTHER app: the data model of `CallbackInfo::share`.
+//! Data model of `CallbackInfo::share`: files, a text or a link handed to another app through the system's share sheet.
 //!
-//! The same three-layer split as the notifications ([`crate::notification`]):
+//! `azul_layout::managers::share` checks a request (limits, names, the area the shared copies are staged in) and holds the
+//! platform backend; `azul-dll` (`desktop/extra/share/`) shows the sheet: Android's chooser (the files are served by a
+//! `ContentProvider` of the app) or iOS's `UIActivityViewController`. A desktop has no share sheet and answers
+//! [`ShareStatus::Unsupported`] with the reason.
 //!
-//! * this module is the DATA the backends agree on;
-//! * `azul_layout::managers::share` holds what is pure and shared (the limits, the check of a request, the
-//!   names, the area the shared copies are staged in) and the slot the platform's backend is installed in;
-//! * `azul-dll` (`desktop/extra/share/`) is the OS plumbing: `Intent.ACTION_SEND` through a chooser on Android
-//!   (the shared files are served by a `ContentProvider` of the app), `UIActivityViewController` /
-//!   `UIDocumentInteractionController` on iOS. A desktop has no system share sheet: it answers
-//!   [`ShareStatus::Unsupported`] with the reason, never a silent nothing.
-//!
-//! # Why the API has this shape
-//!
-//! * **A request, one call, one status.** The call is made from the callback of the user's tap, on the thread the
-//!   callbacks run on (the loop thread of Android, the main thread of iOS), where starting an activity / presenting a
-//!   view controller is allowed: so the answer is the real one ([`ShareStatus::Shown`] when the system's sheet is up,
-//!   or why it is not), not "queued". What the user then does in the sheet is not reported: Android does not tell,
-//!   and an app has nothing to do with the answer.
-//! * **Files are handed over as COPIES.** The receiver gets a `content://` URI (Android) or a file in the app's
-//!   temporary folder (iOS) of a copy the engine made under the display name the app gave, so a share never exposes
-//!   the app's data folder or a neighbour of the file, and the name the receiver shows is the app's.
-//! * **Nothing is silent.** An empty request, too many files, a file that cannot be read and a platform without a
-//!   share sheet are each a status with the reason.
+//! - The call is made from the callback of the person's tap and answers what happened: [`ShareStatus::Shown`] when the sheet is up,
+//!   or why it is not. What the person does in the sheet is not reported.
+//! - Files are handed over as copies under the display name the app gave, so a share never exposes the app's data folder or the
+//!   files next to the shared one.
+//! - An empty request, too many files, an unreadable file and a platform without a sheet each give a status with the reason.
 
 use alloc::vec::Vec;
 
@@ -136,8 +124,8 @@ pub struct ShareRequest {
     /// Where the sheet is anchored on a screen that needs one (a tablet's popover): the rect of the button the user
     /// pressed, in window coordinates; `None` = the middle of the window. A phone's sheet ignores it.
     pub anchor: OptionLogicalRect,
-    /// "Open with...": the one file is offered only to the apps that can OPEN it (a viewer / editor), not to every app
-    /// that can receive a share. Needs exactly one file; anything else is refused.
+    /// "Open with...": the one file is offered only to the apps that can open it (a viewer or editor), not to every app that can
+    /// receive a share. Needs exactly one file; anything else is refused.
     pub open_with: bool,
 }
 
@@ -236,13 +224,13 @@ impl Default for ShareRequest {
 pub enum ShareStatus {
     /// The system's sheet (Android's chooser, iOS's activity view) is showing.
     Shown,
-    /// This platform has no share sheet (a desktop): the reason. The app offers what it can instead (reveal the file, copy
-    /// the link) and asks `CallbackInfo::can_share` before it shows a Share button at all.
+    /// This platform has no share sheet (a desktop); the reason says so. The app offers what it can instead (reveal the file, copy
+    /// the link) and asks `CallbackInfo::can_share` before it shows a Share button.
     Unsupported(AzString),
-    /// The platform has one and could not show it: no app can handle it, the file could not be copied, the system
-    /// refused to start it. The reason is for the user.
+    /// The platform has a sheet and could not show it: no app can handle the request, a file could not be copied or the system
+    /// refused to start it. The reason is for the person.
     Failed(AzString),
-    /// The request itself is not one: no item, too many, a file name or size over the limit, "open with" with
-    /// anything but one file. Nothing was started or copied. The reason says which.
+    /// The request is not valid: no item, too many, a file name or size over the limit, or "open with" with anything but one
+    /// file. Nothing was started or copied; the reason says which.
     Refused(AzString),
 }

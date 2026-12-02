@@ -1,14 +1,13 @@
-//! `Documents`: files and folders the user owns, by locator, with typed failures (the behaviour behind `CallbackInfo::documents`).
+//! `Documents`: the files and folders the person owns, by locator, with typed failures (the behaviour behind `CallbackInfo::documents`).
 //!
-//! The data model is `azul_core::documents`. This module is the TRAIT every platform's backend implements ([`DocumentBackend`]),
-//! the HANDLE an app takes from a callback and moves to a worker thread ([`Documents`]: cloneable, `Send + Sync`, no process-wide state
-//! behind it), and the backend of the desktops and of everything that has paths ([`LocalDocuments`], over `std::fs`), which is also
-//! what the unit tests of every consumer (a Drive over a folder, an app's browser) run against. Android's backend (a granted tree of
-//! `content://` documents through `DocumentsContract`) and iOS's (security-scoped, bookmarked folders) are `azul-dll`'s
-//! (`desktop/extra/documents`); each is installed into the App's services at the start (`AppServices::documents`).
+//! The data model is `azul_core::documents`. This module holds the trait every platform's backend implements ([`DocumentBackend`]),
+//! the handle an app takes from a callback and moves to a worker thread ([`Documents`]: cloneable, `Send + Sync`, no process-wide
+//! state) and the backend of the desktops ([`LocalDocuments`], over `std::fs`), which the unit tests of every consumer run against.
+//! Android's backend (a granted tree of `content://` documents through `DocumentsContract`) and iOS's (bookmarked folders) are in
+//! `azul-dll` (`desktop/extra/documents`); each is installed into the App's services at the start (`AppServices::documents`).
 //!
-//! Every call BLOCKS until the platform answers (a cloud provider takes seconds): call from a worker thread. Every limit is a cap with
-//! the reason in the answer (a read is at most [`MAX_READ`] bytes; a name is one plain segment), never a crash.
+//! Every call blocks until the platform answers, so call from a worker thread. Every limit is a cap with the reason in the answer
+//! (a read is at most [`MAX_READ`] bytes, a name is one plain segment), never a crash.
 
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use core::fmt;
@@ -171,7 +170,7 @@ fn plain_name(name: &str) -> Result<(), DocumentError> {
 }
 
 impl Documents {
-    /// A handle on `backend`.
+    /// Creates a handle on `backend`.
     #[must_use]
     pub fn new(backend: Arc<dyn DocumentBackend>) -> Self {
         Self {
@@ -180,25 +179,25 @@ impl Documents {
         }
     }
 
-    /// The backend of the desktops and of anything with paths.
+    /// Returns the backend of the desktops and of anything with paths.
     #[must_use]
     pub fn local() -> Self {
         Self::new(Arc::new(LocalDocuments::default()))
     }
 
-    /// The name of the backend behind this handle.
+    /// Returns the name of the backend behind this handle.
     #[must_use]
     pub fn backend_name(&self) -> AzString {
         AzString::from(self.ptr.name())
     }
 
-    /// The places the app may list without asking.
+    /// Returns the places the app may list without asking: its own storage, the folders the person granted and, where given, shared storage.
     #[must_use]
     pub fn places(&self) -> PlaceVec {
         PlaceVec::from_vec(self.ptr.places())
     }
 
-    /// Forget a granted place (the permission is released; the folder is untouched).
+    /// Releases a granted place: the permission goes, the folder is untouched.
     ///
     /// # Errors
     ///
@@ -207,7 +206,7 @@ impl Documents {
         self.ptr.forget(locator.as_str()).map(|()| EmptyStruct::default())
     }
 
-    /// What the platform says of one entry.
+    /// Returns what the platform says of one entry.
     ///
     /// # Errors
     ///
@@ -216,7 +215,7 @@ impl Documents {
         self.ptr.stat(locator.as_str())
     }
 
-    /// The entries of a folder, folders first, then by name; at most [`MAX_ENTRIES`].
+    /// Lists the entries of a folder, folders first, then by name; at most [`MAX_ENTRIES`].
     ///
     /// # Errors
     ///
@@ -225,7 +224,7 @@ impl Documents {
         self.ptr.children(locator.as_str()).map(DocumentEntryVec::from_vec)
     }
 
-    /// Up to `len` bytes of a file from `offset`: fewer at its end, none past it. At most [`MAX_READ`] a call.
+    /// Reads up to `len` bytes of a file from `offset`: fewer at its end, none past it. At most [`MAX_READ`] a call.
     ///
     /// # Errors
     ///
@@ -241,7 +240,7 @@ impl Documents {
         self.ptr.read(locator.as_str(), offset, len).map(U8Vec::from_vec)
     }
 
-    /// The whole file as a stream, for copying it without holding it (a Rust-side API: a stream is not a C type).
+    /// Opens the whole file as a stream, for copying it without holding it (Rust only: a stream is not a C type).
     ///
     /// # Errors
     ///
@@ -250,7 +249,7 @@ impl Documents {
         self.ptr.open_read(locator)
     }
 
-    /// Replace the content of an existing file with `bytes`.
+    /// Replaces the content of an existing file with `bytes`.
     ///
     /// # Errors
     ///
@@ -259,7 +258,7 @@ impl Documents {
         self.ptr.write(locator.as_str(), bytes.as_ref())
     }
 
-    /// Make a new empty file called `name` of the type `mime` in the folder `parent`; `name` is one plain segment.
+    /// Creates a new empty file called `name` of the type `mime` in the folder `parent`; `name` is one plain segment.
     ///
     /// # Errors
     ///
@@ -269,7 +268,7 @@ impl Documents {
         self.ptr.create_file(parent.as_str(), name.as_str(), mime.as_str())
     }
 
-    /// Make a new folder called `name` in the folder `parent`; `name` is one plain segment.
+    /// Creates a new folder called `name` in the folder `parent`; `name` is one plain segment.
     ///
     /// # Errors
     ///
@@ -279,7 +278,7 @@ impl Documents {
         self.ptr.create_dir(parent.as_str(), name.as_str())
     }
 
-    /// Rename an entry in place; the answer carries the new locator.
+    /// Renames an entry in place; the answer carries the new locator.
     ///
     /// # Errors
     ///
@@ -289,8 +288,9 @@ impl Documents {
         self.ptr.rename(locator.as_str(), new_name.as_str())
     }
 
-    /// Delete a file, or a folder with everything in it. (Called `remove`: `delete` is the name of the destructor the bindings
-    /// generate for a handle.)
+    /// Deletes a file, or a folder with everything in it.
+    ///
+    /// The method is called `remove` because `delete` is the name of the destructor the bindings generate for a handle.
     ///
     /// # Errors
     ///
@@ -299,8 +299,8 @@ impl Documents {
         self.ptr.delete(locator.as_str()).map(|()| EmptyStruct::default())
     }
 
-    /// Where the working copy at `working_copy` came from (a file another app opened this app with, a file the person picked), or `None`
-    /// for a file that was not opened from somewhere else.
+    /// Returns where the working copy at `working_copy` came from (a file another app opened this app with, a file the person
+    /// picked), or `None` for a file that was not opened from somewhere else.
     #[must_use]
     pub fn origin(&self, working_copy: AzString) -> OptionDocumentOrigin {
         crate::open_inbox::read_origin(Path::new(working_copy.as_str()))
@@ -311,10 +311,11 @@ impl Documents {
             .into()
     }
 
-    /// Save the working copy at `working_copy` back where it came from: the bytes of the copy replace the original (through the same
-    /// call as [`Documents::write`]), and the answer is the original as it is now. What the platform cannot do is said:
-    /// `Unsupported` for a file with no origin, `Denied` for one that was opened read-only (offer `FileDialog::export_bytes`
-    /// instead), `Failed` for a copy over the limit of the inbox (256 MiB).
+    /// Saves the working copy at `working_copy` back where it came from.
+    ///
+    /// The bytes of the copy replace the original (through the same call as [`Documents::write`]) and the answer is the original as
+    /// it is now. `Unsupported` means the file has no origin, `Denied` that it was opened read-only (offer
+    /// `FileDialog::export_bytes` instead) and `Failed` that the copy is over the limit of the inbox (256 MiB).
     ///
     /// # Errors
     ///
@@ -347,13 +348,13 @@ impl Documents {
         self.ptr.write(&origin.uri, &bytes)
     }
 
-    /// Whether the app may use the device's shared storage as plain folders.
+    /// Returns whether the app may use the device's shared storage as plain folders.
     #[must_use]
     pub fn all_files_access(&self) -> AllFilesAccess {
         self.ptr.all_files_access()
     }
 
-    /// Open the system's page where the person can give "All files access". Call it from the callback of the person's tap.
+    /// Opens the system's page where the person can give "All files access"; call it from the callback of the person's tap.
     #[must_use]
     pub fn request_all_files_access(&self) -> bool {
         self.ptr.request_all_files_access()

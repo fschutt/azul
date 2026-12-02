@@ -1,21 +1,17 @@
-//! Files and folders the USER owns, wherever the platform keeps them: the data model of `Documents`.
+//! Data model of `Documents`: the files and folders the person owns, wherever the platform keeps them.
 //!
-//! A path is not enough on a phone. Android's scoped storage gives an app the folders it is GRANTED (a tree of documents named by a
-//! `content://` URI, with a permission the person can take back), and iOS gives it security-scoped folders; neither is a path
-//! `std::fs` can open. The desktops give paths. [`DocumentEntry::uri`] is the one word for all three: a LOCATOR, an opaque string
-//! the platform made (a path, a `content://` URI), which the app stores, shows (`name`) and hands back to `Documents`.
+//! A path is not enough on a phone. Android's scoped storage gives an app the folders it is granted (a tree of documents named by a
+//! `content://` URI, with a permission the person can take back) and iOS gives it security-scoped folders; neither is a path
+//! `std::fs` can open. A desktop gives paths. [`DocumentEntry::uri`] is the one word for all three: a locator, an opaque string the
+//! platform made, which the app stores, shows (`name`) and hands back to `Documents`.
 //!
 //! The behaviour is `azul_layout::documents` (the trait of a backend, the desktop's backend over `std::fs`, the handle an app takes
-//! from `CallbackInfo::documents`); the phones' backends are `azul-dll` (`desktop/extra/documents`).
+//! from `CallbackInfo::documents`); the phones' backends are in `azul-dll` (`desktop/extra/documents`).
 //!
-//! # Why the API has this shape
-//!
-//! * **Blocking calls on a handle.** Every call answers when the platform has: a cloud provider may take seconds. The app calls from a
-//!   worker thread (an azul `Thread`) with a [`Documents`](crate) handle it took from the callback and moved in: no process-wide
-//!   state, and a Drive over a folder (azul-storage's `SafDrive`) holds the handle like it holds a path.
-//! * **Failures say what to do.** [`DocumentError::Denied`] is "the person took the permission back or never gave it: ask again",
-//!   [`DocumentError::NotFound`] is "it vanished: forget it", [`DocumentError::TimedOut`] is "the provider is slow: retry or tell
-//!   the person", never one `Err(String)` that has to be read.
+//! - Every call blocks until the platform answers (a cloud provider may take seconds), so the app calls from a worker thread with a
+//!   handle it took from the callback and moved in. There is no process-wide state.
+//! - Failures say what to do: [`DocumentError::Denied`] is "ask for the folder again", [`DocumentError::NotFound`] is "forget it",
+//!   [`DocumentError::TimedOut`] is "retry or tell the person"; never one `Err(String)` that has to be read.
 
 use alloc::string::String;
 
@@ -139,7 +135,7 @@ impl_result!(
     [Debug, Clone, PartialEq, Eq]
 );
 
-/// Where a working copy came from (a file another app opened this one with, a file the person picked): what a save writes BACK to.
+/// Where a working copy came from (a file another app opened this one with, a file the person picked): what a save writes back to.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct DocumentOrigin {
@@ -156,7 +152,7 @@ impl_option!(
     [Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash]
 );
 
-/// A folder (or place) the app was GRANTED and may use again without asking: what `AzDrive` lists as "On this phone".
+/// A folder the app was granted and may use again without asking: what `AzDrive` lists as "On this phone".
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct Place {
