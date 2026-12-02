@@ -1,7 +1,5 @@
-//! Reads iOS `NSLocale.preferredLanguages` (BCP 47 tags) on window creation and app activation
-//! so the window adopts the device language when supported by the app.
-
-use std::sync::Arc;
+//! Reads iOS `NSLocale.preferredLanguages` (BCP 47 tags) on window creation, when the app becomes active and
+//! in the display tick's read of the settings, so the window adopts the device language when supported by the app.
 
 use azul_css::system::SystemLanguage;
 use objc::{class, msg_send, runtime::Object, sel, sel_impl};
@@ -44,24 +42,21 @@ pub(super) fn language_of_phone(known: &[SystemLanguage]) -> Option<SystemLangua
         .find_map(|tag| SystemLanguage::from_platform_tag(tag, known))
 }
 
-/// Updates the window's `system_style` language to match the device locale if different; caller handles regeneration/redraw.
+/// Returns the language the phone reports now, resolved against the app's known languages (their right-to-left-ness),
+/// or `None` if the phone names none: the style then keeps the language it has.
+pub(super) fn reported_language(window: &IOSWindow) -> Option<SystemLanguage> {
+    let known = window.common.languages_known();
+    language_of_phone(&known)
+}
+
+/// Adopts the phone's language when it is not the one the platform reported the last time: the style that carries it
+/// goes through the engine (`PlatformWindow::adopt_system_style` translates the laid-out text again in place, or builds
+/// `layout()` again when it read the locale) and the pass that tells `SystemStyleChanged` follows; the caller asks for
+/// the regeneration and the frame.
 pub(super) fn adopt_language(window: &mut IOSWindow) {
-    let known: Vec<SystemLanguage> = window
-        .common
-        .layout_window
-        .as_ref()
-        .map(|lw| lw.known_languages.as_ref().to_vec())
-        .unwrap_or_default();
-    let Some(language) = language_of_phone(&known) else {
+    let Some(language) = reported_language(window) else {
         return;
     };
-    if window.common.system_style.language == language {
-        return;
-    }
-    let mut style = (*window.common.system_style).clone();
-    style.language = language;
-    // Contract shape (snapshot -> mutate -> pass): the adoption is the mutation, the caller's
-    // regeneration the pass.
-    window.snapshot_window_state_baseline("ios.adopt_language");
-    let _changed = window.adopt_system_style(Arc::new(style));
+    // Contract shape (snapshot -> mutate -> pass) is the engine's: only when the report moved.
+    let _ = window.adopt_reported_language_and_tell(language);
 }
