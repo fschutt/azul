@@ -222,7 +222,9 @@ fn a_gpu_frame_is_asked_of_the_machine() {
 /// Mutation: a renderer presenting without recording to `present_log`.
 #[test]
 fn both_renderers_note_their_presents() {
-    assert!(function_body(SHELL, "fn present_pending_frame").contains("present_log.note(None)"));
+    // the CPU present notes in the blit that ends `present_pending_frame` (the GPU path's warm-up picture goes through it too)
+    assert!(function_body(SHELL, "fn present_pending_frame").contains("blit_last_frame(window, layer);"));
+    assert!(function_body(SHELL, "fn blit_last_frame").contains("present_log.note(None)"));
     assert!(function_body(GPU, "fn gpu_draw_frame").contains("present_log.note(Some(render_us))"));
 }
 
