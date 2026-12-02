@@ -119,6 +119,10 @@ struct Runner {
     /// asserted afterwards was asserted against a window where that something
     /// never happened.
     unsupported_changes: Vec<String>,
+    /// The tooltip a callback asked to show and has not hidden. A desktop shows it in a window of its own; the runner has none, so the
+    /// request is a recorded fact of the run (as a sound or a haptic is), not work the runner skipped: a pointer that rests on a
+    /// button with a tooltip is no failure.
+    tooltip: Option<String>,
     /// The redraw a rendered frame asked for, i.e. the platform loop's
     /// `request_redraw()`.
     ///
@@ -241,6 +245,7 @@ impl Runner {
             accessibility_override: azul_css::accessibility::AccessibilityPreferences::default(),
             system_language_override: None,
             unsupported_changes: Vec::new(),
+            tooltip: None,
             pending_redraw: false,
             close_unconfirmed: false,
             webview_recorder: crate::managers::webview::WebViewRecorder::new(),
@@ -3059,6 +3064,28 @@ impl Runner {
                 ProcessEventResult::ShouldReRenderCurrentWindow
             }
 
+            // The runner has no window stack and shows no overlays: BACK does what Escape does to a popup.
+            CallbackChange::PressBack => {
+                if self.layout_window.dismiss_top_overlay_on_escape() {
+                    ProcessEventResult::ShouldRegenerateDomCurrentWindow
+                } else {
+                    ProcessEventResult::DoNothing
+                }
+            }
+
+            // The shells' arm: Ctrl+A over the host of the node (`LayoutWindow::select_all_text`).
+            CallbackChange::SelectAllText { dom_id, node_id } => {
+                let target = DomNodeId {
+                    dom: *dom_id,
+                    node: NodeHierarchyItemId::from_crate_internal(Some(*node_id)),
+                };
+                if self.layout_window.select_all_text(target) {
+                    ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
+                } else {
+                    ProcessEventResult::DoNothing
+                }
+            }
+
             // === Multi-cursor / selection ===
             CallbackChange::AddCursor {
                 dom_id,
@@ -3211,6 +3238,15 @@ impl Runner {
             // transient-input bug documented in `Runner::service`).
             CallbackChange::QueueWindowStateSequence { states } => {
                 let mut result = ProcessEventResult::DoNothing;
+                // As in the DLL's arm: a queued state sets the window's own fields only where it differs from the state before it in
+                // the sequence, so that a callback that ran between two states (a click's handler that sets the display preset) is not
+                // undone by a later state that was built before it.
+                let mut before = (
+                    self.window_state.title.clone(),
+                    self.window_state.size,
+                    self.window_state.position,
+                    self.window_state.flags,
+                );
                 for queued_state in states {
                     let mut old = self.window_state.clone();
                     // THE PRESS ROUTER for each queued state, as in
@@ -3233,11 +3269,25 @@ impl Runner {
                         let current = &mut self.window_state;
                         current.mouse_state = queued_state.mouse_state;
                         current.keyboard_state = queued_state.keyboard_state.clone();
-                        current.title = queued_state.title.clone();
-                        current.size = queued_state.size;
-                        current.position = queued_state.position;
-                        current.flags = queued_state.flags;
+                        if queued_state.title != before.0 {
+                            current.title = queued_state.title.clone();
+                        }
+                        if queued_state.size != before.1 {
+                            current.size = queued_state.size;
+                        }
+                        if queued_state.position != before.2 {
+                            current.position = queued_state.position;
+                        }
+                        if queued_state.flags != before.3 {
+                            current.flags = queued_state.flags;
+                        }
                     }
+                    before = (
+                        queued_state.title.clone(),
+                        queued_state.size,
+                        queued_state.position,
+                        queued_state.flags,
+                    );
                     // Not in the DLL's arm, which has no equivalent bookkeeping:
                     // this host caches rasterisations per size/DPI, so a queued
                     // size change has to invalidate them or the frame keeps the
@@ -3604,11 +3654,14 @@ impl Runner {
                 });
                 ProcessEventResult::DoNothing
             }
-            CallbackChange::ShowTooltip { .. } => {
-                self.unsupported("ShowTooltip", "tooltips are a second platform window")
+            CallbackChange::ShowTooltip { text, .. } => {
+                // No tooltip window headless: the request is recorded, nothing is drawn.
+                self.tooltip = Some(text.as_str().to_string());
+                ProcessEventResult::DoNothing
             }
             CallbackChange::HideTooltip => {
-                self.unsupported("HideTooltip", "tooltips are a second platform window")
+                self.tooltip = None;
+                ProcessEventResult::DoNothing
             }
 
             // css-id registrations go through the content chokepoint into the

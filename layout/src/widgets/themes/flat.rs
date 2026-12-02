@@ -6103,7 +6103,10 @@ pub(crate) fn dialog_kit_look() -> crate::widgets::dialog_kit::DialogKitLook {
     let mut recorder_recording = decl::themed_border_color(FIELD_RING, DARK_ACC);
     recorder_recording.extend(decl::themed_fill(LIGHT_ROW_HOVER, DARK_ROW_HOVER));
 
-    let mut dialog = vec![px(CssProperty::const_min_width(LayoutMinWidth::const_px(360)))];
+    let mut dialog = vec![
+        px(CssProperty::const_min_width(LayoutMinWidth::const_px(360))),
+        crate::widgets::dialog_kit::phone_window_drops_the_minimum_width(),
+    ];
     dialog.extend(decl::padding(16, 20, 16, 20));
 
     let mut icon_question = vec![decl::font_size(32)];

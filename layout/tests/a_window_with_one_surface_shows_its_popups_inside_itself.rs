@@ -298,6 +298,65 @@ fn a_dialog_stands_on_the_soft_keyboard() {
     );
 }
 
+/// The keyboard comes up AFTER the dialog opened (a field of the dialog took the focus, the system showed the keyboard): the
+/// environment the sheet's padding reads moved while the app's DOM stayed the DOM it was. The window says so - the shell may not
+/// keep the retained layout - and the next pass puts the sheet on the keyboard.
+#[test]
+fn a_keyboard_that_comes_up_after_the_dialog_moves_the_sheet() {
+    use azul_css::{
+        props::basic::pixel::{OptionPixelValue, PixelValue},
+        system::SafeAreaInsets,
+    };
+
+    let (mut lw, ws) = window(PHONE, true);
+    let dom = page(popup(TransientAnchor::Dialog, true, Some("Sign in"), vec![panel(280.0, 120.0)]));
+    show(&mut lw, &ws, &dom);
+    let before = rect_of(&lw, node_with_class(&lw, "__azul-overlay-sheet")).expect("the sheet is laid out");
+    assert!(
+        before.origin.y + before.size.height > 900.0,
+        "no keyboard: the sheet stands at the bottom of the window: {before:?}"
+    );
+    assert!(!lw.env_moved_since_layout(&ws), "nothing moved since that layout");
+
+    lw.safe_area_insets = SafeAreaInsets {
+        keyboard: OptionPixelValue::Some(PixelValue::px(300.0)),
+        ..SafeAreaInsets::default()
+    };
+    assert!(
+        lw.env_moved_since_layout(&ws),
+        "the keyboard is part of what the sheet's padding reads: the layout may not be kept"
+    );
+
+    show(&mut lw, &ws, &dom);
+    let after = rect_of(&lw, node_with_class(&lw, "__azul-overlay-sheet")).expect("the sheet is laid out");
+    assert!(
+        (after.origin.y + after.size.height - (915.0 - 300.0)).abs() < 1.0,
+        "the sheet's bottom edge is the keyboard's top edge (615): {after:?}"
+    );
+    assert!(!lw.env_moved_since_layout(&ws), "and that layout is made for the keyboard");
+}
+
+/// A page whose nodes read nothing of the environment is never asked to lay out again for it: the keyboard comes up over a page
+/// without a popup and nothing moves.
+#[test]
+fn a_keyboard_over_a_page_that_reads_no_environment_moves_nothing() {
+    use azul_css::{
+        props::basic::pixel::{OptionPixelValue, PixelValue},
+        system::SafeAreaInsets,
+    };
+
+    let (mut lw, ws) = window(PHONE, true);
+    let dom = Dom::create_body()
+        .with_css("margin: 0;")
+        .with_child(Dom::create_div().with_css("height: 100px;"));
+    show(&mut lw, &ws, &dom);
+    lw.safe_area_insets = SafeAreaInsets {
+        keyboard: OptionPixelValue::Some(PixelValue::px(300.0)),
+        ..SafeAreaInsets::default()
+    };
+    assert!(!lw.env_moved_since_layout(&ws), "no node reads env(): the retained layout stands");
+}
+
 /// The home indicator is the window's bottom edge, not the sheet's: the card keeps its content clear of it.
 #[test]
 fn a_sheet_keeps_its_content_clear_of_the_home_indicator() {

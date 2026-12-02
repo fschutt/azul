@@ -552,7 +552,10 @@ close the top one (the press is not spent: a tap on another invoker opens its po
 `info.open_menu(...)` (a `DropDown`, a toolbar's menu, a context menu on a long press) is such a popup with finger-high rows,
 its submenus unfolding under their item. A second window of the app (`info.create_window`) is a VIEW that fills the
 screen over the first, with its own state, callbacks and timers; BACK, the back swipe on iOS, or its own
-`close_window()` pops it, and its `CloseRequested` callbacks may veto as for any window. The engine decides this from
+`close_window()` pops it, and its `CloseRequested` callbacks may veto as for any window. A view of a window with the default
+style (`WindowDecorations::Normal`) gets what the OS's title bar was: a bar with a back button and the window's title, over
+the top of the screen under the status bar. Its height is part of the top safe-area inset, so the page of the view is laid
+out below it; a window that draws its own header (`NoTitle`) gets no bar. The engine decides this from
 what the shell reports (`WindowPresentation::OneSurface`), or from a display preset on a desktop window
 (`set_display_preset`), so a test on a desktop shows what a phone shows; `list_popups` tells where each popup is. An app
 that draws its own popup windows (`WindowType::Menu`, `Tooltip`) should use `<transient-window>` and `open_menu` instead:

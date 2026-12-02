@@ -144,6 +144,20 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(r["edge_right"]["count"], 0)
         self.assertEqual(r["edge_right"]["in_sideways_scrollers"], 1)
 
+    def test_a_chips_row_that_scrolls_sideways_is_a_row_by_design_and_a_tall_scroller_is_the_page(self):
+        # AzMaps (2 Dec 2026): the chips row (38 dp, content 456 dp in a 387 dp container) was reported as 'the page scrolls sideways'
+        layout = [node(1, "div", 12, 120, 387.4, 38, ident="__azmaps_chips"), node(2, "div", 0, 160, 411.4, 700)]
+        sc = {"status": "ok", "data": {"type": "x", "value": {"scroll_states": [
+            {"node_id": 1, "scroll_x": 0.0, "scroll_y": 0.0, "max_scroll_x": 68.5, "max_scroll_y": 0.0, "container_width": 387.4, "container_height": 38.0, "content_width": 455.9},
+            {"node_id": 2, "scroll_x": 0.0, "scroll_y": 0.0, "max_scroll_x": 195.3, "max_scroll_y": 5000.0, "container_width": 411.4, "container_height": 700.0, "content_width": 606.7}]}}}
+        r = la.audit(answer(layout), answer([a11y(1, 1, "Group", None, 12, 120, 387.4, 38, clips=True)]), STATE, self.bars, "portrait", sc)
+        sw = r["sideways_scroll"]
+        self.assertEqual((sw["count"], sw["page_level"], sw["rows"]), (2, 1, 1))
+        self.assertIn("1 page-level", la.report_markdown([r]))
+        only_row = {"status": "ok", "data": {"type": "x", "value": {"scroll_states": sc["data"]["value"]["scroll_states"][:1]}}}
+        r2 = la.audit(answer(layout), answer([]), STATE, self.bars, "portrait", only_row)
+        self.assertEqual((r2["sideways_scroll"]["page_level"], r2["sideways_scroll"]["rows"]), (0, 1))
+
     def test_every_crossing_box_names_the_section_of_the_page_it_sits_in(self):
         # root group > the page's scroll container (clips) > cards, each named by its first heading
         layout = [node(1, "div", 0, 100, 411.4, 700), node(2, "div", 43, 300, 400, 231, classes=("__azul-native-message-box",)), node(3, "div", 42, 600, 460, 31, classes=("__azul-native-pagination",))]

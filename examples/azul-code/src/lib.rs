@@ -30,8 +30,12 @@
 //!   workspace (`--sample`).
 //! - [`app`], [`commands`], [`actions`]: the state, what the user asks, the
 //!   commands the menu, the palette and the keys run.
-//! - [`ui`], [`explorer`], [`find_in_files`], [`terminal`], [`palette`],
-//!   [`menu`]: the window.
+//! - [`ui`], [`explorer`], [`find_in_files`], [`git_panel`], [`run_panel`],
+//!   [`panel`], [`terminal`], [`palette`], [`menu`]: the desktop's window; [`phone`]:
+//!   the phone's (the editor is the screen, the explorer a drawer, the panel a
+//!   sheet, a key row - [`keyrow`] - above the keyboard).
+//! - [`git`] (the branch, the changes of `git status`), [`tasks`] (what the
+//!   folder can run), [`diagnostics`] (the Problems and the Output): plain Rust.
 //!
 //! A workspace is a folder named on the command line (`AzCode ~/project`,
 //! `--folder ~/project`; read and written in place through a drive without
@@ -57,19 +61,27 @@ pub mod app;
 pub mod args;
 pub mod buffer;
 pub mod commands;
+pub mod diagnostics;
 pub mod explorer;
 pub mod find_in_files;
 pub mod git;
+pub mod git_panel;
 pub mod highlight;
 pub mod ids;
+pub mod keyrow;
 pub mod l10n;
 #[cfg(test)]
 mod l10n_tests;
 pub mod menu;
 pub mod palette;
+pub mod panel;
+pub mod phone;
+pub mod phone_model;
+pub mod run_panel;
 pub mod sample;
 pub mod search;
 pub mod storage;
+pub mod tasks;
 pub mod terminal;
 pub mod ui;
 pub mod workspace;
@@ -96,9 +108,9 @@ pub use crate::app::AppState;
 
 // ==== The app's facts ====
 
-pub const SCREENS: [&str; 2] = ["editor", "settings"];
+pub static SCREENS: [&str; 2] = ["editor", "settings"];
 
-pub const SPEC: AppSpec = AppSpec {
+pub static SPEC: AppSpec = AppSpec {
     name: "AzCode",
     binary: "AzCode",
     summary: "a code editor for folders of source files and files of a million lines",
@@ -106,7 +118,7 @@ pub const SPEC: AppSpec = AppSpec {
     files_help: "a folder to open as the workspace",
 };
 
-pub const ABOUT: AboutInfo = AboutInfo {
+pub static ABOUT: AboutInfo = AboutInfo {
     name: "AzCode",
     version: env!("CARGO_PKG_VERSION"),
     // The About page says it by `azcode-about-summary` (l10n::app_word).
@@ -117,7 +129,7 @@ pub const ABOUT: AboutInfo = AboutInfo {
     app_folder: sample::APP_FOLDER,
 };
 
-pub const SHORTCUTS: [Shortcut; 24] = [
+pub static SHORTCUTS: [Shortcut; 28] = [
     Shortcut::new("azcode-menu-file", "Mod+K Mod+O / Mod+O", "azcode-shortcut-open-folder"),
     Shortcut::new("azcode-menu-file", "Mod+K F", "azcode-shortcut-close-folder"),
     Shortcut::new("azcode-menu-file", "Mod+P", "azcode-shortcut-quick-open"),
@@ -126,6 +138,10 @@ pub const SHORTCUTS: [Shortcut; 24] = [
     Shortcut::new("azcode-shortcut-window", "Mod+Shift+P", "azcode-shortcut-palette"),
     Shortcut::new("azcode-shortcut-window", "Mod+B", "azcode-shortcut-side-bar"),
     Shortcut::new("azcode-shortcut-window", "Mod+Shift+E", "azcode-shortcut-explorer"),
+    Shortcut::new("azcode-shortcut-window", "Mod+Shift+G", "azcode-shortcut-source-control"),
+    Shortcut::new("azcode-shortcut-window", "Mod+Shift+D", "azcode-shortcut-run"),
+    Shortcut::new("azcode-shortcut-window", "Mod+Shift+M", "azcode-shortcut-problems"),
+    Shortcut::new("azcode-shortcut-window", "Mod+Shift+U", "azcode-shortcut-output"),
     Shortcut::new("azcode-shortcut-window", "Ctrl+` / Mod+J", "azcode-shortcut-terminal"),
     Shortcut::new("azcode-shortcut-window", "Ctrl+Shift+`", "azcode-shortcut-new-terminal"),
     Shortcut::new("azcode-action-find", "Mod+Shift+F", "azcode-shortcut-find-in-files"),
@@ -185,25 +201,38 @@ pub fn start() {
         } else if path.is_file() && args.folder.is_none() {
             st.file_to_open = Some(path);
         } else {
-            st.notice = azul_appkit::l10n::t_args(
+            let message = azul_appkit::l10n::t_args(
                 "azcode-not-a-folder",
                 &[("path", azul_appkit::l10n::Arg::from(path.display().to_string()))],
             );
+            st.fail(message, None);
         }
+    }
+    // A phone has no folder dialog worth the name (iOS opens a folder in place, Android's picker copies one
+    // file): its first start is the sample workspace in the data folder, so the editor is never empty.
+    if cfg!(any(target_os = "android", target_os = "ios")) && st.workspace_to_open.is_none() && st.file_to_open.is_none() {
+        st.sample = true;
+        st.open_first = Some(sample::FIRST_FILE.to_string());
     }
     if args.kit.screen.as_deref() == Some("settings") {
         kit::open_settings(&kit_ref, None);
     }
-    let window = kit::window_options(&kit_ref, layout, (1280.0, 800.0), (720.0, 480.0), on_window_created);
+    // A desktop window never gets short enough to flip to the phone's composition (a window under COMPACT_HEIGHT px tall).
+    let window = kit::window_options(&kit_ref, layout, (phone::DESKTOP_WIDTH, phone::DESKTOP_HEIGHT), (720.0, phone::COMPACT_HEIGHT), on_window_created);
     App::create(RefAny::new(st), config).run(window);
 }
 
 /// VSCode's default: dark until the user picks a mode - a `--mode` switch,
 /// or the settings page's Mode, which the settings file keeps. (The kit's
-/// own default follows the OS.) The settings page shows Dark then, and a
-/// save of the settings keeps it.
+/// own default follows the OS, which is what a phone keeps.) The settings
+/// page shows Dark then, and a save of the settings keeps it.
 fn dark_by_default(kit_ref: &RefAny, args: &AppArgs) {
     if args.mode.is_some() {
+        return;
+    }
+    // A phone follows the system's light or dark (the way every phone app does, and what the system's own switch
+    // is for); the dark default is the desktop editor's, as VSCode's.
+    if cfg!(any(target_os = "android", target_os = "ios")) {
         return;
     }
     let mut kit_ref = kit_ref.clone();
@@ -243,9 +272,34 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let _mode = info.get_mode();
     let _theme = info.get_theme();
     azul_appkit::l10n::begin_layout(&info);
-    let size = (info.get_window_width(), info.get_window_height());
+    // Whether this window is a phone's (narrow or short, `phone::is_compact`): the engine's recorded queries, so the layout is built
+    // again when a resize flips an answer - a desktop window dragged from 1280 x 800 to 900 x 450 stays in one orientation and
+    // crosses no breakpoint of the DOM, and a size READ with `get_window_width` is not a question the engine can replay cheaply.
+    let compact = info.window_width_less_than(phone::COMPACT_WIDTH) || info.window_height_less_than(phone::COMPACT_HEIGHT);
+    // The exact size is read by the phone's window only (the sheet's container, the drawer, the editor's viewport): the engine takes
+    // an exact read as a dependency on every size, a rebuild for each step of a resize drag, and the desktop's workbench is boxes
+    // that follow the window by themselves.
+    let window = if compact {
+        (info.get_window_width(), info.get_window_height())
+    } else {
+        (phone::DESKTOP_WIDTH, phone::DESKTOP_HEIGHT)
+    };
+    // The room the system keeps (status bar, cutout, home indicator, keyboard): read here, so a change
+    // of it rebuilds the window. The engine insets the ROOT of this window by the bars and the cutout (it does not
+    // draw under them): the root is what this layout lays out in (its size is the window less the bars, and every
+    // size below is that one), and what is left of the system's room is the keyboard, less the bar under the root.
+    let raw = azul_appkit::insets::Insets::of(&info);
+    let size = raw.root_size(window);
+    let insets = raw.inside_root();
+    // The code and the terminal are grids of px boxes, so the system's text size reaches them through the app (the widgets pin the
+    // engine's own scaling): reading the settings here declares the dependency, a change of them builds the window again.
+    let editor_scale = phone::editor_scale(info.get_accessibility_preferences().text_scale.into_option());
     if let Some(mut st) = data.downcast_mut::<AppState>() {
         st.window = size;
+        st.compact = compact;
+        st.editor_scale = editor_scale;
+        st.insets = insets;
+        st.phone.observe(insets.keyboard);
     }
     let app = data.clone();
     let Some(guard) = data.downcast_ref::<AppState>() else {
@@ -253,6 +307,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     };
     let st = &*guard;
     let content = if kit::settings_open(&st.kit) {
+        // The root starts under the status bar and the cutout and ends over the home indicator: nothing to keep clear of.
         ui::column(vec![kit::title_row(&st.title()), kit::settings_page(&st.kit, Vec::new())])
     } else {
         ui::window(&app, st)
@@ -263,11 +318,17 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         .with_asking(st.asking_close)
         .with_on_event(app.clone(), on_close_guard)
         .dom();
-    ShellThemeScope::create(ui::column(vec![guarded]))
+    let body = ShellThemeScope::create(ui::column(vec![guarded]))
         .with_accent(ShellThemeAccent::Blue)
-        .body()
-        .with_menu_bar(menu::menu_bar(&app, st))
-        .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app, on_key)
+        .body();
+    // A phone has no menu bar (its commands are the palette's, its views the drawer's): a window as small as one,
+    // whatever shows it (a desktop window the size of a phone, as the host pictures have), does not draw one either.
+    let body = if st.compact {
+        body
+    } else {
+        body.with_menu_bar(menu::menu_bar(&app, st))
+    };
+    body.with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app, on_key)
 }
 
 // ==== Callbacks ====
@@ -343,62 +404,14 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     Update::DoNothing
 }
 
-#[cfg(test)]
-mod tests {
-    use super::SHORTCUTS;
-
-    /// The keys `commands::handle_key` takes (Mod+O, Mod+P, Mod+B included: the welcome page
-    /// promises them); the F1 list must show every one of them.
-    #[test]
-    fn the_shortcut_list_names_every_key_the_window_takes() {
-        let window_keys = [
-            "Mod+K Mod+O", "Mod+O", "Mod+K F", "Mod+P", "Mod+Shift+P", "Mod+B", "Mod+Shift+E", "Mod+S",
-            "Mod+W", "Mod+F", "Mod+Shift+F", "Mod+H", "Mod+G", "F3", "Escape", "Ctrl+`", "Mod+J",
-            "Ctrl+Shift+`",
-        ];
-        for key in window_keys {
-            assert!(
-                SHORTCUTS
-                    .iter()
-                    .any(|s| s.keys.split(" / ").any(|k| k == key)),
-                "the F1 list does not name {key}"
-            );
-        }
-    }
-
-    /// Every command with keys names keys the F1 list shows too.
-    #[test]
-    fn every_command_with_keys_is_in_the_shortcut_list() {
-        for action in crate::actions::Action::ALL {
-            let keys = action.keys();
-            if keys.is_empty() || keys == "Mod+," || keys == "F1" || keys == "Mod+Z" || keys == "Mod+Shift+Z" {
-                continue;
-            }
-            assert!(
-                SHORTCUTS.iter().any(|s| s.keys.split(" / ").any(|k| k == keys)),
-                "{action:?}: {keys} is not in the F1 list"
-            );
-        }
-    }
-
-    /// AzCode is dark by default, as VSCode is: only a settings file that names a mode
-    /// (the settings page's Mode writes it) or a `--mode` switch picks another.
-    #[test]
-    fn azcode_is_dark_until_the_settings_file_names_a_mode() {
-        let dir = std::env::temp_dir().join(format!("azcode-mode-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a temporary folder");
-        let file = dir.join("settings.json");
-        assert!(!super::names_a_mode(&file), "no file names no mode");
-        for (text, named) in [
-            ("{\"theme\": \"flat\", \"mode\": \"light\"}", true),
-            ("{\"theme\": \"flat\", \"mode\": \"system\"}", true),
-            ("{\"theme\": \"flat\", \"mode\": \"\"}", false),
-            ("{\"theme\": \"flora\"}", false),
-            ("not json", false),
-        ] {
-            std::fs::write(&file, text).expect("the settings file");
-            assert_eq!(super::names_a_mode(&file), named, "{text}");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+/// The Android activity loads this library; starting the app on load is how a `cdylib` app begins there
+/// (the binary's `main` is the desktop's and iOS's way in).
+#[cfg(target_os = "android")]
+#[ctor::ctor]
+fn azul_android_init() {
+    start();
 }
+
+#[cfg(test)]
+#[path = "lib_test.rs"]
+mod tests;

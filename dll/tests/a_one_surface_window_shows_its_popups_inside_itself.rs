@@ -44,6 +44,8 @@ struct PickerState {
     /// The page closes its own page on Escape (a page-stack UI) and says so (`prevent_default`).
     page_takes_escape: bool,
     escapes: Arc<AtomicUsize>,
+    /// How many of those Escapes were the system's BACK (`CallbackInfo::is_system_back`).
+    back_escapes: Arc<AtomicUsize>,
 }
 
 /// The page's own Escape handler (`window` level, as an app's page stack has it): it takes the key.
@@ -53,8 +55,12 @@ extern "C" fn on_page_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     if !escape {
         return Update::DoNothing;
     }
+    let from_back = info.is_system_back();
     let takes = data.downcast_mut::<PickerState>().is_some_and(|s| {
         s.escapes.fetch_add(1, Ordering::SeqCst);
+        if from_back {
+            s.back_escapes.fetch_add(1, Ordering::SeqCst);
+        }
         s.page_takes_escape
     });
     if takes {
@@ -178,6 +184,7 @@ fn phone_with(open: bool, modal: bool, preset: DisplayPreset) -> HeadlessWindow 
         presses: Arc::new(AtomicUsize::new(0)),
         page_takes_escape: false,
         escapes: Arc::new(AtomicUsize::new(0)),
+        back_escapes: Arc::new(AtomicUsize::new(0)),
     })));
     let mut options = WindowCreateOptions::default();
     options.window_state.size.dimensions = LogicalSize::new(412.0, 915.0);
@@ -395,10 +402,49 @@ fn the_page_under_a_phones_modal_dialog_is_inert() {
     assert_eq!(presses(&window), 1, "the button is the page's again");
 }
 
+/// The soft keyboard comes up AFTER a modal dialog opened - a field of the dialog took the focus, the system showed the
+/// keyboard - while the app's DOM stays the DOM it was. The shell's layout pass may not keep the retained layout then: the sheet
+/// stands on the keyboard (the emulator's first run: the sheet stayed at the bottom of the screen, behind the keyboard).
+#[test]
+fn a_sheet_moves_onto_a_keyboard_that_comes_up_after_it() {
+    use azul_css::{
+        props::basic::pixel::{OptionPixelValue, PixelValue},
+        system::SafeAreaInsets,
+    };
+
+    let mut window = phone_with(true, true, DisplayPreset::Pixel8);
+    window.regenerate_layout().expect("layout");
+    let before = rect_of_class(&window, azul_layout::transient_overlay::SHEET_CLASS).expect("the sheet");
+    assert!(
+        before.origin.y + before.size.height > 880.0,
+        "no keyboard: the sheet stands at the bottom of the window: {before:?}"
+    );
+
+    // What the shell writes when the system tells it the keyboard's height, and asks for a pass.
+    window.common.layout_window.as_mut().unwrap().safe_area_insets = SafeAreaInsets {
+        keyboard: OptionPixelValue::Some(PixelValue::px(300.0)),
+        ..SafeAreaInsets::default()
+    };
+    window.request_regeneration(RelayoutReason::RefreshDom);
+    window.regenerate_layout().expect("layout: the keyboard is up");
+
+    let after = rect_of_class(&window, azul_layout::transient_overlay::SHEET_CLASS).expect("the sheet");
+    assert!(
+        (after.origin.y + after.size.height - (915.0 - 300.0)).abs() < 1.5,
+        "the sheet's bottom edge is the keyboard's top edge (615): {after:?}"
+    );
+}
+
 fn escapes(window: &HeadlessWindow) -> usize {
     let mut app = window.common.app_data.borrow_mut();
     app.downcast_ref::<PickerState>()
         .map_or(usize::MAX, |s| s.escapes.load(Ordering::SeqCst))
+}
+
+fn back_escapes(window: &HeadlessWindow) -> usize {
+    let mut app = window.common.app_data.borrow_mut();
+    app.downcast_ref::<PickerState>()
+        .map_or(usize::MAX, |s| s.back_escapes.load(Ordering::SeqCst))
 }
 
 fn page_takes_escape(window: &HeadlessWindow, takes: bool) {
@@ -466,6 +512,22 @@ fn back_is_not_swallowed_by_a_control_that_has_the_focus() {
     assert_eq!(escapes(&window), 1, "the page heard the key");
     assert_eq!(outcome, BackOutcome::Leave, "a focused control is no reason to stay");
     assert_eq!(focused(&window), Some(button), "and BACK did not clear the focus");
+}
+
+/// A widget that gives Escape a meaning of its own (a terminal's ESC byte) can tell the system's BACK, which reaches the app as an
+/// Escape, from a keyboard's Escape: `CallbackInfo::is_system_back` is true for the key pass of a BACK and for nothing else.
+#[test]
+fn a_callback_can_tell_the_system_back_from_a_keyboards_escape() {
+    let mut window = phone(false, DisplayPreset::Pixel8);
+    window.regenerate_layout().expect("layout");
+
+    let _ = window.press_back();
+    assert_eq!(escapes(&window), 1, "the page heard the Escape of the BACK");
+    assert_eq!(back_escapes(&window), 1, "and the key of a BACK says it is one");
+
+    let _ = window.press_shortcut_keys(&[VirtualKeyCode::Escape], "test.escape");
+    assert_eq!(escapes(&window), 2, "a keyboard's Escape reaches the page as well");
+    assert_eq!(back_escapes(&window), 1, "and is no BACK");
 }
 
 /// BACK with nothing in the app to take it leaves, as the system does.

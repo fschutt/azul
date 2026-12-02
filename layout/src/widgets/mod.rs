@@ -387,6 +387,9 @@ pub mod tabs;
 /// with a wedge, coloured by what the number means, breathing while busy,
 /// in a 15 x 25 hit area that is a button; see `pie_marker.rs`.
 pub mod pie_marker;
+/// Where the pointer is while a drag runs: the position of a finger or the mouse in the window, where a node is drawn, the
+/// widget's root from a node of it; what the drags of the sidebar family share; see `pointer.rs`.
+pub(crate) mod pointer;
 /// The numbers of the sidebar family.
 ///
 /// How wide the left sidebar is in each state (rail, expanded, 16 px handle), how a phone's

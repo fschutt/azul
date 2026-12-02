@@ -288,6 +288,11 @@ def run_android(scns, apks, out, serial="", timeout=240, shots=""):
             if not seen and time.time() - started > 20:
                 break
             time.sleep(1.0)
+        if ended:
+            # The app's last lines (the verdict) travel from its stdout to logcat on a thread of the Rust glue: read the buffer a moment
+            # after the process is gone, or a run loses the verdict of a scenario that ran to its end (the portrait run of 2 Dec 2026:
+            # `NO VERDICT` for five tests whose frames were all there, the landscape run of the same build passed)
+            time.sleep(3.0)
         text = dev.adb("logcat", "-d", "-v", "raw", "RustStdoutStderr:I", "*:S", timeout=120)
         crash = dev.adb("logcat", "-d", "-b", "crash", "-v", "threadtime", timeout=60)
         raw = text + ("\n== crash buffer\n" + crash if crash.strip() else "")
