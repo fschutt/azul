@@ -209,6 +209,13 @@ impl SystemFontsGate for RegistryGate {
     }
 }
 
+/// A [`SystemFontsGate`] over `registry` for a font manager that lays out outside a window's pass (the tray's icon, the
+/// app icon): its layouts wait for the registry's scan only where they need a face from the system.
+pub(crate) fn registry_gate(registry: &Arc<FcFontRegistry>) -> Arc<dyn SystemFontsGate> {
+    let common = rust_fontconfig::config::tokenize_common_families(rust_fontconfig::OperatingSystem::current());
+    Arc::new(RegistryGate::new(Arc::clone(registry), common))
+}
+
 /// Records whether this layout pass blocked on or skipped the font registry scan for `frame_report`
 /// and `StartupTimeline`. A pass that began while the scan was pending but found it finished by
 /// the time a face was needed decided nothing, and records nothing.
