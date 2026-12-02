@@ -81,6 +81,23 @@
         "op": "take_screenshot"
       },
       {
+        "op": "toggle_tab_content",
+        "hidden": false
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
         "op": "click",
         "selector": ".__azul-native-tabs-icon-pill"
       },
