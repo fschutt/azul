@@ -499,6 +499,47 @@ impl Drawable {
         self.remove_layer();
     }
 
+    /// Hides or shows the layer. A hidden layer shows what is under it: the view's own contents (the CPU renderer's picture), which the first
+    /// seconds of a start show while the programs of the GPU path compile (`gpu_warm_up_tick`). No implicit animation.
+    pub(super) fn set_hidden(&self, hidden: bool) {
+        if self.layer.is_null() {
+            return;
+        }
+        // SAFETY: UIKit / Core Animation on the main thread; the layer is live (owned +1).
+        unsafe {
+            if let Some(transaction) = class(c"CATransaction") {
+                let _: () = msg_send![transaction, begin];
+                let _: () = msg_send![transaction, setDisableActions: Bool::YES];
+            }
+            let _: () = msg_send![self.layer, setHidden: Bool::new(hidden)];
+            if let Some(transaction) = class(c"CATransaction") {
+                let _: () = msg_send![transaction, commit];
+            }
+        }
+    }
+
+    /// Empties the contents of the superlayer: the CPU renderer's picture of the warm-up (`gpu_warm_up_tick`), which the GL layer covers once it shows again.
+    /// No stale picture is left under it for a frame of a resize to show.
+    pub(super) fn clear_superlayer_contents(&self) {
+        if self.layer.is_null() {
+            return;
+        }
+        // SAFETY: UIKit / Core Animation on the main thread; the layer is live (owned +1) and so is its superlayer while the layer hangs in it.
+        unsafe {
+            if let Some(transaction) = class(c"CATransaction") {
+                let _: () = msg_send![transaction, begin];
+                let _: () = msg_send![transaction, setDisableActions: Bool::YES];
+            }
+            let parent: *mut AnyObject = msg_send![self.layer, superlayer];
+            if !parent.is_null() {
+                let _: () = msg_send![parent, setContents: std::ptr::null_mut::<AnyObject>()];
+            }
+            if let Some(transaction) = class(c"CATransaction") {
+                let _: () = msg_send![transaction, commit];
+            }
+        }
+    }
+
     /// Drops the GL handles without issuing GL commands (when backgrounded or context-lost)
     /// and removes the layer from its superlayer.
     pub(super) fn abandon(&mut self) {

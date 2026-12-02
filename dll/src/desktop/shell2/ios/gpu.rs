@@ -6,7 +6,7 @@
 use std::{
     rc::Rc,
     sync::{Arc, Condvar, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use azul_core::{
@@ -69,6 +69,24 @@ impl PresentLog {
     }
 }
 
+/// How far the compile of the programs of the first GPU frame has come.
+///
+/// WebRender compiles a program when a draw first uses it, so the first frame lasts as long as all its programs together: 17 s on the Simulator's
+/// software OpenGL ES, a visible stall on a phone (iOS has no program binaries to keep the result). The programs are compiled before the first
+/// frame, [`WARM_UP_SLICE`] of a display tick at a time, with the CPU renderer's picture in the window meanwhile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WarmUp {
+    /// The renderer was just made; the next frame starts the warm-up.
+    Pending,
+    /// Compiling: since when, and how many ticks so far.
+    Running { since: Instant, ticks: u32 },
+    /// Every program of the list is compiled: WebRender draws the frames.
+    Done,
+}
+
+/// How long a display tick compiles: programs are compiled until this has passed (a program that was started is finished).
+static WARM_UP_SLICE: Duration = Duration::from_millis(40);
+
 /// What an iOS window keeps while it runs on the GPU. `None` in [`IOSWindow`] for a window that draws on the CPU.
 pub(super) struct IosGpu {
     /// The lifecycle machine: the one that says what exists and what may be done.
@@ -97,6 +115,10 @@ pub(super) struct IosGpu {
     first_frame_reported: bool,
     /// How many of the first frames said what the framebuffer held before it was shown ([`DIAGNOSTIC_FRAMES`]).
     diagnostic_frames: u8,
+    /// The compile of the programs of the first frame.
+    warm: WarmUp,
+    /// The GL layer is hidden (the warm-up shows the CPU picture); the first GPU frame shows it again once it is drawn, so that no empty renderbuffer is seen.
+    layer_hidden: bool,
 }
 
 /// Number of initial frames to sample framebuffer contents and `glGetError` for diagnostics.
@@ -119,6 +141,8 @@ impl IosGpu {
             started: Instant::now(),
             first_frame_reported: false,
             diagnostic_frames: 0,
+            warm: WarmUp::Pending,
+            layer_hidden: false,
         }
     }
 }
@@ -553,6 +577,9 @@ impl IOSWindow {
             gpu.resend = true;
         }
         self.common.app.startup().mark("webrender_ready");
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.warm = WarmUp::Pending;
+        }
         Ok(())
     }
 
@@ -724,6 +751,9 @@ impl IOSWindow {
         if gpu.plan.fails(GpuStage::Frame) {
             return Err(GpuFallback::injected(GpuStage::Frame));
         }
+        if gpu.warm != WarmUp::Done {
+            return self.gpu_warm_up_tick();
+        }
         let (Some(context), Some(drawable)) = (gpu.context.as_ref(), gpu.drawable.as_ref()) else {
             return Err(no_gpu());
         };
@@ -774,6 +804,15 @@ impl IOSWindow {
             }
         }
         drawable.present(context)?;
+        if let Some(gpu) = self.gpu.as_mut() {
+            if gpu.layer_hidden {
+                gpu.layer_hidden = false;
+                if let Some(drawable) = gpu.drawable.as_ref() {
+                    drawable.set_hidden(false);
+                    drawable.clear_superlayer_contents();
+                }
+            }
+        }
         let render_us = elapsed_us(started);
         self.present_log.note(Some(render_us));
         // the startup timeline (`AZ_STARTUP=1`): the first frame is on its way to the screen
@@ -833,6 +872,72 @@ impl IOSWindow {
             draw_calls,
             render_us
         );
+        Ok(())
+    }
+
+    /// One display tick of the warm-up, in place of a frame: the GL layer is hidden, WebRender compiles programs for [`WARM_UP_SLICE`] (not in the first
+    /// tick, which only puts the picture up), the window shows the CPU renderer's picture of the layout, and the next tick is asked for. When the list is
+    /// compiled the layer is shown again and the next tick draws the first GPU frame.
+    fn gpu_warm_up_tick(&mut self) -> Result<(), GpuFallback> {
+        let tick_started = Instant::now();
+        let first = {
+            let gpu = self.gpu.as_ref().ok_or_else(no_gpu)?;
+            let (Some(context), Some(drawable)) = (gpu.context.as_ref(), gpu.drawable.as_ref()) else {
+                return Err(no_gpu());
+            };
+            context.make_current()?;
+            drawable.bind();
+            drawable.set_hidden(true);
+            gpu.warm == WarmUp::Pending
+        };
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.layer_hidden = true;
+        }
+        if first {
+            log_info!(
+                LogCategory::Rendering,
+                "[iOS GPU] warm-up: the programs of the first frame are compiled {} ms of a display tick at a time, the CPU picture is shown meanwhile",
+                WARM_UP_SLICE.as_millis()
+            );
+            self.common.app.startup().mark_once("frame:warm_up_begin");
+        }
+        // the first tick only puts the picture up: Core Animation shows it when this callback returns, so a compile in it would delay it
+        let done = match self.common.renderer.as_mut() {
+            Some(renderer) if !first => renderer.warm_up_shaders(WARM_UP_SLICE),
+            Some(_) => false,
+            None => true,
+        };
+        // the CPU renderer's picture of the layout as it is now: the window is not black while the GPU path gets ready
+        self.rerender_cpu();
+        let layer = self.gpu_view_layer() as *mut objc::runtime::Object;
+        super::blit_last_frame(self, layer);
+        // the first picture of the start is this one; `first_present` stays the first GPU frame's (the table prints once, with every mark up to it)
+        self.common.app.startup().mark_once("frame:warm_up_first_picture");
+        let tick_ms = tick_started.elapsed().as_millis();
+        let Some(gpu) = self.gpu.as_mut() else {
+            return Err(no_gpu());
+        };
+        let (since, ticks) = match gpu.warm {
+            WarmUp::Running { since, ticks } => (since, ticks + 1),
+            _ => (tick_started, 1),
+        };
+        if done {
+            gpu.warm = WarmUp::Done;
+            // the CPU raster of the ticks may have taken in layout updates (`rerender_cpu` drains the VirtualViews' queue): the first GPU frame gets the display list again
+            gpu.resend = true;
+            log_info!(
+                LogCategory::Rendering,
+                "[iOS GPU] warm-up done: the programs of the first frame were compiled in {} ms over {} display ticks (the last took {} ms)",
+                since.elapsed().as_millis(),
+                ticks,
+                tick_ms
+            );
+            self.common.app.startup().mark_once("frame:warm_up_done");
+        } else {
+            gpu.warm = WarmUp::Running { since, ticks };
+        }
+        // the next tick continues the warm-up or draws the first GPU frame
+        self.needs_rerender = true;
         Ok(())
     }
 
