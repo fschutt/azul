@@ -338,11 +338,12 @@ fn ribbon_row(tabs: usize) -> StyledDom {
 #[test]
 fn a_desktop_ribbons_tab_row_scrolls_between_its_button_and_its_end() {
     let row = ".__azul-native-ribbon-tab-scroll";
-    // four tabs fit in all three
+    // three tabs fit in all three (the row between the button and the end is 328 px at the narrowest: three of 80 px and two gaps
+    // are 252)
     for width in [1280, 700, 480] {
         assert_passes(&run_at(
             "ribbon_row_fits",
-            ribbon_row(4),
+            ribbon_row(3),
             serde_json::json!([
                 { "op": "wait_frame" },
                 { "op": "get_scrollable_nodes" },
