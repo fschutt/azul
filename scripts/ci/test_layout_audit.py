@@ -144,6 +144,48 @@ class AuditTests(unittest.TestCase):
         self.assertEqual([e["text"] for e in under["text"]["top"]], ["Clock"])
         self.assertEqual(under["other_boxes"], 1)                # the empty group behind the bar
 
+    # ---- 2 Dec 2026: the radio rows 'Option A / B' of the AzWidgets page lay 22 and 5 dp 'under' the navigation bar: scroll content BELOW THE FOLD of the page's scroll container
+    # (the root group ends at the bar's top, 866.3 dp; SIDEBAR's engine test layout/tests/safe_area_inset.rs pins that). A false positive of this check.
+
+    NAV_TOP = 2274 / SCALE        # 866.29 dp: the top of the navigation bar, the bottom of the root group
+
+    def page_tree(self, scroller_clips=True, root_bottom=None, row_y=881.8):
+        """root group (to the bar's top unless root_bottom) > the page's scroll container (clips) > a radio group row at row_y"""
+        rb = self.NAV_TOP if root_bottom is None else root_bottom
+        return [a11y(1, 1, "Group", None, 0, 48.8, 411.4, rb - 48.8),
+                a11y(2, 2, "Group", None, 24, 185.8, 363.4, 656.5, parent=1, clips=scroller_clips),
+                a11y(3, 3, "RadioButton", "Option A", 45, row_y + 2, 75, 18, clickable=True, parent=2),
+                a11y(4, 4, "Label", "Option A", 71, row_y + 2.5, 49, 17, parent=2)]
+
+    def test_a_row_below_the_fold_of_a_scroll_container_is_not_under_the_bar(self):
+        r = self.run_audit([node(1, "div", 0, 48.8, 411.4, 817.5), node(2, "div", 24, 185.8, 363.4, 656.5)], self.page_tree())
+        u = r["under_bars"]
+        self.assertEqual((u["tappable"]["count"], u["text"]["count"]), (0, 0))
+        self.assertEqual(u["clipped_away"], {"tappable": 1, "text": 1})
+        self.assertIn("clipped away by a scroll container", la.report_markdown([r]))
+
+    def test_the_same_row_in_a_container_that_does_not_clip_is_still_under_the_bar(self):
+        # no clip flag, not a scroller, and the root group reaches under the bar (an edge-to-edge window): the row is visible under the bar
+        r = self.run_audit([node(1, "div", 0, 48.8, 411.4, 865.5)], self.page_tree(scroller_clips=False, root_bottom=914.3))
+        u = r["under_bars"]
+        self.assertEqual(u["tappable"]["count"], 1)
+        self.assertEqual(u["clipped_away"], {"tappable": 0, "text": 0})
+        self.assertIn("navigationBars", u["tappable"]["top"][0]["why"])
+
+    def test_a_row_that_is_visible_inside_the_viewport_and_reaches_into_the_bar_is_reported_with_its_visible_depth(self):
+        # the scroll container reaches under the bar (to 900 dp) and the row lies at 880..898: 18 dp... of which 880 - 866.3 = 13.7 .. all visible
+        tree = [a11y(1, 1, "Group", None, 0, 48.8, 411.4, 865.5), a11y(2, 2, "Group", None, 24, 185.8, 363.4, 714.2, parent=1, clips=True),
+                a11y(3, 3, "RadioButton", "Option A", 45, 880, 75, 18, clickable=True, parent=2)]
+        r = self.run_audit([node(1, "div", 0, 48.8, 411.4, 865.5)], tree)
+        self.assertEqual(r["under_bars"]["tappable"]["count"], 1)
+
+    def test_a_scroller_named_by_get_scroll_states_clips_even_without_the_clip_flag(self):
+        tree = self.page_tree(scroller_clips=False)
+        scroll = {"status": "ok", "data": {"type": "x", "value": {"scroll_states": [{"node_id": 2, "scroll_x": 0.0, "scroll_y": 0.0, "max_scroll_x": 0.0, "max_scroll_y": 400.0}]}}}
+        r = la.audit(answer([node(1, "div", 0, 48.8, 411.4, 817.5), node(2, "div", 24, 185.8, 363.4, 656.5)]), answer(tree), STATE, self.bars, "portrait", scroll)
+        self.assertEqual(r["under_bars"]["tappable"]["count"], 0)
+        self.assertEqual(r["under_bars"]["clipped_away"]["tappable"], 1)
+
     def test_the_navigation_bar_catches_a_box_that_reaches_into_it(self):
         bottom = 2274 / SCALE
         tree = [a11y(1, 1, "Button", "Save", 10, bottom - 20, 100, 50, clickable=True)]

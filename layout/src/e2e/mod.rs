@@ -141,6 +141,11 @@ mod override_dirt_tests;
 #[cfg(test)]
 mod click_on_screen_tests;
 
+// A scripted click on a window that sits on a phone is a tap: the pointer leaves with the finger, so the
+// control it tapped is not left in its hover face.
+#[cfg(test)]
+mod click_tap_tests;
+
 // The key names `key_down` / `key_up` accept: punctuation and the numeric
 // keypad, so a scenario can type an operator (`plus`, `numpad_multiply`).
 #[cfg(test)]

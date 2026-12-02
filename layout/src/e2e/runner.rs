@@ -3264,9 +3264,18 @@ impl Runner {
                     // A pointer the scrollbar took is not over the content:
                     // no hover re-resolve for it, as on a physical thumb drag.
                     if !pointer_to_scrollbar {
-                        if let Some(pos) = queued_state.mouse_state.cursor_position.get_position()
-                        {
-                            self.update_hit_test_at(pos);
+                        use azul_core::window::CursorPosition;
+                        match queued_state.mouse_state.cursor_position {
+                            CursorPosition::InWindow(pos) => self.update_hit_test_at(pos),
+                            // The pointer left the window: nothing is under it, as the shells' leave handlers
+                            // (X11 `LeaveNotify`, Wayland `handle_pointer_leave`) clear the hover chain.
+                            CursorPosition::OutOfWindow(_) => {
+                                self.layout_window.hover_manager.push_hit_test(
+                                    azul_layout::managers::hover::InputPointId::Mouse,
+                                    azul_core::hit_test::FullHitTest::empty(None),
+                                );
+                            }
+                            CursorPosition::Uninitialized => {}
                         }
                     }
 
