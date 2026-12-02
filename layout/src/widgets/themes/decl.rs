@@ -1320,6 +1320,36 @@ pub(crate) fn touch_target_floor() -> [CssPropertyWithConditions; 4] {
     ]
 }
 
+/// `min-width` alone of a touch target, for Android and iOS only: a column of cells a finger presses is as wide as the floor whatever a
+/// cell holds (the weekday names over the day cells of a calendar).
+#[must_use]
+pub(crate) fn touch_target_floor_across() -> [CssPropertyWithConditions; 2] {
+    let on = |os: OsCondition| DynamicSelector::Os(os);
+    [
+        CssPropertyWithConditions::with_condition(
+            CssProperty::const_min_width(LayoutMinWidth::const_px(ANDROID_TOUCH_TARGET)),
+            on(OsCondition::Android),
+        ),
+        CssPropertyWithConditions::with_condition(
+            CssProperty::const_min_width(LayoutMinWidth::const_px(IOS_TOUCH_TARGET)),
+            on(OsCondition::IOS),
+        ),
+    ]
+}
+
+/// A `line-height` as tall as the floor, for Android and iOS only: the number of a cell that [`touch_target_floor`] made as tall as the floor
+/// stays in its middle (its line box is the cell).
+#[must_use]
+pub(crate) fn touch_target_line_height() -> [CssPropertyWithConditions; 2] {
+    let line = |px: isize| {
+        CssProperty::const_line_height(azul_css::props::style::StyleLineHeight::Length(PixelValue::const_px(px)))
+    };
+    [
+        CssPropertyWithConditions::with_condition(line(ANDROID_TOUCH_TARGET), DynamicSelector::Os(OsCondition::Android)),
+        CssPropertyWithConditions::with_condition(line(IOS_TOUCH_TARGET), DynamicSelector::Os(OsCondition::IOS)),
+    ]
+}
+
 // ==== shadow slots, by name (FLORA11) ====
 
 /// The four box-shadow slots a node keeps (`-azul-box-shadow-left/right/top/
