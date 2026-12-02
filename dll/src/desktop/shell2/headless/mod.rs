@@ -12556,6 +12556,10 @@ mod tests {
     // (`tests/a_rebuild_that_comes_with_the_window_environment_leaves_what_the_full_path_leaves.rs`, E78).
     mod a_rebuild_that_comes_with_the_window_environment_leaves_what_the_full_path_leaves;
 
+    // A popup that opens after the first layout is laid out by the passes that follow its opening,
+    // whatever exit they take (`tests/a_popup_that_opens_after_the_first_layout_is_laid_out.rs`, E78).
+    mod a_popup_that_opens_after_the_first_layout_is_laid_out;
+
     // A file drop is one event, a drag move one hover, however many passes they cost
     // (`tests/file_drop.rs`).
     mod file_drop;
