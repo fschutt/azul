@@ -54,6 +54,12 @@ engine_tests=$?
 echo "=== engine: cargo test -p azul-layout --lib shells exit $engine_tests"
 grep -E '^test result|FAILED|panicked|^error' "$out/engine-shells.txt" | head -40
 grep -E 'call_shell' "$out/engine-shells.txt" | head -20
+# the dll's video codec tests: the codec thread's `prepare` step (what a codec needs from the dynamic loader is loaded by the thread
+# that opens it: under a library constructor, which every Android app starts in, a codec thread that asked the loader never got its lock)
+cargo test -p azul-dll --lib --features "${AZ_DLL_FEATURES:-build-dll,test-hooks}" video_codec > "$out/engine-video-codec.txt" 2>&1
+engine_video=$?
+echo "=== engine: cargo test -p azul-dll --lib video_codec exit $engine_video"
+grep -E '^test result|FAILED|panicked|^error|codec_thread' "$out/engine-video-codec.txt" | head -40
 cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings > "$out/engine-clippy.txt" 2>&1
 engine_clippy=$?
 echo "=== engine: clippy (default features) exit $engine_clippy ($(grep -c '^error' "$out/engine-clippy.txt") errors)"
@@ -80,6 +86,7 @@ export LD_LIBRARY_PATH="$link${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 status=0
 [ "$clippy_code" = 0 ] || status=1
 [ "$engine_tests" = 0 ] || status=1
+[ "$engine_video" = 0 ] || status=1
 [ "$engine_clippy" = 0 ] || status=1
 [ "$engine_clippy_features" = 0 ] || status=1
 
