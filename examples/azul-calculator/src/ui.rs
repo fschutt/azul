@@ -1064,10 +1064,11 @@ fn memory_row(s: &CalcApp, app: &RefAny) -> Dom {
         None,
         &[],
         ids::MEMORY_ROW,
+        // `min-height`: the labels grow with the system's text size, so does the row
         if s.phone {
-            "height: 48px; flex-shrink: 0; margin-bottom: 5px;"
+            "min-height: 48px; flex-shrink: 0; margin-bottom: 5px;"
         } else {
-            "height: 28px; flex-shrink: 0; margin-bottom: 5px;"
+            "min-height: 28px; flex-shrink: 0; margin-bottom: 5px;"
         },
         &hooks(),
     )
@@ -1240,7 +1241,7 @@ fn labelled(name: &str, control: Dom) -> Dom {
         .with_css("display: flex; flex-direction: row; align-items: center; padding: 4px 0px;")
         .with_child(
             Dom::create_div()
-                .with_css("width: 110px; flex-shrink: 0; font-size: 13px;")
+                .with_css("min-width: 110px; flex-shrink: 0; font-size: 13px;")
                 .with_child(Dom::create_span_with_text(label(name))),
         )
         .with_child(control)
