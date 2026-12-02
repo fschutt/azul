@@ -1878,8 +1878,10 @@ fn a_label_that_moved_compares_its_own_declarations_only() {
     );
 }
 
-/// Two cascades under different selector contexts are not compared type by type (204 types
-/// for every node): the view lays out cold, and shows the labels where they are now.
+/// Two cascades under selector contexts that differ in something a style can read (the window's
+/// dark / light mode: the colours of `system:` and the `@theme dark` blocks follow it) are not
+/// compared type by type (204 types for every node): the view lays out cold, and shows the
+/// labels where they are now.
 #[test]
 fn a_view_rendered_again_under_another_window_context_is_laid_out_without_a_diff() {
     let shift = Arc::new(AtomicUsize::new(0));
@@ -1892,8 +1894,39 @@ fn a_view_rendered_again_under_another_window_context_is_laid_out_without_a_diff
     };
     let before = first_left(&lw);
 
-    // The window gets wider and the view renders again before any pass told its old
+    // The window turns dark and the view renders again before any pass told its old
     // document about the new context.
+    shift.store(5, Ordering::SeqCst);
+    let mut ws = lw.current_window_state.clone();
+    ws.mode = azul_core::window::DarkLightMode::Dark;
+    lw.current_window_state = ws.clone();
+    lw.work.reset();
+    render_the_view_again(&mut lw, &ws);
+
+    let (_, types) = lw.work.css_diff_work();
+    assert_eq!(types, 0, "no property was resolved on both sides");
+    assert_eq!(
+        first_left(&lw),
+        before + 5,
+        "the labels are laid out where the new render puts them"
+    );
+}
+
+/// A window that grows across no breakpoint of the view's styles moves nothing a style reads
+/// (the viewport enters the cascade only through `@media` conditions: E78): the two cascades
+/// ARE comparable, so the view takes the CSS diff - the labels' own moved declarations, as in
+/// a render under the same context - and shows the labels where they are now.
+#[test]
+fn a_view_rendered_again_in_a_wider_window_that_crosses_no_breakpoint_is_compared_with_its_old_cascade() {
+    let shift = Arc::new(AtomicUsize::new(0));
+    let (mut lw, child) = moved_label_window(12, &shift);
+    let first_left = |lw: &LayoutWindow| {
+        lw.get_node_bounds(child, NodeId::new(1))
+            .map(|bounds| bounds.origin.x)
+            .expect("the first label's box")
+    };
+    let before = first_left(&lw);
+
     shift.store(5, Ordering::SeqCst);
     let mut ws = lw.current_window_state.clone();
     ws.size.dimensions = LogicalSize::new(700.0, 400.0);
@@ -1902,7 +1935,8 @@ fn a_view_rendered_again_under_another_window_context_is_laid_out_without_a_diff
     render_the_view_again(&mut lw, &ws);
 
     let (_, types) = lw.work.css_diff_work();
-    assert_eq!(types, 0, "no property was resolved on both sides");
+    assert!(types > 0, "the labels' moved declarations were compared ({types} types)");
+    assert!(types <= 4 * 12, "and only their own: {types} types for 12 labels whose place moved");
     assert_eq!(
         first_left(&lw),
         before + 5,

@@ -18609,9 +18609,18 @@ fn serve_debug_event(
                         MouseButton::Middle => up_state.mouse_state.middle_down = false,
                     }
 
-                    // Queue all states to be applied in sequence across frames
-                    callback_info
-                        .queue_window_state_sequence(vec![move_state, down_state, up_state].into());
+                    // Queue all states to be applied in sequence across frames. Where the click stands for a finger's tap the
+                    // last state has the pointer out of the window: a finger that lifted leaves nothing under it (touch has no
+                    // hover), as the shells end a real tap (`android/mod.rs`, `ios/mod.rs`), so the control it tapped is not
+                    // left in its hover state.
+                    let mut states = vec![move_state, down_state, up_state.clone()];
+                    if click_is_a_tap(&up_state) {
+                        let mut lifted = up_state;
+                        lifted.mouse_state.cursor_position =
+                            azul_core::window::CursorPosition::OutOfWindow(LogicalPosition { x: cx, y: cy });
+                        states.push(lifted);
+                    }
+                    callback_info.queue_window_state_sequence(states.into());
                     // NO `needs_update` — see the note on `process_debug_event`.
                     // `QueueWindowStateSequence` runs one state-diff pass per
                     // queued state on its own.
@@ -25104,6 +25113,15 @@ fn serve_settle_waiters(session: &mut E2eSession, callback_info: &azul_layout::c
             }
         }
     });
+}
+
+/// Whether a scripted `click` stands for a finger's tap: in an app on a touch platform (Android, iOS), or in a window that sits
+/// on a simulated phone (`WindowFlags::display_preset`). A mouse click leaves the pointer where it is; a tap does not.
+#[cfg(feature = "std")]
+#[must_use]
+fn click_is_a_tap(state: &crate::window_state::FullWindowState) -> bool {
+    cfg!(any(target_os = "android", target_os = "ios"))
+        || state.flags.display_preset != azul_core::display_features::DisplayPreset::Off
 }
 
 /// How long `wait_settled` waits when the request names no `timeout_ms`.

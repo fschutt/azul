@@ -2732,8 +2732,11 @@ impl TabHeader {
                     icon_pill_body(icon),
                     touch_icon_pill(theme, button_type, pills.side),
                 ),
+                // The pill is a box with its label in a block of its own (the hit area and the marker hang
+                // on the box too: a raw text run among flex items has no box, the text lint says so).
                 None => (
-                    crate::widgets::widget_p_with_text(label.clone()),
+                    crate::widgets::widget_p_chrome()
+                        .with_child(crate::widgets::widget_p_with_text(label.clone())),
                     touch_pill(theme, button_type),
                 ),
             };
