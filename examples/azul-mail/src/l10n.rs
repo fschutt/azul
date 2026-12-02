@@ -34,7 +34,10 @@ fn resources() -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// Every resource the engine gets, per language: appkit's, AzMail's, the error table.
+/// Every resource the engine gets, per language: appkit's, AzMail's, the error table. Only the
+/// tests ask for them as a whole ([`in_english`], `l10n_tests.rs`): the app gives the engine
+/// [`register`]'s.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn sources() -> Vec<(String, String)> {
     let own = resources();

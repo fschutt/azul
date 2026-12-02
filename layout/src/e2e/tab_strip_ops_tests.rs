@@ -304,6 +304,87 @@ fn a_desktop_pill_row_scrolls_when_it_does_not_fit_and_shows_no_scrollbar() {
     }
 }
 
+// ---- the ribbon's own row of 22 px pills: the same, between the application button and the strip's end ----
+
+/// A ribbon of `tabs` tabs of 80 px with an application button of 60 px at the start of its row and a box of 60 px at the end,
+/// in a window `width` px wide (the ids of the end box and of the button are what a scenario asserts on).
+fn ribbon_row(tabs: usize) -> StyledDom {
+    use crate::widgets::ribbon::{Ribbon, RibbonAppButton, RibbonTab, RibbonTabVec};
+
+    let tabs: Vec<RibbonTab> = (0..tabs).map(|i| RibbonTab::new(AzString::from(format!("Tab {i}")))).collect();
+    let ribbon = Ribbon::new(RibbonTabVec::from_vec(tabs))
+        .with_app_button(RibbonAppButton::new(AzString::from("FILE")))
+        .with_strip_end(
+            Dom::create_div()
+                .with_id(AzString::from("strip-end-box"))
+                .with_css("width: 60px; height: 22px; flex-shrink: 0;"),
+        )
+        .with_theme(crate::widgets::themes::UiTheme::Flora)
+        .with_tab_style(TabStyle::Pills)
+        .dom_desktop();
+    let mut dom = Dom::create_body().with_child(ribbon);
+    // 80 px a tab and 60 px a button whatever the machine's fonts are (a runner without fonts measures no text at all)
+    let (css, _) = azul_css::parser2::new_from_str(
+        "* { margin: 0; padding: 0; } .__azul-native-ribbon-tab { min-width: 80px; } \
+         .__azul-native-ribbon-appbutton { min-width: 60px; }",
+    );
+    StyledDom::create(&mut dom, css)
+}
+
+/// 1280, 700 and 480 px: a ribbon whose tabs fit does not scroll; twelve that do not fit in 700 or 480 scroll their row sideways
+/// with no scrollbar, at rest and while scrolled, and the application button and the strip's end stay where they stand (the end
+/// near the window's right edge, the button near its left one, a few px for the bar's padding and the leather's): neither is pushed
+/// out of the window, which is what the row did before it scrolled.
+#[test]
+fn a_desktop_ribbons_tab_row_scrolls_between_its_button_and_its_end() {
+    let row = ".__azul-native-ribbon-tab-scroll";
+    // three tabs fit in all three (the row between the button and the end is 328 px at the narrowest: three of 80 px and two gaps
+    // are 252)
+    for width in [1280, 700, 480] {
+        assert_passes(&run_at(
+            "ribbon_row_fits",
+            ribbon_row(3),
+            serde_json::json!([
+                { "op": "wait_frame" },
+                { "op": "get_scrollable_nodes" },
+                { "op": "assert_response", "not_contains": "\"can_scroll_x\":true" },
+                bar_of(row),
+                has_no_bar(),
+            ]),
+            width,
+            96,
+        ));
+    }
+    for width in [700u32, 480] {
+        let end_x = f64::from(width) - 10.0 - 60.0;
+        assert_passes(&run_at(
+            "ribbon_row_overflows",
+            ribbon_row(12),
+            serde_json::json!([
+                { "op": "wait_frame" },
+                { "op": "get_scrollable_nodes" },
+                { "op": "assert_response", "contains": "\"can_scroll_x\":true" },
+                bar_of(row),
+                has_no_bar(),
+                // the end is in the window, the button at its start
+                { "op": "assert_layout", "selector": "#strip-end-box", "property": "x", "expected": end_x, "tolerance": 12.0 },
+                { "op": "assert_layout", "selector": ".__azul-native-ribbon-appbutton", "property": "x", "expected": 10.0, "tolerance": 12.0 },
+                // scrolled by hand: the row moves, still no bar, and the end and the button do not
+                { "op": "scroll_node_by", "selector": row, "delta_x": 150.0, "delta_y": 0.0 },
+                { "op": "wait_frame" },
+                { "op": "tick_ms", "ms": 400 },
+                { "op": "assert_scroll", "selector": row, "x": 150.0, "tolerance": 3.0 },
+                bar_of(row),
+                has_no_bar(),
+                { "op": "assert_layout", "selector": "#strip-end-box", "property": "x", "expected": end_x, "tolerance": 12.0 },
+                { "op": "assert_layout", "selector": ".__azul-native-ribbon-appbutton", "property": "x", "expected": 10.0, "tolerance": 12.0 },
+            ]),
+            width,
+            96,
+        ));
+    }
+}
+
 /// The wheel: a vertical notch over a row that only scrolls sideways moves it sideways (every browser does,
 /// and the engine maps it): a notch of 200 px (the engine's sign: negative is "down") ends 200 px along.
 #[test]
