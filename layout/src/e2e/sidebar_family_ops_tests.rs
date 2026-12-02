@@ -32,8 +32,6 @@ struct Told {
     sidebar: Vec<SidebarEvent>,
     preview: Vec<PreviewEvent>,
     location: Vec<LocationEvent>,
-    /// The clicks of the diagnostic pages' plain nodes.
-    plain: u32,
 }
 
 /// The app's sidebar callback, as an app writes it: it notes the event and does not rebuild.
@@ -62,12 +60,19 @@ extern "C" fn preview_record(mut data: RefAny, _info: CallbackInfo, event: Previ
 
 /// The window: the whole frame (sidebar, a 40 px header, the body and the Preview) in a box that spans it.
 fn page(told: &RefAny, form: FormFactor, state: SidebarState, width: f32, height: f32) -> StyledDom {
+    page_of(told, form, state, (width, height), 0)
+}
+
+/// [`page`] with `extra_rows` more rows than the two of the usual page (the rail shows each as a button).
+fn page_of(told: &RefAny, form: FormFactor, state: SidebarState, (width, height): (f32, f32), extra_rows: usize) -> StyledDom {
+    let mut drives = SidebarSection::create(AzString::from("Drives"))
+        .with_row(SidebarRow::create(AzString::from("This computer")).with_icon(AzString::from("computer")).with_tag(1))
+        .with_row(SidebarRow::create(AzString::from("Azul Drive")).with_icon(AzString::from("cloud")).with_tag(2));
+    for i in 0..extra_rows {
+        drives = drives.with_row(SidebarRow::create(AzString::from(format!("Row {i}"))).with_icon(AzString::from("folder")).with_tag(10 + i));
+    }
     let sidebar = Sidebar::create()
-        .with_section(
-            SidebarSection::create(AzString::from("Drives"))
-                .with_row(SidebarRow::create(AzString::from("This computer")).with_icon(AzString::from("computer")).with_tag(1))
-                .with_row(SidebarRow::create(AzString::from("Azul Drive")).with_icon(AzString::from("cloud")).with_tag(2)),
-        )
+        .with_section(drives)
         .with_label(AzString::from("Places"))
         .with_state(state)
         .with_form(form)
@@ -584,338 +589,56 @@ fn escape_gives_the_edit_up() {
 
 // ---- DIAGNOSTIC (temporary): what the engine says about the slop and the field ----
 
-fn responses(result: &E2eTestResult) -> String {
-    result
-        .steps
-        .iter()
-        .map(|s| format!("step {} {} [{}] error={:?} response={}", s.step_index, s.op, s.status, s.error, s.response.as_ref().map(ToString::to_string).unwrap_or_default()))
-        .collect::<Vec<_>>()
-        .join("\n")
+// ---- the rail's geometry ----
+
+#[test]
+fn a_click_near_the_slops_far_edge_is_the_buttons_too() {
+    // the slop is 36 px wide from the window's edge: x 34 is its far end, 16 px past the face
+    let (result, told) = run(
+        "slop_far_edge",
+        DESKTOP,
+        DESKTOP_WINDOW,
+        &[frame(), mouse("mouse_move", 34.0, 19.0), mouse("mouse_down", 34.0, 19.0), frame(), mouse("mouse_up", 34.0, 19.0), frame()],
+    );
+    assert_passes(&result, &told);
+    let first = told.sidebar.first().copied().expect("the click at the slop's far edge reported a row");
+    assert_eq!((first.kind, first.index, first.tag), (SidebarEventKind::RowClicked, 0, 1), "{}", told_text(&told));
+}
+
+/// The first `key` in `value`, at any depth.
+fn find<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    match value {
+        serde_json::Value::Object(map) => map.get(key).or_else(|| map.values().find_map(|v| find(v, key))),
+        serde_json::Value::Array(items) => items.iter().find_map(|v| find(v, key)),
+        _ => None,
+    }
+}
+
+/// Where the node of the `get_node_layout` step `step` is drawn in the window: `(x, y, width, height)`.
+fn screen_rect(result: &E2eTestResult, step: usize) -> (f64, f64, f64, f64) {
+    let response = result.steps.get(step).and_then(|s| s.response.as_ref()).expect("the step has a response");
+    let rect = find(response, "screen_rect").unwrap_or_else(|| panic!("the response of step {step} has no screen_rect: {response}"));
+    let number = |key: &str| rect.get(key).and_then(serde_json::Value::as_f64).unwrap_or_else(|| panic!("no {key} in {rect}"));
+    (number("x"), number("y"), number("width"), number("height"))
 }
 
 #[test]
-fn diag_slop() {
-    let steps = vec![
+fn a_rail_with_more_buttons_than_the_window_holds_scrolls_and_keeps_its_foot_in_view() {
+    // twelve more buttons than the 200 px window has room for: the navigation group takes what the foot leaves and scrolls, so the
+    // toggle at the foot stays in the window and the group ends where it begins
+    let steps = [
         frame(),
-        serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-sidebar-slop" }),
-        serde_json::json!({ "op": "hit_test", "x": 18.0, "y": 19.0 }),
-        serde_json::json!({ "op": "hit_test", "x": 8.0, "y": 19.0 }),
-        serde_json::json!({ "op": "hit_test", "x": 30.0, "y": 19.0 }),
-        serde_json::json!({ "op": "hit_test", "x": 48.0, "y": 19.0 }),
-        serde_json::json!({ "op": "click", "selector": ".__azul-native-sidebar-slop" }),
-        frame(),
-        serde_json::json!({ "op": "get_cursor_state" }),
+        serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-sidebar-list" }),
+        serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-sidebar-toggle" }),
     ];
-    let (result, told) = run("diag_slop", DESKTOP, DESKTOP_WINDOW, &steps);
-    panic!("DIAG slop\n{}\n{}", responses(&result), told_text(&told));
-}
-
-fn diag_click_at(x: f32) -> String {
-    let steps = vec![
-        frame(),
-        mouse("mouse_move", x, 19.0),
-        frame(),
-        mouse("mouse_down", x, 19.0),
-        frame(),
-        mouse("mouse_up", x, 19.0),
-        frame(),
-        serde_json::json!({ "op": "hit_test", "x": x, "y": 19.0 }),
-    ];
-    let (result, told) = run("diag_click", DESKTOP, DESKTOP_WINDOW, &steps);
-    format!("x={x}: {}\n{}", responses(&result), told_text(&told))
-}
-
-#[test]
-fn diag_slop_clicks() {
-    panic!("DIAG clicks\n{}\n{}\n{}", diag_click_at(8.0), diag_click_at(18.0), diag_click_at(30.0));
-}
-
-/// A plain click handler of the diagnostic pages.
-extern "C" fn plain_click(mut data: RefAny, _info: CallbackInfo) -> Update {
-    if let Some(mut told) = data.downcast_mut::<Told>() {
-        told.plain += 1;
-    }
-    Update::DoNothing
-}
-
-/// The tooltip handlers of a rail button.
-extern "C" fn tip_show(_data: RefAny, mut info: CallbackInfo) -> Update {
-    info.show_tooltip(AzString::from("tip"));
-    Update::DoNothing
-}
-
-extern "C" fn tip_hide(_data: RefAny, mut info: CallbackInfo) -> Update {
-    info.hide_tooltip();
-    Update::DoNothing
-}
-
-extern "C" fn nothing(_data: RefAny, _info: CallbackInfo) -> Update {
-    Update::DoNothing
-}
-
-fn cb(filter: azul_core::dom::EventFilter, data: &RefAny, f: extern "C" fn(RefAny, CallbackInfo) -> Update) -> azul_core::callbacks::CoreCallbackData {
-    use azul_core::{callbacks::{CoreCallback, CoreCallbackData}, refany::OptionRefAny};
-    CoreCallbackData { event: filter, callback: CoreCallback { cb: f as usize, ctx: OptionRefAny::None }, refany: data.clone() }
-}
-
-/// A face with a transparent child that reaches out of it (the rail button's slop), the click on the face only. `flags` switch the
-/// ingredients of the real rail on: 1 the face's look (flex, radius, :hover / :active / :focus-visible), 2 a tab stop and a name,
-/// 4 the tooltip handlers (enter, long press, leave), 8 the rail root (18 px, z-index 6, overflow visible, the swipe handlers on it,
-/// the group inside it 36 px and scrolling), 16 a main view beside it that clips, 32 the rail root a `nav`, 64 the group named as an
-/// outline, 128 an icon beside the slop in the face, 256 the root's width animation, 512 the group's flex-basis, min-height and
-/// scrollbar-width.
-fn overhang_page(told: &RefAny, flags: u32) -> StyledDom {
-    use azul_core::{
-        a11y::{AccessibilityInfo, AccessibilityRole},
-        dom::{EventFilter, HoverEventFilter, TabIndex},
-        events::WindowEventFilter,
-    };
-    let slop = Dom::create_div()
-        .with_css("position: absolute; left: -1px; top: -3px; width: 36px; height: 30px; z-index: 1; cursor: pointer;");
-    let mut callbacks = vec![cb(EventFilter::Hover(HoverEventFilter::Click), told, plain_click)];
-    if flags & 4 != 0 {
-        callbacks.push(cb(EventFilter::Hover(HoverEventFilter::MouseEnter), told, tip_show));
-        callbacks.push(cb(EventFilter::Hover(HoverEventFilter::LongPress), told, tip_show));
-        callbacks.push(cb(EventFilter::Hover(HoverEventFilter::MouseLeave), told, tip_hide));
-    }
-    let look = if flags & 1 != 0 {
-        "display: flex; align-items: center; justify-content: center; box-sizing: border-box; flex-shrink: 0; border-radius: 6px; \
-         :hover { background: rgba(0, 0, 0, 0.1); } :active { background: rgba(0, 0, 0, 0.2); } \
-         :focus-visible { box-shadow: inset 0px 0px 0px 2px #4a8be8; }"
-    } else {
-        ""
-    };
-    let mut face = Dom::create_div()
-        .with_css(&format!("position: relative; width: 16px; height: 24px; margin: 3px 0px 3px 1px; cursor: pointer; {look}"))
-        .with_callbacks(callbacks.into());
-    if flags & 128 != 0 {
-        face = face.with_child(
-            Dom::create_icon(AzString::from("computer"))
-                .with_css("font-size: 13px; width: 15px; flex-shrink: 0; text-align: center; color: #555;"),
-        );
-    }
-    let mut face = face.with_child(slop);
-    if flags & 2 != 0 {
-        face = face
-            .with_tab_index(TabIndex::Auto)
-            .with_accessibility_info(AccessibilityInfo::named("Computer", AccessibilityRole::PushButton));
-    }
-    let group_css = if flags & 8 != 0 {
-        "display: flex; flex-direction: column; align-items: flex-start; flex-grow: 1; width: 36px; overflow-y: auto; overflow-x: hidden; padding: 4px 0px;"
-    } else {
-        "display: flex; flex-direction: column; width: 36px; height: 200px; padding: 4px 0px;"
-    };
-    let mut group = Dom::create_div().with_class(AzString::from("diag-group")).with_css(group_css).with_child(face);
-    if flags & 512 != 0 {
-        group = group.with_css("flex-shrink: 1; flex-basis: 0px; min-height: 0px; scrollbar-width: none;");
-    }
-    if flags & 1024 != 0 {
-        group = group.with_css("flex-shrink: 1; flex-basis: 0px; min-height: 0px;");
-    }
-    if flags & 2048 != 0 {
-        group = group.with_css("scrollbar-width: none;");
-    }
-    if flags & 4096 != 0 {
-        group = group.with_css("flex-basis: 0px;");
-    }
-    if flags & 8192 != 0 {
-        group = group.with_css("min-height: 0px;");
-    }
-    if flags & 16384 != 0 {
-        group = group.with_css("flex-shrink: 1;");
-    }
-    if flags & 64 != 0 {
-        group = group.with_accessibility_info(AccessibilityInfo::named("Places", AccessibilityRole::Outline));
-    }
-    let rail = if flags & 8 != 0 {
-        let swipe = vec![
-            cb(EventFilter::Hover(HoverEventFilter::MouseDown), told, nothing),
-            cb(EventFilter::Hover(HoverEventFilter::TouchStart), told, nothing),
-            cb(EventFilter::Window(WindowEventFilter::MouseMove), told, nothing),
-            cb(EventFilter::Window(WindowEventFilter::TouchMove), told, nothing),
-            cb(EventFilter::Window(WindowEventFilter::MouseUp), told, nothing),
-            cb(EventFilter::Window(WindowEventFilter::TouchEnd), told, nothing),
-        ];
-        let root = if flags & 32 != 0 { Dom::create_nav() } else { Dom::create_div() };
-        let animation = if flags & 256 != 0 { "animation: width 200ms ease-out;" } else { "" };
-        root.with_css(&format!("display: flex; flex-direction: column; flex-shrink: 0; flex-grow: 0; width: 18px; height: 100%; box-sizing: border-box; overflow: visible; position: relative; z-index: 6; user-select: none; border-right: 1px solid #888; {animation}"))
-            .with_callbacks(swipe.into())
-            .with_child(group)
-    } else {
-        group
-    };
-    let mut row = Dom::create_div()
-        .with_css("display: flex; flex-direction: row; position: relative; width: 300px; height: 300px;")
-        .with_child(rail);
-    if flags & 16 != 0 {
-        row = row.with_child(
-            Dom::create_div()
-                .with_css("display: flex; flex-direction: column; flex-grow: 1; height: 100%; position: relative; overflow: hidden;")
-                .with_child(Dom::create_div().with_css("height: 40px;")),
-        );
-    }
-    let mut dom = Dom::create_body().with_child(row);
-    let (css, _) = azul_css::parser2::new_from_str("* { margin: 0; padding: 0; } body { width: 300px; height: 300px; }");
-    StyledDom::create(&mut dom, css)
-}
-
-fn diag_overhang(flags: u32, x: f32) -> (u32, String) {
-    let steps = vec![
-        frame(),
-        mouse("mouse_move", x, 19.0),
-        frame(),
-        mouse("mouse_down", x, 19.0),
-        frame(),
-        mouse("mouse_up", x, 19.0),
-        frame(),
-        serde_json::json!({ "op": "get_node_layout", "selector": ".diag-group" }),
-    ];
-    let (result, told) = run_page("diag_overhang", (300, 300), &steps, |t| overhang_page(t, flags));
-    let group = result.steps.last().and_then(|s| s.response.as_ref()).map(ToString::to_string).unwrap_or_default();
-    (told.plain, group)
-}
-
-/// The real rail in pages of growing completeness: 1 the sidebar alone in a row, 2 beside a plain main view, 3 in an `AppFrame`, 4
-/// in an `AppFrame` with the Preview.
-fn rail_page(told: &RefAny, variant: u32) -> StyledDom {
-    let mut section = SidebarSection::create(AzString::from("Drives"))
-        .with_row(SidebarRow::create(AzString::from("This computer")).with_icon(AzString::from("computer")).with_tag(1))
-        .with_row(SidebarRow::create(AzString::from("Azul Drive")).with_icon(AzString::from("cloud")).with_tag(2));
-    // variants 7 to 9 have twelve more rows than a 200 px window holds
-    if (7..=9).contains(&variant) {
-        for i in 0..12usize {
-            section = section.with_row(SidebarRow::create(AzString::from(format!("Row {i}"))).with_icon(AzString::from("folder")).with_tag(10 + i));
-        }
-    }
-    let sidebar = Sidebar::create()
-        .with_section(section)
-        .with_label(AzString::from("Places"))
-        .with_state(SidebarState::Rail)
-        .with_form(FormFactor::Desktop)
-        .with_on_event(told.clone(), sidebar_record as SidebarOnEventCallbackType);
-    // variants 5 and 6: the real rail whose nav group (the first child) has a property overridden
-    let for_override = sidebar.clone();
-    let sidebar_dom = move |css: &str| {
-        let mut dom = for_override.clone().dom();
-        if let Some(group) = dom.children.as_mut().first_mut() {
-            group.root.set_css(css);
-        }
-        dom
-    };
-    let content = match variant {
-        7 => Dom::create_div()
-            .with_css("display: flex; flex-direction: row; width: 300px; height: 200px;")
-            .with_child(sidebar_dom("flex-basis: auto;")),
-        8 => Dom::create_div()
-            .with_css("display: flex; flex-direction: row; width: 300px; height: 200px;")
-            .with_child(sidebar_dom("min-height: auto;")),
-        9 => Dom::create_div()
-            .with_css("display: flex; flex-direction: row; width: 300px; height: 200px;")
-            .with_child(sidebar_dom("")),
-        5 => Dom::create_div()
-            .with_css("display: flex; flex-direction: row; width: 300px; height: 300px;")
-            .with_child(sidebar_dom("scrollbar-width: auto;")),
-        6 => Dom::create_div()
-            .with_css("display: flex; flex-direction: row; width: 300px; height: 300px;")
-            .with_child(sidebar_dom("flex-basis: auto; min-height: auto; flex-shrink: 1;")),
-        1 => Dom::create_div()
-            .with_css("display: flex; flex-direction: row; width: 300px; height: 300px;")
-            .with_child(sidebar.dom()),
-        2 => Dom::create_div()
-            .with_css("display: flex; flex-direction: row; width: 300px; height: 300px;")
-            .with_child(sidebar.dom())
-            .with_child(Dom::create_div().with_css("flex-grow: 1; height: 100%;")),
-        3 => AppFrame::create(Dom::create_div().with_css("height: 40px;"), Dom::create_div())
-            .with_sidebar(sidebar)
-            .with_form(FormFactor::Desktop)
-            .dom(),
-        _ => AppFrame::create(Dom::create_div().with_css("height: 40px;"), Dom::create_div())
-            .with_sidebar(sidebar)
-            .with_preview(Preview::create(Dom::create_div(), Dom::create_div().with_css("height: 900px;")))
-            .with_form(FormFactor::Desktop)
-            .dom(),
-    };
-    let root = Dom::create_div()
-        .with_css("position: relative; width: 300px; height: 300px;")
-        .with_child(content);
-    let mut dom = Dom::create_body().with_child(root);
-    let (css, _) = azul_css::parser2::new_from_str("* { margin: 0; padding: 0; } body { width: 300px; height: 300px; }");
-    StyledDom::create(&mut dom, css)
-}
-
-#[test]
-fn diag_rail_pages() {
-    let mut out = String::new();
-    for (variant, settle) in [(1u32, false), (7, false), (8, false), (9, false)] {
-        let counts: Vec<String> = [8.0f32, 18.0, 30.0]
-            .iter()
-            .map(|x| {
-                let mut steps = vec![frame()];
-                if settle {
-                    steps.push(tick(500));
-                    steps.push(serde_json::json!({ "op": "wait_settled", "timeout_ms": 3000 }));
-                    steps.push(frame());
-                }
-                steps.extend([mouse("mouse_move", *x, 19.0), frame(), mouse("mouse_down", *x, 19.0), frame(), mouse("mouse_up", *x, 19.0), frame()]);
-                for selector in [".__azul-native-sidebar-list", ".__azul-native-sidebar-slop", ".__azul-native-sidebar-toggle"] {
-                    steps.push(serde_json::json!({ "op": "get_node_layout", "selector": selector }));
-                }
-                let (result, told) = run_page("diag_rail", (300, 300), &steps, |t| rail_page(t, variant));
-                let tail: Vec<String> = result
-                    .steps
-                    .iter()
-                    .rev()
-                    .take(3)
-                    .rev()
-                    .map(|s| s.response.as_ref().map(ToString::to_string).unwrap_or_default())
-                    .collect();
-                format!(
-                    "x={x}: {}\n    list {}\n    slop {}\n    toggle {}",
-                    told.sidebar.iter().filter(|e| e.kind == SidebarEventKind::RowClicked).count(),
-                    tail.first().cloned().unwrap_or_default(),
-                    tail.get(1).cloned().unwrap_or_default(),
-                    tail.get(2).cloned().unwrap_or_default()
-                )
-            })
-            .collect();
-        out.push_str(&format!("variant {variant} settle={settle}: {}\n", counts.join("\n  ")));
-    }
-    panic!("DIAG rail pages\n{out}");
-}
-
-#[test]
-fn diag_overhang_clicks() {
-    let mut out = String::new();
-    for flags in [8u32, 8 | 4096, 8 | 8192, 8 | 16384, 8 | 1024] {
-        let mut group = String::new();
-        let counts: Vec<String> = [8.0, 18.0, 30.0]
-            .iter()
-            .map(|x| {
-                let (n, g) = diag_overhang(flags, *x);
-                group = g;
-                format!("x={x}: {n}")
-            })
-            .collect();
-        out.push_str(&format!("flags={flags:2}: {}\n    group {group}\n", counts.join("  ")));
-    }
-    panic!("DIAG overhang\n{out}");
-}
-
-#[test]
-fn diag_field() {
-    let steps = vec![
-        frame(),
-        frame(),
-        serde_json::json!({ "op": "get_focus_state" }),
-        serde_json::json!({ "op": "focus_node", "selector": ".__azul-native-text-input-container" }),
-        frame(),
-        serde_json::json!({ "op": "get_focus_state" }),
-        serde_json::json!({ "op": "key_down", "key": "x", "text": "x" }),
-        serde_json::json!({ "op": "key_up", "key": "x" }),
-        frame(),
-        serde_json::json!({ "op": "get_focus_state" }),
-        serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-location-edit" }),
-    ];
-    let (result, told) = run_page("diag_field", (600, 120), &steps, |t| location_page(t, true));
-    panic!("DIAG field\n{}\n{}", responses(&result), told_text(&told));
+    let (result, told) = run_page("crowded_rail", (700, 200), &steps, |t| {
+        page_of(t, FormFactor::Desktop, SidebarState::Rail, (700.0, 200.0), 12)
+    });
+    assert_passes(&result, &told);
+    let (_, list_y, _, list_h) = screen_rect(&result, 1);
+    let (_, toggle_y, _, toggle_h) = screen_rect(&result, 2);
+    assert!(toggle_y + toggle_h <= 200.5, "the foot's toggle is in the window: y {toggle_y} + {toggle_h}");
+    assert!(toggle_y >= 140.0, "the toggle sits at the window's foot, not pushed up: y {toggle_y}");
+    assert!(list_y + list_h <= toggle_y + 0.5, "the navigation group ends where the foot begins: {list_y} + {list_h} against {toggle_y}");
+    assert!(list_h > 40.0, "the group keeps room for buttons: {list_h}");
 }

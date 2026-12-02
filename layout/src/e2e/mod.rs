@@ -114,6 +114,11 @@ mod bottom_sheet_ops_tests;
 #[cfg(test)]
 mod sidebar_family_ops_tests;
 
+// The size of a flex item with a `flex-basis` beside its width and height: the basis is the main size, in a row the width and in a
+// column the height; the width of an item of a column stays.
+#[cfg(test)]
+mod flex_item_ops_tests;
+
 // A vertical swipe on a tab panel (`TabContent::with_flip_of`): the touch ops, the flip told to the app as a tap
 // on a pill is, the tab-change sound once per tab crossed, a fling's momentum (timers), through the real dispatcher.
 #[cfg(test)]
