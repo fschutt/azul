@@ -56,6 +56,39 @@ pub struct WindowSettings {
     pub walk_scroll_boxes: bool,
     /// `AZ_SCROLL_DEBUG=1`: a per-event and per-tick trace of the scroll pipeline.
     pub scroll_debug: bool,
+    /// `AZ_MAX_TEXT_INPUT` ([`text_limit_from_value`]): how many bytes of text one commit of a text
+    /// field takes: what is typed, a composing step's commit, a paste. `0` takes it all; 16 MiB by
+    /// default.
+    pub max_text_input: usize,
+}
+
+/// Parses a limit of text in bytes (`AZ_MAX_TEXT_INPUT`, `AZ_MAX_CLIPBOARD_TEXT`): a number with an
+/// optional `k`, `m` or `g` (KiB, MiB, GiB) after it; `0` or `unlimited` takes all the text; unset,
+/// empty or no number is the default, 16 MiB
+/// ([`crate::managers::clipboard::DEFAULT_MAX_CLIPBOARD_TEXT`]). A number smaller than 1 KiB is
+/// 1 KiB: a limit that cuts a sentence is a mistake, not a limit.
+#[must_use]
+pub fn text_limit_from_value(value: Option<&str>) -> usize {
+    use crate::managers::clipboard::DEFAULT_MAX_CLIPBOARD_TEXT;
+
+    const MIN: usize = 1024;
+    let Some(text) = value.map(|v| v.trim().to_ascii_lowercase()).filter(|v| !v.is_empty()) else {
+        return DEFAULT_MAX_CLIPBOARD_TEXT;
+    };
+    if text == "unlimited" {
+        return 0;
+    }
+    let (digits, unit) = match text.chars().last() {
+        Some('k') => (&text[..text.len() - 1], 1024_usize),
+        Some('m') => (&text[..text.len() - 1], 1024 * 1024),
+        Some('g') => (&text[..text.len() - 1], 1024 * 1024 * 1024),
+        _ => (text.as_str(), 1),
+    };
+    match digits.trim().parse::<usize>() {
+        Ok(0) => 0,
+        Ok(n) => n.saturating_mul(unit).max(MIN),
+        Err(_) => DEFAULT_MAX_CLIPBOARD_TEXT,
+    }
 }
 
 impl WindowSettings {
@@ -84,6 +117,7 @@ impl WindowSettings {
             trace_hit: env.is_set("AZ_TRACE_HIT"),
             walk_scroll_boxes: env.is_set("AZ_WALK_SCROLL_BOXES"),
             scroll_debug: env.var("AZ_SCROLL_DEBUG").is_some_and(|v| v == "1"),
+            max_text_input: text_limit_from_value(env.var("AZ_MAX_TEXT_INPUT").as_deref()),
         }
     }
 }

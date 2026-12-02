@@ -96,9 +96,9 @@ fn a_clipboard_of_64_mib_is_cut_to_the_limit_when_it_is_read_and_the_app_stays_a
     let cut = cut.expect("the diagnostic");
     assert_eq!(cut, ClipboardCut { offered: 64 * 1024 * 1024, kept: DEFAULT_MAX_CLIPBOARD_TEXT });
     assert!(
-        cut.describe(DEFAULT_MAX_CLIPBOARD_TEXT).contains("67108864 bytes"),
+        cut.describe(DEFAULT_MAX_CLIPBOARD_TEXT, "AZ_MAX_CLIPBOARD_TEXT").contains("67108864 bytes"),
         "the diagnostic names how much was offered: {}",
-        cut.describe(DEFAULT_MAX_CLIPBOARD_TEXT)
+        cut.describe(DEFAULT_MAX_CLIPBOARD_TEXT, "AZ_MAX_CLIPBOARD_TEXT")
     );
     // `read` reports it and goes on: the app is alive and reads again.
     assert_eq!(clipboard.read().expect("a read").plain_text.as_str().len(), DEFAULT_MAX_CLIPBOARD_TEXT);
