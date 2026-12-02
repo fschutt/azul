@@ -708,7 +708,7 @@ fn tile_box(view: &CallView, t: &TileView, data: &RefAny, size: &str, large: boo
     let picture = if t.me {
         own_picture(view, t, data, large)
     } else {
-        remote_picture(t)
+        remote_picture(t, large)
     };
     let mut css = String::from(TILE);
     css.push_str(size);
@@ -792,7 +792,7 @@ fn avatar(name: &str, large: bool) -> Dom {
 
 /// A remote stream's picture: the image node its frames go into (found by its marker), or the
 /// person's initials while nothing arrives.
-fn remote_picture(t: &TileView) -> Dom {
+fn remote_picture(t: &TileView, large: bool) -> Dom {
     match &t.marker {
         Some(marker) => Dom::create_image(ImageRef::null_image(
             2,
@@ -802,13 +802,17 @@ fn remote_picture(t: &TileView) -> Dom {
         ))
         .with_marker(OptionString::Some(AzString::from(marker.as_str())))
         .with_css(VIDEO),
-        None => avatar(&t.name, false),
+        // centred in the tile, as this side's own initials are
+        None => Dom::create_div()
+            .with_css("display: flex; flex-direction: column; align-items: center;")
+            .with_child(avatar(&t.name, large)),
     }
 }
 
 /// This side's own camera or screen: the capture widget (whose consumers cut every rendition
 /// someone shows - nothing is captured for nobody; the camera mirrored when the settings say
-/// so), the test pattern's still (mirrored the same way), or the initials and "Camera is off".
+/// so), the test pattern's still (mirrored the same way), or the initials (and "Camera is off" in a
+/// large tile).
 fn own_picture(view: &CallView, t: &TileView, data: &RefAny, large: bool) -> Dom {
     match t.kind {
         // A refused camera is told, not shown as a black box.
@@ -842,10 +846,18 @@ fn own_picture(view: &CallView, t: &TileView, data: &RefAny, large: bool) -> Dom
                 .with_accessibility_name(label("azmeet-pattern")),
             None => text(&l10n::t("azmeet-pattern"), SECONDARY),
         },
-        TileKind::Camera => Dom::create_div()
-            .with_css("display: flex; flex-direction: column; align-items: center;")
-            .with_child(avatar(&t.name, large))
-            .with_child(text(&l10n::t("azmeet-camera-is-off"), "font-size: 0.75rem; margin-top: 6px;")),
+        TileKind::Camera => {
+            let mut off = Dom::create_div()
+                .with_css("display: flex; flex-direction: column; align-items: center;")
+                .with_accessibility_name(label("azmeet-camera-is-off"))
+                .with_child(avatar(&t.name, large));
+            // the words only where the tile has room for them: in a phone's small tile they stood on the
+            // name label (the initials alone say it, and the screen reader has the name above)
+            if large {
+                off = off.with_child(text(&l10n::t("azmeet-camera-is-off"), "font-size: 0.75rem; margin-top: 6px;"));
+            }
+            off
+        }
         TileKind::Screen if view.pattern_video => text(&l10n::t("azmeet-screen-pattern"), SECONDARY),
         TileKind::Screen => {
             let mut screen = ScreenCaptureWidget::create(ScreenCaptureConfig {
