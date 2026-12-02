@@ -10,7 +10,8 @@
 # WP_E2_FILES: the files, space separated, instead of every file of the apps' e2e folders; WP_E2_LEGACY=1: afterwards AzMaps' three older
 # debug-server drivers against the same QA build (scripts/azmaps_e2e.py: the map, the panel, the place, Route, the fold, the settings, the kept
 # view, timed typing; azmaps_nav_e2e.py: public transport, a guided drive, an NMEA replay, the cache offline, a Takeout import;
-# azmaps_routing_e2e.py: road routing on a Monaco extract, a plain file server and routing-tiles built here), their pictures and logs in
+# azmaps_routing_e2e.py: road routing on a Monaco extract, a plain file server and routing-tiles built here; WP_E2_LEGACY_TEXT=2.0 adds the guided
+# drive once more under that system text size), their pictures and logs in
 # demo-out/wp-e2/legacy/<driver>/; they need the network (Transitous, FOSSGIS' Valhalla, Geofabrik): a red one is read before it is believed.
 # The exit code is 0 only when every file (and every driver asked for) passed.
 set -uo pipefail
@@ -89,6 +90,11 @@ if [ -n "${WP_E2_LEGACY:-}" ]; then
     chmod +x "$bin"
     legacy azmaps_e2e 900 python3 scripts/azmaps_e2e.py --bin "$bin"
     legacy azmaps_nav_e2e 900 python3 scripts/azmaps_nav_e2e.py --bin "$bin"
+    if [ -n "${WP_E2_LEGACY_TEXT:-}" ]; then
+      # the guided drive's banner and bar under a system text size (AZ_A11Y_TEXT_SCALE pins it for the app): its pictures are in
+      # legacy/azmaps_nav_text_e2e/
+      AZ_A11Y_TEXT_SCALE="$WP_E2_LEGACY_TEXT" legacy azmaps_nav_text_e2e 900 python3 scripts/azmaps_nav_e2e.py --bin "$bin" --only simulate
+    fi
     if cargo build --release -p azul-routing --bin routing-tiles > "$ldir/routing-tiles-build.log" 2>&1; then
       legacy azmaps_routing_e2e 900 python3 scripts/azmaps_routing_e2e.py --bin "$bin" --routing-tiles-bin target/release/routing-tiles --download
     else
