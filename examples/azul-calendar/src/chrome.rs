@@ -575,14 +575,17 @@ pub(crate) fn about_page() -> Dom {
         .with_child(note(&format!("{} {}", t("kit-about-version"), env!("CARGO_PKG_VERSION"))))
         .with_child(note(
             "azcalendar-calendar-like-outlook-s",
-        ))
-        .with_child(heading("azcalendar-keyboard-shortcuts"));
-    for (key, what) in keys {
-        page.add_child(line(vec![
-            Dom::create_span_with_text(keys_said(key))
-                .with_css("width: 220px; flex-shrink: 0; font-weight: bold;"),
-            Dom::create_span_with_text(label(what)),
-        ]));
+        ));
+    // a phone has no keyboard to name shortcuts for
+    if !crate::ui_frame::touch_platform() {
+        page.add_child(heading("azcalendar-keyboard-shortcuts"));
+        for (key, what) in keys {
+            page.add_child(line(vec![
+                Dom::create_span_with_text(keys_said(key))
+                    .with_css("width: 14rem; flex-shrink: 0; font-weight: bold;"),
+                Dom::create_span_with_text(label(what)),
+            ]));
+        }
     }
     page
 }

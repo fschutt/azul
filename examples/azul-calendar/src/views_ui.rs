@@ -589,12 +589,13 @@ fn agenda_view(s: &CalState, app: &RefAny) -> Dom {
                     .with_id(ids::occurrence(&e.id, day))
                     .with_css(format!(
                         "display: flex; flex-direction: row; align-items: center; padding: 6px \
-                         4px; border-bottom: 1px solid {LINE}; {}",
+                         4px; min-height: 3rem; box-sizing: border-box; border-bottom: 1px solid \
+                         {LINE}; {}",
                         if selected { SELECTED_RING } else { "" }
                     ))
                     .with_child(
                         Dom::create_span_with_text(time_label(e))
-                            .with_css(format!("width: 110px; flex-shrink: 0; {SECONDARY}")),
+                            .with_css(format!("width: 7rem; flex-shrink: 0; {SECONDARY}")),
                     )
                     .with_child(Dom::create_div().with_css(format!(
                         "width: 4px; height: 28px; border-radius: 2px; margin-right: 10px; \
