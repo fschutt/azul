@@ -128,7 +128,7 @@ pub struct ThreadWriteBackMsg {
 }
 
 impl ThreadWriteBackMsg {
-    /// Creates a new ThreadWriteBackMsg with the given callback and data
+    /// Creates a new `ThreadWriteBackMsg` with the given callback and data
     ///
     /// # Arguments
     ///

@@ -506,9 +506,10 @@ pub unsafe extern "C" fn AzApp_getInvocationCtxByref(
     }
 }
 
-/// Macro that expands to the per-callback-kind boilerplate: a static thunk
-/// (compiled into libazul) that the framework calls with by-value args, a
-/// `<Wrapper>::create_from_host_handle(u64)` constructor, an
+/// Macro that expands to the per-callback-kind boilerplate.
+///
+/// The boilerplate is a static thunk (compiled into libazul) that the framework calls with
+/// by-value args, a `<Wrapper>::create_from_host_handle(u64)` constructor, an
 /// `AzApp_set<Kind>Invoker` setter the host calls once at module load, and
 /// `<Wrapper>::invoke`, the only way engine code may call the wrapper.
 ///

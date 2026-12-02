@@ -1,6 +1,7 @@
-//! CSS Fonts 4 font-width, axis, OpenType-feature, and text-shaper properties (`font-stretch`,
-//! `font-variation-settings`, `font-optical-sizing`, `font-kerning`, `font-variant-*`,
-//! `font-synthesis-*`, `text-rendering`, `text-wrap`).
+//! CSS Fonts 4 font-width, axis, OpenType-feature, and text-shaper properties.
+//!
+//! These are `font-stretch`, `font-variation-settings`, `font-optical-sizing`, `font-kerning`,
+//! `font-variant-*`, `font-synthesis-*`, `text-rendering`, and `text-wrap`.
 //!
 //! Keywords are ASCII case-insensitive and inputs are trimmed before parsing.
 

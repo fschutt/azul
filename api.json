@@ -7616,7 +7616,7 @@
                     },
                     "StyleCursorValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleCursor >"
+                            "Type alias for `CssPropertyValue<StyleCursor>`"
                         ],
                         "external": "azul_css::props::property::StyleCursorValue",
                         "derive": [
@@ -15118,7 +15118,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -15163,7 +15163,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -15218,7 +15218,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -16636,7 +16636,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -16689,7 +16689,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -16737,7 +16737,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -16911,7 +16911,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -19228,7 +19228,7 @@
                                 "doc": [
                                     "Add an additional selection range (multi-cursor editing).",
                                     "",
-                                    "Returns the SelectionId of the new selection."
+                                    "Returns the `SelectionId` of the new selection."
                                 ],
                                 "fn_args": [
                                     {
@@ -19292,7 +19292,7 @@
                             },
                             "get_selection_count": {
                                 "doc": [
-                                    "Get the number of active cursors/selections in the MultiCursorState."
+                                    "Get the number of active cursors/selections in the `MultiCursorState`."
                                 ],
                                 "fn_args": [
                                     {
@@ -20127,7 +20127,7 @@
                             },
                             "get_pen_tilt": {
                                 "doc": [
-                                    "Get current pen tilt angles (x_tilt, y_tilt) in degrees",
+                                    "Get current pen tilt angles (`x_tilt`, `y_tilt`) in degrees",
                                     "Returns None if no pen is active"
                                 ],
                                 "fn_args": [
@@ -28692,7 +28692,7 @@
                         "constructors": {
                             "create": {
                                 "doc": [
-                                    "Creates a new TimerCallbackReturn with the given update and terminate flags."
+                                    "Creates a new `TimerCallbackReturn` with the given update and terminate flags."
                                 ],
                                 "fn_args": [
                                     {
@@ -29325,7 +29325,7 @@
                             },
                             "serialize_to_json": {
                                 "doc": [
-                                    "Serialize this RefAny to JSON using its registered serialize function.",
+                                    "Serialize this `RefAny` to JSON using its registered serialize function.",
                                     "",
                                     "Returns Some(Json) on success, or None if serialization is not supported."
                                 ],
@@ -29589,7 +29589,7 @@
                             },
                             "get_ctx": {
                                 "doc": [
-                                    "Returns the context RefAny for FFI callbacks"
+                                    "Returns the context `RefAny` for FFI callbacks"
                                 ],
                                 "fn_args": [
                                     {
@@ -31514,7 +31514,7 @@
                     "UpdateCheckInfo": {
                         "doc": [
                             "Everything one completed update check knows, delivered to the",
-                            "app's UpdateCheckCallback on the main thread."
+                            "app's `UpdateCheckCallback` on the main thread."
                         ],
                         "external": "azul_layout::updater::UpdateCheckInfo",
                         "derive": [
@@ -47103,7 +47103,7 @@
                     },
                     "SelectionColorValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < SelectionColor >"
+                            "Type alias for `CssPropertyValue<SelectionColor>`"
                         ],
                         "external": "azul_css::props::property::SelectionColorValue",
                         "type_alias": {
@@ -47263,7 +47263,7 @@
                     },
                     "SelectionRadiusValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < SelectionRadius >"
+                            "Type alias for `CssPropertyValue<SelectionRadius>`"
                         ],
                         "external": "azul_css::props::property::SelectionRadiusValue",
                         "type_alias": {
@@ -48326,7 +48326,7 @@
                         "constructors": {
                             "create": {
                                 "doc": [
-                                    "Creates a new RenderImageCallback from a function pointer"
+                                    "Creates a new `RenderImageCallback` from a function pointer"
                                 ],
                                 "fn_args": [
                                     {
@@ -53221,7 +53221,7 @@
                             },
                             "node_count": {
                                 "doc": [
-                                    "Returns the total number of nodes in this StyledDom."
+                                    "Returns the total number of nodes in this `StyledDom`."
                                 ],
                                 "fn_args": [
                                     {
@@ -53343,7 +53343,7 @@
                             },
                             "swap_with_default": {
                                 "doc": [
-                                    "Replaces this StyledDom with default and returns the old value."
+                                    "Replaces this `StyledDom` with default and returns the old value."
                                 ],
                                 "fn_args": [
                                     {
@@ -59904,7 +59904,7 @@
                     },
                     "ColorU": {
                         "doc": [
-                            "u8-based color, range 0 to 255 (similar to webrenders ColorU)"
+                            "u8-based color, range 0 to 255 (similar to webrenders `ColorU`)"
                         ],
                         "priority": 83.0,
                         "external": "azul_css::props::basic::color::ColorU",
@@ -61631,7 +61631,7 @@
                     },
                     "PixelValueSize": {
                         "doc": [
-                            "Two-dimensional size in PixelValue units (width, height)",
+                            "Two-dimensional size in `PixelValue` units (width, height)",
                             "Used for background-size and similar properties"
                         ],
                         "external": "azul_css::props::style::background::PixelValueSize",
@@ -61667,7 +61667,7 @@
                     },
                     "PixelValueNoPercent": {
                         "doc": [
-                            "Same as PixelValue, but doesn't allow a \"%\" sign"
+                            "Same as `PixelValue`, but doesn't allow a \"%\" sign"
                         ],
                         "external": "azul_css::props::basic::pixel::PixelValueNoPercent",
                         "custom_impls": [
@@ -61734,7 +61734,7 @@
                         "constructors": {
                             "value": {
                                 "doc": [
-                                    "Creates a PixelValueOrSystem from a concrete value."
+                                    "Creates a `PixelValueOrSystem` from a concrete value."
                                 ],
                                 "fn_args": [
                                     {
@@ -61745,7 +61745,7 @@
                             },
                             "system": {
                                 "doc": [
-                                    "Creates a PixelValueOrSystem from a system metric reference."
+                                    "Creates a `PixelValueOrSystem` from a system metric reference."
                                 ],
                                 "fn_args": [
                                     {
@@ -63673,7 +63673,7 @@
                     },
                     "PercentageValue": {
                         "doc": [
-                            "Wrapper around FloatValue, represents a percentage instead of just being a regular floating-point value, i.e `5` = `5%`"
+                            "Wrapper around `FloatValue`, represents a percentage instead of just being a regular floating-point value, i.e `5` = `5%`"
                         ],
                         "priority": 62.0,
                         "external": "azul_css::props::basic::length::PercentageValue",
@@ -63763,7 +63763,7 @@
                     },
                     "AngleValue": {
                         "doc": [
-                            "FloatValue, but associated with a certain metric (i.e. deg, rad, etc.)"
+                            "`FloatValue`, but associated with a certain metric (i.e. deg, rad, etc.)"
                         ],
                         "priority": 58.0,
                         "external": "azul_css::props::basic::angle::AngleValue",
@@ -66148,7 +66148,7 @@
                     },
                     "StyleBoxShadowValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleBoxShadow >"
+                            "Type alias for `CssPropertyValue<StyleBoxShadow>`"
                         ],
                         "external": "azul_css::props::property::StyleBoxShadowValue",
                         "derive": [],
@@ -66161,7 +66161,7 @@
                     },
                     "LayoutAlignContentValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutAlignContent >"
+                            "Type alias for `CssPropertyValue<LayoutAlignContent>`"
                         ],
                         "external": "azul_css::props::property::LayoutAlignContentValue",
                         "derive": [
@@ -66176,7 +66176,7 @@
                     },
                     "LayoutAlignItemsValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutAlignItems >"
+                            "Type alias for `CssPropertyValue<LayoutAlignItems>`"
                         ],
                         "external": "azul_css::props::property::LayoutAlignItemsValue",
                         "derive": [
@@ -66191,7 +66191,7 @@
                     },
                     "LayoutBoxSizingValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutBoxSizing >"
+                            "Type alias for `CssPropertyValue<LayoutBoxSizing>`"
                         ],
                         "external": "azul_css::props::property::LayoutBoxSizingValue",
                         "derive": [
@@ -66206,7 +66206,7 @@
                     },
                     "LayoutFlexDirectionValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutFlexDirection >"
+                            "Type alias for `CssPropertyValue<LayoutFlexDirection>`"
                         ],
                         "external": "azul_css::props::property::LayoutFlexDirectionValue",
                         "derive": [
@@ -66221,7 +66221,7 @@
                     },
                     "LayoutDisplayValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutDisplay >"
+                            "Type alias for `CssPropertyValue<LayoutDisplay>`"
                         ],
                         "external": "azul_css::props::property::LayoutDisplayValue",
                         "derive": [
@@ -66236,7 +66236,7 @@
                     },
                     "LayoutFlexGrowValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutFlexGrow >"
+                            "Type alias for `CssPropertyValue<LayoutFlexGrow>`"
                         ],
                         "external": "azul_css::props::property::LayoutFlexGrowValue",
                         "derive": [
@@ -66251,7 +66251,7 @@
                     },
                     "LayoutFlexShrinkValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutFlexShrink >"
+                            "Type alias for `CssPropertyValue<LayoutFlexShrink>`"
                         ],
                         "external": "azul_css::props::property::LayoutFlexShrinkValue",
                         "derive": [
@@ -66266,7 +66266,7 @@
                     },
                     "LayoutFloatValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutFloat >"
+                            "Type alias for `CssPropertyValue<LayoutFloat>`"
                         ],
                         "external": "azul_css::props::property::LayoutFloatValue",
                         "derive": [
@@ -66281,7 +66281,7 @@
                     },
                     "LayoutHeightValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutHeight >"
+                            "Type alias for `CssPropertyValue<LayoutHeight>`"
                         ],
                         "external": "azul_css::props::property::LayoutHeightValue",
                         "derive": [
@@ -66296,7 +66296,7 @@
                     },
                     "LayoutJustifyContentValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutJustifyContent >"
+                            "Type alias for `CssPropertyValue<LayoutJustifyContent>`"
                         ],
                         "external": "azul_css::props::property::LayoutJustifyContentValue",
                         "derive": [
@@ -66311,7 +66311,7 @@
                     },
                     "LayoutLeftValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutLeft >"
+                            "Type alias for `CssPropertyValue<LayoutLeft>`"
                         ],
                         "external": "azul_css::props::property::LayoutLeftValue",
                         "derive": [
@@ -66326,7 +66326,7 @@
                     },
                     "LayoutMarginBottomValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutMarginBottom >"
+                            "Type alias for `CssPropertyValue<LayoutMarginBottom>`"
                         ],
                         "external": "azul_css::props::property::LayoutMarginBottomValue",
                         "derive": [
@@ -66341,7 +66341,7 @@
                     },
                     "LayoutMarginLeftValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutMarginLeft >"
+                            "Type alias for `CssPropertyValue<LayoutMarginLeft>`"
                         ],
                         "external": "azul_css::props::property::LayoutMarginLeftValue",
                         "derive": [
@@ -66356,7 +66356,7 @@
                     },
                     "LayoutMarginRightValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutMarginRight >"
+                            "Type alias for `CssPropertyValue<LayoutMarginRight>`"
                         ],
                         "external": "azul_css::props::property::LayoutMarginRightValue",
                         "derive": [
@@ -66371,7 +66371,7 @@
                     },
                     "LayoutMarginTopValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutMarginTop >"
+                            "Type alias for `CssPropertyValue<LayoutMarginTop>`"
                         ],
                         "external": "azul_css::props::property::LayoutMarginTopValue",
                         "derive": [
@@ -66386,7 +66386,7 @@
                     },
                     "LayoutMaxHeightValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutMaxHeight >"
+                            "Type alias for `CssPropertyValue<LayoutMaxHeight>`"
                         ],
                         "external": "azul_css::props::property::LayoutMaxHeightValue",
                         "derive": [
@@ -66401,7 +66401,7 @@
                     },
                     "LayoutMaxWidthValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutMaxWidth >"
+                            "Type alias for `CssPropertyValue<LayoutMaxWidth>`"
                         ],
                         "external": "azul_css::props::property::LayoutMaxWidthValue",
                         "derive": [
@@ -66416,7 +66416,7 @@
                     },
                     "LayoutMinHeightValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutMinHeight >"
+                            "Type alias for `CssPropertyValue<LayoutMinHeight>`"
                         ],
                         "external": "azul_css::props::property::LayoutMinHeightValue",
                         "derive": [
@@ -66431,7 +66431,7 @@
                     },
                     "LayoutMinWidthValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutMinWidth >"
+                            "Type alias for `CssPropertyValue<LayoutMinWidth>`"
                         ],
                         "external": "azul_css::props::property::LayoutMinWidthValue",
                         "derive": [
@@ -66446,7 +66446,7 @@
                     },
                     "LayoutPaddingBottomValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutPaddingBottom >"
+                            "Type alias for `CssPropertyValue<LayoutPaddingBottom>`"
                         ],
                         "external": "azul_css::props::property::LayoutPaddingBottomValue",
                         "derive": [
@@ -66461,7 +66461,7 @@
                     },
                     "LayoutPaddingLeftValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutPaddingLeft >"
+                            "Type alias for `CssPropertyValue<LayoutPaddingLeft>`"
                         ],
                         "external": "azul_css::props::property::LayoutPaddingLeftValue",
                         "derive": [
@@ -66476,7 +66476,7 @@
                     },
                     "LayoutPaddingRightValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutPaddingRight >"
+                            "Type alias for `CssPropertyValue<LayoutPaddingRight>`"
                         ],
                         "external": "azul_css::props::property::LayoutPaddingRightValue",
                         "derive": [
@@ -66491,7 +66491,7 @@
                     },
                     "LayoutPaddingTopValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutPaddingTop >"
+                            "Type alias for `CssPropertyValue<LayoutPaddingTop>`"
                         ],
                         "external": "azul_css::props::property::LayoutPaddingTopValue",
                         "derive": [
@@ -66506,7 +66506,7 @@
                     },
                     "LayoutPositionValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutPosition >"
+                            "Type alias for `CssPropertyValue<LayoutPosition>`"
                         ],
                         "external": "azul_css::props::property::LayoutPositionValue",
                         "derive": [
@@ -66521,7 +66521,7 @@
                     },
                     "LayoutRightValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutRight >"
+                            "Type alias for `CssPropertyValue<LayoutRight>`"
                         ],
                         "external": "azul_css::props::property::LayoutRightValue",
                         "derive": [
@@ -66536,7 +66536,7 @@
                     },
                     "LayoutTopValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutTop >"
+                            "Type alias for `CssPropertyValue<LayoutTop>`"
                         ],
                         "external": "azul_css::props::property::LayoutTopValue",
                         "derive": [
@@ -66551,7 +66551,7 @@
                     },
                     "LayoutWidthValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutWidth >"
+                            "Type alias for `CssPropertyValue<LayoutWidth>`"
                         ],
                         "external": "azul_css::props::property::LayoutWidthValue",
                         "derive": [
@@ -66566,7 +66566,7 @@
                     },
                     "LayoutFlexWrapValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutFlexWrap >"
+                            "Type alias for `CssPropertyValue<LayoutFlexWrap>`"
                         ],
                         "external": "azul_css::props::property::LayoutFlexWrapValue",
                         "derive": [
@@ -66581,7 +66581,7 @@
                     },
                     "LayoutOverflowValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutOverflow >"
+                            "Type alias for `CssPropertyValue<LayoutOverflow>`"
                         ],
                         "external": "azul_css::props::property::LayoutOverflowValue",
                         "derive": [
@@ -66596,7 +66596,7 @@
                     },
                     "StyleBackgroundContentVecValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleBackgroundContentVec >"
+                            "Type alias for `CssPropertyValue<StyleBackgroundContentVec>`"
                         ],
                         "external": "azul_css::props::property::StyleBackgroundContentVecValue",
                         "type_alias": {
@@ -66608,7 +66608,7 @@
                     },
                     "StyleBackgroundPositionVecValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleBackgroundPositionVec >"
+                            "Type alias for `CssPropertyValue<StyleBackgroundPositionVec>`"
                         ],
                         "external": "azul_css::props::property::StyleBackgroundPositionVecValue",
                         "type_alias": {
@@ -66620,7 +66620,7 @@
                     },
                     "StyleBackgroundRepeatVecValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleBackgroundRepeatVec >"
+                            "Type alias for `CssPropertyValue<StyleBackgroundRepeatVec>`"
                         ],
                         "external": "azul_css::props::property::StyleBackgroundRepeatVecValue",
                         "type_alias": {
@@ -66632,7 +66632,7 @@
                     },
                     "StyleBackgroundSizeVecValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleBackgroundSizeVec >"
+                            "Type alias for `CssPropertyValue<StyleBackgroundSizeVec>`"
                         ],
                         "external": "azul_css::props::property::StyleBackgroundSizeVecValue",
                         "type_alias": {
@@ -66644,7 +66644,7 @@
                     },
                     "StyleBorderBottomColorValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleBorderBottomColor >"
+                            "Type alias for `CssPropertyValue<StyleBorderBottomColor>`"
                         ],
                         "external": "azul_css::props::property::StyleBorderBottomColorValue",
                         "derive": [
@@ -66659,7 +66659,7 @@
                     },
                     "StyleBorderBottomLeftRadiusValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleBorderBottomLeftRadius >"
+                            "Type alias for `CssPropertyValue<StyleBorderBottomLeftRadius>`"
                         ],
                         "external": "azul_css::props::property::StyleBorderBottomLeftRadiusValue",
                         "derive": [
@@ -66674,7 +66674,7 @@
                     },
                     "StyleBorderBottomRightRadiusValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleBorderBottomRightRadius >"
+                            "Type alias for `CssPropertyValue<StyleBorderBottomRightRadius>`"
                         ],
                         "external": "azul_css::props::property::StyleBorderBottomRightRadiusValue",
                         "derive": [
@@ -66689,7 +66689,7 @@
                     },
                     "StyleBorderBottomStyleValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleBorderBottomStyle >"
+                            "Type alias for `CssPropertyValue<StyleBorderBottomStyle>`"
                         ],
                         "external": "azul_css::props::property::StyleBorderBottomStyleValue",
                         "derive": [
@@ -66704,7 +66704,7 @@
                     },
                     "LayoutBorderBottomWidthValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutBorderBottomWidth >"
+                            "Type alias for `CssPropertyValue<LayoutBorderBottomWidth>`"
                         ],
                         "external": "azul_css::props::property::LayoutBorderBottomWidthValue",
                         "derive": [
@@ -66719,7 +66719,7 @@
                     },
                     "StyleBorderLeftColorValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleBorderLeftColor >"
+                            "Type alias for `CssPropertyValue<StyleBorderLeftColor>`"
                         ],
                         "external": "azul_css::props::property::StyleBorderLeftColorValue",
                         "derive": [
@@ -66734,7 +66734,7 @@
                     },
                     "StyleBorderLeftStyleValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleBorderLeftStyle >"
+                            "Type alias for `CssPropertyValue<StyleBorderLeftStyle>`"
                         ],
                         "external": "azul_css::props::property::StyleBorderLeftStyleValue",
                         "derive": [
@@ -66749,7 +66749,7 @@
                     },
                     "LayoutBorderLeftWidthValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutBorderLeftWidth >"
+                            "Type alias for `CssPropertyValue<LayoutBorderLeftWidth>`"
                         ],
                         "external": "azul_css::props::property::LayoutBorderLeftWidthValue",
                         "derive": [
@@ -66764,7 +66764,7 @@
                     },
                     "StyleBorderRightColorValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleBorderRightColor >"
+                            "Type alias for `CssPropertyValue<StyleBorderRightColor>`"
                         ],
                         "external": "azul_css::props::property::StyleBorderRightColorValue",
                         "derive": [
@@ -66779,7 +66779,7 @@
                     },
                     "StyleBorderRightStyleValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleBorderRightStyle >"
+                            "Type alias for `CssPropertyValue<StyleBorderRightStyle>`"
                         ],
                         "external": "azul_css::props::property::StyleBorderRightStyleValue",
                         "derive": [
@@ -66794,7 +66794,7 @@
                     },
                     "LayoutBorderRightWidthValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutBorderRightWidth >"
+                            "Type alias for `CssPropertyValue<LayoutBorderRightWidth>`"
                         ],
                         "external": "azul_css::props::property::LayoutBorderRightWidthValue",
                         "derive": [
@@ -66809,7 +66809,7 @@
                     },
                     "StyleBorderTopColorValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleBorderTopColor >"
+                            "Type alias for `CssPropertyValue<StyleBorderTopColor>`"
                         ],
                         "external": "azul_css::props::property::StyleBorderTopColorValue",
                         "derive": [
@@ -66824,7 +66824,7 @@
                     },
                     "StyleBorderTopLeftRadiusValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleBorderTopLeftRadius >"
+                            "Type alias for `CssPropertyValue<StyleBorderTopLeftRadius>`"
                         ],
                         "external": "azul_css::props::property::StyleBorderTopLeftRadiusValue",
                         "derive": [
@@ -66839,7 +66839,7 @@
                     },
                     "StyleBorderTopRightRadiusValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleBorderTopRightRadius >"
+                            "Type alias for `CssPropertyValue<StyleBorderTopRightRadius>`"
                         ],
                         "external": "azul_css::props::property::StyleBorderTopRightRadiusValue",
                         "derive": [
@@ -66854,7 +66854,7 @@
                     },
                     "StyleBorderTopStyleValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleBorderTopStyle >"
+                            "Type alias for `CssPropertyValue<StyleBorderTopStyle>`"
                         ],
                         "external": "azul_css::props::property::StyleBorderTopStyleValue",
                         "derive": [
@@ -66869,7 +66869,7 @@
                     },
                     "LayoutBorderTopWidthValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutBorderTopWidth >"
+                            "Type alias for `CssPropertyValue<LayoutBorderTopWidth>`"
                         ],
                         "external": "azul_css::props::property::LayoutBorderTopWidthValue",
                         "derive": [
@@ -66884,7 +66884,7 @@
                     },
                     "StyleFontFamilyVecValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleFontFamilyVec >"
+                            "Type alias for `CssPropertyValue<StyleFontFamilyVec>`"
                         ],
                         "external": "azul_css::props::property::StyleFontFamilyVecValue",
                         "type_alias": {
@@ -66896,7 +66896,7 @@
                     },
                     "StyleFontSizeValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleFontSize >"
+                            "Type alias for `CssPropertyValue<StyleFontSize>`"
                         ],
                         "external": "azul_css::props::property::StyleFontSizeValue",
                         "derive": [
@@ -66911,7 +66911,7 @@
                     },
                     "StyleLetterSpacingValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleLetterSpacing >"
+                            "Type alias for `CssPropertyValue<StyleLetterSpacing>`"
                         ],
                         "external": "azul_css::props::property::StyleLetterSpacingValue",
                         "derive": [
@@ -66926,7 +66926,7 @@
                     },
                     "StyleLineHeightValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleLineHeight >"
+                            "Type alias for `CssPropertyValue<StyleLineHeight>`"
                         ],
                         "external": "azul_css::props::property::StyleLineHeightValue",
                         "derive": [
@@ -66941,7 +66941,7 @@
                     },
                     "StyleTextAlignValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleTextAlign >"
+                            "Type alias for `CssPropertyValue<StyleTextAlign>`"
                         ],
                         "external": "azul_css::props::property::StyleTextAlignValue",
                         "derive": [
@@ -66956,7 +66956,7 @@
                     },
                     "StyleTextColorValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleTextColor >"
+                            "Type alias for `CssPropertyValue<StyleTextColor>`"
                         ],
                         "external": "azul_css::props::property::StyleTextColorValue",
                         "derive": [
@@ -66971,7 +66971,7 @@
                     },
                     "StyleWordSpacingValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleWordSpacing >"
+                            "Type alias for `CssPropertyValue<StyleWordSpacing>`"
                         ],
                         "external": "azul_css::props::property::StyleWordSpacingValue",
                         "derive": [
@@ -66986,7 +66986,7 @@
                     },
                     "StyleOpacityValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleOpacity >"
+                            "Type alias for `CssPropertyValue<StyleOpacity>`"
                         ],
                         "external": "azul_css::props::property::StyleOpacityValue",
                         "derive": [
@@ -67001,7 +67001,7 @@
                     },
                     "StyleTransformVecValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleTransformVec >"
+                            "Type alias for `CssPropertyValue<StyleTransformVec>`"
                         ],
                         "external": "azul_css::props::property::StyleTransformVecValue",
                         "type_alias": {
@@ -67013,7 +67013,7 @@
                     },
                     "StyleTransformOriginValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleTransformOrigin >"
+                            "Type alias for `CssPropertyValue<StyleTransformOrigin>`"
                         ],
                         "external": "azul_css::props::property::StyleTransformOriginValue",
                         "derive": [
@@ -67028,7 +67028,7 @@
                     },
                     "StylePerspectiveOriginValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StylePerspectiveOrigin >"
+                            "Type alias for `CssPropertyValue<StylePerspectiveOrigin>`"
                         ],
                         "external": "azul_css::props::property::StylePerspectiveOriginValue",
                         "derive": [
@@ -67043,7 +67043,7 @@
                     },
                     "StyleBackfaceVisibilityValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleBackfaceVisibility >"
+                            "Type alias for `CssPropertyValue<StyleBackfaceVisibility>`"
                         ],
                         "external": "azul_css::props::property::StyleBackfaceVisibilityValue",
                         "derive": [
@@ -67058,7 +67058,7 @@
                     },
                     "StyleMixBlendModeValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleMixBlendMode >"
+                            "Type alias for `CssPropertyValue<StyleMixBlendMode>`"
                         ],
                         "external": "azul_css::props::property::StyleMixBlendModeValue",
                         "derive": [
@@ -67073,7 +67073,7 @@
                     },
                     "StyleFilterVecValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleFilterVec >"
+                            "Type alias for `CssPropertyValue<StyleFilterVec>`"
                         ],
                         "external": "azul_css::props::property::StyleFilterVecValue",
                         "type_alias": {
@@ -67085,7 +67085,7 @@
                     },
                     "StyleVisibilityValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleVisibility >"
+                            "Type alias for `CssPropertyValue<StyleVisibility>`"
                         ],
                         "external": "azul_css::props::property::StyleVisibilityValue",
                         "type_alias": {
@@ -67097,7 +67097,7 @@
                     },
                     "ColumnRuleStyleValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < ColumnRuleStyle >"
+                            "Type alias for `CssPropertyValue<ColumnRuleStyle>`"
                         ],
                         "external": "azul_css::props::property::ColumnRuleStyleValue",
                         "type_alias": {
@@ -67109,7 +67109,7 @@
                     },
                     "LayoutGridAutoColumnsValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < GridAutoTracks >"
+                            "Type alias for `CssPropertyValue<GridAutoTracks>`"
                         ],
                         "external": "azul_css::props::property::LayoutGridAutoColumnsValue",
                         "type_alias": {
@@ -67121,7 +67121,7 @@
                     },
                     "LayoutGapValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutGap >"
+                            "Type alias for `CssPropertyValue<LayoutGap>`"
                         ],
                         "external": "azul_css::props::property::LayoutGapValue",
                         "type_alias": {
@@ -67133,7 +67133,7 @@
                     },
                     "ShapeOutsideValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < ShapeOutside >"
+                            "Type alias for `CssPropertyValue<ShapeOutside>`"
                         ],
                         "external": "azul_css::props::property::ShapeOutsideValue",
                         "type_alias": {
@@ -67145,7 +67145,7 @@
                     },
                     "BoxDecorationBreakValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < BoxDecorationBreak >"
+                            "Type alias for `CssPropertyValue<BoxDecorationBreak>`"
                         ],
                         "external": "azul_css::props::property::BoxDecorationBreakValue",
                         "type_alias": {
@@ -67157,7 +67157,7 @@
                     },
                     "BreakInsideValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < BreakInside >"
+                            "Type alias for `CssPropertyValue<BreakInside>`"
                         ],
                         "external": "azul_css::props::property::BreakInsideValue",
                         "type_alias": {
@@ -67169,7 +67169,7 @@
                     },
                     "StyleHyphensValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleHyphens >"
+                            "Type alias for `CssPropertyValue<StyleHyphens>`"
                         ],
                         "external": "azul_css::props::property::StyleHyphensValue",
                         "type_alias": {
@@ -67181,7 +67181,7 @@
                     },
                     "LayoutZIndexValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutZIndex >"
+                            "Type alias for `CssPropertyValue<LayoutZIndex>`"
                         ],
                         "external": "azul_css::props::property::LayoutZIndexValue",
                         "type_alias": {
@@ -67193,7 +67193,7 @@
                     },
                     "ColumnRuleColorValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < ColumnRuleColor >"
+                            "Type alias for `CssPropertyValue<ColumnRuleColor>`"
                         ],
                         "external": "azul_css::props::property::ColumnRuleColorValue",
                         "type_alias": {
@@ -67205,7 +67205,7 @@
                     },
                     "CounterResetValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < CounterReset >"
+                            "Type alias for `CssPropertyValue<CounterReset>`"
                         ],
                         "external": "azul_css::props::property::CounterResetValue",
                         "type_alias": {
@@ -67217,7 +67217,7 @@
                     },
                     "LayoutScrollbarWidthValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutScrollbarWidth >"
+                            "Type alias for `CssPropertyValue<LayoutScrollbarWidth>`"
                         ],
                         "external": "azul_css::props::property::LayoutScrollbarWidthValue",
                         "type_alias": {
@@ -67229,7 +67229,7 @@
                     },
                     "PageBreakValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < PageBreak >"
+                            "Type alias for `CssPropertyValue<PageBreak>`"
                         ],
                         "external": "azul_css::props::property::PageBreakValue",
                         "type_alias": {
@@ -67241,7 +67241,7 @@
                     },
                     "LayoutFlexBasisValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutFlexBasis >"
+                            "Type alias for `CssPropertyValue<LayoutFlexBasis>`"
                         ],
                         "external": "azul_css::props::property::LayoutFlexBasisValue",
                         "type_alias": {
@@ -67253,7 +67253,7 @@
                     },
                     "CounterIncrementValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < CounterIncrement >"
+                            "Type alias for `CssPropertyValue<CounterIncrement>`"
                         ],
                         "external": "azul_css::props::property::CounterIncrementValue",
                         "type_alias": {
@@ -67265,7 +67265,7 @@
                     },
                     "ColumnFillValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < ColumnFill >"
+                            "Type alias for `CssPropertyValue<ColumnFill>`"
                         ],
                         "external": "azul_css::props::property::ColumnFillValue",
                         "type_alias": {
@@ -67277,7 +67277,7 @@
                     },
                     "OrphansValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < Orphans >"
+                            "Type alias for `CssPropertyValue<Orphans>`"
                         ],
                         "external": "azul_css::props::property::OrphansValue",
                         "type_alias": {
@@ -67289,7 +67289,7 @@
                     },
                     "ColumnWidthValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < ColumnWidth >"
+                            "Type alias for `CssPropertyValue<ColumnWidth>`"
                         ],
                         "external": "azul_css::props::property::ColumnWidthValue",
                         "type_alias": {
@@ -67301,7 +67301,7 @@
                     },
                     "LayoutJustifySelfValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutJustifySelf >"
+                            "Type alias for `CssPropertyValue<LayoutJustifySelf>`"
                         ],
                         "external": "azul_css::props::property::LayoutJustifySelfValue",
                         "type_alias": {
@@ -67313,7 +67313,7 @@
                     },
                     "ShapeMarginValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < ShapeMargin >"
+                            "Type alias for `CssPropertyValue<ShapeMargin>`"
                         ],
                         "external": "azul_css::props::property::ShapeMarginValue",
                         "type_alias": {
@@ -67325,7 +67325,7 @@
                     },
                     "LayoutGridColumnValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < GridPlacement >"
+                            "Type alias for `CssPropertyValue<GridPlacement>`"
                         ],
                         "external": "azul_css::props::property::LayoutGridColumnValue",
                         "type_alias": {
@@ -67337,7 +67337,7 @@
                     },
                     "ColumnSpanValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < ColumnSpan >"
+                            "Type alias for `CssPropertyValue<ColumnSpan>`"
                         ],
                         "external": "azul_css::props::property::ColumnSpanValue",
                         "type_alias": {
@@ -67349,7 +67349,7 @@
                     },
                     "LayoutAlignSelfValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutAlignSelf >"
+                            "Type alias for `CssPropertyValue<LayoutAlignSelf>`"
                         ],
                         "external": "azul_css::props::property::LayoutAlignSelfValue",
                         "type_alias": {
@@ -67361,7 +67361,7 @@
                     },
                     "WidowsValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < Widows >"
+                            "Type alias for `CssPropertyValue<Widows>`"
                         ],
                         "external": "azul_css::props::property::WidowsValue",
                         "type_alias": {
@@ -67373,7 +67373,7 @@
                     },
                     "ColumnCountValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < ColumnCount >"
+                            "Type alias for `CssPropertyValue<ColumnCount>`"
                         ],
                         "external": "azul_css::props::property::ColumnCountValue",
                         "type_alias": {
@@ -67385,7 +67385,7 @@
                     },
                     "StyleScrollbarColorValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleScrollbarColor >"
+                            "Type alias for `CssPropertyValue<StyleScrollbarColor>`"
                         ],
                         "external": "azul_css::props::property::StyleScrollbarColorValue",
                         "type_alias": {
@@ -67397,7 +67397,7 @@
                     },
                     "StyleFontValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleFontFamilyVec >"
+                            "Type alias for `CssPropertyValue<StyleFontFamilyVec>`"
                         ],
                         "external": "azul_css::props::property::StyleFontValue",
                         "type_alias": {
@@ -67409,7 +67409,7 @@
                     },
                     "LayoutGridTemplateRowsValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < GridTemplate >"
+                            "Type alias for `CssPropertyValue<GridTemplate>`"
                         ],
                         "external": "azul_css::props::property::LayoutGridTemplateRowsValue",
                         "type_alias": {
@@ -67421,7 +67421,7 @@
                     },
                     "LayoutJustifyItemsValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutJustifyItems >"
+                            "Type alias for `CssPropertyValue<LayoutJustifyItems>`"
                         ],
                         "external": "azul_css::props::property::LayoutJustifyItemsValue",
                         "type_alias": {
@@ -67433,7 +67433,7 @@
                     },
                     "LayoutTextJustifyValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutTextJustify >"
+                            "Type alias for `CssPropertyValue<LayoutTextJustify>`"
                         ],
                         "external": "azul_css::props::property::LayoutTextJustifyValue",
                         "type_alias": {
@@ -67445,7 +67445,7 @@
                     },
                     "LayoutWritingModeValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutWritingMode >"
+                            "Type alias for `CssPropertyValue<LayoutWritingMode>`"
                         ],
                         "external": "azul_css::props::property::LayoutWritingModeValue",
                         "type_alias": {
@@ -67457,7 +67457,7 @@
                     },
                     "StyleDirectionValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleDirection >"
+                            "Type alias for `CssPropertyValue<StyleDirection>`"
                         ],
                         "external": "azul_css::props::property::StyleDirectionValue",
                         "type_alias": {
@@ -67469,7 +67469,7 @@
                     },
                     "LayoutColumnGapValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutColumnGap >"
+                            "Type alias for `CssPropertyValue<LayoutColumnGap>`"
                         ],
                         "external": "azul_css::props::property::LayoutColumnGapValue",
                         "type_alias": {
@@ -67481,7 +67481,7 @@
                     },
                     "LayoutGridTemplateColumnsValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < GridTemplate >"
+                            "Type alias for `CssPropertyValue<GridTemplate>`"
                         ],
                         "external": "azul_css::props::property::LayoutGridTemplateColumnsValue",
                         "type_alias": {
@@ -67493,7 +67493,7 @@
                     },
                     "ShapeImageThresholdValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < ShapeImageThreshold >"
+                            "Type alias for `CssPropertyValue<ShapeImageThreshold>`"
                         ],
                         "external": "azul_css::props::property::ShapeImageThresholdValue",
                         "type_alias": {
@@ -67505,7 +67505,7 @@
                     },
                     "CaretAnimationDurationValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < CaretAnimationDuration >"
+                            "Type alias for `CssPropertyValue<CaretAnimationDuration>`"
                         ],
                         "external": "azul_css::props::property::CaretAnimationDurationValue",
                         "type_alias": {
@@ -67517,7 +67517,7 @@
                     },
                     "LayoutClearValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutClear >"
+                            "Type alias for `CssPropertyValue<LayoutClear>`"
                         ],
                         "external": "azul_css::props::property::LayoutClearValue",
                         "type_alias": {
@@ -67529,7 +67529,7 @@
                     },
                     "SelectionBackgroundColorValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < SelectionBackgroundColor >"
+                            "Type alias for `CssPropertyValue<SelectionBackgroundColor>`"
                         ],
                         "external": "azul_css::props::property::SelectionBackgroundColorValue",
                         "type_alias": {
@@ -67541,7 +67541,7 @@
                     },
                     "LayoutGridAutoRowsValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < GridAutoTracks >"
+                            "Type alias for `CssPropertyValue<GridAutoTracks>`"
                         ],
                         "external": "azul_css::props::property::LayoutGridAutoRowsValue",
                         "type_alias": {
@@ -67553,7 +67553,7 @@
                     },
                     "StyleWhiteSpaceValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleWhiteSpace >"
+                            "Type alias for `CssPropertyValue<StyleWhiteSpace>`"
                         ],
                         "external": "azul_css::props::property::StyleWhiteSpaceValue",
                         "type_alias": {
@@ -67565,7 +67565,7 @@
                     },
                     "CaretColorValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < CaretColor >"
+                            "Type alias for `CssPropertyValue<CaretColor>`"
                         ],
                         "external": "azul_css::props::property::CaretColorValue",
                         "type_alias": {
@@ -67577,7 +67577,7 @@
                     },
                     "LayoutGridAutoFlowValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutGridAutoFlow >"
+                            "Type alias for `CssPropertyValue<LayoutGridAutoFlow>`"
                         ],
                         "external": "azul_css::props::property::LayoutGridAutoFlowValue",
                         "type_alias": {
@@ -67589,7 +67589,7 @@
                     },
                     "StyleTextDecorationValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleTextDecoration >"
+                            "Type alias for `CssPropertyValue<StyleTextDecoration>`"
                         ],
                         "external": "azul_css::props::property::StyleTextDecorationValue",
                         "type_alias": {
@@ -67601,7 +67601,7 @@
                     },
                     "ContentValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < Content >"
+                            "Type alias for `CssPropertyValue<Content>`"
                         ],
                         "external": "azul_css::props::property::ContentValue",
                         "type_alias": {
@@ -67613,7 +67613,7 @@
                     },
                     "ColumnRuleWidthValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < ColumnRuleWidth >"
+                            "Type alias for `CssPropertyValue<ColumnRuleWidth>`"
                         ],
                         "external": "azul_css::props::property::ColumnRuleWidthValue",
                         "type_alias": {
@@ -67625,7 +67625,7 @@
                     },
                     "StyleUserSelectValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleUserSelect >"
+                            "Type alias for `CssPropertyValue<StyleUserSelect>`"
                         ],
                         "external": "azul_css::props::property::StyleUserSelectValue",
                         "type_alias": {
@@ -67637,7 +67637,7 @@
                     },
                     "LayoutRowGapValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutRowGap >"
+                            "Type alias for `CssPropertyValue<LayoutRowGap>`"
                         ],
                         "external": "azul_css::props::property::LayoutRowGapValue",
                         "type_alias": {
@@ -67649,7 +67649,7 @@
                     },
                     "LayoutGridRowValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < GridPlacement >"
+                            "Type alias for `CssPropertyValue<GridPlacement>`"
                         ],
                         "external": "azul_css::props::property::LayoutGridRowValue",
                         "type_alias": {
@@ -69225,7 +69225,7 @@
                         "constructors": {
                             "create": {
                                 "doc": [
-                                    "Creates a new LayoutSize with the given width and height."
+                                    "Creates a new `LayoutSize` with the given width and height."
                                 ],
                                 "fn_args": [
                                     {
@@ -69239,7 +69239,7 @@
                             },
                             "zero": {
                                 "doc": [
-                                    "Creates a LayoutSize with zero dimensions."
+                                    "Creates a `LayoutSize` with zero dimensions."
                                 ],
                                 "fn_args": [],
                                 "fn_body": "azul_css::props::basic::geometry::LayoutSize::zero()"
@@ -69287,7 +69287,7 @@
                     "GridAutoTracks": {
                         "doc": [
                             "Represents grid-auto-columns or grid-auto-rows",
-                            "Structurally identical to GridTemplate but semantically different"
+                            "Structurally identical to `GridTemplate` but semantically different"
                         ],
                         "external": "azul_css::props::layout::grid::GridAutoTracks",
                         "custom_impls": [
@@ -69584,7 +69584,7 @@
                     },
                     "StyleTextCombineUprightValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleTextCombineUpright >"
+                            "Type alias for `CssPropertyValue<StyleTextCombineUpright>`"
                         ],
                         "external": "azul_css::props::property::StyleTextCombineUprightValue",
                         "type_alias": {
@@ -69776,7 +69776,7 @@
                     },
                     "StyleTextIndentValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleTextIndent >"
+                            "Type alias for `CssPropertyValue<StyleTextIndent>`"
                         ],
                         "external": "azul_css::props::property::StyleTextIndentValue",
                         "type_alias": {
@@ -69831,7 +69831,7 @@
                     },
                     "StyleFontWeightValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleFontWeight >"
+                            "Type alias for `CssPropertyValue<StyleFontWeight>`"
                         ],
                         "external": "azul_css::props::property::StyleFontWeightValue",
                         "type_alias": {
@@ -70091,7 +70091,7 @@
                     },
                     "ShapeInsideValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < ShapeInside >"
+                            "Type alias for `CssPropertyValue<ShapeInside>`"
                         ],
                         "external": "azul_css::props::property::ShapeInsideValue",
                         "type_alias": {
@@ -70103,7 +70103,7 @@
                     },
                     "StyleVerticalAlignValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleVerticalAlign >"
+                            "Type alias for `CssPropertyValue<StyleVerticalAlign>`"
                         ],
                         "external": "azul_css::props::property::StyleVerticalAlignValue",
                         "type_alias": {
@@ -70115,7 +70115,7 @@
                     },
                     "LayoutPaddingInlineEndValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutPaddingInlineEnd >"
+                            "Type alias for `CssPropertyValue<LayoutPaddingInlineEnd>`"
                         ],
                         "external": "azul_css::props::property::LayoutPaddingInlineEndValue",
                         "type_alias": {
@@ -70156,7 +70156,7 @@
                     },
                     "StyleListStylePositionValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleListStylePosition >"
+                            "Type alias for `CssPropertyValue<StyleListStylePosition>`"
                         ],
                         "external": "azul_css::props::property::StyleListStylePositionValue",
                         "type_alias": {
@@ -70168,7 +70168,7 @@
                     },
                     "LayoutTableLayoutValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutTableLayout >"
+                            "Type alias for `CssPropertyValue<LayoutTableLayout>`"
                         ],
                         "external": "azul_css::props::property::LayoutTableLayoutValue",
                         "type_alias": {
@@ -70180,7 +70180,7 @@
                     },
                     "LayoutPaddingInlineStartValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutPaddingInlineStart >"
+                            "Type alias for `CssPropertyValue<LayoutPaddingInlineStart>`"
                         ],
                         "external": "azul_css::props::property::LayoutPaddingInlineStartValue",
                         "type_alias": {
@@ -70192,7 +70192,7 @@
                     },
                     "StyleFontStyleValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleFontStyle >"
+                            "Type alias for `CssPropertyValue<StyleFontStyle>`"
                         ],
                         "external": "azul_css::props::property::StyleFontStyleValue",
                         "type_alias": {
@@ -70204,7 +70204,7 @@
                     },
                     "ClipPathValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < ClipPath >"
+                            "Type alias for `CssPropertyValue<ClipPath>`"
                         ],
                         "external": "azul_css::props::property::ClipPathValue",
                         "type_alias": {
@@ -70216,7 +70216,7 @@
                     },
                     "StyleLineClampValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleLineClamp >"
+                            "Type alias for `CssPropertyValue<StyleLineClamp>`"
                         ],
                         "external": "azul_css::props::property::StyleLineClampValue",
                         "type_alias": {
@@ -70228,7 +70228,7 @@
                     },
                     "StyleEmptyCellsValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleEmptyCells >"
+                            "Type alias for `CssPropertyValue<StyleEmptyCells>`"
                         ],
                         "external": "azul_css::props::property::StyleEmptyCellsValue",
                         "type_alias": {
@@ -70240,7 +70240,7 @@
                     },
                     "StyleCaptionSideValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleCaptionSide >"
+                            "Type alias for `CssPropertyValue<StyleCaptionSide>`"
                         ],
                         "external": "azul_css::props::property::StyleCaptionSideValue",
                         "type_alias": {
@@ -70358,7 +70358,7 @@
                     },
                     "StyleBorderCollapseValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleBorderCollapse >"
+                            "Type alias for `CssPropertyValue<StyleBorderCollapse>`"
                         ],
                         "external": "azul_css::props::property::StyleBorderCollapseValue",
                         "type_alias": {
@@ -70370,7 +70370,7 @@
                     },
                     "StyleExclusionMarginValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleExclusionMargin >"
+                            "Type alias for `CssPropertyValue<StyleExclusionMargin>`"
                         ],
                         "external": "azul_css::props::property::StyleExclusionMarginValue",
                         "type_alias": {
@@ -70382,7 +70382,7 @@
                     },
                     "StyleListStyleTypeValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleListStyleType >"
+                            "Type alias for `CssPropertyValue<StyleListStyleType>`"
                         ],
                         "external": "azul_css::props::property::StyleListStyleTypeValue",
                         "type_alias": {
@@ -70579,7 +70579,7 @@
                     },
                     "StyleInitialLetterValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleInitialLetter >"
+                            "Type alias for `CssPropertyValue<StyleInitialLetter>`"
                         ],
                         "external": "azul_css::props::property::StyleInitialLetterValue",
                         "type_alias": {
@@ -70631,7 +70631,7 @@
                     },
                     "LayoutBorderSpacingValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < LayoutBorderSpacing >"
+                            "Type alias for `CssPropertyValue<LayoutBorderSpacing>`"
                         ],
                         "external": "azul_css::props::property::LayoutBorderSpacingValue",
                         "type_alias": {
@@ -70685,7 +70685,7 @@
                     },
                     "StyleHangingPunctuationValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleHangingPunctuation >"
+                            "Type alias for `CssPropertyValue<StyleHangingPunctuation>`"
                         ],
                         "external": "azul_css::props::property::StyleHangingPunctuationValue",
                         "type_alias": {
@@ -70697,7 +70697,7 @@
                     },
                     "StyleHyphenationLanguageValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleHyphenationLanguage >"
+                            "Type alias for `CssPropertyValue<StyleHyphenationLanguage>`"
                         ],
                         "external": "azul_css::props::property::StyleHyphenationLanguageValue",
                         "type_alias": {
@@ -72578,7 +72578,7 @@
                         "constructors": {
                             "create": {
                                 "doc": [
-                                    "Creates a new LayoutRect with the given origin and size."
+                                    "Creates a new `LayoutRect` with the given origin and size."
                                 ],
                                 "fn_args": [
                                     {
@@ -72592,7 +72592,7 @@
                             },
                             "zero": {
                                 "doc": [
-                                    "Creates a LayoutRect at the origin with zero size."
+                                    "Creates a `LayoutRect` at the origin with zero size."
                                 ],
                                 "fn_args": [],
                                 "fn_body": "azul_css::props::basic::geometry::LayoutRect::zero()"
@@ -72756,7 +72756,7 @@
                         "constructors": {
                             "create": {
                                 "doc": [
-                                    "Creates a new LayoutPoint with the given x and y coordinates."
+                                    "Creates a new `LayoutPoint` with the given x and y coordinates."
                                 ],
                                 "fn_args": [
                                     {
@@ -72770,7 +72770,7 @@
                             },
                             "zero": {
                                 "doc": [
-                                    "Creates a LayoutPoint at the origin (0, 0)."
+                                    "Creates a `LayoutPoint` at the origin (0, 0)."
                                 ],
                                 "fn_args": [],
                                 "fn_body": "azul_css::props::basic::geometry::LayoutPoint::zero()"
@@ -74520,7 +74520,7 @@
                     },
                     "FlowFromValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < FlowFrom >"
+                            "Type alias for `CssPropertyValue<FlowFrom>`"
                         ],
                         "external": "azul_css::props::property::FlowFromValue",
                         "type_alias": {
@@ -74597,7 +74597,7 @@
                     },
                     "FlowIntoValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < FlowInto >"
+                            "Type alias for `CssPropertyValue<FlowInto>`"
                         ],
                         "external": "azul_css::props::property::FlowIntoValue",
                         "type_alias": {
@@ -81956,7 +81956,9 @@
                     },
                     "AudioMetrics": {
                         "doc": [
-                            "OS audio-feedback preferences controlling whether system event sounds (notifications, error alerts) and input-feedback sounds (clicks, key presses) play, read by `azul_core::sound::route` for `SystemSound`.",
+                            "OS audio-feedback preferences controlling whether system event sounds (notifications, error alerts) and input-feedback sounds (clicks, key presses) play.",
+                            "",
+                            "Read by `azul_core::sound::route` for `SystemSound`.",
                             "",
                             "# Platform APIs",
                             "- **Android:** `input_feedback_sounds_enabled` reads `Settings.System.SOUND_EFFECTS_ENABLED` at startup and resume; events respect ringer mode and Do Not Disturb automatically.",
@@ -82090,7 +82092,7 @@
                         "doc": [
                             "Metrics for titlebar layout and window chrome.",
                             "Provides information needed to correctly position custom titlebar",
-                            "content when using WindowDecorations::NoTitle (expanded title mode)."
+                            "content when using `WindowDecorations::NoTitle` (expanded title mode)."
                         ],
                         "external": "azul_css::system::TitlebarMetrics",
                         "custom_impls": [
@@ -82925,7 +82927,7 @@
                         "constructors": {
                             "create": {
                                 "doc": [
-                                    "Create a new EmptyStruct value (FFI-safe replacement for `()`)"
+                                    "Create a new `EmptyStruct` value (FFI-safe replacement for `()`)"
                                 ],
                                 "fn_args": [],
                                 "fn_body": "azul_css::corety::EmptyStruct::new()"
@@ -84019,6 +84021,7 @@
                     "SystemAnimations": {
                         "doc": [
                             "Configuration for platform-driven animations, including momentum scrolling physics and caret/selection tweens.",
+                            "",
                             "A duration of `0` disables a tween; caret blinking is paused while a caret tween is active."
                         ],
                         "external": "azul_core::resources::SystemAnimations",
@@ -84259,7 +84262,7 @@
                     },
                     "StyleAnimationValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleAnimation >"
+                            "Type alias for `CssPropertyValue<StyleAnimation>`"
                         ],
                         "external": "azul_css::props::property::StyleAnimationValue",
                         "type_alias": {
@@ -84413,7 +84416,7 @@
                     },
                     "StyleAnimationVecValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StyleAnimationVec >"
+                            "Type alias for `CssPropertyValue<StyleAnimationVec>`"
                         ],
                         "external": "azul_css::props::property::StyleAnimationVecValue",
                         "type_alias": {
@@ -86380,7 +86383,9 @@
                     },
                     "StyleFontVariantCaps": {
                         "doc": [
-                            "Represents the inherited `font-variant-caps` CSS property (CSS Fonts 4, s6.6): `small-caps` (`smcp`), `all-small-caps` (`smcp` + `c2sc`), `petite-caps` / `all-petite-caps` (`pcap`, `c2pc`), `unicase` (`unic`), and `titling-caps` (`titl`).",
+                            "Represents the inherited `font-variant-caps` CSS property (CSS Fonts 4, s6.6).",
+                            "",
+                            "Values: `small-caps` (`smcp`), `all-small-caps` (`smcp` + `c2sc`), `petite-caps` / `all-petite-caps` (`pcap`, `c2pc`), `unicase` (`unic`), and `titling-caps` (`titl`).",
                             "",
                             "Fonts lacking small capitals synthesize them from uppercase glyphs scaled by `0.7` (with petite capitals falling back to small capitals first)."
                         ],
@@ -90402,7 +90407,7 @@
                                 "inner": {
                                     "type": "CheckBoxState",
                                     "doc": [
-                                        "Content (image or text) of this CheckBox, centered by default"
+                                        "Content (image or text) of this `CheckBox`, centered by default"
                                     ]
                                 }
                             },
@@ -90410,7 +90415,7 @@
                                 "on_toggle": {
                                     "type": "OptionCheckBoxOnToggle",
                                     "doc": [
-                                        "Optional: Function to call when the CheckBox is toggled"
+                                        "Optional: Function to call when the `CheckBox` is toggled"
                                     ]
                                 }
                             }
@@ -94323,7 +94328,7 @@
                     },
                     "ListViewRow": {
                         "doc": [
-                            "Row of the ListView"
+                            "Row of the `ListView`"
                         ],
                         "external": "azul_layout::widgets::list_view::ListViewRow",
                         "derive": [
@@ -116786,7 +116791,7 @@
                                     "type": "String",
                                     "doc": [
                                         "The key that jumps to the search box, shown at the field's end while",
-                                        "it is empty and not focused (\"CmdF\", \"Ctrl+F\"); empty shows none. The",
+                                        "it is empty and not focused (`\"CmdF\"`, `\"Ctrl+F\"`); empty shows none. The",
                                         "app names the key it binds, in the platform's spelling."
                                     ]
                                 }
@@ -157915,7 +157920,7 @@
                                 "new_tab_key": {
                                     "type": "String",
                                     "doc": [
-                                        "The \"New tab\" row's shortcut (\"CtrlT\")."
+                                        "The \"New tab\" row's shortcut (`\"CtrlT\"`)."
                                     ]
                                 },
                                 "footer": {
@@ -165977,7 +165982,7 @@
                     },
                     "GlVoidPtrConst": {
                         "doc": [
-                            "Passing *const c_void is not easily possible when generating APIs, so this wrapper struct is for easier API generation"
+                            "Passing `*const c_void` is not easily possible when generating APIs, so this wrapper struct is for easier API generation"
                         ],
                         "external": "azul_core::gl::GlVoidPtrConst",
                         "is_boxed_object": true,
@@ -178356,7 +178361,7 @@
                             },
                             "pop_debug_group_khr": {
                                 "doc": [
-                                    "Pops the active KHR_debug marker group (`glPopDebugGroupKHR`)."
+                                    "Pops the active `KHR_debug` marker group (`glPopDebugGroupKHR`)."
                                 ],
                                 "fn_args": [
                                     {
@@ -180395,7 +180400,7 @@
                             "get_bytes_ptr": {
                                 "doc": [
                                     "Get a pointer to the raw bytes for debugging/profiling purposes",
-                                    "Returns a unique pointer for this ImageRef's data"
+                                    "Returns a unique pointer for this `ImageRef`'s data"
                                 ],
                                 "fn_args": [
                                     {
@@ -180633,7 +180638,7 @@
                             },
                             "encode_png": {
                                 "doc": [
-                                    "Encodes the RawImage in the PNG image format"
+                                    "Encodes the `RawImage` in the PNG image format"
                                 ],
                                 "priority": 75.0,
                                 "fn_args": [
@@ -180648,7 +180653,7 @@
                             },
                             "encode_jpeg": {
                                 "doc": [
-                                    "Encodes the RawImage in the JPG image format.",
+                                    "Encodes the `RawImage` in the JPG image format.",
                                     "Quality is a value from 0 to 100."
                                 ],
                                 "fn_args": [
@@ -181823,7 +181828,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -182680,7 +182685,7 @@
                         "functions": {
                             "use_typo_metrics": {
                                 "doc": [
-                                    "Returns whether typographic metrics should be used (from fs_selection flag)"
+                                    "Returns whether typographic metrics should be used (from `fs_selection` flag)"
                                 ],
                                 "fn_args": [
                                     {
@@ -182736,7 +182741,7 @@
                             },
                             "get_x_min": {
                                 "doc": [
-                                    "Returns the x_min value from the head table"
+                                    "Returns the `x_min` value from the head table"
                                 ],
                                 "fn_args": [
                                     {
@@ -182750,7 +182755,7 @@
                             },
                             "get_y_min": {
                                 "doc": [
-                                    "Returns the y_min value from the head table"
+                                    "Returns the `y_min` value from the head table"
                                 ],
                                 "fn_args": [
                                     {
@@ -182764,7 +182769,7 @@
                             },
                             "get_x_max": {
                                 "doc": [
-                                    "Returns the x_max value from the head table"
+                                    "Returns the `x_max` value from the head table"
                                 ],
                                 "fn_args": [
                                     {
@@ -182778,7 +182783,7 @@
                             },
                             "get_y_max": {
                                 "doc": [
-                                    "Returns the y_max value from the head table"
+                                    "Returns the `y_max` value from the head table"
                                 ],
                                 "fn_args": [
                                     {
@@ -183086,7 +183091,7 @@
                             },
                             "get_hash": {
                                 "doc": [
-                                    "Returns the hash of the FontRef (fast)"
+                                    "Returns the hash of the `FontRef` (fast)"
                                 ],
                                 "fn_args": [
                                     {
@@ -183530,7 +183535,7 @@
                                 "name": {
                                     "type": "String",
                                     "doc": [
-                                        "The font family name to use in CSS (e.g. \"Roboto\", \"MyCustomFont\")"
+                                        "The font family name to use in CSS (e.g. `\"Roboto\"`, `\"MyCustomFont\"`)"
                                     ]
                                 },
                                 "bytes": {
@@ -184964,7 +184969,7 @@
                         "constructors": {
                             "line": {
                                 "doc": [
-                                    "Creates a line path element from a SvgLine"
+                                    "Creates a line path element from a `SvgLine`"
                                 ],
                                 "priority": 85.0,
                                 "fn_args": [
@@ -184987,7 +184992,7 @@
                             },
                             "quadratic_curve": {
                                 "doc": [
-                                    "Creates a quadratic curve path element from a SvgQuadraticCurve"
+                                    "Creates a quadratic curve path element from a `SvgQuadraticCurve`"
                                 ],
                                 "priority": 74.0,
                                 "fn_args": [
@@ -185010,7 +185015,7 @@
                             },
                             "cubic_curve": {
                                 "doc": [
-                                    "Creates a cubic curve path element from a SvgCubicCurve"
+                                    "Creates a cubic curve path element from a `SvgCubicCurve`"
                                 ],
                                 "priority": 75.0,
                                 "fn_args": [
@@ -185439,7 +185444,7 @@
                         "constructors": {
                             "create": {
                                 "doc": [
-                                    "Creates a new SvgPath from a vector of path elements"
+                                    "Creates a new `SvgPath` from a vector of path elements"
                                 ],
                                 "fn_args": [
                                     {
@@ -188289,7 +188294,13 @@
                             },
                             "from_utf8_lossy": {
                                 "doc": [
-                                    "Creates a `String` from UTF-8 bytes, replacing invalid sequences with the Unicode replacement character (U+FFFD)."
+                                    "Creates a `String` from UTF-8 bytes, replacing invalid sequences with the Unicode replacement character (U+FFFD).",
+                                    "",
+                                    "# Safety",
+                                    "",
+                                    "- `ptr` must be null or valid for reading `len` bytes for the duration of this call",
+                                    "  (a null `ptr` or a `len` of `0` yields an empty string).",
+                                    "- The bytes must not be modified by another thread while they are read."
                                 ],
                                 "priority": 75.0,
                                 "fn_args": [
@@ -188501,7 +188512,7 @@
                     },
                     "StringSetValue": {
                         "doc": [
-                            "Type alias for CssPropertyValue < StringSet >"
+                            "Type alias for `CssPropertyValue<StringSet>`"
                         ],
                         "external": "azul_css::props::property::StringSetValue",
                         "type_alias": {
@@ -251813,7 +251824,11 @@
                             },
                             "parse": {
                                 "doc": [
-                                    "Parses a keyboard shortcut string (such as `\"CmdOrCtrl+Shift+Space\"` or `\"F13\"`) for the host platform (see `parse_for`)."
+                                    "Parses a keyboard shortcut string (such as `\"CmdOrCtrl+Shift+Space\"` or `\"F13\"`) for the host platform (see `parse_for`).",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "Returns `GlobalHotkeyError::InvalidAccelerator` if parsing or validation fails (see `parse_for`)."
                                 ],
                                 "fn_args": [
                                     {
@@ -251835,7 +251850,12 @@
                             },
                             "from_combo": {
                                 "doc": [
-                                    "Converts a `VirtualKeyCodeCombo` into a platform `GlobalHotkey` (see `from_combo_for`)."
+                                    "Converts a `VirtualKeyCodeCombo` into a platform `GlobalHotkey` (see `from_combo_for`).",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "Returns `GlobalHotkeyError::InvalidAccelerator` if zero or multiple keys are present, or if",
+                                    "`GlobalHotkey::validate` rejects the combination (see `from_combo_for`)."
                                 ],
                                 "fn_args": [
                                     {
@@ -253465,7 +253485,7 @@
                         "constructors": {
                             "create": {
                                 "doc": [
-                                    "Creates a new ThreadWriteBackMsg with the given callback and data"
+                                    "Creates a new `ThreadWriteBackMsg` with the given callback and data"
                                 ],
                                 "fn_args": [
                                     {
@@ -263380,7 +263400,7 @@
                                 "capabilities": {
                                     "type": "u32",
                                     "doc": [
-                                        "TABLET_CAP_* bitset: 1 pressure, 2 tilt, 4 rotation, 8 slider, 16 wheel, 32 touch-ring."
+                                        "`TABLET_CAP_*` bitset: 1 pressure, 2 tilt, 4 rotation, 8 slider, 16 wheel, 32 touch-ring."
                                     ]
                                 }
                             },
@@ -265782,7 +265802,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -265837,7 +265857,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -265900,7 +265920,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -265947,7 +265967,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -270680,7 +270700,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -270725,7 +270745,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -270770,7 +270790,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -271657,7 +271677,7 @@
                             },
                             "as_string": {
                                 "doc": [
-                                    "Returns the path as an AzString"
+                                    "Returns the path as an `AzString`"
                                 ],
                                 "fn_args": [
                                     {
@@ -272147,7 +272167,11 @@
                         "constructors": {
                             "parse": {
                                 "doc": [
-                                    "Parses a URL string, returning `Url` or a `UrlParseError`."
+                                    "Parses a URL string, returning `Url` or a `UrlParseError`.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "Returns a `UrlParseError` carrying the parser's message if `s` is not a valid absolute URL."
                                 ],
                                 "fn_args": [
                                     {
