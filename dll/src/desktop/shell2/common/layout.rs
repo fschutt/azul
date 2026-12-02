@@ -1761,7 +1761,18 @@ pub fn regenerate_layout(
                 retained.styled_dom.rebuild_derived_node_lists();
             }
 
-            if !window_size_changed && !safe_area_moved_precheck && !overlay_retires {
+            // An overlay (a popup or dialog a window with one surface shows over the page) that opened, closed
+            // or moved since the root was laid out has to be laid out, though the DOM reads alike: the pre-cascade
+            // skip above refuses it, and so does this exit. Without this the kept layout stood for a popup whose
+            // box was known and whose nodes had none (QA's AzMaps layers popover on Android: three passes, none of
+            // them laid it out, "hit the lifecycle cap"), once the cheap exits of E78 took the pass that follows
+            // the opening.
+            let overlays_changed = layout_window.transient_overlays_changed();
+            if !window_size_changed
+                && !safe_area_moved_precheck
+                && !overlay_retires
+                && !overlays_changed
+            {
                 // Queue `VirtualView` re-invocations whose backing data changed despite equivalent DOM.
                 layout_window.queue_virtual_view_reinvoke_after_rebuild();
                 // And the caret an app asked for with this rebuild (the pre-cascade
