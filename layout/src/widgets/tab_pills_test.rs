@@ -181,7 +181,11 @@ fn a_pill_holds_its_label_first_then_the_hit_area_and_only_the_selected_one_the_
     let pills = pills_of(strip_of(&dom));
     for (i, pill) in pills.iter().enumerate() {
         let children = pill.children.as_ref();
-        match children[0].root.get_node_type() {
+        // The label comes first, in a block of its own (the hit area and the marker hang on the pill, and a raw text run among
+        // the pill's flex items has no box).
+        let label = children[0].children.as_ref();
+        assert_eq!(label.len(), 1, "pill {i}: the block holds the text");
+        match label[0].root.get_node_type() {
             NodeType::Text(text) => assert_eq!(text.as_ref().as_str(), format!("tab {i}")),
             other => panic!("the label comes first, got {other:?}"),
         }
