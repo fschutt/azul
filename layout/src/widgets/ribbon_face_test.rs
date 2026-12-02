@@ -143,6 +143,8 @@ fn a_large_text_button_is_as_tall_as_ever_and_its_line_stands_in_the_middle() {
                     LayoutHeight::Px(px) => Some(px.number.get() as isize),
                     _ => None,
                 }),
+                // the least the button is tall: it grows with its text
+                P::MinHeight(v) => v.get_property().map(|h| h.inner.number.get() as isize),
                 _ => None,
             })
     };
@@ -265,6 +267,8 @@ fn a_face_only_changes_the_shown_tab_and_never_the_band_height() {
                     LayoutHeight::Px(px) => Some(px.number.get() as isize),
                     _ => None,
                 }),
+                // the band grows with its groups from this height
+                P::MinHeight(v) => v.get_property().map(|h| h.inner.number.get() as isize),
                 _ => None,
             });
         assert_eq!(height, Some(crate::widgets::tabs::TAB_BAND_PX), "{face:?}");
