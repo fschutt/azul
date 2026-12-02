@@ -92,7 +92,7 @@ api_functions=(
   ShareRequest.with_open_with
   CallbackInfo.share
   CallbackInfo.can_share
-  CallbackInfo.set_open_handler
+  # set_open_handler is not here: its api.json entry takes the callback as `CallbackType`, as set_lifecycle_handler's does (edited by hand)
   CallbackInfo.get_open_request
   CallbackInfo.documents
   FileDialog.open_folder

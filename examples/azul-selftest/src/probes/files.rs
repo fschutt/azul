@@ -256,7 +256,7 @@ fn open_in(ctx: &mut Ctx<'_>) -> Step {
         ctx.phase = 1;
         await_feed("files.open_in");
     }
-    let heard = ctx.scratch;
+    let heard: &[u64] = ctx.scratch.as_slice();
     if heard.len() >= SCRATCH_LEN && heard[SCRATCH_REQUESTS] > 0 {
         let (items, copies) = (heard[SCRATCH_ITEMS], heard[SCRATCH_COPIES]);
         return Step::Done(if copies == items && items > 0 {
@@ -316,7 +316,7 @@ fn documents_round_trip(ctx: &mut Ctx<'_>) -> Step {
         Err(e) => return Step::Done(Verdict::Fail(said("create_file", &e))),
     };
     let bytes = share_one_bytes();
-    let written = match documents.write(created.uri.clone(), bytes.clone().into()).into_result() {
+    let written = match documents.write(created.uri.clone(), bytes.clone()).into_result() {
         Ok(entry) => entry,
         Err(e) => return Step::Done(Verdict::Fail(said("write", &e))),
     };
@@ -401,7 +401,7 @@ fn use_granted_folder(ctx: &mut Ctx<'_>, locator: &str) -> Verdict {
         Err(e) => return Verdict::Fail(said("create_file in the granted folder", &e)),
     };
     let bytes = share_one_bytes();
-    if let Err(e) = documents.write(created.uri.clone(), bytes.clone().into()).into_result() {
+    if let Err(e) = documents.write(created.uri.clone(), bytes.clone()).into_result() {
         drop(documents.remove(created.uri.clone()).into_result());
         return Verdict::Fail(said("write into the granted folder", &e));
     }
@@ -427,7 +427,7 @@ fn folder_grant(ctx: &mut Ctx<'_>) -> Step {
         await_feed("files.folder_grant");
         // the picker opens where the proof put a folder (API 26+); a person finds it from there
         let _request = FileDialog::open_folder(
-            "AzSelfTest: choose a folder".into(),
+            "AzSelfTest: choose a folder",
             OptionString::Some("/storage/emulated/0/Documents/AzProof".into()),
             ctx.app.clone(),
             on_folder,
@@ -498,9 +498,9 @@ fn export(ctx: &mut Ctx<'_>) -> Step {
         ctx.phase = 1;
         await_feed("files.export");
         let _request = FileDialog::export_bytes(
-            "selftest-export.azt".into(),
-            "application/octet-stream".into(),
-            share_one_bytes().into(),
+            "selftest-export.azt",
+            "application/octet-stream",
+            share_one_bytes(),
             ctx.app.clone(),
             on_export,
         );
@@ -534,7 +534,7 @@ fn write_back(ctx: &mut Ctx<'_>) -> Step {
     };
     let mut parts = line.splitn(3, ' ');
     let (_, writable, path) = (parts.next(), parts.next(), parts.next().unwrap_or(""));
-    if writable != "writable" {
+    if writable != Some("writable") {
         return Step::Done(Verdict::NeedsHuman(format!("{path} was opened read-only: open a writable file with this app")));
     }
     let documents = ctx.info.documents();
