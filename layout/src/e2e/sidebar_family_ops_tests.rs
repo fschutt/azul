@@ -709,6 +709,12 @@ fn overhang_page(told: &RefAny, flags: u32) -> StyledDom {
     if flags & 512 != 0 {
         group = group.with_css("flex-shrink: 1; flex-basis: 0px; min-height: 0px; scrollbar-width: none;");
     }
+    if flags & 1024 != 0 {
+        group = group.with_css("flex-shrink: 1; flex-basis: 0px; min-height: 0px;");
+    }
+    if flags & 2048 != 0 {
+        group = group.with_css("scrollbar-width: none;");
+    }
     if flags & 64 != 0 {
         group = group.with_accessibility_info(AccessibilityInfo::named("Places", AccessibilityRole::Outline));
     }
@@ -764,7 +770,22 @@ fn rail_page(told: &RefAny, variant: u32) -> StyledDom {
         .with_state(SidebarState::Rail)
         .with_form(FormFactor::Desktop)
         .with_on_event(told.clone(), sidebar_record as SidebarOnEventCallbackType);
+    // variants 5 and 6: the real rail whose nav group (the first child) has a property overridden
+    let for_override = sidebar.clone();
+    let sidebar_dom = move |css: &str| {
+        let mut dom = for_override.clone().dom();
+        if let Some(group) = dom.children.as_mut().first_mut() {
+            group.root.set_css(css);
+        }
+        dom
+    };
     let content = match variant {
+        5 => Dom::create_div()
+            .with_css("display: flex; flex-direction: row; width: 300px; height: 300px;")
+            .with_child(sidebar_dom("scrollbar-width: auto;")),
+        6 => Dom::create_div()
+            .with_css("display: flex; flex-direction: row; width: 300px; height: 300px;")
+            .with_child(sidebar_dom("flex-basis: auto; min-height: auto; flex-shrink: 1;")),
         1 => Dom::create_div()
             .with_css("display: flex; flex-direction: row; width: 300px; height: 300px;")
             .with_child(sidebar.dom()),
@@ -793,7 +814,7 @@ fn rail_page(told: &RefAny, variant: u32) -> StyledDom {
 #[test]
 fn diag_rail_pages() {
     let mut out = String::new();
-    for (variant, settle) in [(1u32, false), (1, true), (4, true)] {
+    for (variant, settle) in [(1u32, false), (5, false), (6, false)] {
         let counts: Vec<String> = [8.0f32, 18.0, 30.0]
             .iter()
             .map(|x| {
@@ -816,7 +837,7 @@ fn diag_rail_pages() {
 #[test]
 fn diag_overhang_clicks() {
     let mut out = String::new();
-    for flags in [8u32, 8 | 32, 8 | 64, 8 | 128, 8 | 256, 8 | 512, 8 | 32 | 64 | 128 | 256 | 512, 1023] {
+    for flags in [8u32, 8 | 1024, 8 | 2048, 8 | 512] {
         let counts: Vec<String> = [8.0, 18.0, 30.0].iter().map(|x| format!("x={x}: {}", diag_overhang(flags, *x))).collect();
         out.push_str(&format!("flags={flags:2}: {}\n", counts.join("  ")));
     }
