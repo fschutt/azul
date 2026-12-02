@@ -572,6 +572,9 @@ const TILE_LABEL: &str = "position: absolute; left: 8px; bottom: 8px; padding: 2
 /// A side-panel column that scrolls.
 pub(crate) const PANEL_SCROLL: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: \
                             0px; overflow-y: auto; padding: 8px;";
+/// The chat's list of messages in the Preview's pane: scrolls past a ceiling of about fifteen lines.
+const PANE_MESSAGES: &str = "display: flex; flex-direction: column; max-height: 18rem; overflow-y: auto; \
+                             padding: 8px;";
 /// A secondary line of text.
 pub(crate) const SECONDARY: &str = "font-size: 0.75rem; color: system:secondary-text;";
 /// A section title in a side panel or a column.
@@ -989,9 +992,12 @@ pub(crate) fn member_row(m: &MemberRow, data: &RefAny, actions: &Actions) -> Dom
 }
 
 /// The chat: the messages, oldest first, over the field and its Send button.
-pub(crate) fn chat(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
+pub(crate) fn chat(view: &CallView, data: &RefAny, actions: &Actions, in_pane: bool) -> Dom {
+    // The Preview's content scrolls as a whole and gives its child no height of its own: so the list of
+    // messages has a ceiling there (about fifteen lines), and the field under it stays in reach; in the
+    // main view the list takes what the page has left.
     let mut messages = Dom::create_div()
-        .with_css(PANEL_SCROLL)
+        .with_css(if in_pane { PANE_MESSAGES } else { PANEL_SCROLL })
         .with_id(ids::CHAT_MESSAGES);
     if !view.chat_note.is_empty() {
         messages = messages.with_child(text(&view.chat_note, SECONDARY));
@@ -1108,7 +1114,7 @@ pub(crate) fn conversation(view: &CallView, data: &RefAny, actions: &Actions) ->
     Dom::create_div()
         .with_css(PAGE)
         .with_id(ids::ROOM_VIEW)
-        .with_child(chat(view, data, actions))
+        .with_child(chat(view, data, actions, false))
 }
 
 /// What the Preview says of the open room: how this device stands in it, when it is, and its link
