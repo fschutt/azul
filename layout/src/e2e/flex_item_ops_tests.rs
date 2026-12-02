@@ -3,13 +3,13 @@
 //! The basis stands in for the item's MAIN size: its width in a row, its height in a column. The bridge to taffy once cleared the
 //! `width` of every item with a basis, so an item of a column (`width: 36px; flex-basis: 0px; flex-grow: 1`) was laid out as wide as
 //! the column (18 px), and the column's `overflow-x: hidden` cut off what stood out of it: the rail's hit slop, a press beside the
-//! 16 px face that did nothing. It clears it for the items of a row only, as it did (`taffy_bridge::main_axis_is_the_width`).
+//! 16 px face that did nothing. The bridge clears no width now (taffy takes the basis over the size by itself).
 //!
 //! OPEN (SIDEBAR ledger S27): an EMPTY block item of a row with BOTH `width: 200px` and `flex-basis: 50px` is 200 wide in this
 //! engine, where Chrome (and the spec: the automatic minimum is min(content, specified size), 0 for an empty box) says 50. The
-//! shim is not the cause: the minimum of such a box is its own width (see the note at `content_width > 0.0` in
-//! `taffy_bridge::compute_non_flex_layout`). The two `#[ignore]`d tests below carry Chrome's numbers; the fix is for after the
-//! website release (it changes the minimum of every empty box with its own width in every flex row).
+//! width-clearing workaround the bridge once had was not the cause: the minimum of such a box is its own width (see the note at
+//! `content_width > 0.0` in `taffy_bridge::compute_non_flex_layout`). The two `#[ignore]`d tests below carry Chrome's numbers; the
+//! fix is for after the website release (it changes the minimum of every empty box with its own width in every flex row).
 
 use azul_core::{dom::Dom, styled_dom::StyledDom};
 use azul_css::AzString;
@@ -117,4 +117,65 @@ fn an_empty_item_of_a_reversed_row_takes_the_basis_over_its_width() {
         40.0,
     );
     assert_passes(&result);
+}
+
+/// The first `key` in `value`, at any depth.
+fn find<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    match value {
+        serde_json::Value::Object(map) => map.get(key).or_else(|| map.values().find_map(|v| find(v, key))),
+        serde_json::Value::Array(items) => items.iter().find_map(|v| find(v, key)),
+        _ => None,
+    }
+}
+
+/// The width `.item` is laid out at in a row of 300 x 100 holding it, whatever it is (a box with `text` in it, or an empty one).
+fn the_items_width(name: &str, item_css: &str, text: &str) -> f64 {
+    let mut item = Dom::create_div().with_class(AzString::from("item")).with_css(item_css);
+    if !text.is_empty() {
+        item = item.with_child(Dom::create_span_with_text(text));
+    }
+    let container = Dom::create_div()
+        .with_class(AzString::from("box"))
+        .with_css("display: flex; flex-direction: row; width: 300px; height: 100px;")
+        .with_child(item);
+    let mut dom = Dom::create_body().with_child(container);
+    let (css, _) = azul_css::parser2::new_from_str("* { margin: 0; padding: 0; } body { width: 300px; height: 300px; }");
+    let test: E2eTest = serde_json::from_value(serde_json::json!({
+        "name": name,
+        "config": { "continue_on_failure": true },
+        "setup": { "window_width": 300, "window_height": 300, "dpi": 96 },
+        "steps": [ { "op": "wait_frame" }, { "op": "get_node_layout", "selector": ".item" } ],
+    }))
+    .expect("the scenario literal is a valid E2eTest");
+    let result = run_e2e_test_with_dom(&test, Some(StyledDom::create(&mut dom, css)));
+    assert!(result.status == "pass", "scenario '{name}' did not run: {:?}", result.steps.iter().map(|s| s.error.clone()).collect::<Vec<_>>());
+    let response = result.steps.get(1).and_then(|s| s.response.as_ref()).expect("the layout step has a response");
+    find(response, "size").and_then(|s| s.get("width")).and_then(serde_json::Value::as_f64).expect("the node has a width")
+}
+
+#[test]
+fn an_item_of_a_row_with_text_is_as_wide_as_its_text_where_its_width_is_more_than_its_basis() {
+    // Chrome: the automatic minimum is min(content, width) = the word's min-content (a little under 100 px), and it is more than the
+    // basis (50): the item is as wide as its word, not 200. The bridge cleared the width of such an item before taffy saw it, so the
+    // box's own width did not reach `own_definite_width` and the stored width (200) answered the minimum query.
+    let width = the_items_width(
+        "row_text_basis_below_width",
+        "width: 200px; height: 40px; flex-basis: 50px; flex-grow: 0; flex-shrink: 1;",
+        "Withdrawal",
+    );
+    assert!((50.0..150.0).contains(&width), "as wide as the word, between the basis (50) and the width (200): {width}");
+}
+
+#[test]
+fn an_item_of_a_row_keeps_its_width_where_there_is_no_basis_and_its_basis_where_there_is_no_width() {
+    let width_only = the_items_width("row_width_only", "width: 200px; height: 40px; flex-grow: 0; flex-shrink: 0;", "");
+    assert!((width_only - 200.0).abs() < 1.0, "a width alone: {width_only}");
+    let basis_only = the_items_width("row_basis_only", "height: 40px; flex-basis: 50px; flex-grow: 0; flex-shrink: 0;", "");
+    assert!((basis_only - 50.0).abs() < 1.0, "a basis alone: {basis_only}");
+    let overflow_hidden = the_items_width(
+        "row_basis_over_width_overflow_hidden",
+        "width: 200px; height: 40px; flex-basis: 50px; flex-grow: 0; flex-shrink: 0; overflow: hidden;",
+        "",
+    );
+    assert!((overflow_hidden - 50.0).abs() < 1.0, "a basis over a width where the minimum is 0 (overflow: hidden): {overflow_hidden}");
 }

@@ -739,36 +739,6 @@ fn pixel_to_lp_ctx(pv: PixelValue, em_size: f32, rem_size: f32) -> LengthPercent
         .unwrap_or(LengthPercentage::ZERO)
 }
 
-/// Whether the main axis of `id`, as a flex item, is its width.
-///
-/// That is so where its parent is a flex container whose `flex-direction` is `row` (the default) or `row-reverse`.
-fn main_axis_is_the_width(styled_dom: &StyledDom, id: NodeId) -> bool {
-    let Some(parent) = styled_dom.node_hierarchy.as_ref()[id.index()].parent_id() else {
-        return false;
-    };
-    if !matches!(get_display_type(styled_dom, parent), LayoutDisplay::Flex | LayoutDisplay::InlineFlex) {
-        return false;
-    }
-    let parent_state = &styled_dom.styled_nodes.as_container()[parent].styled_node_state;
-    !matches!(
-        get_flex_direction(styled_dom, parent, parent_state),
-        MultiValue::Exact(LayoutFlexDirection::Column | LayoutFlexDirection::ColumnReverse)
-    )
-}
-
-/// Clears the `width` of an item that a `flex-basis` other than `auto` stands in for.
-///
-/// The basis takes the place of the width where the width is the item's main axis, so the width is cleared for taffy there. That is
-/// a workaround older than taffy 0.10, which prefers the basis to the size by itself; it is kept for rows as it was. In a column the
-/// basis is the item's HEIGHT and its `width` is its cross size, which the basis does not touch: clearing it laid a
-/// `width: 36px; flex-basis: 0px` item out as wide as its 18 px column, and the column's `overflow-x: hidden` cut off what stood out
-/// of the item (the rail's hit slop). Where the parent is no flex container the basis has no meaning and the width stays.
-fn definite_basis_takes_the_width(styled_dom: &StyledDom, id: NodeId, basis: Dimension, taffy_style: &mut Style) {
-    if basis != Dimension::auto() && main_axis_is_the_width(styled_dom, id) {
-        taffy_style.size.width = Dimension::auto();
-    }
-}
-
 /// The DOM node of the layout node `node_idx`, if its taffy layout takes the gutter of a scrollbar out of its children.
 ///
 /// That is a flex or grid container that scrolls vertically (`overflow-y: auto | scroll`) and has a parent: the root of the layout
@@ -816,12 +786,10 @@ pub(crate) fn container_gutter<T: ParsedFontTrait>(
                                              // pixel/coord path or to avoid churning call sites for
                                              // a perf-neutral change)
 fn flex_basis_slow_path(
-    styled_dom: &StyledDom,
     cache: &azul_core::prop_cache::CssPropertyCache,
     node_data: &azul_core::dom::NodeData,
     id: &NodeId,
     node_state: &azul_core::styled_dom::StyledNodeState,
-    taffy_style: &mut Style,
 ) -> Dimension {
     cache
         .get_property(node_data, id, node_state, &CssPropertyType::FlexBasis)
@@ -834,7 +802,6 @@ fn flex_basis_slow_path(
                         .or_else(|| pv.to_percent().map(|p| Dimension::percent(p.get())))
                         .unwrap_or_else(Dimension::auto),
                 };
-                definite_basis_takes_the_width(styled_dom, *id, basis, taffy_style);
                 Some(basis)
             } else {
                 None
@@ -1881,7 +1848,6 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                                         pv.to_percent().map(|p| Dimension::percent(p.get()))
                                     })
                                     .unwrap_or_else(Dimension::auto);
-                                definite_basis_takes_the_width(styled_dom, id, basis, &mut taffy_style);
                                 Some(basis)
                             } else {
                                 Some(Dimension::auto())
@@ -1893,7 +1859,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                 None
             };
             compact.unwrap_or_else(|| {
-                flex_basis_slow_path(styled_dom, cache, node_data, &id, node_state, &mut taffy_style)
+                flex_basis_slow_path(cache, node_data, &id, node_state)
             })
         };
         taffy_style.align_self = cache.compact_cache.as_ref().map_or_else(
