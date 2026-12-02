@@ -473,7 +473,9 @@ pub(crate) fn configure_network(s: &mut MeetState) {
         Some("chat") => SidePanel::Chat,
         Some("statistics") => SidePanel::Statistics,
         Some("closed") => SidePanel::Closed,
-        _ => SidePanel::People,
+        Some("people") => SidePanel::People,
+        // the call's chat is what the Preview shows unless asked otherwise
+        _ => SidePanel::Chat,
     };
     if let Some(endpoint) = s.endpoint.as_ref() {
         s.me = routes::peer_key(endpoint.endpoint_id().as_str());

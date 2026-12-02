@@ -3,18 +3,10 @@
 
 use super::*;
 
-/// The side panel's tabs (`ui::PanelView` order): people, chat, statistics. Opening the chat reads
-/// it; opening the statistics shows them as they are now.
-pub(crate) extern "C" fn on_panel(mut data: RefAny, _info: CallbackInfo, state: SegmentedState) -> Update {
-    let Some(mut guard) = data.downcast_mut::<MeetState>() else {
-        return Update::DoNothing;
-    };
-    let s = &mut *guard;
-    s.panel = match state.selected_index {
-        1 => SidePanel::Chat,
-        2 => SidePanel::Statistics,
-        _ => SidePanel::People,
-    };
+/// What the Preview shows in a call (the View tab's buttons): the chat, the people or the statistics.
+/// Opening the chat reads it; opening the statistics shows them as they are now.
+pub(crate) fn set_panel(s: &mut MeetState, panel: SidePanel) {
+    s.panel = panel;
     if s.panel == SidePanel::Chat {
         if let Some(id) = call_room_id(s) {
             if s.chats.get_mut(&id).is_some_and(chatroom::ChatRoom::mark_read) {
@@ -25,7 +17,6 @@ pub(crate) extern "C" fn on_panel(mut data: RefAny, _info: CallbackInfo, state: 
     if s.panel == SidePanel::Statistics {
         s.stats_shown = stats_lines(s);
     }
-    Update::RefreshDom
 }
 
 /// The chat field as typed.

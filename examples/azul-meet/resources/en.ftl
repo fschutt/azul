@@ -71,7 +71,6 @@ azmeet-join = Join
 azmeet-schedule-label = Schedule a meeting (your time, minutes)
 azmeet-meeting-server = Meetings service
 azmeet-loading-key = Loading this device's key...
-azmeet-your-rooms = Your rooms
 azmeet-none-yet = None yet.
 azmeet-unread = { $count } unread
 azmeet-start-meeting = Start meeting
@@ -309,3 +308,45 @@ azmeet-direct-accept = Accept
 azmeet-direct-decline = Decline
 azmeet-direct-in-call = Direct call · safety words: { $words }
 azmeet-direct-ended = The direct call ended.
+
+## The frame: the sidebar, the location, the ribbon, the Preview, the sheets
+
+azmeet-sidebar-rooms = Rooms
+azmeet-sidebar-people = People
+azmeet-sidebar-label = Rooms and people
+azmeet-waiting-room = Waiting room
+azmeet-location-call = Call
+azmeet-tab-file = File
+azmeet-tab-home = Home
+azmeet-tab-call = Call
+azmeet-tab-view = View
+azmeet-group-new = New
+azmeet-group-room = Room
+azmeet-group-connection = Connection
+azmeet-group-devices = Devices
+azmeet-group-sound = Sound
+azmeet-group-call = Call
+azmeet-group-preview = Preview shows
+azmeet-group-layout = Layout
+azmeet-needs-room = Open a room first.
+azmeet-needs-call = Only in a call.
+azmeet-preview-pane = Preview
+azmeet-preview-title = Room
+azmeet-preview-participants = Participants
+azmeet-preview-security = Security
+azmeet-preview-link = Invite link
+azmeet-preview-knocks = { $count ->
+    [one] One device asks to join
+   *[other] { $count } devices ask to join
+ }
+azmeet-preview-empty = No room open
+azmeet-preview-empty-detail = Open a room to see who is in it.
+azmeet-sheet-open = Open
+azmeet-file-sheet-title = AzMeet
+azmeet-file-sheet-detail = Settings, direct call, connection
+azmeet-incoming-title = Incoming call
+azmeet-status-link = Link
+azmeet-status-link-detail = Link quality { $percent } %
+azmeet-status-battery = Battery
+azmeet-status-battery-detail = Battery { $percent } %
+azmeet-status-battery-charging = Battery { $percent } %, charging

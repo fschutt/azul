@@ -15,6 +15,17 @@ pub const VIEW: AzString = AzString::from_const_str("__azmeet_view");
 pub const DROP: AzString = AzString::from_const_str("__azmeet_drop");
 pub const LEAVE: AzString = AzString::from_const_str("__azmeet_leave");
 
+// ==== The frame (azul's AppFrame: sidebar, tab strip, Preview) ====
+
+/// The window's frame, its ribbon (the tab strip), its sidebar and its Preview.
+pub const FRAME: AzString = AzString::from_const_str("__azmeet_frame");
+pub const RIBBON: AzString = AzString::from_const_str("__azmeet_ribbon");
+pub const SIDEBAR: AzString = AzString::from_const_str("__azmeet_sidebar");
+/// The Preview: the room itself, or the call's chat (the waiting room's own camera preview is `PREVIEW`).
+pub const PREVIEW_PANE: AzString = AzString::from_const_str("__azmeet_preview_pane");
+/// The line over the screen: what the meeting server said, "Open settings" for a refused device.
+pub const NOTICE_BAR: AzString = AzString::from_const_str("__azmeet_notice");
+
 // ==== The top bar (every screen) ====
 
 /// The gear at the top right: the settings page azul-appkit shares.

@@ -71,7 +71,6 @@ azmeet-join = Beitreten
 azmeet-schedule-label = Besprechung planen (deine Uhrzeit, Minuten)
 azmeet-meeting-server = Besprechungsdienst
 azmeet-loading-key = Der Schlüssel dieses Geräts wird geladen...
-azmeet-your-rooms = Deine Räume
 azmeet-none-yet = Noch keine.
 azmeet-unread = { $count } ungelesen
 azmeet-start-meeting = Besprechung starten
@@ -309,3 +308,45 @@ azmeet-direct-accept = Annehmen
 azmeet-direct-decline = Ablehnen
 azmeet-direct-in-call = Direktanruf · Sicherheitswörter: { $words }
 azmeet-direct-ended = Der Direktanruf ist beendet.
+
+## Der Rahmen: die Seitenleiste, der Ort, das Menüband, die Vorschau, die Blätter
+
+azmeet-sidebar-rooms = Räume
+azmeet-sidebar-people = Personen
+azmeet-sidebar-label = Räume und Personen
+azmeet-waiting-room = Wartezimmer
+azmeet-location-call = Anruf
+azmeet-tab-file = Datei
+azmeet-tab-home = Start
+azmeet-tab-call = Anruf
+azmeet-tab-view = Ansicht
+azmeet-group-new = Neu
+azmeet-group-room = Raum
+azmeet-group-connection = Verbindung
+azmeet-group-devices = Geräte
+azmeet-group-sound = Ton
+azmeet-group-call = Anruf
+azmeet-group-preview = Vorschau zeigt
+azmeet-group-layout = Ansicht
+azmeet-needs-room = Öffne zuerst einen Raum.
+azmeet-needs-call = Nur in einem Anruf.
+azmeet-preview-pane = Vorschau
+azmeet-preview-title = Raum
+azmeet-preview-participants = Teilnehmer
+azmeet-preview-security = Sicherheit
+azmeet-preview-link = Einladungslink
+azmeet-preview-knocks = { $count ->
+    [one] Ein Gerät möchte beitreten
+   *[other] { $count } Geräte möchten beitreten
+ }
+azmeet-preview-empty = Kein Raum geöffnet
+azmeet-preview-empty-detail = Öffne einen Raum, um zu sehen, wer darin ist.
+azmeet-sheet-open = Öffnen
+azmeet-file-sheet-title = AzMeet
+azmeet-file-sheet-detail = Einstellungen, Direktanruf, Verbindung
+azmeet-incoming-title = Eingehender Anruf
+azmeet-status-link = Verbindung
+azmeet-status-link-detail = Verbindungsqualität { $percent } %
+azmeet-status-battery = Akku
+azmeet-status-battery-detail = Akku { $percent } %
+azmeet-status-battery-charging = Akku { $percent } %, wird geladen

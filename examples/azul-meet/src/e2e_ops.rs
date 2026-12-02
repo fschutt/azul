@@ -1,0 +1,273 @@
+//! AzMeet's ops for the scenario files and the debug server: the rooms, the people and the call a
+//! phone cannot be started with (it has no command line, and a scenario has no meeting server). The
+//! same scenario file runs on a desktop and on a phone. They exist only where the debug server does:
+//! a scenario or a request names them.
+//!
+//! - `azmeet_load_sample`: three rooms (a meeting "Release night" with two unread messages, the chat
+//!   rooms "Design" and "Support") with Anna and Bernd in them and a few messages, into the rooms this
+//!   device is in (`ChatRoom::sample`: no keys, no server: nothing leaves the device). Waits (pending)
+//!   until this device's identity is loaded.
+//! - `azmeet_open_room` `{"room": "release-night"}`: the room's view, without the network the real
+//!   opening starts; `{"room": "none"}` leaves it.
+//! - `azmeet_demo_call` `{"room": "release-night"}`: the call screen of that room with Anna and Bernd
+//!   as participants (their tiles show their initials: no stream arrives), their connections direct
+//!   (the status slot's link pie), nothing announced, no endpoint bound.
+//! - `azmeet_sheet` `{"for": "file" | "room" | "none"}`: the phone's action sheet (File's items, or the
+//!   open room's).
+
+use super::*;
+
+use azul::error::CustomE2eOpResult;
+
+pub const OP_LOAD_SAMPLE: &str = "azmeet_load_sample";
+pub const OP_OPEN_ROOM: &str = "azmeet_open_room";
+pub const OP_DEMO_CALL: &str = "azmeet_demo_call";
+pub const OP_SHEET: &str = "azmeet_sheet";
+
+/// The ops and what `list_app_ops` says of them.
+static OPS: [(&str, &str); 4] = [
+    (OP_LOAD_SAMPLE, "put three sample rooms (a meeting and two chat rooms, with people and messages) into the rooms of this device"),
+    (OP_OPEN_ROOM, "open a sample room's view: {\"room\": \"release-night|design|support|none\"}"),
+    (OP_DEMO_CALL, "show the call screen of a sample room with its people as participants: {\"room\": \"release-night\"}"),
+    (OP_SHEET, "open the phone's action sheet: {\"for\": \"file|room|none\"}"),
+];
+
+/// A sample room: its id (the op's name for it), code, kind, the people besides this device (device
+/// id, name), the lines (the member who wrote it: 0 is this device, 1.. the people), the unread count.
+struct SampleRoom {
+    id: &'static str,
+    code: &'static str,
+    kind: chatroom::RoomKind,
+    people: [(&'static str, &'static str); 2],
+    lines: &'static [(usize, &'static str)],
+    unread: usize,
+}
+
+static SAMPLE: [SampleRoom; 3] = [
+    SampleRoom {
+        id: "release-night",
+        code: "4k7-29q",
+        kind: chatroom::RoomKind::Meeting,
+        people: [("sample-anna", "Anna"), ("sample-bernd", "Bernd")],
+        lines: &[
+            (1, "Is the gate green?"),
+            (0, "Run #7 is out."),
+            (2, "Great, publishing next."),
+            (1, "Check the sizes first."),
+        ],
+        unread: 2,
+    },
+    SampleRoom {
+        id: "design",
+        code: "xq4-8kd",
+        kind: chatroom::RoomKind::Chat,
+        people: [("sample-anna", "Anna"), ("sample-carla", "Carla")],
+        lines: &[(1, "New icons are in the folder."), (0, "Thanks, looking now.")],
+        unread: 0,
+    },
+    SampleRoom {
+        id: "support",
+        code: "m2n-77x",
+        kind: chatroom::RoomKind::Chat,
+        people: [("sample-bernd", "Bernd"), ("sample-carla", "Carla")],
+        lines: &[(2, "A customer cannot join by link."), (1, "Which version?"), (0, "I will ask.")],
+        unread: 0,
+    },
+];
+
+/// The description `list_app_ops` shows for an op.
+#[must_use]
+pub fn op_def(name: &str, summary: &str) -> String {
+    serde_json::json!({
+        "name": name,
+        "summary": summary,
+        "description": summary,
+        "args": [],
+        "examples": [],
+    })
+    .to_string()
+}
+
+/// Adds the ops to `config`.
+pub fn register_ops(config: &mut AppConfig) {
+    for (name, summary) in OPS {
+        let json = Json::parse(AzString::from(op_def(name, summary).as_str()))
+            .into_result()
+            .unwrap_or_else(|_| Json::null());
+        config.add_e2e_command(AzString::from(name), json, on_op);
+    }
+}
+
+fn answer(json: &serde_json::Value) -> CustomE2eOpResult {
+    CustomE2eOpResult {
+        handled: true,
+        json: AzString::from(json.to_string().as_str()),
+    }
+}
+
+fn failed(why: &str) -> CustomE2eOpResult {
+    answer(&serde_json::json!({ "success": false, "error": why }))
+}
+
+/// The sample room an op names.
+fn sample_of(id: &str) -> Option<&'static SampleRoom> {
+    SAMPLE.iter().find(|r| r.id == id)
+}
+
+/// The sample rooms into this device's rooms; how many were added. `None` until the identity is
+/// loaded (the rooms are this device's: its id is on every entry).
+fn load_sample(s: &mut MeetState) -> Option<usize> {
+    let me = s.identity.as_ref()?.device().to_string();
+    let mut added = 0;
+    for (order, sample) in SAMPLE.iter().enumerate() {
+        if s.chats.contains_key(sample.id) {
+            continue;
+        }
+        let mut members: Vec<(&str, &str)> = vec![(me.as_str(), s.name.as_str())];
+        members.extend(sample.people.iter().copied());
+        let chat = chatroom::ChatRoom::sample(sample.id, sample.code, sample.kind, &me, &members, sample.lines, sample.unread);
+        s.index.upsert(roomlist::RoomEntry {
+            room: sample.id.to_string(),
+            code: sample.code.to_string(),
+            kind: sample.kind.as_str().to_string(),
+            server: String::new(),
+            starts_at: None,
+            ends_at: None,
+            device: me.clone(),
+            invite: None,
+            member: true,
+            read_seq: chat.read_seq,
+            departed: BTreeMap::new(),
+            // the first is the newest: the list is newest first
+            joined: 1_700_000_000 + (SAMPLE.len() - order) as u64,
+        });
+        s.chats.insert(sample.id.to_string(), chat);
+        added += 1;
+    }
+    Some(added)
+}
+
+/// The room's view, as `open_room_view` leaves it, without binding an endpoint or announcing anything.
+fn open_room(s: &mut MeetState, id: &str) -> bool {
+    let Some(chat) = s.chats.get_mut(id) else {
+        return false;
+    };
+    chat.mark_read();
+    s.open_room = Some(id.to_string());
+    s.room_copied = false;
+    s.notice.clear();
+    true
+}
+
+/// The call screen of the sample room `sample`: the room's session in the call stage, its people as
+/// connected participants.
+fn demo_call(s: &mut MeetState, sample: &SampleRoom) -> bool {
+    let Some(chat) = s.chats.get(sample.id) else {
+        return false;
+    };
+    let (code, link) = (chat.code.clone(), chat.link(rooms::APP_LINK_PREFIX));
+    let Some(room) = s.room.as_mut() else {
+        return false;
+    };
+    room.stage = Stage::InRoom;
+    room.room_id = sample.id.to_string();
+    room.code = code;
+    room.link = link;
+    room.created = false;
+    room.peers = sample
+        .people
+        .iter()
+        .map(|(device, name)| rooms::PeerRecord {
+            node_id: format!("node-{device}"),
+            ticket: String::new(),
+            name: (*name).to_string(),
+            device: Some((*device).to_string()),
+            sig: None,
+            chat_only: false,
+        })
+        .collect();
+    s.open_room = None;
+    s.remotes = sample
+        .people
+        .iter()
+        .enumerate()
+        .map(|(i, (device, _))| {
+            let mut remote = Remote::new(i as u64 + 1, format!("node-{device}"));
+            // a direct connection, 24 ms: the status slot's link pie
+            remote.path = Some((true, 24.0));
+            remote
+        })
+        .collect();
+    true
+}
+
+extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, args: AzString) -> CustomE2eOpResult {
+    let args: serde_json::Value = serde_json::from_str(args.as_str()).unwrap_or(serde_json::Value::Null);
+    let text = |key: &str| args.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let Some(mut s) = data.downcast_mut::<MeetState>() else {
+        return failed("the app has no state");
+    };
+    let result = match name.as_str() {
+        OP_LOAD_SAMPLE => match load_sample(&mut s) {
+            Some(added) => answer(&serde_json::json!({ "success": true, "rooms": added })),
+            // the identity comes from the keyring a moment after the start: asked again next turn
+            None => answer(&serde_json::json!({ "success": true, "pending": true })),
+        },
+        OP_OPEN_ROOM => {
+            let which = text("room");
+            if which == "none" {
+                s.open_room = None;
+                answer(&serde_json::json!({ "success": true }))
+            } else if open_room(&mut s, &which) {
+                answer(&serde_json::json!({ "success": true, "room": which }))
+            } else {
+                failed("there is no such sample room: load the sample first")
+            }
+        }
+        OP_DEMO_CALL => {
+            let which = if text("room").is_empty() { String::from("release-night") } else { text("room") };
+            match sample_of(&which) {
+                Some(sample) if demo_call(&mut s, sample) => answer(&serde_json::json!({ "success": true, "room": which })),
+                _ => failed("there is no such sample room: load the sample first"),
+            }
+        }
+        OP_SHEET => match text("for").as_str() {
+            "none" => {
+                s.sheet = None;
+                answer(&serde_json::json!({ "success": true }))
+            }
+            "file" => {
+                s.sheet = Some(ui::SheetView::File);
+                answer(&serde_json::json!({ "success": true }))
+            }
+            "room" => match s.open_room.clone().or_else(|| sample_of("release-night").map(|r| r.id.to_string())) {
+                Some(id) => {
+                    s.sheet = Some(ui::SheetView::Room(id));
+                    answer(&serde_json::json!({ "success": true }))
+                }
+                None => failed("no room is open"),
+            },
+            _ => failed("a sheet is for file, room or none"),
+        },
+        _ => {
+            return CustomE2eOpResult {
+                handled: false,
+                json: AzString::from(""),
+            }
+        }
+    };
+    drop(s);
+    // The window is built again, now that the state has changed.
+    let timer = Timer::create(data.clone(), on_rebuild, info.get_system_time_fn())
+        .with_delay(Duration::System(SystemTimeDiff::from_millis(1)));
+    info.add_timer(TimerId::unique(), timer);
+    result
+}
+
+extern "C" fn on_rebuild(_data: RefAny, _info: TimerCallbackInfo) -> TimerCallbackReturn {
+    TimerCallbackReturn::terminate_and_refresh_dom()
+}
+
+#[cfg(test)]
+#[path = "e2e_ops_test.rs"]
+mod e2e_ops_test;

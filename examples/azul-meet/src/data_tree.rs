@@ -363,7 +363,9 @@ pub(crate) extern "C" fn room_tick(mut data: RefAny, mut info: TimerCallbackInfo
             let job = s.room.as_mut().and_then(|room| room.next_job(signer));
             // A room view's chat between calls: its presence on the room's rendezvous.
             let chat_jobs = chat_link::next_jobs(s);
-            (job.or_else(|| server_retry(s)), chat_jobs, direct_changed)
+            // The status slot's battery: asked now and then, the window changes when it did.
+            let battery_changed = refresh_battery(s);
+            (job.or_else(|| server_retry(s)), chat_jobs, direct_changed || battery_changed)
         }
         None => (None, Vec::new(), false),
     };

@@ -1,7 +1,7 @@
 # AzCalendar's words in German (azul's Fluent; the keys are `azcalendar-<area>-<what>`).
 # Every key the source names is here and in the other language's file (l10n_tests.rs).
 
-azcalendar-tab-home = START
+azcalendar-tab-home = Start
 
 ## The window: the ribbon, the panes, FILE's pages
 
@@ -62,7 +62,7 @@ azcalendar-calendar-export = Zu exportierender Kalender
 azcalendar-new-calendar-named-after = Ein neuer Kalender, benannt nach der Datei
 azcalendar-all-calendars = Alle Kalender
 azcalendar-show-navigation-pane = Navigationsbereich anzeigen
-azcalendar-tab-view = ANSICHT
+azcalendar-tab-view = Ansicht
 azcalendar-arrange = Anordnen
 azcalendar-new = Neu
 azcalendar-go-to = Gehe zu
@@ -70,7 +70,7 @@ azcalendar-manage-calendars = Kalender verwalten
 azcalendar-current-view = Aktuelle Ansicht
 azcalendar-layout = Layout
 azcalendar-look = Aussehen
-azcalendar-tab-file = DATEI
+azcalendar-tab-file = Datei
 azcalendar-navigation-pane-label = Navigationsbereich
 azcalendar-date-navigator = Datumsnavigator
 azcalendar-my-calendars = Meine Kalender
@@ -245,8 +245,8 @@ azcalendar-delete = Löschen
 azcalendar-delete-occurrence = Dieses Vorkommen löschen
 azcalendar-ribbon-add-meet = AzMeet-Link hinzufügen
 azcalendar-close = Schließen
-azcalendar-tab-meeting = BESPRECHUNG
-azcalendar-tab-appointment = TERMIN
+azcalendar-tab-meeting = Besprechung
+azcalendar-tab-appointment = Termin
 azcalendar-occurrence-only = Nur dieses Vorkommen - wähle „Die ganze Serie“, um die Wiederholung zu ändern.
 azcalendar-replace = Ersetzen
 azcalendar-editor-edit = Bearbeiten

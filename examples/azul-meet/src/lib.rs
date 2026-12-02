@@ -197,6 +197,7 @@ mod l10n;
 mod l10n_tests;
 mod pace;
 mod peer_chat;
+mod nav;
 mod rate;
 mod roomlist;
 mod rooms;
@@ -207,6 +208,12 @@ mod store;
 mod tiles;
 mod times;
 mod ui;
+mod ui_frame;
+mod ui_location;
+mod ui_preview;
+mod ui_ribbon;
+mod ui_sheet;
+mod ui_sidebar;
 mod video_wire;
 // The app by concern (each reads the crate root with `use super::*`).
 mod call_audio;
@@ -215,6 +222,7 @@ mod connection;
 mod controls;
 mod data_tree;
 mod device_identity;
+mod e2e_ops;
 mod forwarding;
 mod room_view;
 mod service;
@@ -857,6 +865,23 @@ struct MeetState {
     panel: SidePanel,
     /// The chat field as typed.
     chat_draft: String,
+    // ---- the frame (azul's sidebar family) ----
+    /// Desktop or phone: `AZMEET_FORM`, else asked of the window.
+    form: azul::widgets::FormFactor,
+    /// The sidebar's state: the 18 px rail, the expanded sidebar (a phone's drawer), or the 16 px handle.
+    sidebar: azul::widgets::SidebarState,
+    /// The window's width at the last layout: what an event handler asks whether the window is a phone's.
+    window_width: f32,
+    /// The ribbon's tab: 0 File (the location), 1 Home, 2 Call, 3 View.
+    ribbon_tab: usize,
+    /// The Preview is shown (the View tab); its size as a drag left it (0: the widget's default).
+    show_preview: bool,
+    preview_size: f32,
+    /// The phone's action sheet that is open, and for what.
+    sheet: Option<ui::SheetView>,
+    /// The battery as the status slot shows it, and when (`now_ms`) it was asked last.
+    battery: Option<ui::BatteryView>,
+    battery_at_ms: u64,
     /// This participant's azul-appkit kit (`make_kit`): the settings page (open or not, its
     /// category) and `meet/settings.json` - the one copy of the settings, which the kit writes.
     kit: RefAny,
@@ -1001,8 +1026,20 @@ impl MeetState {
             peer_chat: Vec::new(),
             room_copied: false,
             speaker: speaker::ActiveSpeaker::new(),
-            panel: SidePanel::People,
+            panel: SidePanel::Chat,
             chat_draft: String::new(),
+            form: ui_frame::form_of(std::env::var(ui_frame::FORM_VAR).ok().as_deref()),
+            sidebar: ui_frame::initial_sidebar(
+                ui_frame::form_of(std::env::var(ui_frame::FORM_VAR).ok().as_deref()),
+                ui_frame::touch_platform(),
+            ),
+            window_width: 0.0,
+            ribbon_tab: 0,
+            show_preview: true,
+            preview_size: 0.0,
+            sheet: None,
+            battery: None,
+            battery_at_ms: 0,
             mic_choice: 0,
             speaker_choice: 0,
             camera_choice: 0,
@@ -1122,11 +1159,15 @@ fn device_name(devices: &[String], index: usize) -> Option<String> {
     index.checked_sub(1).and_then(|i| devices.get(i)).cloned()
 }
 
-extern "C" fn layout(data: RefAny, info: LayoutCallbackInfo) -> Dom {
+extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     azul_appkit::l10n::begin_layout(&info);
     // Reading the mode makes a light / dark switch rebuild the window.
     let _mode = info.get_mode();
-    meet_layout(data)
+    // The width the window is laid out in: what an event handler asks whether it is a phone's.
+    if let Some(mut s) = data.downcast_mut::<MeetState>() {
+        s.window_width = info.get_window_width();
+    }
+    meet_layout(data, &info)
 }
 
 /// The capture consumer cutting `track`'s frames at the `height` rendition (16:9).
@@ -1434,6 +1475,7 @@ fn room_row(s: &MeetState, entry: &roomlist::RoomEntry) -> ui::RoomRow {
     }
     ui::RoomRow {
         room: entry.room.clone(),
+        chat: kind == chatroom::RoomKind::Chat,
         title,
         detail,
         unread: chat.map_or(0, chatroom::ChatRoom::unread),
@@ -1675,7 +1717,79 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         },
         direct: direct_call::view(s),
         incoming: direct_call::incoming_view(s),
+        frame: ui::FrameView {
+            form: s.form,
+            sidebar: s.sidebar,
+            ribbon_tab: s.ribbon_tab,
+            show_preview: s.show_preview,
+            preview_size: s.preview_size,
+            sheet: s.sheet.clone(),
+        },
+        selected_room: active_room_id(s),
+        room_title: current_room_title(s),
+        link_strength: link_strength_now(s),
+        battery: s.battery,
     }
+}
+
+/// The title of the room the window is about: the open room's, the call's or the waiting room's (its
+/// kind and its code); `None` for a direct call and where no room is shown.
+fn current_room_title(s: &MeetState) -> Option<String> {
+    if let Some(chat) = s.open_room.as_ref().and_then(|id| s.chats.get(id)) {
+        return Some(room_title(chat.kind, &chat.code));
+    }
+    let room = s.room.as_ref()?;
+    match room.stage {
+        Stage::Waiting => room.waiting.as_ref().map(|found| room_title(found.kind, &found.code)),
+        Stage::InRoom | Stage::Ended => call_room_id(s)
+            .and_then(|id| s.chats.get(&id))
+            .map(|chat| room_title(chat.kind, &chat.code))
+            .or_else(|| (!room.code.is_empty()).then(|| room_title(chatroom::RoomKind::Meeting, &room.code))),
+        Stage::Start | Stage::Opening => None,
+    }
+}
+
+/// How strong the link is: in a call the mean of the connections to the others (direct or relayed,
+/// their round trips), else the meeting server's answer.
+fn link_strength_now(s: &MeetState) -> nav::Strength {
+    let paths: Vec<nav::PathSample> = s
+        .remotes
+        .iter()
+        .filter_map(|r| r.path.map(|(direct, rtt_ms)| nav::PathSample { direct, rtt_ms }))
+        .collect();
+    let server = match s.room.as_ref() {
+        Some(room) if room.worker.is_empty() => nav::ServerState::Unset,
+        Some(room) if room.server_ok => nav::ServerState::Answering,
+        Some(room) if room.server_pending => nav::ServerState::Asking,
+        Some(_) => nav::ServerState::Silent,
+        None => nav::ServerState::Unset,
+    };
+    nav::link_strength(&paths, server)
+}
+
+/// How often the battery is asked (ms): the engine reads the platform on its own thread, this only
+/// copies the cached reading.
+const BATTERY_EVERY_MS: u64 = 20_000;
+
+/// Asks the engine for the battery when it was not asked lately; true when what the window shows
+/// changed. A device without a battery (a desktop) shows none.
+fn refresh_battery(s: &mut MeetState) -> bool {
+    let now = now_ms(s);
+    if s.battery_at_ms != 0 && now.saturating_sub(s.battery_at_ms) < BATTERY_EVERY_MS {
+        return false;
+    }
+    s.battery_at_ms = now.max(1);
+    let state = azul::sensor::BatteryState::query();
+    let shown = (state.present && state.level_percent <= 100).then_some(ui::BatteryView {
+        percent: state.level_percent,
+        charging: state.charging,
+        low_power: state.low_power_mode,
+    });
+    if s.battery == shown {
+        return false;
+    }
+    s.battery = shown;
+    true
 }
 
 /// Whether the system refuses a device: asked and denied, or restricted by a policy (a parent, an
@@ -1733,7 +1847,6 @@ const ACTIONS: ui::Actions = ui::Actions {
     deafen: deafen_toggle,
     view: view_toggle,
     leave: on_leave,
-    panel: on_panel,
     settings: on_settings_open,
     copy_link: on_copy_link,
     drop_packet: on_drop_video_packet,
@@ -1795,7 +1908,7 @@ const ACTIONS: ui::Actions = ui::Actions {
     direct_decline: direct_call::on_decline,
 };
 
-fn meet_layout(mut data: RefAny) -> Dom {
+fn meet_layout(mut data: RefAny, info: &LayoutCallbackInfo) -> Dom {
     let Some((view, kit_ref)) = data
         .downcast_ref::<MeetState>()
         .map(|s| (snapshot(&s), s.kit.clone()))
@@ -1814,7 +1927,7 @@ fn meet_layout(mut data: RefAny) -> Dom {
     if first_layout {
         let _request = AudioDeviceList::enumerate(data.clone(), on_devices_enumerated);
     }
-    ui::meet_view(&view, &data, &kit_ref, &ACTIONS)
+    ui_frame::window(&view, &data, &kit_ref, &ACTIONS, info)
 }
 
 extern "C" fn meter_mounted(mut data: RefAny, info: CallbackInfo) -> Update {
@@ -2829,6 +2942,7 @@ fn start_rooms(worker: String, from: &str) {
 
 /// The app with its one window.
 fn run(me: MeetState) {
+    let me_form = me.form;
     let (theme, mode) = launch_look();
     let mut config = AppConfig::create()
         .with_theme(AzString::from(theme.name()))
@@ -2836,12 +2950,16 @@ fn run(me: MeetState) {
     crate::l10n::register(&mut config);
     // The kit's icons: Haiku's under flora, Material under flat.
     kit::add_kit_icons(&mut config);
+    // The rooms and the call a phone cannot be started with (no meeting server in a scenario): the
+    // scenario files and the debug server load them through ops.
+    e2e_ops::register_ops(&mut config);
     let app = App::create(RefAny::new(me), config);
     let mut window = WindowCreateOptions::create(layout);
     window.window_state.flags.decorations = WindowDecorations::NoTitle;
     window.create_callback = Some(Callback::create(startup)).into();
-    // azul-appkit's `--size WxH`, else 1100 x 720.
-    let (width, height) = launch_args().kit.size.unwrap_or((1100.0, 720.0));
+    // azul-appkit's `--size WxH`, else 1100 x 720 (a phone's size for the phone's preset).
+    let default_size = if me_form == azul::widgets::FormFactor::Phone { ui_frame::PHONE_WINDOW } else { (1100.0, 720.0) };
+    let (width, height) = launch_args().kit.size.unwrap_or(default_size);
     window.window_state.size.dimensions = LogicalSize::create(width, height);
     window.window_state.title = AzString::from("AzMeet");
     app.run(window);

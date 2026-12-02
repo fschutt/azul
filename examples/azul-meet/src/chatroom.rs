@@ -593,6 +593,69 @@ impl ChatRoom {
         }
     }
 
+    /// A room as the scenario files and the pictures show one (`e2e_ops`): `members` are (device,
+    /// name) pairs of whom `me` is one, `lines` are (index of the member who wrote it, text), the last
+    /// `unread` messages of the others are unread. It holds no key and asks no server (its `retry_at`
+    /// never comes), so nothing leaves the device: a way to look at the window, not a room.
+    #[must_use]
+    pub fn sample(
+        room: &str,
+        code: &str,
+        kind: RoomKind,
+        me: &str,
+        members: &[(&str, &str)],
+        lines: &[(usize, &str)],
+        unread: usize,
+    ) -> ChatRoom {
+        let my_name = members.iter().find(|(device, _)| *device == me).map_or("Me", |(_, name)| name);
+        let mut chat = ChatRoom::new("", room, code, kind, None, my_name);
+        chat.state = Membership::Member;
+        chat.retry_at = u64::MAX;
+        for (i, (device, name)) in members.iter().enumerate() {
+            let group = |n: usize| format!("{:05}", (5_881 + 1_111 * i + 7_919 * n) % 100_000);
+            chat.members.insert(
+                (*device).to_string(),
+                Member {
+                    device: (*device).to_string(),
+                    dh: String::new(),
+                    name: (*name).to_string(),
+                    safety_code: format!("{} {} {} {}", group(0), group(1), group(2), group(3)),
+                    ts: 0,
+                    admitted_by: None,
+                },
+            );
+        }
+        let start_ms = 1_700_000_000_000_u64;
+        for (n, (who, text)) in lines.iter().enumerate() {
+            let Some((device, name)) = members.get(*who) else {
+                continue;
+            };
+            chat.messages.push(RoomMessage {
+                id: format!("sample-{n}"),
+                seq: Some(n as u64 + 1),
+                sender: (*device).to_string(),
+                name: (*name).to_string(),
+                text: (*text).to_string(),
+                ts: start_ms + n as u64 * 60_000,
+                mine: *device == me,
+            });
+        }
+        // everything is read but the last `unread` messages of the others
+        let mut read_seq = chat.messages.last().and_then(|m| m.seq).unwrap_or(0);
+        let mut left = unread;
+        for m in chat.messages.iter().rev() {
+            if left == 0 {
+                break;
+            }
+            if !m.mine {
+                left -= 1;
+                read_seq = m.seq.unwrap_or(0).saturating_sub(1);
+            }
+        }
+        chat.read_seq = read_seq;
+        chat
+    }
+
     // ---- what the window reads ----
 
     /// Whether the service no longer carries this room's messages: they travel over the peers.
@@ -1860,6 +1923,10 @@ fn refused(status: u16, code: &str) -> Text {
             .into(),
     }
 }
+
+#[cfg(test)]
+#[path = "chatroom_sample_test.rs"]
+mod chatroom_sample_test;
 
 #[cfg(test)]
 mod tests {

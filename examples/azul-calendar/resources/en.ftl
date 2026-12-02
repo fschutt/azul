@@ -1,7 +1,7 @@
 # AzCalendar's words in English (azul's Fluent; the keys are `azcalendar-<area>-<what>`).
 # Every key the source names is here and in the other language's file (l10n_tests.rs).
 
-azcalendar-tab-home = HOME
+azcalendar-tab-home = Home
 
 ## The window: the ribbon, the panes, FILE's pages
 
@@ -62,7 +62,7 @@ azcalendar-calendar-export = Calendar to export
 azcalendar-new-calendar-named-after = A new calendar named after the file
 azcalendar-all-calendars = All calendars
 azcalendar-show-navigation-pane = Show the navigation pane
-azcalendar-tab-view = VIEW
+azcalendar-tab-view = View
 azcalendar-arrange = Arrange
 azcalendar-new = New
 azcalendar-go-to = Go To
@@ -70,7 +70,7 @@ azcalendar-manage-calendars = Manage Calendars
 azcalendar-current-view = Current View
 azcalendar-layout = Layout
 azcalendar-look = Look
-azcalendar-tab-file = FILE
+azcalendar-tab-file = File
 azcalendar-navigation-pane-label = Navigation pane
 azcalendar-date-navigator = Date navigator
 azcalendar-my-calendars = My calendars
@@ -245,8 +245,8 @@ azcalendar-delete = Delete
 azcalendar-delete-occurrence = Delete This Occurrence
 azcalendar-ribbon-add-meet = Add AzMeet Link
 azcalendar-close = Close
-azcalendar-tab-meeting = MEETING
-azcalendar-tab-appointment = APPOINTMENT
+azcalendar-tab-meeting = Meeting
+azcalendar-tab-appointment = Appointment
 azcalendar-occurrence-only = This occurrence only - choose "The whole series" to change how it repeats.
 azcalendar-replace = Replace
 azcalendar-editor-edit = Edit
