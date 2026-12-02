@@ -27992,7 +27992,14 @@
                             },
                             "get_window_width": {
                                 "doc": [
-                                    "Returns the current window width in pixels"
+                                    "Returns the current window width in pixels.",
+                                    "",
+                                    "A read of the exact size is a dependency of the DOM this callback returns, and the engine records it as one: the",
+                                    "callback is called again for EVERY width that differs from this one, not only for a width that crosses a breakpoint",
+                                    "or turns the window on its side (the two bounds `window_width_between(w, w)` records). That is what a layout that",
+                                    "computes with the size (a drawer's width, a sheet's height in px) needs, and it costs a rebuild for each step of a",
+                                    "resize drag. A callback that only decides between layouts (a phone's or a desktop's) asks",
+                                    "[`Self::window_width_less_than`] instead: the engine re-flows the DOM it has until an answer flips."
                                 ],
                                 "priority": 88.0,
                                 "fn_args": [
@@ -28010,7 +28017,10 @@
                             },
                             "get_window_height": {
                                 "doc": [
-                                    "Returns the current window height in pixels"
+                                    "Returns the current window height in pixels.",
+                                    "",
+                                    "A read of the exact size is a dependency of the DOM this callback returns, and the engine records it as one: see",
+                                    "[`Self::get_window_width`]. A callback that only decides between layouts asks [`Self::window_height_less_than`]."
                                 ],
                                 "priority": 86.0,
                                 "fn_args": [
@@ -28088,7 +28098,8 @@
                             },
                             "viewport_bigger_than": {
                                 "doc": [
-                                    "Returns whether the window's logical viewport width exceeds `width_px` (layout callbacks re-run automatically when window size changes)."
+                                    "Returns whether the window's logical viewport width exceeds `width_px` (a recorded query, as",
+                                    "[`Self::window_width_greater_than`]: the layout callback is called again when a resize flips the answer)."
                                 ],
                                 "fn_args": [
                                     {
