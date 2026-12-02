@@ -2150,9 +2150,16 @@ fn shape_finding(
     node: &azul_core::dom::NodeData,
 ) -> Option<ShapeFinding> {
     use azul_core::a11y::{AccessibilityRole, AccessibilityState};
+    use azul_core::dom::TabIndex;
 
     let interactive = is_user_interactive(node);
-    let focusable = node.get_tab_index().is_some();
+    // The Tab key stops on a node with a tab index of its own, not on one that is `NoKeyboardFocus` (focusable by a script or a click, as HTML's
+    // tabindex="-1" is; the window node of a popup or a dialog is one): "tabbing lands on something the screen reader cannot describe" cannot
+    // happen there, and the lint named every dialog.
+    let focusable = matches!(
+        node.get_tab_index(),
+        Some(TabIndex::Auto | TabIndex::OverrideInParent(_))
+    );
 
     let Some(info) = node.accessibility.as_ref() else {
         // The interactive no-a11y case is warn_interactive_without_accessibility's.
@@ -2226,3 +2233,7 @@ fn shape_finding(
         && !has_readable_text_label(styled_dom, node_id);
     anonymous.then_some(ShapeFinding::Anonymous)
 }
+
+#[cfg(test)]
+#[path = "dom_lint_test.rs"]
+mod dom_lint_test;
