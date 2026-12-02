@@ -1,5 +1,5 @@
-//! The store of font instances: a second start makes nothing, a damaged file is made again, the directory is
-//! bounded, and nothing is ever deleted. Every test works in a directory of its own below the temp directory.
+//! Tests for `FontInstanceStore`: cache reuse, corrupt-file regeneration, size bounds, and
+//! append-only preservation, isolated per test under temporary directories.
 
 use std::{
     path::PathBuf,
@@ -88,7 +88,7 @@ fn an_instance_is_made_once_and_the_second_start_reads_it_back() {
     let instancer = Instancer::new();
     let wanted = key(0xABCD, &[17 * 64]);
 
-    // The first start: nothing is kept, the instancer runs, the instance is kept.
+    // Cold start: instance is generated once and cached.
     let first = FontInstanceStore::new(&dir);
     let made = first.get_or_make(&wanted, || instancer.make(7)).expect("made");
     assert_eq!(instancer.calls(), 1);
@@ -273,7 +273,7 @@ fn writers_at_the_same_moment_leave_one_intact_file() {
             let (store, start, wanted, font) = (store.clone(), start.clone(), wanted.clone(), font.clone());
             std::thread::spawn(move || {
                 start.wait();
-                // Some win the slot, the others find it taken and keep nothing: none may break the file.
+                // Concurrent writers: one populates the slot while others leave the file intact.
                 store.store(&wanted, &font)
             })
         })
@@ -299,7 +299,7 @@ fn readers_and_a_writer_at_the_same_moment_never_see_half_a_file() {
             std::thread::spawn(move || {
                 let mut reads = 0usize;
                 while !done.load(Ordering::SeqCst) {
-                    // Old file or new file, both the same font: never absent, never cut.
+                    // Concurrent readers must always observe a complete, valid font.
                     assert_eq!(store.load(&wanted).as_deref(), Some(&font[..]));
                     reads += 1;
                 }

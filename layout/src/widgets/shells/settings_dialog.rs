@@ -242,7 +242,7 @@ impl ShellSettingValue {
     }
 
     /// The value as a person reads it: the text or path, the chosen
-    /// option's label, the number with its unit, the shortcut, the colour
+    /// option's label, the number with its unit, the shortcut, the color
     /// as `#rrggbb`, "On" / "Off".
     #[must_use]
     pub fn display_text(&self) -> AzString {
@@ -505,6 +505,16 @@ impl ShellSettingsEvent {
 }
 
 /// Callback invoked for a request from the dialog.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `ShellSettingsEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ShellSettingsDialogOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, ShellSettingsEvent) -> Update;
 impl_widget_callback!(
@@ -556,7 +566,7 @@ pub struct ShellSettingsDialog {
     pub restart_label: AzString,
     /// The notice once such a setting took effect.
     pub restart_notice: AzString,
-    /// The line a search that finds nothing shows.
+    /// Message displayed when a search yields no matching settings.
     pub empty_label: AzString,
     /// The search field's placeholder ("Search settings").
     pub search_placeholder: AzString,
@@ -572,16 +582,15 @@ pub struct ShellSettingsDialog {
     pub shortcut_prompt: AzString,
     /// What assistive technology calls the dot of a changed setting ("Modified").
     pub modified_label: AzString,
-    /// Why Apply waits while nothing changed ("There are no changes to apply.").
+    /// Reason shown while Apply is disabled because no settings have changed (e.g., `"There are no changes to apply."`).
     pub apply_held_reason: AzString,
     /// Hears every request.
     pub on_event: OptionShellSettingsDialogOnEvent,
     /// The category shown while there is no search.
     pub active_category: usize,
-    /// The setting whose shortcut listens, or [`NOT_RECORDING`].
+    /// The setting whose shortcut listens, or `NOT_RECORDING`.
     pub recording: usize,
-    /// The widget theme this dialog is PINNED to, or `None` to follow the
-    /// app theme.
+    /// Widget theme override, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// When a change takes effect.
     pub apply_mode: ShellSettingsApplyMode,
@@ -628,7 +637,7 @@ impl ShellSettingsDialog {
         self.category_icons = icons;
     }
 
-    /// [`Self::set_category_icons`] for the builder chain.
+    /// Builder method for `set_category_icons`.
     #[must_use]
     pub fn with_category_icons(mut self, icons: StringVec) -> Self {
         self.set_category_icons(icons);
@@ -643,7 +652,7 @@ impl ShellSettingsDialog {
         self.settings = ShellSettingVec::from_vec(v);
     }
 
-    /// [`Self::add_setting`] for the builder chain.
+    /// Builder method for `add_setting`.
     #[must_use]
     pub fn with_setting(mut self, setting: ShellSetting) -> Self {
         self.add_setting(setting);
@@ -655,7 +664,7 @@ impl ShellSettingsDialog {
         self.settings = settings;
     }
 
-    /// [`Self::set_settings`] for the builder chain.
+    /// Builder method for `set_settings`.
     #[must_use]
     pub fn with_settings(mut self, settings: ShellSettingVec) -> Self {
         self.set_settings(settings);
@@ -667,7 +676,7 @@ impl ShellSettingsDialog {
         self.search = search;
     }
 
-    /// [`Self::set_search`] for the builder chain.
+    /// Builder method for `set_search`.
     #[must_use]
     pub fn with_search(mut self, search: AzString) -> Self {
         self.set_search(search);
@@ -679,7 +688,7 @@ impl ShellSettingsDialog {
         self.active_category = index;
     }
 
-    /// [`Self::set_active_category`] for the builder chain.
+    /// Builder method for `set_active_category`.
     #[must_use]
     pub const fn with_active_category(mut self, index: usize) -> Self {
         self.set_active_category(index);
@@ -691,7 +700,7 @@ impl ShellSettingsDialog {
         self.apply_mode = mode;
     }
 
-    /// [`Self::set_apply_mode`] for the builder chain.
+    /// Builder method for `set_apply_mode`.
     #[must_use]
     pub const fn with_apply_mode(mut self, mode: ShellSettingsApplyMode) -> Self {
         self.set_apply_mode(mode);
@@ -712,7 +721,7 @@ impl ShellSettingsDialog {
         self.apply_label = apply;
     }
 
-    /// [`Self::set_labels`] for the builder chain.
+    /// Builder method for `set_labels`.
     #[must_use]
     pub fn with_labels(
         mut self,
@@ -737,7 +746,7 @@ impl ShellSettingsDialog {
         self.empty_label = empty_label;
     }
 
-    /// [`Self::set_texts`] for the builder chain.
+    /// Builder method for `set_texts`.
     #[must_use]
     pub fn with_texts(
         mut self,
@@ -823,7 +832,7 @@ impl ShellSettingsDialog {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<ShellSettingsDialogOnEventCallback>>(
         mut self,
@@ -839,7 +848,7 @@ impl ShellSettingsDialog {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -892,11 +901,7 @@ impl ShellSettingsDialog {
             .count()
     }
 
-    /// The rule an app keeps the dialog with: a change shows the new value
-    /// (and, `Instant`, puts it in effect); a category clears the search;
-    /// "Restore defaults" resets the category's settings; Apply and OK put
-    /// every change in effect, Cancel drops them; a setting that requires
-    /// a restart and took effect raises the restart notice.
+    /// Applies a `ShellSettingsEvent` to update dialog state, instant values, category filters, defaults restoration, or pending restart notices.
     pub fn apply_event(&mut self, event: ShellSettingsEvent) {
         let instant = self.apply_mode == ShellSettingsApplyMode::Instant;
         let mut v = core::mem::replace(&mut self.settings, ShellSettingVec::from_const_slice(&[]))
@@ -960,7 +965,7 @@ impl ShellSettingsDialog {
         s
     }
 
-    /// The dialog's DOM: a [`ShellSettingsLayout`] of the rows.
+    /// The dialog's DOM: a `ShellSettingsLayout` of the rows.
     #[must_use]
     pub fn dom(self) -> Dom {
         build(self)

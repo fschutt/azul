@@ -1,12 +1,5 @@
-//! A rule block's declarations keep their SOURCE order. The cascade takes the
-//! last of two declarations that set the same longhand, so the order decides
-//! which one wins whenever a shorthand and its longhand share a block.
-//!
-//! parser2 collects a block's declarations in a `BTreeMap` keyed by property
-//! name (one value per property), and `css_blocks_to_stylesheet` emitted them
-//! in the map's order - alphabetical. A shorthand sorts before its longhands
-//! (`padding` < `padding-top`), so a longhand ALWAYS beat its shorthand:
-//! `padding-top: 5px; padding: 0` kept the top padding at 5px.
+//! Tests that declarations in a rule block preserve source order so a later shorthand or longhand
+//! overrides an earlier one during cascade.
 
 use azul_css::{
     css::{Css, CssDeclaration},
@@ -27,7 +20,7 @@ fn declarations(css: &str) -> Vec<(CssPropertyType, String)> {
         .collect()
 }
 
-/// The value the cascade ends up with: the LAST `padding-top` of the block.
+/// Returns the last `padding-top` value emitted in the block.
 fn effective_padding_top(css: &str) -> Option<String> {
     declarations(css)
         .into_iter()
@@ -71,8 +64,7 @@ fn unrelated_declarations_come_out_in_the_order_they_were_written() {
 
 #[test]
 fn a_repeated_shorthand_counts_from_its_last_position() {
-    // The block keeps ONE value per property: the second `padding` replaces
-    // the first, and it stands AFTER the `padding-top` between them.
+    // The second `padding` replaces the first and is ordered after the `padding-top` between them.
     assert_eq!(
         effective_padding_top(".a { padding: 1px; padding-top: 5px; padding: 2px; }"),
         effective_padding_top(".a { padding-top: 2px; }"),
@@ -81,8 +73,7 @@ fn a_repeated_shorthand_counts_from_its_last_position() {
 
 #[test]
 fn an_invalid_repeat_keeps_the_earlier_value_at_its_earlier_position() {
-    // `padding-top: bogus` is dropped; the valid `padding-top: 5px` stays
-    // where it was written - BEFORE `padding: 0`.
+    // Invalid `padding-top: bogus` is dropped, leaving `padding-top: 5px` ordered before `padding: 0`.
     assert_eq!(
         effective_padding_top(".a { padding-top: 5px; padding: 0px; padding-top: bogus; }"),
         effective_padding_top(".a { padding-top: 0px; }"),

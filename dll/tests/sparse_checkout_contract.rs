@@ -1,22 +1,8 @@
-//! Every script the `deploy_pages` job runs by path must be in its
-//! sparse-checkout list.
+//! Contract test ensuring every script invoked by `deploy_pages` in `.github/workflows/rust.yml`
+//! appears in its `sparse-checkout` list.
 //!
-//! `deploy_pages` checks out with `sparse-checkout-cone-mode: false`, so a file
-//! not named in the list is simply ABSENT from the workspace. Referencing one
-//! by path then fails at run time, in a job that runs only on a real deploy.
-//!
-//! This has now happened twice:
-//!
-//! 1. `scripts/build_registry_mirrors.sh` was missing from 2026-05-30 (when the script was added)
-//!    to 2026-07-27, dying with exit 127 every single time. A `|| true` swallowed it, so the deploy
-//!    went green while /ui/azul, /ui/npm, /ui/nuget and /ui/gems were never built.
-//! 2. `scripts/prune_dead_release_links.py` was missing from the day it was added. That step has no
-//!    `|| true`, so it FAILED the deploy outright — the website did not publish even though every
-//!    artifact had built correctly.
-//!
-//! The first failed silently, the second loudly; both came from the same gap
-//! between "the workflow runs this file" and "the workflow checked this file
-//! out". Nothing else checks it, because the sparse list is data, not code.
+//! Because `deploy_pages` uses `sparse-checkout-cone-mode: false`, any omitted script is absent from
+//! the runner workspace at deploy time (either failing the job or silently skipping under `|| true`).
 
 const WORKFLOW: &str = include_str!("../../.github/workflows/rust.yml");
 
@@ -38,19 +24,12 @@ fn sparse_paths() -> Vec<String> {
         .collect()
 }
 
-/// Scripts invoked by path anywhere in the workflow's deploy_pages region.
-///
-/// Deliberately simple: find `scripts/<name>` tokens that appear as the target
-/// of a `python3`/`bash`/`sh`/`./` invocation. A false positive here is a
-/// script someone must add to the list or stop calling; both are fine outcomes.
+/// Extracts `scripts/<name>` targets invoked by `python3`/`bash`/`sh`/`./` within `deploy_pages`.
 fn scripts_invoked_after_deploy_pages() -> Vec<String> {
     let start = WORKFLOW
         .find("\n  deploy_pages:")
         .expect("deploy_pages job must exist");
-    // Bound the region to THIS job. Scanning to end-of-file swept up
-    // check_dep_justifications.py and docs_to_pdf.sh, which belong to later
-    // jobs that check the repo out in full — a false positive that would have
-    // made this test lie about a real problem.
+    // Restrict scan to `deploy_pages` so scripts used only by later full-checkout jobs are excluded.
     let body = &WORKFLOW[start + 1..];
     let end = body
         .match_indices("\n  ")

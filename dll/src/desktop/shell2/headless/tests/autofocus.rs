@@ -1,10 +1,5 @@
-//! The `autofocus` attribute: a node that asks for focus gets it when it mounts.
-//!
-//! Every node mounts on a window's first layout, so a window opens with its first
-//! `autofocus` node focused (AzWriter's page takes the keys, with a caret). A node that
-//! mounts later takes focus too: an overlay that opens (AzDrive's tab overview) answers
-//! the arrow keys at once, even though the search box held the focus. The focus is not
-//! indicated: no ring, as after a click.
+//! Tests for the `autofocus` attribute: newly mounted autofocus nodes receive focus on initial
+//! layout and on subsequent overlay mounts without showing the keyboard focus ring.
 
 use azul_core::{
     dom::{DomId, DomNodeId, NodeId, TabIndex},
@@ -116,8 +111,7 @@ fn an_autofocus_node_that_mounts_takes_the_focus() {
         "the overlay that opened takes the keys from the search box"
     );
 
-    // A rebuild that keeps the overlay mounts nothing: the focus stays where the user
-    // moved it.
+    // Rebuilds that keep the overlay mounted preserve the user's moved focus.
     if let Some(lw) = window.common.layout_window.as_mut() {
         lw.focus_manager.set_focused_node(Some(node(1)));
     }

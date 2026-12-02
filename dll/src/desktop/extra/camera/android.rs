@@ -1,17 +1,11 @@
-//! Android camera capture backend via the NDK Camera2 C API (`ndk-sys` raw FFI;
-//! the safe `ndk` crate doesn't wrap camera). The flow is the standard NDK
-//! preview: open the default device, attach an `AImageReader` (YUV_420_888),
-//! create a capture session, and repeat a preview request. State callbacks are
-//! no-ops (None) - for a simple preview the calls return usable handles and the
-//! callbacks only signal async state/errors. `read` pulls the latest image and
-//! converts YUV_420_888 -> RGBA into the seam. Mirrors libv4l2 (linux) / nokhwa
-//! (windows) / AVFoundation (apple) into the same capture seam.
+//! Android camera capture backend via the NDK Camera2 C API (`ndk-sys`).
 //!
-//! The camera is a runtime permission, and a phone never shows a test pattern in the place of a camera: `open`
-//! asks ONCE (`permission::android::ensure`: the dialog appears when the tile is mounted, not at launch, and a
-//! refusal is remembered), waits for the answer, and when there is no camera to open - refused, absent, in use - it
-//! answers [`NOT_OPENED`], a source that delivers nothing, so the tile keeps its placeholder. The app learns why
-//! from `get_permission_status(Camera)`; the log line says it too.
+//! Opens the default camera, attaches a `YUV_420_888` `AImageReader`, runs a repeating
+//! preview session (with `None` state callbacks), and converts frames to RGBA in `read`.
+//!
+//! Prompts for runtime `Capability::Camera` permission on `open` via
+//! `permission::android::ensure`. If denied, absent, or in use, `open` returns [`NOT_OPENED`]
+//! (yielding an empty tile rather than a synthetic test pattern).
 
 use std::{os::raw::c_char, ptr};
 
@@ -49,8 +43,8 @@ struct AndroidCam {
     height: u32,
 }
 
-/// The handle of a camera that was not opened. Not `0`, which would make the worker put its colour-cycle TEST PATTERN
-/// in the place of the camera: reads of this handle end at once, so the tile keeps its placeholder.
+/// Sentinel handle for an unopened camera; distinct from `0` (which triggers the color-cycle test pattern)
+/// so reads end immediately and the tile keeps its placeholder.
 const NOT_OPENED: u64 = 1;
 
 /// Open camera `index` at the request's size: ask for the permission first (once, waiting for the answer), then
@@ -194,10 +188,8 @@ fn open_device(request: &azul_layout::widgets::capture_common::CaptureRequest) -
     }
 }
 
-/// Acquire the latest image, convert YUV_420_888 -> RGBA into `out`. `Frame`
-/// on success; `Idle` when no frame is ready yet (the worker polls again —
-/// this used to return the end-of-stream signal, which stopped the worker on
-/// the first early read), `Ended` on a broken image.
+/// Acquires the latest image and converts `YUV_420_888` to RGBA into `out`.
+/// Returns `Frame` on success, `Idle` when no frame is ready yet, or `Ended` on a broken image.
 pub fn read(handle: u64, out: &mut Vec<u8>) -> azul_layout::widgets::capture_common::CaptureRead {
     use azul_layout::widgets::capture_common::CaptureRead;
     if handle <= NOT_OPENED {

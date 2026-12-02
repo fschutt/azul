@@ -1,12 +1,8 @@
-//! What the environment asks of the WebRender path (the compositor translation, the renderer's
-//! texture cache and the transaction), and the one place of the dll that names those variables
-//! (the group D2 of the env pass).
+//! Environment-configured settings for the WebRender compositor and texture cache.
 //!
-//! Nothing here reads the process: [`WebRenderSettings::from_lookup`] takes a `&dyn EnvSource`. The
-//! app start builds it once, inside [`super::app_settings::AppSettings`], and the code that builds
-//! the renderer and translates the display lists reads a plain field of it.
-//! [`WebRenderSettings::default`] is the behaviour of an EMPTY environment: the switches that are on
-//! unless the variable says `0` are on, the numbers have the defaults the variables name.
+//! Parsed once at startup via [`WebRenderSettings::from_lookup`] using `&dyn EnvSource`
+//! without reading process globals directly. [`WebRenderSettings::default`] reflects an
+//! empty environment (opt-out switches enabled, numeric budgets at defaults).
 
 use azul_css::env::EnvSource;
 
@@ -24,7 +20,7 @@ const IMAGE_BUDGET_MB: &str = "AZ_WR_IMAGE_BUDGET_MB";
 const GLYPH_BUDGET_MB: &str = "AZ_WR_GLYPH_BUDGET_MB";
 /// `AZ_WALK_GPU_VALUES`: walk and hash the bound GPU values on every frame.
 const WALK_GPU_VALUES: &str = "AZ_WALK_GPU_VALUES";
-/// `AZ_WR_SYNC_SCENE`: synchronise the WebRender scene on every frame.
+/// `AZ_WR_SYNC_SCENE`: synchronize the WebRender scene on every frame.
 const SYNC_SCENE: &str = "AZ_WR_SYNC_SCENE";
 /// `AZ_WR_HIT_TESTER`: create WebRender's hit tester at window creation (macOS).
 const HIT_TESTER: &str = "AZ_WR_HIT_TESTER";
@@ -47,8 +43,7 @@ const MAX_BUDGET_MB: usize = 1024;
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WebRenderSettings {
-    /// `AZ_WR_HIT_TEST=1`: the hit-test areas of a display list are translated and handed to
-    /// WebRender (nothing in azul asks its hit tester any more; off by default).
+    /// `AZ_WR_HIT_TEST=1`: translates display-list hit-test areas for WebRender (off by default).
     pub hit_test_items: bool,
     /// A view's content is put under an explicit scroll frame of its own. On unless
     /// `AZ_WR_VIEW_SLICE=0`.
@@ -68,7 +63,7 @@ pub struct WebRenderSettings {
     /// `AZ_WALK_GPU_VALUES` is set, not empty and not `0`: the GPU values are walked and hashed on
     /// every frame.
     pub walk_gpu_values: bool,
-    /// `AZ_WR_SYNC_SCENE` is set, not empty and not `0`: the scene is synchronised on every frame.
+    /// `AZ_WR_SYNC_SCENE` is set (non-empty and not `0`): synchronize the scene on every frame.
     pub sync_scene: bool,
     /// `AZ_WR_HIT_TESTER` is set (to anything): WebRender's hit tester is created with the window.
     pub hit_tester: bool,
@@ -93,7 +88,7 @@ fn megabytes(env: &dyn EnvSource, name: &str, default: usize) -> usize {
 }
 
 impl WebRenderSettings {
-    /// What the environment `env` asks for; an empty one asks for nothing.
+    /// Parses settings from `env` (an empty environment uses all defaults).
     #[must_use]
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
         Self {

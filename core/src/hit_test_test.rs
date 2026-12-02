@@ -124,9 +124,7 @@ mod tests {
 mod autotest_generated {
     use super::*;
 
-    // ------------------------------------------------------------------
-    // helpers
-    // ------------------------------------------------------------------
+    // Helpers
 
     fn r(x: f32, y: f32, w: f32, h: f32) -> LogicalRect {
         LogicalRect::new(LogicalPosition::new(x, y), LogicalSize::new(w, h))
@@ -177,9 +175,7 @@ mod autotest_generated {
         ScrollbarComponent::HorizontalThumb,
     ];
 
-    // ------------------------------------------------------------------
-    // HitTest / FullHitTest — constructors + predicates
-    // ------------------------------------------------------------------
+    // HitTest / FullHitTest constructors and predicates
 
     #[test]
     fn hit_test_empty_is_neutral_element() {
@@ -267,9 +263,7 @@ mod autotest_generated {
         assert!(!f.is_empty());
     }
 
-    // ------------------------------------------------------------------
-    // PipelineId / DocumentId / ExternalScrollId — constructors + serializers
-    // ------------------------------------------------------------------
+    // PipelineId / DocumentId / ExternalScrollId constructors and serializers
 
     #[test]
     fn the_dummy_pipeline_id_is_source_zero_sequence_zero() {
@@ -329,9 +323,7 @@ mod autotest_generated {
         assert_eq!(shown, "ExternalScrollId(18446744073709551615)");
     }
 
-    // ------------------------------------------------------------------
-    // max_scroll_rect — numeric edge cases
-    // ------------------------------------------------------------------
+    // max_scroll_rect numeric edge cases
 
     #[test]
     fn max_scroll_rect_is_content_minus_viewport_and_keeps_origin() {
@@ -348,7 +340,7 @@ mod autotest_generated {
 
     #[test]
     fn max_scroll_rect_clamps_negative_range_to_zero() {
-        // viewport larger than content -> nothing to scroll (must not go negative)
+        // Viewport larger than content -> zero scroll range (must not go negative)
         let max = max_scroll_rect(&scroll_node_of(
             r(0.0, 0.0, 500.0, 500.0),
             r(0.0, 0.0, 100.0, 100.0),
@@ -398,9 +390,7 @@ mod autotest_generated {
         assert!(!max.size.height.is_nan());
     }
 
-    // ------------------------------------------------------------------
-    // ScrollState — numeric (zero / negative / min-max / overflow / NaN)
-    // ------------------------------------------------------------------
+    // ScrollState numeric edge cases (zero, negative, bounds, overflow, NaN)
 
     #[test]
     fn scroll_state_default_and_get_round_trip() {
@@ -540,9 +530,7 @@ mod autotest_generated {
         assert_eq!(st.get().y, 50.0);
     }
 
-    // ------------------------------------------------------------------
-    // ScrollStates — map behaviour
-    // ------------------------------------------------------------------
+    // ScrollStates map behavior
 
     #[test]
     fn scroll_states_new_is_empty_and_lookup_misses_return_none() {
@@ -658,9 +646,7 @@ mod autotest_generated {
         );
     }
 
-    // ------------------------------------------------------------------
-    // ScrollbarComponent / CursorType — from_u8 over the whole domain
-    // ------------------------------------------------------------------
+    // ScrollbarComponent / CursorType from_u8 exhaustive domain
 
     #[test]
     fn scrollbar_component_from_u8_covers_all_256_values() {
@@ -696,9 +682,7 @@ mod autotest_generated {
         }
     }
 
-    // ------------------------------------------------------------------
-    // HitTestTag — encode/decode round-trips
-    // ------------------------------------------------------------------
+    // HitTestTag encode/decode round-trips
 
     #[test]
     fn dom_node_tag_round_trips_at_u64_boundaries() {
@@ -821,9 +805,7 @@ mod autotest_generated {
         }
     }
 
-    // ------------------------------------------------------------------
-    // HitTestTag::from_item_tag — malformed / unknown input
-    // ------------------------------------------------------------------
+    // HitTestTag::from_item_tag malformed and unknown input
 
     #[test]
     fn from_item_tag_sweeps_every_type_marker_without_panicking() {
@@ -910,10 +892,9 @@ mod autotest_generated {
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn scrollbar_encode_keeps_decoded_fields_inside_their_bit_windows() {
-        // A NodeId wider than 32 bits is absurd, but must degrade without
-        // panicking (no shift/`as` overflow) and must not produce out-of-window
-        // decoded values. NOTE: unlike `Selection`, the `Scrollbar`/`Cursor`
-        // encoders do NOT mask their fields, so such an id is lossy — see report.
+        // A >32-bit NodeId must degrade without panicking on shift/`as` overflow;
+        // unlike `Selection`, `Scrollbar` and `Cursor` encoders do not mask fields,
+        // so upper bits are truncated.
         let tag = HitTestTag::Scrollbar {
             dom_id: DomId { inner: 0 },
             node_id: NodeId::new(1usize << 32),
@@ -929,9 +910,7 @@ mod autotest_generated {
         assert_eq!(component, ScrollbarComponent::VerticalTrack);
     }
 
-    // ------------------------------------------------------------------
-    // HitTestTag — predicates + accessors
-    // ------------------------------------------------------------------
+    // HitTestTag predicates and accessors
 
     fn sample_tags() -> [HitTestTag; 4] {
         [
@@ -1009,9 +988,7 @@ mod autotest_generated {
         assert_eq!(run, 8);
     }
 
-    // ------------------------------------------------------------------
-    // HitTestTag — Display
-    // ------------------------------------------------------------------
+    // HitTestTag Display
 
     #[test]
     fn hit_test_tag_display_is_non_empty_and_variant_tagged() {
@@ -1112,13 +1089,10 @@ mod hovered_node_answers {
         }
     }
 
-    /// DEPTH ORDERS THE ANSWER, not the node id. Two overlapping absolutely
-    /// positioned nodes can have any id relationship, and the one on top is
-    /// the one with the lower `hit_depth` - so a call site that took the
-    /// largest id (as one in the dll does) can name the node underneath.
+    /// Verifies that regular hits are ordered front-to-back by `hit_depth` rather than node ID.
     #[test]
     fn hovered_nodes_come_back_front_to_back_by_depth_not_by_id() {
-        // Node 2 is BEHIND node 9, despite the ids.
+        // Node 2 is behind node 9 despite having a lower ID.
         let hit = full(&[(2, 5), (9, 0), (4, 2)]);
         assert_eq!(hit.hovered_node_ids(), vec![nid(9), nid(4), nid(2)]);
         assert_eq!(hit.topmost_node(), Some(nid(9)));
@@ -1133,15 +1107,13 @@ mod hovered_node_answers {
         assert!(empty.hovered_node_ids().is_empty());
         assert_eq!(empty.topmost_node(), None);
 
-        // A dom that was hit-tested but hit nothing is the same answer.
+        // A DOM that was hit-tested with no hits produces the same result.
         let none_hit = full(&[]);
         assert!(none_hit.hovered_node_ids().is_empty());
         assert_eq!(none_hit.topmost_node(), None);
     }
 
-    /// SCROLLBARS AND CURSOR AREAS ARE NOT "under the pointer" in the sense an
-    /// app means - a scrollbar is not the content beneath it - so only the
-    /// regular hits are reported.
+    /// Excludes scrollbar and cursor areas from regular hit-test results.
     #[test]
     fn only_regular_hits_count() {
         let mut hit = hit_test(&[(1, 0)]);

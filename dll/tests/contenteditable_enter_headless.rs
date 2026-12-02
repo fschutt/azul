@@ -1,19 +1,8 @@
-//! Live-shape reproduction of "Enter in AzWriter does not move the caret".
+//! Headless end-to-end test reproducing the contenteditable Enter caret-reposition pipeline.
 //!
-//! `layout/tests/vview_contenteditable_e2e.rs` proves the ENGINE pieces one
-//! by one (determine → record → notify; manual apply → ack → restore). What
-//! it cannot see is the SHELL: the real pipeline where the Return keypress is
-//! diffed out of window state, the DocumentEdit event is dispatched to the
-//! app's Focus callback, the callback's `Update::RefreshDom` regenerates the
-//! DOM, and the caret is restored against the new generation. The live bug
-//! sits somewhere on that path — AzWriter's log shows keystrokes arriving
-//! (incremental relayouts) but `regenerate_layout` never running after Enter.
-//!
-//! This test drives a `HeadlessWindow` (the same `PlatformWindow` pipeline
-//! the desktop shells run) against the AzWriter shape: a VirtualView
-//! materializing a contenteditable page whose `DocumentEdit` callback
-//! applies the changeset to the app model and acks. Every stage asserts, so
-//! whichever link is broken names itself.
+//! Drives `HeadlessWindow` with a VirtualView contenteditable page whose `DocumentEdit` callback
+//! applies changesets, acknowledges them, and returns `Update::RefreshDom` to verify caret
+//! placement after paragraph splits.
 
 use std::{
     cell::RefCell,
@@ -44,10 +33,8 @@ use azul_layout::{
 };
 use rust_fontconfig::FcFontCache;
 
-/// The app model, AzWriter-shaped: `content` is a Dom whose children are the
-/// block elements (`<p>` here), and the DocumentEdit callback applies engine
-/// changesets to it with `host_path = []` (the content root IS the editing
-/// host, exactly like a one-page AzWriter document).
+/// AzWriter-shaped app model (`content` holds block `<p>` children; `DocumentEdit` applies
+/// changesets with `host_path = []`).
 struct Model {
     content: Dom,
     edits_applied: u32,
@@ -95,8 +82,7 @@ extern "C" fn on_document_edit(mut data: RefAny, mut info: CallbackInfo) -> Upda
     Update::RefreshDom
 }
 
-/// The VirtualView payload: the app RefAny, cloned into the page's callback
-/// at materialization time — the same indirection AzWriter's `PagesVv` uses.
+/// VirtualView payload carrying the cloned app `RefAny` into the materialized page callback.
 struct VvPayload {
     app: RefAny,
 }
@@ -176,9 +162,7 @@ fn make_window(shared: Shared) -> HeadlessWindow {
     .expect("HeadlessWindow construction must succeed")
 }
 
-/// The KeyDown arm of `HeadlessWindow::run`, inlined (run() is a loop; the
-/// test needs one deterministic step): snapshot → mutate keyboard state →
-/// event pass → honor the result the way `service_frame` does.
+/// Simulates one deterministic KeyDown/KeyUp step against `HeadlessWindow` and honors the event result.
 fn press_key(window: &mut HeadlessWindow, vk: VirtualKeyCode) -> ProcessEventResult {
     window.snapshot_window_state_baseline("test.key_down");
     window.common.keyboard_state_mut().current_virtual_keycode = OptionVirtualKeyCode::Some(vk);
@@ -214,9 +198,7 @@ fn honor(window: &mut HeadlessWindow, tier: ProcessEventResult) {
     } else if tier == R::ShouldIncrementalRelayout {
         let _ = window.relayout_only();
     }
-    // The run-loop's VirtualView drain: a pre-cascade-skip regenerate QUEUES
-    // re-invocations (the parent fingerprint cannot see model changes behind
-    // the view's RefAny) and the frame path drains them before painting.
+    // Drain VirtualView re-invocations queued by pre-cascade-skip `regenerate_layout` calls.
     window.common.drain_virtual_view_updates();
 }
 
@@ -310,7 +292,7 @@ fn enter_splits_the_paragraph_and_moves_the_caret_through_the_shell_pipeline() {
     }
     let _ = host;
 
-    // ── Return #1: the caret sits at the end of "hello world" ────────────
+    // Return #1: the caret sits at the end of "hello world"
     let result = press_key(&mut window, VirtualKeyCode::Return);
 
     {
@@ -344,7 +326,7 @@ fn enter_splits_the_paragraph_and_moves_the_caret_through_the_shell_pipeline() {
     assert_eq!(paras[0], "hello world", "text stays in the first paragraph");
     assert_eq!(paras[1], "", "the new paragraph is empty");
 
-    // THE LIVE SYMPTOM: the caret must now sit in the SECOND paragraph.
+    // Verify the caret now sits in the second paragraph.
     {
         let lw = window.common.layout_window.as_ref().unwrap();
         let mc = lw
@@ -396,7 +378,7 @@ fn enter_splits_the_paragraph_and_moves_the_caret_through_the_shell_pipeline() {
         );
     }
 
-    // ── Return #2: splits the (empty) second paragraph again ─────────────
+    // Return #2: splits the (empty) second paragraph again
     let _ = press_key(&mut window, VirtualKeyCode::Return);
     {
         let m = shared.0.lock().unwrap();
@@ -428,12 +410,8 @@ fn glyph_count(window: &HeadlessWindow, dom_id: DomId) -> usize {
         .sum()
 }
 
-/// Live bug: "I enter 'hello world' and scroll and then only the cursor
-/// still appears." Typed-but-uncommitted text lives in `content_overlay`;
-/// an EdgeScrolled re-materialization rebuilds the nested dom from the app
-/// model (which does not have the keystrokes yet) — the reconcile remaps
-/// the overlay entry onto the new generation, but nothing re-APPLIED it to
-/// the fresh layout, so the glyphs reverted to the DOM text.
+/// Regression test verifying uncommitted text in `content_overlay` survives a VirtualView
+/// re-materialization (such as `EdgeScrolled`) rather than reverting to the stale DOM model.
 #[test]
 fn typed_overlay_text_survives_a_virtual_view_rematerialization() {
     let shared = fresh_model();

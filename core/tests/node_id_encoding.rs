@@ -1,17 +1,9 @@
-//! NodeId Encoding Tests
-//!
-//! Tests for the FFI-safe NodeId encoding where 0 = None.
-//! These tests verify the invariant that:
-//! - `from_usize(0)` returns `None`
-//! - `from_usize(n)` for n > 0 returns `Some(NodeId(n-1))`
-//! - `into_raw(None)` returns `0`
-//! - `into_raw(Some(NodeId(n)))` returns `n + 1`
-//!
-//! This encoding prevents underflow issues when manipulating node hierarchies.
+//! Tests for the FFI `NodeId` encoding where `0` represents `None` and `n + 1` represents
+//! `Some(NodeId(n))`, avoiding sentinel collisions with `usize::MAX` and underflow bugs.
 
 use azul_core::id::NodeId;
 
-// ==================== from_usize Tests ====================
+// from_usize tests
 
 #[test]
 fn test_from_usize_zero_is_none() {
@@ -56,7 +48,7 @@ fn test_from_usize_max_minus_one() {
     assert_eq!(result.unwrap().index(), usize::MAX - 2);
 }
 
-// ==================== into_raw Tests ====================
+// into_raw tests
 
 #[test]
 fn test_into_raw_none_is_zero() {
@@ -85,7 +77,7 @@ fn test_into_raw_large_value() {
     assert_eq!(result, 1000);
 }
 
-// ==================== Round-trip Tests ====================
+// Round-trip tests
 
 #[test]
 fn test_roundtrip_none() {
@@ -113,12 +105,11 @@ fn test_roundtrip_various_values() {
     }
 }
 
-// ==================== Invariant Tests ====================
+// Invariant tests
 
 #[test]
 fn test_zero_encoding_invariant() {
-    // The critical invariant: 0 in the encoded form ALWAYS means None
-    // This prevents the underflow bug where we used usize::MAX as the sentinel
+    // 0 in the encoded form always represents None (rather than using usize::MAX as sentinel).
 
     // Encoding 0 should produce 1 (not 0)
     let node = Some(NodeId::new(0));
@@ -129,8 +120,7 @@ fn test_zero_encoding_invariant() {
 
 #[test]
 fn test_no_underflow_on_none_check() {
-    // This test verifies that checking for "no node" uses 0, not usize::MAX
-    // The old buggy code would check `value != usize::MAX` which was wrong
+    // Verify that checking for "no node" uses 0 rather than usize::MAX.
 
     let none_encoded = NodeId::into_raw(&None);
     assert_eq!(none_encoded, 0, "None should encode to 0, not usize::MAX");

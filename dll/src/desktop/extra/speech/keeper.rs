@@ -1,15 +1,9 @@
-//! The microphone kept open between calls. Opening one takes about 430 ms on a Mac (the device
-//! 160 ms, its first sound 270 ms) and what is said meanwhile is lost: with a call after a call,
-//! the first words of the second were gone. A kept microphone is open when the next call comes, and
-//! the sound that came in between (up to [`PREROLL_MS`], the newest) goes to that call first, so
-//! speech that began before the call began is not cut. It is closed after [`MicKeeper::keep_ms`]
-//! without a call, at once on a release, when it breaks, when the call that had it ends badly or
-//! is cancelled, and when the last handle of its owner goes. While it is open the system shows its
-//! microphone indicator.
+//! Keeps the session microphone open between speech calls to avoid ~430 ms reopen latency
+//! (~160 ms device open + ~270 ms until first audio on macOS) and clipping initial words.
 //!
-//! One thread per keeper reads the kept microphone (short reads, so a call that wants it waits
-//! for one at most), and ends with the keeper (it holds a weak reference). The microphone is the
-//! session's, shared by the recognizers that listen with it. std only.
+//! A background reader thread per keeper buffers up to [`PREROLL_MS`] of audio between calls,
+//! closing the device after [`MicKeeper::keep_ms`], on explicit release, on device error/cancel,
+//! or when the keeper drops. System mic indicator stays active while held. std-only.
 
 use std::{
     sync::{
@@ -103,7 +97,7 @@ impl Shared {
         Some(Duration::from_millis(u64::from(ms)))
     }
 
-    /// Whether the standby keeps nothing: no time after a call, no armed time, not always.
+    /// Returns true when standby keeping is disabled (zero keep time, zero armed idle time, and not always-on).
     fn is_off(&self) -> bool {
         self.keep_ms.load(Ordering::SeqCst) == 0
             && self.armed_idle_ms.load(Ordering::SeqCst) == 0
@@ -160,7 +154,7 @@ fn keep_loop(weak: &Weak<Shared>) {
         };
         let mut held = shared.held_by_thread();
         let Some(kept) = held.as_mut() else {
-            // Nothing to keep: wait for a call to give a microphone back (or for the keeper to go).
+            // No held device: wait until a call finishes or the keeper drops.
             drop(shared.changed.wait_timeout(held, IDLE_CHECK).unwrap_or_else(PoisonError::into_inner));
             continue;
         };
@@ -222,7 +216,7 @@ impl MicKeeper {
         }
     }
 
-    /// A keeper whose source has no microphone: a scripted run, where nothing real is opened.
+    /// Creates a keeper backed by an unavailable microphone source for scripted runs.
     #[must_use]
     pub fn without_microphone() -> Self {
         struct None;
@@ -261,14 +255,14 @@ impl MicKeeper {
         self.shared.changed.notify_all();
     }
 
-    /// Opens the microphone now and keeps it until [`Self::disarm`] (or, when the standby has a
-    /// time for an armed microphone, until that time passes without an arm or a call). Arming an
-    /// open microphone opens nothing and starts the time again; arming while a call has it makes
-    /// the call give it back armed.
+    /// Opens and retains the microphone until [`Self::disarm`] or armed-idle expiry.
+    ///
+    /// Re-arming an open microphone resets the idle timer; arming during an active call keeps
+    /// the microphone armed when the call finishes.
     ///
     /// # Errors
     ///
-    /// The source's refusal, or that the standby keeps nothing.
+    /// Returns an error if the source fails to open or standby keeping is disabled.
     pub fn arm(&self) -> Result<(), (Outcome, String)> {
         if self.shared.is_off() {
             return Err((
@@ -311,7 +305,7 @@ impl MicKeeper {
         self.shared.keep_ms.load(Ordering::SeqCst)
     }
 
-    /// Closes the kept microphone now (none: nothing happens).
+    /// Closes any currently held microphone (no-op if none is held).
     pub fn release(&self) {
         drop(self.shared.take_held());
     }
@@ -322,12 +316,11 @@ impl MicKeeper {
         self.shared.held().is_some()
     }
 
-    /// The microphone for one call: the kept one when there is one that is not out of time (with
-    /// what came in since the last call), else a newly opened one.
+    /// Acquires a microphone lease, reusing a valid held device (with preroll) or opening a new one.
     ///
     /// # Errors
     ///
-    /// The source's refusal: `Denied` when the user said no, `Unavailable` when there is none.
+    /// Returns `Denied` on permission refusal or `Unavailable` if no device exists.
     pub fn acquire(&self) -> Result<Lease, (Outcome, String)> {
         if let Some(held) = self.shared.take_held() {
             let in_time = self
@@ -389,11 +382,7 @@ pub struct Lease {
 }
 
 impl Lease {
-    /// The microphone.
-    ///
-    /// # Panics
-    ///
-    /// Never: the microphone is taken out only by [`Self::finish`], which consumes the lease.
+    /// Returns a mutable reference to the leased microphone (present until [`Self::finish`] consumes `self`).
     pub fn microphone(&mut self) -> &mut dyn Microphone {
         self.microphone.as_mut().expect("a lease holds its microphone until it is finished").as_mut()
     }

@@ -1,13 +1,8 @@
-//! A native command that stands for a keystroke runs AS that keystroke
-//! (EVENTS7, wave 7): `PlatformWindow::press_shortcut_keys`.
+//! Integration tests for `PlatformWindow::press_shortcut_keys`.
 //!
-//! WRITER6: on native macOS the Edit menu's Undo applied the engine's text
-//! undo directly (`edit_command` -> `apply_system_change(UndoTextEdit)`)
-//! before any key handler ran, so the rich-text editor - which owns its undo
-//! history and takes Cmd+Z in its key handler - lost Undo to the engine. A
-//! menu command now runs its keystroke through the ordinary key passes: the
-//! app's key handlers first, then the key's default action unless a handler
-//! vetoed it.
+//! Verifies that menu-triggered shortcut commands dispatch through key handlers (which may
+//! `prevent_default()` to handle undo/redo themselves) before falling back to default actions,
+//! while preserving keys already held by the user.
 
 use azul_core::{
     callbacks::{CoreCallback, CoreCallbackData, Update},

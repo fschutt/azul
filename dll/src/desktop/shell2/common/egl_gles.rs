@@ -1,17 +1,9 @@
-//! EGL for OpenGL ES, loaded at run time: the context, the window surface and the swap of the phone shells' GPU path,
-//! and the Linux host test of it (Mesa on a runner without a window system).
+//! Runtime-loaded (`dlopen`) EGL wrapper for OpenGL ES on mobile shells and headless Linux Mesa tests.
 //!
-//! `libEGL.so` is opened with `dlopen` (`libloading`), not linked: a device or a runner without it is a diagnosed
-//! fallback to the CPU renderer, not a process that fails to start. Nothing here is global: the library, the display, the
-//! context and the surfaces are owned by an [`EglSession`], which the window keeps, and every call is made by the thread
-//! that owns the session (an EGL context is current on one thread at a time; on Android that is the `android_main`
-//! thread, never the Java UI thread).
-//!
-//! The session NEVER calls `eglTerminate`: the display is the process's, and Android's WebView (a `<webview>` of the app)
-//! uses the same one.
-//!
-//! The pure tables (constants, extension caps, config requests, damage rectangles, the meaning of a swap error) are in
-//! `egl_pure`, which a host tests without EGL.
+//! Loaded via `libloading` so missing EGL degrades cleanly to the CPU renderer. All state (library,
+//! display, context, surfaces) is owned per window by [`EglSession`] and must be used on a single
+//! thread (`android_main`, never the Java UI thread). Never calls `eglTerminate` because the display
+//! is shared with Android's WebView. Pure tables and helpers live in `egl_pure`.
 
 use std::{
     cell::RefCell,
@@ -125,9 +117,8 @@ pub struct EglApi {
     query_string: FnQueryString,
     get_error: FnGetError,
     get_proc_address: FnGetProcAddress,
-    /// The functions above point into it. NEVER unloaded (`ManuallyDrop`: no `dlclose`): a GL stack (Mesa, GLVND, a
-    /// vendor driver) keeps threads, thread-local destructors and `atexit` handlers that point into its own code, and a
-    /// process that unloads it crashes when one of them runs. No GL program unloads its driver.
+    /// Backing `libEGL` handle kept via `ManuallyDrop` (never `dlclose`d, since GL/Mesa/GLVND
+    /// drivers retain background threads, TLS destructors, and `atexit` handlers).
     _library: std::mem::ManuallyDrop<libloading::Library>,
 }
 
@@ -138,12 +129,12 @@ impl fmt::Debug for EglApi {
 }
 
 impl EglApi {
-    /// Opens the first of `candidates` that loads (`libEGL.so` on Android, `libEGL.so.1` on Linux) and resolves the
-    /// functions the path needs.
+    /// Load the first available library in `candidates` (`libEGL.so` on Android, `libEGL.so.1` on
+    /// Linux) and resolve required EGL entry points.
     ///
     /// # Errors
     ///
-    /// No candidate loads, or one that does lacks a function (stage `library`).
+    /// Returns a stage `library` error if no candidate loads or a required symbol is missing.
     pub fn load(candidates: &[&str]) -> Result<Rc<Self>, EglFailure> {
         let mut tried = Vec::new();
         for name in candidates {
@@ -304,14 +295,12 @@ impl fmt::Debug for EglSession {
 }
 
 impl EglSession {
-    /// Opens the display, binds the OpenGL ES API, finds a config and makes an OpenGL ES 3 context. `surface_types`
-    /// are the `EGL_SURFACE_TYPE` masks to try, best first: `EGL_WINDOW_BIT | EGL_PBUFFER_BIT` and then
-    /// `EGL_WINDOW_BIT` on a phone, `EGL_PBUFFER_BIT` for the host test.
+    /// Open the EGL display, bind OpenGL ES, pick a config matching `surface_types` (in preference
+    /// order), and create an OpenGL ES 3 context.
     ///
     /// # Errors
     ///
-    /// The first step that failed, with its stage: the display (`eglGetDisplay`, `eglInitialize`), the API, no config
-    /// of any wish, no ES 3 context (all stage `context`).
+    /// Returns the failing step under stage `context` (display, API bind, config, or ES 3 context).
     pub fn open(
         api: Rc<EglApi>,
         kind: DisplayKind,
@@ -416,13 +405,13 @@ impl EglSession {
         self.info.caps.surfaceless_context || self.info.pbuffer_capable
     }
 
-    /// Makes a surface of the native window `window` (an `ANativeWindow*`). The window must already have been given
-    /// `info().native_visual_id` as its pixel format. An earlier surface of this session is destroyed first.
+    /// Create an EGL window surface for `window` (`ANativeWindow*`), destroying any prior surface.
+    /// `window` must already match `info().native_visual_id`.
     ///
     /// # Errors
     ///
-    /// `eglCreateWindowSurface` failed (stage `surface`): `EGL_BAD_NATIVE_WINDOW` for a window that is gone, or one that
-    /// another producer (the CPU path's `ANativeWindow_lock`) is connected to.
+    /// Returns stage `surface` on failure (`EGL_BAD_NATIVE_WINDOW` if the window is gone or locked
+    /// by the CPU path's `ANativeWindow_lock`).
     pub fn create_window_surface(&mut self, window: *mut c_void) -> Result<(), EglFailure> {
         self.destroy_window_surface();
         // SAFETY: a valid display and config; the list is empty (EGL_NONE only); `window` is the caller's live window.
@@ -446,13 +435,12 @@ impl EglSession {
         Ok(())
     }
 
-    /// Makes a pbuffer of `width` x `height` pixels in the place of the window's surface: what a host with no window
-    /// system draws to (the test). It is the "window surface" of every other method (`bind`, `swap`, `surface_size`);
-    /// a swap posts nothing. An earlier surface of this session is destroyed first.
+    /// Create an offscreen `width` x `height` pbuffer as the active surface (for headless tests),
+    /// destroying any prior surface first; `swap` is a no-op.
     ///
     /// # Errors
     ///
-    /// `eglCreatePbufferSurface` failed (stage `surface`): the config cannot make a pbuffer, or the size is too large.
+    /// Returns stage `surface` if the config rejects pbuffers or the requested dimensions fail.
     pub fn create_offscreen_surface(&mut self, width: u32, height: u32) -> Result<(), EglFailure> {
         self.destroy_window_surface();
         let to_int = |v: u32| EglInt::try_from(v).unwrap_or(EglInt::MAX).max(1);
@@ -473,14 +461,13 @@ impl EglSession {
         Ok(())
     }
 
-    /// Destroys the window's surface, in the order that disconnects the window: the context is bound to something else
-    /// FIRST (a current surface is only marked for deletion, and the native window stays connected to it), then the
-    /// surface goes. Only then may the `ANativeWindow` be released.
+    /// Destroy the window surface, binding away from it first so EGL disconnects the `ANativeWindow`
+    /// immediately instead of only marking it for deletion (required before releasing `ANativeWindow`).
     pub fn destroy_window_surface(&mut self) {
         if self.window_surface.is_null() {
             return;
         }
-        // Bind away from it; whether that worked or not, the surface is destroyed (a failure leaves nothing current).
+        // Bind away from the surface first; destroy it regardless (leaving no current context on failure).
         if self.bind_without_window().is_err() {
             self.unbind();
         }
@@ -489,13 +476,11 @@ impl EglSession {
         self.window_surface = std::ptr::null_mut();
     }
 
-    /// Makes the context current on the calling thread with the best surface there is: the window's, else none
-    /// (surfaceless), else the pbuffer.
+    /// Bind the context on the calling thread with the window surface, surfaceless, or pbuffer fallback.
     ///
     /// # Errors
     ///
-    /// `eglMakeCurrent` failed (stage `make_current`), or there is no window surface and the context cannot run
-    /// without one.
+    /// Returns stage `make_current` if `eglMakeCurrent` fails or no windowless binding is supported.
     pub fn bind(&mut self) -> Result<Binding, EglFailure> {
         if self.has_window_surface() {
             self.make_current(self.window_surface, Binding::Window)
@@ -504,11 +489,11 @@ impl EglSession {
         }
     }
 
-    /// Makes the context current with no window surface (surfaceless or the pbuffer).
+    /// Bind the context without a window surface (surfaceless or a 1x1 pbuffer).
     ///
     /// # Errors
     ///
-    /// The context can do neither, or `eglMakeCurrent` failed.
+    /// Returns stage `make_current` if neither mode is supported or `eglMakeCurrent` fails.
     pub fn bind_without_window(&mut self) -> Result<Binding, EglFailure> {
         if self.info.caps.surfaceless_context {
             return self.make_current(std::ptr::null_mut(), Binding::Surfaceless);
@@ -555,7 +540,7 @@ impl EglSession {
         }
     }
 
-    /// Releases the context from the calling thread (nothing current).
+    /// Detach the context from the calling thread.
     pub fn unbind(&self) {
         // SAFETY: EGL_NO_SURFACE / EGL_NO_CONTEXT are null.
         let _ = unsafe {
@@ -604,12 +589,12 @@ impl EglSession {
         usable_buffer_age(true, ok.then_some(age))
     }
 
-    /// Posts the frame: with the damage (`(x, y, w, h)` device pixels, origin top left) when the display can swap with
-    /// damage and there is some, else the whole surface. `surface_height` flips the rectangles to EGL's origin.
+    /// Swap the active surface, passing top-left device-pixel `damage` rectangles (flipped to EGL's
+    /// origin using `surface_height`) when supported.
     ///
     /// # Errors
     ///
-    /// What the swap failed with, sorted by what the shell does about it.
+    /// Returns a classified [`SwapError`] for shell recovery handling.
     pub fn swap(
         &self,
         damage: Option<&[(u32, u32, u32, u32)]>,
@@ -718,9 +703,8 @@ impl fmt::Debug for GlesFunctions {
     }
 }
 
-/// The names that are the extension spelling of a function the table keeps under its core (desktop) name: the same
-/// signature, so the table's slot can hold the other name's address. GLES has `glBufferStorageEXT` where GL 4.4 has
-/// `glBufferStorage`, and WebRender's persistently mapped upload buffers call the latter.
+/// Extension function names whose signatures match core GL 4.4 entries in `GenericGlContext`
+/// (e.g. `glBufferStorageEXT` on GLES for `glBufferStorage`).
 const EXTENSION_SPELLINGS: [&str; 5] = [
     "glBufferStorageEXT",
     "glCopyImageSubDataEXT",
@@ -730,13 +714,12 @@ const EXTENSION_SPELLINGS: [&str; 5] = [
 ];
 
 impl GlesFunctions {
-    /// Resolves the GL functions of the current context: `eglGetProcAddress` first (extension functions are only
-    /// there), then the GL ES library itself (`libGLESv3.so`, `libGLESv2.so`), whose symbols are the core ones.
-    /// The context of `session` must be current on this thread.
+    /// Resolve GL functions for `session`'s current context via `eglGetProcAddress` first, falling
+    /// back to `gles_libraries` (`libGLESv3.so`, `libGLESv2.so`) for core symbols.
     ///
     /// # Errors
     ///
-    /// The names of the functions of [`REQUIRED_FUNCTIONS`] that no source had (stage `functions`).
+    /// Returns missing [`REQUIRED_FUNCTIONS`] symbol names (stage `functions`).
     pub fn load(session: &EglSession, gles_libraries: &[&str]) -> Result<Self, String> {
         let library = gles_libraries.iter().find_map(|name| {
             // SAFETY: opening a system library runs its initialisers, as every dlopen does.

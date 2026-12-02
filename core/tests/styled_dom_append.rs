@@ -1,10 +1,5 @@
-//! StyledDom Append Child Tests
-//!
-//! Tests for the append_child functionality that verify no index underflow occurs.
-//! The critical invariant is that node hierarchy fields use 0 = None encoding:
-//! - parent, previous_sibling, next_sibling, last_child all use 1-based encoding
-//! - When these fields are 0, it means "no node" (None)
-//! - When > 0, the actual NodeId index is (value - 1)
+//! Tests for `StyledDom::append_child` verifying 1-based hierarchy index encoding
+//! (`0` = `None`, `n > 0` = `NodeId(n - 1)`) without index underflow.
 
 use azul_core::{dom::Dom, styled_dom::StyledDom};
 use azul_css::css::Css;
@@ -17,7 +12,7 @@ fn style_dom(mut dom: Dom) -> StyledDom {
     StyledDom::create(&mut dom, empty_css())
 }
 
-// ==================== Basic Append Tests ====================
+// Basic append tests
 
 #[test]
 fn test_append_single_child() {
@@ -110,7 +105,7 @@ fn test_append_nested_child() {
     }
 }
 
-// ==================== Underflow Prevention Tests ====================
+// Underflow prevention tests
 
 #[test]
 fn test_no_underflow_on_empty_parent() {
@@ -174,7 +169,7 @@ fn test_none_fields_are_zero() {
     );
 }
 
-// ==================== Regression Tests ====================
+// Regression tests
 
 #[test]
 fn test_regression_index_2_with_len_2() {

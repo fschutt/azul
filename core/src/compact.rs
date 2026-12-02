@@ -1,8 +1,5 @@
-//! Builder function to convert CssPropertyCache → CompactLayoutCache.
-//!
-//! Called once after restyle + apply_ua_css + compute_inherited_values.
-//! Uses typed getters on CssPropertyCache (which cascade through all sources)
-//! to resolve each property for the "normal" state (all pseudo-states = false).
+//! Converts [`CssPropertyCache`] into a [`CompactLayoutCache`] for resting-state fast-path
+//! layout and text lookups.
 
 #[cfg(not(feature = "std"))]
 use crate::float_math::FloatMath as _;
@@ -44,20 +41,14 @@ use crate::{
 };
 
 impl CssPropertyCache {
-    /// Build a `CompactLayoutCache` from the current property cache state.
+    /// Builds a `CompactLayoutCache` from the current property cache state.
     ///
-    /// Must be called after `restyle()`, `apply_ua_css()`, and `compute_inherited_values()`.
-    /// Resolves all layout-relevant properties for every node in the "normal" state
-    /// (no hover/active/focus) and encodes them into compact arrays.
+    /// Call after `restyle()`, `apply_ua_css()`, and `compute_inherited_values()`. Encodes
+    /// layout-hot properties for the normal resting state into Tier 1/2/2b arrays (other
+    /// properties fall back to `get_property_slow()`).
     ///
-    /// Tier 1/2/2b provide fast-path access for layout-hot properties.
-    /// Non-compact properties (background, transform, box-shadow, etc.) are
-    /// resolved via the slow cascade path in `get_property_slow()`.
-    ///
-    /// `prev_font_hashes` is the per-node font hash array from the previous frame.
-    /// When non-empty, each node's new `font_family_hash` is compared against the
-    /// previous value, and differing nodes are recorded in `font_dirty_nodes`.
-    /// On the first build (empty slice), ALL text nodes are marked dirty.
+    /// Compares each node's `font_family_hash` against `prev_font_hashes` to populate
+    /// `font_dirty_nodes` (marks all text nodes dirty when `prev_font_hashes` is empty).
     // fixed-point encoders: z-index and line-height (%×10) are range-checked
     // against the i16 sentinel threshold before the deliberate narrowing cast.
     #[allow(clippy::cast_possible_truncation)]
@@ -79,9 +70,7 @@ impl CssPropertyCache {
         for (i, nd) in node_data.iter().enumerate().take(node_count) {
             let node_id = NodeId::new(i);
 
-            // =====================================================================
-            // Tier 1: Encode all 20 enum properties into u64
-            // =====================================================================
+            // Tier 1: encode enum properties into u64
 
             let display = self
                 .get_display(nd, &node_id, &default_state)
@@ -196,9 +185,7 @@ impl CssPropertyCache {
                 border_collapse,
             );
 
-            // =====================================================================
-            // Tier 2: Encode numeric dimension properties
-            // =====================================================================
+            // Tier 2: encode numeric dimension properties
 
             // Width/Height are enums: Auto | Px(PixelValue) | MinContent | MaxContent | Calc
             if let Some(val) = self.get_width(nd, &node_id, &default_state) {
@@ -300,9 +287,7 @@ impl CssPropertyCache {
                 }
             }
 
-            // =====================================================================
-            // Tier 2 cold: Paint-only properties
-            // =====================================================================
+            // Tier 2 cold: paint-only properties
 
             // Z-index
             if let Some(val) = self.get_z_index(nd, &node_id, &default_state) {
@@ -310,10 +295,8 @@ impl CssPropertyCache {
                     match exact {
                         LayoutZIndex::Auto => result.tier2_cold[i].z_index = I16_AUTO,
                         LayoutZIndex::Integer(z) => {
-                            // Two-sided, like the line-height encoder: a large NEGATIVE z
-                            // used to fall through to `*z as i16` and WRAP positive
-                            // (-40000 -> +25536). Escape both out-of-range ends to the
-                            // sentinel (tier 3) so the real value is preserved.
+                            // Range-check both lower and upper bounds before narrowing to i16 so large
+                            // negative z-index values fall back to tier 3 instead of wrapping positive.
                             result.tier2_cold[i].z_index =
                                 if *z >= -32768 && *z < i32::from(I16_SENTINEL_THRESHOLD) {
                                     *z as i16
@@ -388,9 +371,7 @@ impl CssPropertyCache {
                 result.tier2_cold[i].tab_size = encode_tab_size_i16(val);
             }
 
-            // =====================================================================
-            // Tier 2b: Text properties
-            // =====================================================================
+            // Tier 2b: text properties
 
             // Text color (ColorU → u32 as 0xRRGGBBAA)
             if let Some(val) = self.get_text_color(nd, &node_id, &default_state) {
@@ -420,11 +401,8 @@ impl CssPropertyCache {
                 }
             }
 
-            // Line-height (`encode_line_height`): a number as its factor, a
-            // length as px - an `em` / percentage against this node's font
-            // size when the slot holds px (an inherited one arrives computed
-            // from `computed_values`), the viewport units as "read the
-            // cascade".
+            // Encode line-height: unitless numbers as factors, px/em/% against this node's
+            // resolved font size, and viewport units as sentinel (cascade fallback).
             if let Some(val) = self.get_line_height(nd, &node_id, &default_state) {
                 if let Some(lh) = val.get_property() {
                     let font_size_px = decode_pixel_value_u32(result.tier2_dims[i].font_size)
@@ -451,12 +429,7 @@ impl CssPropertyCache {
             }
         }
 
-        // =====================================================================
-        // Per-node font dirty tracking (P4)
-        // Compare each node's font_family_hash against the previous frame's hash.
-        // Nodes whose hash changed are recorded in font_dirty_nodes for
-        // incremental font chain re-resolution instead of all-or-nothing.
-        // =====================================================================
+        // Per-node font dirty tracking: record nodes whose font_family_hash changed vs. prev_font_hashes.
         result.font_dirty_nodes.clear();
         for i in 0..node_count {
             let new_hash = result.tier2b_text[i].font_family_hash;
@@ -475,13 +448,11 @@ impl CssPropertyCache {
         result
     }
 
-    /// Writes `prop`, the value an override now gives `node`, into the node's compact
-    /// entries in place, for a property no other node takes from it (not inherited).
-    /// An override outranks every other source of the property, so this is what a
-    /// rebuild would encode for that field, and no other field or node changes: a
-    /// layout tween's frame then refreshes one node instead of rebuilding the compact
-    /// cache of the whole DOM. Returns false, having changed nothing, where a rebuild
-    /// is needed (an inherited property, no compact cache, a node outside it).
+    /// Updates a single non-inherited overridden property `prop` on `node` in the existing compact
+    /// cache in place (used during layout tweens).
+    ///
+    /// Returns `false` without modifying the cache if a full rebuild is required (inherited
+    /// property, missing cache, or out-of-range node).
     pub fn patch_compact_node_property(&mut self, node: NodeId, prop: &CssProperty) -> bool {
         if prop.get_type().is_inheritable() {
             return false;
@@ -511,16 +482,11 @@ impl CssPropertyCache {
         true
     }
 
-    /// Build compact cache with inheritance in a single pass.
+    /// Builds the [`CompactLayoutCache`] with CSS inheritance in a single pre-order pass.
     ///
-    /// Replaces the separate `compute_inherited_values()` + `build_compact_cache()` calls.
-    /// For each node (in DOM index order, which is pre-order = parents before children):
-    ///   1. Copy parent's compact values for INHERITABLE properties
-    ///   2. Apply this node's CSS properties on top (from `css_props` + inline + UA)
-    ///   3. Write directly to compact arrays
-    ///
-    /// This eliminates 50K Vec clones from `compute_inherited_values` and
-    /// avoids re-reading properties from 5 separate data structures.
+    /// For each node: copies inheritable slots from its already-computed parent, applies UA,
+    /// universal (`*`), stylesheet, inline, state, and user-override layers, and resolves relative
+    /// `font-size`, `font-weight`, and `line-height`.
     pub fn build_compact_cache_with_inheritance(
         &self,
         node_data: &[NodeData],
@@ -560,18 +526,10 @@ impl CssPropertyCache {
         )
     }
 
-    /// The compact cache of this DOM with the entries of the nodes `only` names
-    /// (`only[node]`) built again and every other node's entries as the cache holds them:
-    /// what a cascade over a few nodes of a DOM ends with
-    /// ([`CssPropertyCache::recascade_nodes`]). A node's entries are a function of its own
-    /// rows and of its parent's entries, so a node that is not named and has no named
-    /// ancestor keeps them; the caller names a changed node with its whole subtree.
+    /// Incrementally updates compact cache entries for nodes marked in `only` (caller must
+    /// include subtrees), preserving untouched nodes' entries and DOM-wide conservative flags.
     ///
-    /// What the builder gathers DOM-wide while it walks the nodes (the declared-property
-    /// flags, the viewport thresholds of conditional declarations, the font-family table) is
-    /// kept and added to: it may still hold what a named node no longer contributes, which
-    /// every reader takes as "ask the cascade" or "check on a resize" - never as a value.
-    /// The whole cache is built when this DOM has none of this size.
+    /// Falls back to a full rebuild if no matching-sized compact cache exists.
     #[must_use]
     pub fn rebuild_compact_rows(
         &self,
@@ -630,11 +588,8 @@ impl CssPropertyCache {
             _ => CompactLayoutCache::with_capacity(node_count),
         };
 
-        // A HOSTED DOM's root inherits from its host (`inherited_from_host`,
-        // a VirtualView's host): its values, encoded once, are the slots the
-        // root copies in Step 1 where any other node copies its parent's -
-        // and the font size and weight its own `em` / `bolder` resolve
-        // against. `None` for a document of its own.
+        // Encode `inherited_from_host` once so a hosted DOM root (e.g. a VirtualView) inherits
+        // slots and relative font-size/weight baselines from its host; `None` for root documents.
         let host_parent = (!self.inherited_from_host.is_empty()).then(|| {
             let mut tier1: u64 = 0;
             let mut dims = CompactNodeProps::default();
@@ -893,25 +848,14 @@ impl CssPropertyCache {
             //
             // CSS cascade priority: UA < author `*` < author specific < inline
 
-            // Step 1: Inherit from parent's COMPACT values (not computed_values)
-            // Parent index is always < i in pre-order arena, so already computed.
-            //
-            // Step 1: Inherit ONLY inheritable CSS properties from parent.
-            // Non-inheritable fields (display, position, float, overflow, box-sizing,
-            // flex-*, clear, vertical-align, writing-mode) stay at 0 (CSS initial value).
-            // They get set by UA CSS (Step 2) and author CSS (Step 3).
+            // Step 1: Inherit only inheritable properties from the parent's already-computed
+            // compact slots; non-inheritable fields stay at CSS initial values until Steps 2-3.
             let parent_id = node_hierarchy[i].parent_id();
             if let Some(pid) = parent_id {
                 let pi = pid.index();
 
-                // AUDIT: inheritance assumes a PRE-ORDER arena, i.e. a node's
-                // parent is always stored at a lower index (`pi < i`) and has
-                // therefore already been fully cascaded. A forward reference
-                // (`pi >= i`) would silently inherit that parent's still-default
-                // (all-zero) values, and an out-of-bounds `pi >= node_count`
-                // would panic. Guard against both: assert the pre-order
-                // invariant in debug builds, and skip inheritance (treat the
-                // node as a root) for any malformed reference in release builds.
+                // Guard the pre-order invariant (`pi < i`): assert in debug builds and skip
+                // inheritance on out-of-bounds or forward parent references in release builds.
                 debug_assert!(
                     pi < i,
                     "compact cascade: non-pre-order arena — node {i}'s parent {pi} is not stored \
@@ -936,8 +880,7 @@ impl CssPropertyCache {
                     result.tier2b_text[i] = result.tier2b_text[pi];
                 }
             } else if let Some((tier1, dims, cold, text)) = host_parent.as_ref() {
-                // The root of a HOSTED DOM copies its host's slots, exactly
-                // the inheritable ones a child copies from its parent above.
+                // Hosted DOM roots inherit the same inheritable slots from their host.
                 result.tier1_enums[i] = *tier1 & INHERITABLE_TIER1_MASK;
                 result.tier2_dims[i].font_size = dims.font_size;
                 result.tier2_cold[i].border_spacing_h = cold.border_spacing_h;
@@ -967,13 +910,8 @@ impl CssPropertyCache {
                 );
             }
 
-            // Step 2: Apply UA CSS defaults for this node type directly to compact values.
-            // UA defaults have lowest cascade priority — overridden by author CSS below.
-            // THEMED, through the same table `apply_ua_css` reads: the `<hr>`
-            // rule, the native button border and (on the root) the inherited
-            // text colour follow the window's theme here exactly as they do
-            // on the slow path, so the normal-state fast path and the slow
-            // path agree (theme-chain analysis 2026-09-12, R1/I4).
+            // Step 2: Apply themed UA CSS defaults (lowest priority) via the shared `ua_css`
+            // table so the compact fast path and slow cascade agree.
             apply_ua_css_to_compact(
                 nd,
                 i,
@@ -1004,15 +942,8 @@ impl CssPropertyCache {
                 );
             }
 
-            // Step 2.5: Apply global `*` author CSS (overrides UA, overridden by specific rules)
-            // Apply each `*` rule property individually (not bulk-assign) so we only
-            // override properties the `*` rule actually set, preserving UA CSS for others.
-            //
-            // Per CSS spec, `*` matches all ELEMENTS. Text nodes are not elements —
-            // they must only inherit from their parent. Without this check, `* { color: #666 }`
-            // would overwrite the inherited `color: red` on a Text child of `<p>`,
-            // even though `<p>` correctly got red from `p { color: red }`. Nor is a
-            // `::before`: the rules naming it style it, and it inherits from its host.
+            // Step 2.5: Apply global `*` rules to elements only (`star_selects` excludes Text and
+            // pseudo-element nodes so they keep inherited properties), overriding only declared fields.
             if crate::prop_cache::star_selects(nd) {
                 for prop in &self.global_css_props {
                     // (flag already accumulated in the has_global pre-pass)
@@ -1127,27 +1058,17 @@ impl CssPropertyCache {
                 );
             }
 
-            // Scan inline CSS (node_data.style — typically 0-3 properties).
-            // Inline CSS has highest specificity — applied last to override stylesheet.
-            // In CASCADE ORDER, later overwriting earlier: a lower theme rank
-            // (`@theme(xyz:pink)` over `@theme(xyz)` over no block) applies
-            // later, source order among equals - the declaration
-            // `azul_css::css::winning_inline_in` picks on the slow path wins
-            // here - over the inline style AS RESOLVED (`var()` substituted).
+            // Scan resolved inline CSS (`var()` substituted) in cascade order (theme rank, then source
+            // order) matching `azul_css::css::winning_inline_in` so inline rules override stylesheets.
             azul_css::css::inline_in_cascade_order(
                 self.inline_properties(nd, i),
                 rank,
                 &mut inline_in_order,
             );
             for &(prop, conds) in &inline_in_order {
-                // Apply when the conditions hold for the RESTING state:
-                // pseudo-state conditions must be Normal, and every other
-                // condition (viewport/@media, theme, OS...) is evaluated
-                // against the window's dynamic context — the same rule
-                // get_property_slow applies, so the fast path and the slow
-                // path cannot disagree about a conditional property. A
-                // non-pseudo condition also flags the cache, so the window
-                // knows a context change requires a rebuild.
+                // Apply only when conditions hold for the resting state (Normal pseudo-state plus
+                // dynamic `@media`/theme/OS evaluation matching `get_property_slow`), and record
+                // non-pseudo conditions so context changes trigger a rebuild.
                 let is_normal = conds.as_slice().is_empty()
                     || conds.as_slice().iter().all(|c| match c {
                         azul_css::dynamic_selector::DynamicSelector::PseudoState(s) => {
@@ -1201,13 +1122,8 @@ impl CssPropertyCache {
                     continue;
                 };
                 result.uses_viewport_units |= css_property_uses_viewport_units(prop);
-                // Layout-critical props dispatched via single-variant `if let` (direct discriminant
-                // COMPARES, no indirect jump). apply_css_property_to_compact's ~100-arm `match`
-                // lowers to a jump table that remill mis-lifts (never reaches the
-                // right arm) — same class as the CssProperty::clone bug. With the
-                // conversion-clone fix the prop discriminant is now correct, so
-                // these compares match and apply the value; everything else falls back.
-                // (CssProperty is imported at module top.)
+                // Dispatch layout-critical properties via direct `if let` discriminant comparisons
+                // (avoiding a large jump table that remill mis-lifts); remaining props use the full matcher.
                 if let CssProperty::Width(v) = prop {
                     result.tier2_dims[i].width = encode_layout_width(v);
                 } else if let CssProperty::Height(v) = prop {
@@ -1238,10 +1154,8 @@ impl CssPropertyCache {
                 note_line_height(prop, &mut own_line_height);
             }
 
-            // Step 4a: what a state the node is in declares for inherited
-            // properties (`CssPropertyCache::state_inherited_values`): the
-            // children copy this node's slots, so the text in a hovered bar
-            // takes the bar's `:hover` colour. A node at rest has none.
+            // Step 4a: apply active-state inherited properties (`state_inherited_values`) so
+            // descendants inherit active styles such as `:hover` color.
             if let Some(state) = node_states.get(i) {
                 for state_prop in self.state_inherited_values(nd, i, state) {
                     let Some(prop) = compact_value(
@@ -1269,16 +1183,8 @@ impl CssPropertyCache {
                 }
             }
 
-            // Step 4b: user-overridden properties (runtime patches via
-            // `set_css_property` / `restyle_user_property`). The resolver
-            // consults this layer FIRST, so the compact cache must apply it
-            // LAST — the cache is a projection of the same cascade and the
-            // two must agree. Without this step a rebuilt cache resurrected
-            // the pre-patch value: `restyle_user_property` rebuilds the cache
-            // right after recording the override, and the layout fast path
-            // then read the stale display/geometry the patch had just
-            // changed. Same dispatch shape as the inline loop above (the
-            // single-variant `if let`s exist for the remill lift, see there).
+            // Step 4b: apply runtime `user_overridden_properties` last (highest precedence in the
+            // resolver) using the same direct `if let` dispatch so rebuilt caches keep patched values.
             if let Some(user_props) = self.user_overridden_properties.get(i) {
                 for (_, prop) in user_props {
                     let Some(prop) = compact_value(
@@ -1325,10 +1231,8 @@ impl CssPropertyCache {
                 }
             }
 
-            // Resolve font-size from em/percent/pt/etc. to px.
-            // CSS 2.1: inherited font-size is the COMPUTED (px) value, not the specified value.
-            // Pre-order traversal guarantees parent's font_size is already resolved.
-            // A hosted root resolves against its host's size.
+            // Resolve relative `font-size` units (`em`, `%`, `rem`, etc.) to computed `px`
+            // against the already-resolved parent (or host size for a hosted root).
             resolve_font_size_to_px_against(
                 &mut result.tier2_dims,
                 i,
@@ -1336,10 +1240,8 @@ impl CssPropertyCache {
                 root_parent_font_px,
             );
 
-            // `bolder` / `lighter` compute against the parent's weight (CSS
-            // Fonts 4 s2.2): the children copy this slot in Step 1, so they
-            // inherit the number, not the keyword (which made every `<b>` and
-            // its text ask for 900, and a `<b>` in a `<b>` no bolder).
+            // Resolve `bolder` / `lighter` against the parent's weight so descendants inherit the
+            // numeric weight rather than the relative keyword.
             resolve_relative_font_weight(
                 &mut result.tier2b_text,
                 i,
@@ -1347,10 +1249,8 @@ impl CssPropertyCache {
                 root_parent_weight,
             );
 
-            // A `line-height` in `em` / `%` computes to a length against THIS
-            // node's font size, resolved just above (`rem` against the
-            // root's): the children copy this slot in Step 1, so they inherit
-            // the length, not the factor (CSS 2.2 s10.8.1).
+            // Resolve `em`/`%` `line-height` against this node's computed font size (and `rem` against
+            // root) so descendants inherit the resolved length rather than the relative factor.
             if let Some(lh) = own_line_height {
                 result.tier2b_text[i].line_height = encode_line_height(
                     &lh,
@@ -1408,14 +1308,10 @@ impl CssPropertyCache {
     }
 }
 
-// =============================================================================
-// Helpers extracted from build_compact_cache_with_inheritance_debug
-// =============================================================================
+// Compact cache builder helpers
 
-/// Writes into `out` the resting length of every px slot of `dims` that is
-/// the sentinel (`CompactLayoutCache::px_overflow`): what the cascade
-/// answers for the property at rest, when that is an exact length. One
-/// cascade lookup per such slot, here, instead of one per read.
+/// Populates `out` (`CompactLayoutCache::px_overflow`) once per sentinel px slot in `dims`
+/// with the resting cascade length, avoiding repeated cascade lookups on read.
 fn note_px_overflow(
     cache: &CssPropertyCache,
     node_data: &NodeData,
@@ -1462,34 +1358,18 @@ fn note_px_overflow(
     slot!(border_left_width, BorderLeftWidth, get_border_left_width);
 }
 
-/// Apply UA CSS defaults for a node type directly to compact values.
+/// Bitmask of tier-1 slots copied from the parent during inheritance.
 ///
-/// UA defaults have lowest cascade priority — overridden by author CSS.
-/// Which tier-1 bits a node COPIES FROM ITS PARENT — the packed form of "this
-/// property is inherited".
-///
-/// It must hold a slot exactly when that slot's property is `is_inheritable()`.
-/// Getting it wrong is silent in BOTH directions: a missing slot makes every
-/// descendant fall back to the CSS initial value while `get_property_slow` —
-/// which inherits through `computed_values` — still answers correctly, so the
-/// two cascade paths disagree about the computed value. That is the failure
-/// mode that bit the `VirtualView` overflow default. An extra slot inherits a
-/// property CSS says does not.
-///
-/// `every_inheritable_tier1_property_is_actually_inherited` checks the
-/// correspondence slot by slot against `CssPropertyType::is_inheritable`, so a
-/// slot added later cannot quietly omit itself.
+/// Must match `CssPropertyType::is_inheritable` for every tier-1 slot (verified by
+/// `every_inheritable_tier1_property_is_actually_inherited`) so the compact and slow cascade
+/// paths agree.
 pub const INHERITABLE_TIER1_MASK: u64 = (FONT_STYLE_MASK << FONT_STYLE_SHIFT)
     | (TEXT_ALIGN_MASK << TEXT_ALIGN_SHIFT)
     | (VISIBILITY_MASK << VISIBILITY_SHIFT)
     | (WHITE_SPACE_MASK << WHITE_SPACE_SHIFT)
     | (DIRECTION_MASK << DIRECTION_SHIFT)
     | (BORDER_COLLAPSE_MASK << BORDER_COLLAPSE_SHIFT)
-    // `writing-mode` is inheritable per CSS and has had a tier-1 slot all
-    // along, but was never copied from the parent: `writing-mode: vertical-rl`
-    // on a container laid its children out horizontally in the compact path,
-    // while the slow path inherited it correctly. Found by auditing this mask
-    // against `is_inheritable()` — it was the only disagreement.
+    // `writing-mode` is inheritable per CSS; required for compact/slow path parity.
     | (WRITING_MODE_MASK << WRITING_MODE_SHIFT);
 
 #[allow(clippy::too_many_arguments)] // the node, its place, its five compact slots and the DOM's flags
@@ -1511,13 +1391,8 @@ fn apply_ua_css_to_compact(
     >,
     dom_declared_flags: &mut u64,
 ) {
-    // The ONE property-type list both cascade passes walk (`ua_css.rs`); the
-    // per-pass copies this replaced had drifted apart (see its doc). The
-    // document root's own defaults by the ONE rule the slow path shares
-    // (`takes_root_ua_default`: a hosted root inherits its host's instead).
-    // A UA default is as present in the DOM as a declaration (a `::marker`'s
-    // tabular numbers): the readers skip the cascade walk for a type no node
-    // has.
+    // Walk the shared `UA_PROPERTY_TYPES` list (`ua_css.rs`), using `takes_root_ua_default`
+    // for root defaults and updating `dom_declared_flags` for fast-path skip checks.
     for pt in crate::ua_css::UA_PROPERTY_TYPES {
         let is_root =
             crate::prop_cache::takes_root_ua_default(node_index, *pt, inherited_from_host);
@@ -1528,19 +1403,9 @@ fn apply_ua_css_to_compact(
     }
 }
 
-/// Resolve a node's font-size from relative units (em, %, rem, pt) to absolute px.
-/// CSS 2.1: inherited font-size is the COMPUTED (px) value, not the specified value.
-/// Pre-order traversal guarantees parent's `font_size` is already resolved.
-///
-/// Node `node_idx`'s `font-weight` slot holding `bolder` / `lighter` becomes the
-/// weight it computes to against its parent's slot (`StyleFontWeight::computed`).
-/// A slot copied from the parent is already a number (the parent was computed
-/// first: pre-order arena), so a keyword here is always the node's OWN
-/// declaration.
-///
-/// `root_parent` is the weight slot a node WITHOUT a parent computes against:
-/// `None` (the `normal` weight) for a document's root, the host's slot for a
-/// hosted root (`CssPropertyCache::inherited_from_host`).
+/// Resolves `bolder` / `lighter` in `text[node_idx].font_weight` against the parent's
+/// already-computed numeric slot (pre-order arena), using `root_parent` when there is no
+/// parent (`None` for a document root, or the host's slot for a hosted root).
 fn resolve_relative_font_weight(
     text: &mut [CompactTextProps],
     node_idx: usize,
@@ -1570,10 +1435,8 @@ fn resolve_font_size_to_px(
     resolve_font_size_to_px_against(tier2_dims, node_idx, parent_id, 16.0);
 }
 
-/// [`resolve_font_size_to_px`], a node WITHOUT a parent resolving its `em`
-/// and `%` against `root_parent_px`: the 16px initial value for a
-/// document's root, the host's computed size for a hosted root
-/// (`CssPropertyCache::inherited_from_host`).
+/// Like [`resolve_font_size_to_px`], resolving root `em`/`%` against `root_parent_px`
+/// (`16.0` for a document root, or the host's computed font size for a hosted root).
 fn resolve_font_size_to_px_against(
     tier2_dims: &mut [CompactNodeProps],
     node_idx: usize,
@@ -1589,11 +1452,8 @@ fn resolve_font_size_to_px_against(
         _ => return,
     };
 
-    // AUDIT: pre-order arena assumed — the parent's font-size is already
-    // resolved to px only when `pid < node_idx`. Use checked `get` so an
-    // out-of-bounds parent ref cannot panic, and require `pid < node_idx` so a
-    // forward reference falls back to the 16px CSS initial value instead of
-    // reading an unresolved (still em/%) parent value.
+    // Pre-order arena invariant: only trust parent `font_size` when `pid < node_idx` and
+    // in bounds, otherwise fall back to `root_parent_px` instead of reading an unresolved value.
     let parent_font_size_px = parent_id.map_or(root_parent_px, |pid| {
         let pi = pid.index();
         debug_assert!(
@@ -1615,12 +1475,8 @@ fn resolve_font_size_to_px_against(
         SizeMetric::Em => pv.number.get() * parent_font_size_px,
         SizeMetric::Percent => pv.number.get() / 100.0 * parent_font_size_px,
         SizeMetric::Rem => {
-            // rem = the ROOT element's font size. For the root itself that is circular,
-            // so CSS resolves root rem against the 16px INITIAL value (Selectors/Values:
-            // "when specified on the root element, rem refers to the initial value").
-            // tier2_dims[0] IS the root's slot, but while resolving the root it still
-            // holds the root's own unresolved raw rem — so `html { font-size: 2rem }`
-            // computed 2*2 = 4px instead of 2*16 = 32px.
+            // `rem` on the root element resolves against the 16px initial value rather than
+            // `tier2_dims[0]`, which still holds the root's unresolved `rem` factor.
             let rem_base = if parent_id.is_none() {
                 16.0
             } else {
@@ -1631,34 +1487,23 @@ fn resolve_font_size_to_px_against(
             };
             rem_base * pv.number.get()
         }
-        // The absolute units, by the one conversion the cascade's computed
-        // values use too (`PixelValue::absolute_px`): 1in = 96px, 1cm =
-        // 96px / 2.54, 1mm = 96px / 25.4, 1pt = 96px / 72. A catch-all arm
-        // stood here and kept the bare number of every unit but em, %, rem
-        // and pt: `font-size: 1in` was 1 px in this slot - the size the text
-        // is shaped at and its style's font size (`get_style_properties`) -
-        // and 96 px in the cascade, which the layout's `em` lengths and the
-        // font collector read. No arm is a catch-all now: a new `SizeMetric`
-        // does not compile until it is given an answer here.
+        // Convert all absolute units via `PixelValue::absolute_px` to match the slow cascade;
+        // kept exhaustive (no catch-all arm) so new `SizeMetric` variants must be handled explicitly.
         SizeMetric::Px | SizeMetric::Pt | SizeMetric::In | SizeMetric::Cm | SizeMetric::Mm => {
             let Some(px) = pv.absolute_px() else {
                 return;
             };
             px
         }
-        // The viewport units cannot be resolved here (the cache is built
-        // without a viewport): the slot keeps the number it always kept for
-        // them. That `font-size: 5vw` is laid out as 5 px text is the known
-        // gap `tests/resize_relayout_bug.rs` describes
-        // (`vw_font_size_sets_the_viewport_units_flag`), not a unit this
-        // match forgot.
+        // Viewport units cannot be resolved without viewport dimensions; kept as raw numbers
+        // (`vw_font_size_sets_the_viewport_units_flag` in `tests/resize_relayout_bug.rs`).
         SizeMetric::Vw | SizeMetric::Vh | SizeMetric::Vmin | SizeMetric::Vmax => pv.number.get(),
     };
     tier2_dims[node_idx].font_size =
         encode_pixel_value_u32(&azul_css::props::basic::pixel::PixelValue::px(resolved_px));
 }
 
-/// Guards of the audit's text area (A8-39) for [`resolve_font_size_to_px_against`].
+/// Regression tests for [`resolve_font_size_to_px_against`] unit resolution.
 #[cfg(test)]
 mod audit_a8_tests {
     use azul_css::{
@@ -1681,19 +1526,8 @@ mod audit_a8_tests {
         decode_pixel_value_u32(dims[1].font_size).expect("a length, not a sentinel")
     }
 
-    /// A8-39. A font size in an absolute unit is its px in the compact slot,
-    /// the same px the cascade computes (one conversion for both).
-    ///
-    /// Hand-computed (CSS Values 3, 5.2; 1in = 96px): 1in = 96; 72pt = 72 x
-    /// 96 / 72 = 96; 2.54cm = 2.54 x 96 / 2.54 = 96; 25.4mm = 25.4 x 96 / 25.4
-    /// = 96; 6pc = 72pt = 96; 101.6Q = 25.4mm = 96; 0.5in = 48. Before: the
-    /// slot kept the bare number - 1, 2.54, 25.4 px (pt alone was converted),
-    /// and `6pc` / `101.6Q` were no lengths at all.
-    ///
-    /// Mutation: the absolute arm of `resolve_font_size_to_px_against` as
-    /// `pv.number.get()` gives 1 px for `1in`; `SizeMetric::Cm` as
-    /// `number * IN_TO_PX` in `absolute_length_to_px` gives 243.84 px for
-    /// `2.54cm`.
+    /// Absolute font-size units (`in`, `pt`, `cm`, `mm`, `pc`, `Q`) convert to `px` in the
+    /// compact slot identically to `PixelValue::absolute_px`.
     #[test]
     fn a_font_size_in_an_absolute_unit_is_its_px_in_the_compact_slot() {
         for (css, px) in [
@@ -1727,9 +1561,8 @@ mod audit_a8_tests {
         }
     }
 
-    /// A8-39: what the absolute units leave alone. A relative size still
-    /// resolves against the parent (2em of 20 px = 40 px), and no relative or
-    /// viewport unit has an absolute px.
+    /// Relative and viewport font-size units resolve against the parent and return `None` from
+    /// `absolute_px`.
     #[test]
     fn a_relative_font_size_has_no_absolute_px() {
         assert_eq!(resolved(PixelValue::em(2.0)).number.get(), 40.0);
@@ -1752,15 +1585,11 @@ mod audit_a8_tests {
 /// initial `medium`, 16px.
 const DEFAULT_LINE_HEIGHT_ROOT_PX: f32 = 16.0;
 
-/// Encode a `line-height` into its compact slot ([`decode_line_height`]).
+/// Encodes `line-height` into its compact slot ([`decode_line_height`]).
 ///
-/// `font_size_px` is the font size of the node that DECLARES the value: with
-/// it, an `em` or a percentage is computed to the px length its descendants
-/// inherit (CSS 2.2 s10.8.1 - they copy the slot); without it (`None`, a
-/// caller that does not know it yet) it is stored as its factor. A number is
-/// stored as the number (inherited as such), `rem` against
-/// `root_font_size_px`, and the viewport units - unknown here - as
-/// `I16_AUTO`: read the cascade.
+/// When `font_size_px` is `Some`, `em`/`%` values compute to an inheritable `px` length;
+/// when `None`, they are stored as a factor. Numbers stay unitless, `rem` scales against
+/// `root_font_size_px`, and viewport units encode as `I16_AUTO` (cascade fallback).
 fn encode_line_height(
     lh: &azul_css::props::style::text::StyleLineHeight,
     font_size_px: Option<f32>,
@@ -1819,20 +1648,10 @@ const fn note_line_height(
     }
 }
 
-/// Does this property's value use a viewport-relative unit (vw/vh/vmin/vmax)?
+/// Returns `true` if `prop` uses viewport units (`vw`, `vh`, `vmin`, `vmax`) across
+/// compact-encoded pixel properties (feeds `CompactLayoutCache::uses_viewport_units`).
 ///
-/// Feeds `CompactLayoutCache::uses_viewport_units` from the property loops of
-/// `build_compact_cache_with_inheritance` — one call per (node, property), on
-/// data the loops are already iterating. See that field's docs for what the
-/// flag buys (solver3 skips per-resize invalidation of every inline collection
-/// for the overwhelming majority of documents that never mention a viewport
-/// unit).
-///
-/// Coverage = the pixel-carrying properties the compact cache itself encodes,
-/// which is a superset of what inline collection/measurement reads (the only
-/// consumer). `calc()` widths/heights are flagged CONSERVATIVELY without
-/// walking the AST — a false positive merely keeps the old always-invalidate
-/// behaviour.
+/// `calc()` widths and heights are flagged conservatively without walking the AST.
 fn css_property_uses_viewport_units(prop: &CssProperty) -> bool {
     use azul_css::props::basic::{length::SizeMetric, pixel::PixelValue};
     const fn pv(p: &PixelValue) -> bool {
@@ -1896,18 +1715,12 @@ fn css_property_uses_viewport_units(prop: &CssProperty) -> bool {
     }
 }
 
-// =============================================================================
-// Direct CssProperty → compact field writer
-// =============================================================================
+// Direct CssProperty -> compact field writer
 
-/// Apply a single `CssProperty` directly to the compact representation.
-/// Called once per property per node — replaces the old 56+ getter approach.
+/// Applies a single `CssProperty` directly to the compact node slots.
 #[inline]
-// The scrollbar-* and counter-* arms have identical bodies
-// (`if v.get_property().is_some() { flags |= … }`) but each variant wraps a
-// DIFFERENT value type (StyleBackgroundContentValue, LayoutScrollbarWidthValue,
-// StyleScrollbarColorValue, CounterResetValue, CounterIncrementValue, …), so an
-// or-pattern binding `v` cannot be expressed across them.
+// Each `scrollbar-*` / `counter-*` variant wraps a distinct value type, so an or-pattern
+// binding cannot share a single arm.
 #[allow(clippy::match_same_arms)]
 // fixed-point encoders: z-index / line-height are range-checked before the
 // narrowing cast, and opacity is clamped to [0,1] then scaled to [0,254] (u8).
@@ -1949,15 +1762,8 @@ fn apply_css_property_to_compact(
         CssProperty::OverflowY(v) => {
             set_tier1!(v, OVERFLOW_Y_SHIFT, OVERFLOW_MASK, layout_overflow_to_u8);
         }
-        // +spec:overflow:17654b - overflow-block / overflow-inline resolve to
-        // the physical axis through the writing mode. Application is in
-        // declaration order (a later physical declaration overwrites the
-        // same tier1 slot and vice versa), which is exactly CSS's
-        // equal-specificity last-wins rule for logical/physical pairs. The
-        // writing mode is read from tier1 AT THIS POINT: the inherited value
-        // is already present (inheritance runs first), so only the exotic
-        // "writing-mode declared AFTER a logical overflow on the SAME node"
-        // ordering maps against the pre-declaration mode.
+        // +spec:overflow:17654b - Map logical `overflow-block`/`overflow-inline` to the physical
+        // axis using the writing mode currently in `tier1` (last-wins in declaration order).
         CssProperty::OverflowBlock(v) => {
             if let Some(val) = v.get_property() {
                 let wm_bits = ((*tier1 >> WRITING_MODE_SHIFT) & WRITING_MODE_MASK) as u8;
@@ -2063,10 +1869,8 @@ fn apply_css_property_to_compact(
             VERTICAL_ALIGN_MASK,
             style_vertical_align_to_u8
         ),
-        // `cursor` is INHERITABLE and is resolved on every mouse move to pick
-        // the pointer shape, so it wants a flat per-node read. It is NOT in
-        // the tier-1 word: that word is full, and the bit range it was given
-        // belonged to `align-self`, so writing a cursor re-aligned the node.
+        // `cursor` is stored in `CompactNodePropsCold::cursor` because the tier-1 word is full
+        // (those bits belong to `align-self`).
         CssProperty::Cursor(v) => {
             if let Some(exact) = v.get_property() {
                 cold.cursor = cursor_to_u8(*exact);
@@ -2228,8 +2032,7 @@ fn apply_css_property_to_compact(
                 match exact {
                     LayoutZIndex::Auto => cold.z_index = I16_AUTO,
                     LayoutZIndex::Integer(z) => {
-                        // Two-sided (see the tier2_cold path above): a large negative z
-                        // used to wrap positive via `*z as i16`. Escape both ends.
+                        // Range-check both ends so large negative z-index values do not wrap positive.
                         cold.z_index = if *z >= -32768 && *z < i32::from(I16_SENTINEL_THRESHOLD) {
                             *z as i16
                         } else {
@@ -2307,9 +2110,8 @@ fn apply_css_property_to_compact(
             }
         }
         CssProperty::TextColor(v) => {
-            // A CSS-wide keyword (`initial`, `inherit`) is no colour this tier
-            // can hold: 0 sends the reader to the cascade, which resolves it,
-            // instead of keeping the colour inherited before it.
+            // CSS-wide keywords encode as 0 so readers fall back to the cascade instead of keeping
+            // the inherited color.
             text.text_color = v.get_property().map_or(0, |color| {
                 let c = &color.inner;
                 (u32::from(c.r) << 24)
@@ -2330,10 +2132,8 @@ fn apply_css_property_to_compact(
         }
         CssProperty::LineHeight(v) => {
             if let Some(lh) = v.get_property() {
-                // No font size is known here: an `em` / percentage is stored
-                // as its factor for now, and the inheritance builder
-                // re-encodes the node's own declaration once its font size
-                // is resolved (`encode_line_height`).
+                // Store `em`/`%` as a factor here; the inheritance builder re-encodes it once this
+                // node's font size is resolved.
                 text.line_height = encode_line_height(lh, None, DEFAULT_LINE_HEIGHT_ROOT_PX);
             }
         }
@@ -2436,9 +2236,8 @@ fn apply_css_property_to_compact(
             }
         }
 
-        // Any scrollbar customisation sets the single `has_any_scrollbar_css`
-        // bit. When unset, get_scrollbar_style can bail to UA defaults without
-        // doing 8 cascade walks.
+        // Any scrollbar customization sets `EXTRA_FLAG_HAS_SCROLLBAR_CSS` so `get_scrollbar_style`
+        // can return UA defaults directly when unset.
         CssProperty::ScrollbarTrack(v) => {
             if v.get_property().is_some() {
                 cold.extra_flags |= EXTRA_FLAG_HAS_SCROLLBAR_CSS;
@@ -2538,9 +2337,8 @@ fn apply_css_property_to_compact(
     }
 }
 
-/// Node `index`'s declaration `prop` as its compact slots take it: a CSS-wide keyword is the
-/// value it stands for ([`CssPropertyCache::css_wide_value_of`]); a keyword that stands for
-/// the initial value resets the property's slots instead and gives nothing to apply.
+/// Resolves CSS-wide keywords on `prop` via [`CssPropertyCache::css_wide_value_of`]; returns
+/// `None` after resetting the property's compact slots when the resolved value is `initial`.
 #[allow(clippy::too_many_arguments)] // the declaration, its node and the node's slots
 fn compact_value<'a>(
     cache: &'a CssPropertyCache,
@@ -2566,10 +2364,8 @@ fn compact_value<'a>(
     None
 }
 
-/// Puts the slots of property `ty` back to what a node that declares nothing and inherits
-/// nothing holds: the property's initial value as the readers know it. The presence bits
-/// (a background, a shadow, a transform, scrollbar rules...) stay: a set bit only sends the
-/// reader to the cascade, which answers the initial value then.
+/// Resets the compact slots for `ty` to their CSS initial values while preserving presence
+/// flags (which fall back to the slow cascade).
 #[allow(clippy::too_many_lines)] // one arm per property the compact slots hold
 #[allow(clippy::cast_possible_truncation)] // the writing-mode slot is three bits
 fn reset_compact_property(
@@ -2715,10 +2511,8 @@ fn reset_compact_property(
     }
 }
 
-/// OR the DOM-level declared-flag for rarely-set text properties. Called once
-/// per property per node so that when a flag bit is clear, callers
-/// (e.g. `translate_to_text3_constraints`) can skip the cascade walk and use
-/// the default value — the slow walk would never find a declaration anyway.
+/// Sets the DOM-level declared bit for rarely used text properties so callers such as
+/// `translate_to_text3_constraints` can skip cascade walks when clear.
 #[allow(clippy::too_many_lines)] // large but cohesive: one arm per declared-flag property
 fn update_dom_declared_flags(prop: &CssProperty, flags: &mut u64) {
     // Only mark if the property value is actually "set" (not Auto/Initial/etc.).
@@ -2990,9 +2784,7 @@ fn update_dom_declared_flags(prop: &CssProperty, flags: &mut u64) {
     }
 }
 
-// =============================================================================
-// Helper encoders for dimension properties
-// =============================================================================
+// Dimension property encoder helpers
 
 /// Encode a `GridLine` into i16: `Auto=I16_AUTO`, Line(n)=n, Span(n)=-(n).
 /// Named lines fall back to `I16_SENTINEL` (not compact-encodable).
@@ -3127,8 +2919,8 @@ impl_has_inner_pixel!(
     azul_css::props::style::text::StyleTabSize
 );
 
-/// Encode a `CssPropertyValue`<T> where T wraps a `PixelValue`, as i16 (×10 resolved px).
-/// Delegates to the canonical `azul_css::compact_cache::encode_css_pixel_as_i16`.
+/// Encodes a `CssPropertyValue<T>` wrapping a `PixelValue` as tenths of a pixel (`i16`),
+/// delegating to `azul_css::compact_cache::encode_css_pixel_as_i16`.
 fn encode_css_pixel_as_i16<T: HasInnerPixelValue>(val: &CssPropertyValue<T>) -> i16 {
     let mapped = match val {
         CssPropertyValue::Exact(inner) => CssPropertyValue::Exact(inner.get_inner_pixel()),
@@ -3141,11 +2933,8 @@ fn encode_css_pixel_as_i16<T: HasInnerPixelValue>(val: &CssPropertyValue<T>) -> 
     azul_css::compact_cache::encode_css_pixel_as_i16(&mapped)
 }
 
-/// One axis of `border-spacing` for its slot: px in tenths; any other unit (`0.5em`) or a
-/// length beyond the slot as the sentinel, which sends the table's reader to the cascade.
-///
-/// A spacing in another unit used to leave the slot at its default, 0, which the reader
-/// takes for "0 px": `border-spacing: 0.5em` was no spacing at all.
+/// Encodes one `border-spacing` axis in tenths of a `px`, returning `I16_SENTINEL` for
+/// non-`px` units or out-of-range lengths so readers fall back to the cascade.
 fn encode_border_spacing_i16(spacing: azul_css::props::basic::pixel::PixelValue) -> i16 {
     if spacing.metric == SizeMetric::Px {
         encode_resolved_px_i16(spacing.number.get())
@@ -3154,15 +2943,8 @@ fn encode_border_spacing_i16(spacing: azul_css::props::basic::pixel::PixelValue)
     }
 }
 
-/// `tab-size` for its slot: the declared count of spaces in tenths (`tab-size: 4`, which the
-/// parser keeps as `4em`); a LENGTH (`tab-size: 30px`, the distance between the tab stops) is
-/// the `auto` code - the slot cannot hold it, and the reader asks the cascade. The keywords as
-/// before.
-///
-/// Encoded as a px length it was the sentinel for every `tab-size: <number>` (an `em` is no
-/// px), and the sentinel reads as the default: a declared tab size was 8 at rest and the
-/// declared one only in another state. Encoded as the declared number whatever its unit, a
-/// length was read as that many spaces (`30px` was 30 spaces).
+/// Encodes `tab-size` space counts (`em` unit from number parsing) in tenths of a unit, or
+/// `I16_AUTO` for explicit lengths (e.g. `30px`) so readers fall back to the cascade.
 fn encode_tab_size_i16<T: HasInnerPixelValue>(val: &CssPropertyValue<T>) -> i16 {
     match val {
         CssPropertyValue::Exact(inner) => {
@@ -3203,7 +2985,7 @@ fn encode_margin_px_slot<T: HasInnerPixelValue>(val: &CssPropertyValue<T>) -> Px
     encode_css_pixel_as_px_slot(val)
 }
 
-/// Encode `CssPropertyValue`<LayoutFlexBasis> — `LayoutFlexBasis` is Auto | Exact(PixelValue).
+/// Encodes `CssPropertyValue<LayoutFlexBasis>` (`Auto | Exact(PixelValue)`) into its `u32` slot.
 fn encode_flex_basis(val: &CssPropertyValue<LayoutFlexBasis>) -> u32 {
     match val {
         CssPropertyValue::Exact(fb) => match fb {

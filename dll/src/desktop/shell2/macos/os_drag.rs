@@ -1,17 +1,9 @@
-//! A node drag that leaves the window becomes the system's drag session, so
-//! its files, text or image can be dropped on Finder, the desktop or another
-//! application.
+//! Bridges out-of-window node drags to AppKit `NSDraggingSession` for OS drop targets.
 //!
-//! While the pointer is inside the window the drag is the engine's own: drop
-//! targets, `:drag-over`, the drag image the app renders. When it leaves and
-//! the drag carries something another application can take
-//! (`common::clipboard::drag_data_to_clipboard_content`), the window starts
-//! an `NSDraggingSession` from its view with the same content as pasteboard
-//! items - a copy of the content, published the way the clipboard publishes
-//! it - each file shown with its Finder icon. AppKit tracks the pointer from
-//! then on and keeps the button's release; when the session ends, the node
-//! drag ends as a release ends it, with what the drop did as its drop effect
-//! (`DragEnd`: copy, move, link or none).
+//! While the pointer stays inside the window, the engine handles drag-over and custom drag
+//! visuals. Once it leaves with exportable drag data, this starts an `NSDraggingSession`
+//! publishing pasteboard items with Finder file icons; AppKit owns tracking and `mouseUp:`
+//! until [`Window::os_drag_ended`] concludes the node drag with the reported [`DropEffect`].
 
 use azul_core::{
     drag::{DragEffect, DropEffect},
@@ -206,9 +198,7 @@ fn drag_icon(file: Option<&str>) -> Option<Retained<NSImage>> {
 mod tests {
     use super::*;
 
-    /// What Finder answers is what the source's `DragEnd` reads: a move (the
-    /// same volume), a copy (another volume, or Option held), a link (an
-    /// alias), nothing (dropped where nothing takes it, or Escape).
+    /// Maps Finder/AppKit `NSDragOperation` flags to `DropEffect` (move, copy, link, or none).
     #[test]
     fn the_drop_effect_is_what_the_session_says_the_drop_did() {
         assert_eq!(drop_effect_of(NSDragOperation::Move), DropEffect::Move);

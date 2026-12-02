@@ -428,7 +428,7 @@ fn leading_ident(s: &str) -> &str {
 /// `object.m(..)` of the body, else `<path>::m(..)` for one of the class's
 /// `paths`. None for any other body (a free function, a field access, an
 /// expression the scan cannot read).
-fn called_method<'a>(fn_body: &'a str, paths: &[&str]) -> Option<&'a str> {
+pub(crate) fn called_method<'a>(fn_body: &'a str, paths: &[&str]) -> Option<&'a str> {
     let mut from = 0;
     while let Some(pos) = fn_body[from..].find("object.") {
         let at = from + pos;
@@ -450,6 +450,42 @@ fn called_method<'a>(fn_body: &'a str, paths: &[&str]) -> Option<&'a str> {
             let name = leading_ident(rest);
             if !name.is_empty() && rest[name.len()..].starts_with('(') {
                 return Some(name);
+            }
+        }
+        if let Some(short) = path.rsplit("::").next() {
+            let short_needle = format!("{short}::");
+            let mut sfrom = 0;
+            while let Some(pos) = fn_body[sfrom..].find(&short_needle) {
+                let at = sfrom + pos;
+                let whole_word = fn_body[..at]
+                    .chars()
+                    .next_back()
+                    .map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '_'));
+                if whole_word {
+                    let rest = &fn_body[at + short_needle.len()..];
+                    let name = leading_ident(rest);
+                    if !name.is_empty() && rest[name.len()..].starts_with('(') {
+                        return Some(name);
+                    }
+                }
+                sfrom = at + short_needle.len();
+            }
+            let var_prefix = format!("{}.", short.to_lowercase());
+            let mut vfrom = 0;
+            while let Some(pos) = fn_body[vfrom..].find(&var_prefix) {
+                let at = vfrom + pos;
+                let whole_word = fn_body[..at]
+                    .chars()
+                    .next_back()
+                    .map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '_'));
+                if whole_word {
+                    let rest = &fn_body[at + var_prefix.len()..];
+                    let name = leading_ident(rest);
+                    if !name.is_empty() && rest[name.len()..].starts_with('(') {
+                        return Some(name);
+                    }
+                }
+                vfrom = at + var_prefix.len();
             }
         }
     }
@@ -1386,7 +1422,7 @@ pub fn generate_add_entries_patch(
     classes.insert(type_name.to_string(), class_patch);
 
     let mut modules = BTreeMap::new();
-    modules.insert(module_name.to_string(), ModulePatch { classes });
+    modules.insert(module_name.to_string(), ModulePatch { doc: None, classes });
 
     let mut versions = BTreeMap::new();
     versions.insert(version.to_string(), VersionPatch { modules });
@@ -1428,7 +1464,7 @@ pub fn generate_remove_entries_patch(
     classes.insert(type_name.to_string(), class_patch);
 
     let mut modules = BTreeMap::new();
-    modules.insert(module_name.to_string(), ModulePatch { classes });
+    modules.insert(module_name.to_string(), ModulePatch { doc: None, classes });
 
     let mut versions = BTreeMap::new();
     versions.insert(version.to_string(), VersionPatch { modules });
@@ -1446,7 +1482,7 @@ pub fn generate_remove_type_patch(type_name: &str, module_name: &str, version: &
     classes.insert(type_name.to_string(), class_patch);
 
     let mut modules = BTreeMap::new();
-    modules.insert(module_name.to_string(), ModulePatch { classes });
+    modules.insert(module_name.to_string(), ModulePatch { doc: None, classes });
 
     let mut versions = BTreeMap::new();
     versions.insert(version.to_string(), VersionPatch { modules });
@@ -1815,6 +1851,7 @@ fn function_data_for_call(method: &MethodDef, class_name: &str, call: String) ->
         // Curated by hand in api.json; a diff-derived function has none.
         priority: None,
         fn_args,
+        arg_docs: None,
         returns,
         fn_body,
         use_patches: None,
@@ -2470,6 +2507,491 @@ fn collect_types_from_type_str(type_str: &str, out: &mut Vec<String>) {
     }
 }
 
+/// Normalize extracted doc comment lines by trimming trailing whitespace and
+/// stripping leading/trailing empty lines. An empty vec means "no doc comment".
+pub(crate) fn normalize_doc_lines(lines: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = lines.iter().map(|s| s.trim_end().to_string()).collect();
+    while out.first().is_some_and(|l| l.is_empty()) {
+        out.remove(0);
+    }
+    while out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+    out
+}
+
+fn free_fn_call_path(fn_body: &str, class_paths: &[&str]) -> Option<String> {
+    let trimmed = fn_body.trim();
+    if called_method(trimmed, class_paths).is_some() {
+        return None;
+    }
+    let open = trimmed.find('(')?;
+    let callee = trimmed[..open].trim();
+    if callee.contains("::")
+        && callee
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+    {
+        Some(callee.to_string())
+    } else {
+        None
+    }
+}
+
+fn resolve_rust_fn_doc<'a>(
+    index: &'a TypeIndex,
+    def: &'a TypeDefinition,
+    external: &str,
+    fn_body: Option<&str>,
+) -> Option<&'a [String]> {
+    let body = fn_body?;
+    let paths = [external, def.full_path.as_str()];
+    if let Some(rust_name) = called_method(body, &paths) {
+        let method = def
+            .methods
+            .iter()
+            .find(|m| m.name == rust_name && m.from_trait.is_none())
+            .or_else(|| def.methods.iter().find(|m| m.name == rust_name))?;
+        return Some(&method.doc);
+    }
+    if let Some(free_path) = free_fn_call_path(body, &paths) {
+        if let Some(doc) = index.get_free_fn_doc(&free_path) {
+            return Some(doc);
+        }
+        if let Some((type_path, method_name)) = free_path.rsplit_once("::") {
+            if let Some(target_def) = index.get_by_path(type_path) {
+                let method = target_def
+                    .methods
+                    .iter()
+                    .find(|m| m.name == method_name && m.from_trait.is_none())
+                    .or_else(|| target_def.methods.iter().find(|m| m.name == method_name))?;
+                return Some(&method.doc);
+            }
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedDocSections {
+    /// Summary and remaining sections with `# Arguments` / `# Returns` stripped.
+    pub summary: Vec<String>,
+    /// Bullet items from `# Arguments` / `# Parameters` in parameter order.
+    pub args: Vec<Vec<String>>,
+    /// Return description lines from `# Returns`, if non-empty.
+    pub returns: Option<Vec<String>>,
+}
+
+fn parse_markdown_heading(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('#') {
+        return None;
+    }
+    let after_hashes = trimmed.trim_start_matches('#');
+    if !after_hashes.chars().next().is_some_and(|c| c.is_ascii_whitespace()) {
+        return None;
+    }
+    Some(after_hashes.trim().to_ascii_lowercase())
+}
+
+fn split_leading_arg_label(s: &str) -> Option<(&str, &str, bool)> {
+    if let Some(after_tick) = s.strip_prefix('`') {
+        let close = after_tick.find('`')?;
+        let ident = &after_tick[..close];
+        if ident.is_empty() || !ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return None;
+        }
+        let after = after_tick[close + 1..].trim_start();
+        for sep in [": ", ":", "- ", "-- ", "\u{2014} "] {
+            if let Some(rest) = after.strip_prefix(sep) {
+                return Some((ident, rest.trim_start(), true));
+            }
+        }
+        if after == "-" {
+            return Some((ident, "", true));
+        }
+        return None;
+    }
+    let ident = leading_ident(s);
+    if ident.is_empty() {
+        return None;
+    }
+    let after = s[ident.len()..].trim_start();
+    for sep in [": ", "- "] {
+        if let Some(rest) = after.strip_prefix(sep) {
+            return Some((ident, rest.trim_start(), false));
+        }
+    }
+    None
+}
+
+fn strip_redundant_arg_prefix(first_line: &str, expected_name: Option<&str>) -> String {
+    if let Some((ident, rest, was_backticked)) = split_leading_arg_label(first_line) {
+        let matches_expected = expected_name == Some(ident);
+        let looks_like_unnamed_snake_param = expected_name.is_none()
+            && was_backticked
+            && ident
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        if matches_expected || looks_like_unnamed_snake_param {
+            return rest.to_string();
+        }
+    }
+    first_line.to_string()
+}
+
+/// Extract `# Arguments` (or `# Parameters`) ordered bullets and `# Returns` prose from a Rust
+/// doc comment, returning the remaining lines as `summary`.
+pub(crate) fn parse_doc_sections(
+    lines: &[String],
+    param_names: &[Option<&str>],
+) -> ParsedDocSections {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Section {
+        Summary,
+        Args,
+        Returns,
+    }
+
+    struct RawBullet {
+        content_indent: usize,
+        lines: Vec<String>,
+    }
+
+    let mut summary_raw: Vec<String> = Vec::new();
+    let mut returns_raw: Vec<String> = Vec::new();
+    let mut bullets: Vec<RawBullet> = Vec::new();
+    let mut base_indent: Option<usize> = None;
+    let mut section = Section::Summary;
+    let mut in_code_block = false;
+
+    for line in lines {
+        let trimmed_start = line.trim_start();
+        if trimmed_start.starts_with("```") {
+            in_code_block = !in_code_block;
+        }
+        if !in_code_block {
+            if let Some(heading) = parse_markdown_heading(line) {
+                section = match heading.as_str() {
+                    "arguments" | "parameters" => Section::Args,
+                    "returns" | "return value" => Section::Returns,
+                    _ => {
+                        summary_raw.push(line.trim_end().to_string());
+                        Section::Summary
+                    }
+                };
+                continue;
+            }
+        }
+        match section {
+            Section::Summary => summary_raw.push(line.trim_end().to_string()),
+            Section::Returns => returns_raw.push(line.trim_end().to_string()),
+            Section::Args => {
+                if trimmed_start.is_empty() {
+                    continue;
+                }
+                let indent = line.len() - trimmed_start.len();
+                let bullet_body = trimmed_start
+                    .strip_prefix("- ")
+                    .or_else(|| trimmed_start.strip_prefix("* "));
+                let is_top_bullet =
+                    bullet_body.is_some() && base_indent.map_or(true, |b| indent <= b + 1);
+                if is_top_bullet {
+                    base_indent.get_or_insert(indent);
+                    bullets.push(RawBullet {
+                        content_indent: indent + 2,
+                        lines: vec![bullet_body.unwrap_or("").trim_start().to_string()],
+                    });
+                } else if let Some(last) = bullets.last_mut() {
+                    let dedented = if indent >= last.content_indent {
+                        &line.trim_end()[last.content_indent..]
+                    } else {
+                        line.trim()
+                    };
+                    last.lines.push(dedented.to_string());
+                }
+            }
+        }
+    }
+
+    // If a method doc explicitly included a leading `self` bullet before the non-self arguments,
+    // drop it so the remaining bullets line up with `param_names`.
+    let mut start = 0usize;
+    if bullets.len() == param_names.len() + 1 {
+        if let Some(first_bullet) = bullets.first().and_then(|b| b.lines.first()) {
+            if split_leading_arg_label(first_bullet).is_some_and(|(ident, _, _)| ident == "self") {
+                start = 1;
+            }
+        }
+    }
+
+    let mut args = Vec::new();
+    for (idx, bullet) in bullets.into_iter().skip(start).enumerate() {
+        let expected_name = param_names.get(idx).copied().flatten();
+        let mut norm = normalize_doc_lines(&bullet.lines);
+        if let Some(first) = norm.first_mut() {
+            *first = strip_redundant_arg_prefix(first, expected_name);
+        }
+        let cleaned = normalize_doc_lines(&norm);
+        args.push(cleaned);
+    }
+
+    // Collapse runs of >1 blank lines left behind when sections are stripped from the middle.
+    let mut collapsed_summary: Vec<String> = Vec::with_capacity(summary_raw.len());
+    for line in normalize_doc_lines(&summary_raw) {
+        if line.is_empty() && collapsed_summary.last().is_some_and(|l| l.is_empty()) {
+            continue;
+        }
+        collapsed_summary.push(line);
+    }
+
+    let returns_norm = normalize_doc_lines(&returns_raw);
+    ParsedDocSections {
+        summary: collapsed_summary,
+        args,
+        returns: (!returns_norm.is_empty()).then_some(returns_norm),
+    }
+}
+
+fn diff_function_docs(
+    is_constructor: bool,
+    fn_name: &str,
+    fdata: &FunctionData,
+    raw_src: &[String],
+    changes: &mut Vec<super::patch_format::ModifyChange>,
+) {
+    use super::patch_format::ModifyChange;
+
+    let param_names: Vec<&str> = fdata
+        .fn_args
+        .iter()
+        .flat_map(|m| m.keys())
+        .filter(|k| k.as_str() != "self")
+        .map(|k| k.as_str())
+        .collect();
+    let expected: Vec<Option<&str>> = param_names.iter().copied().map(Some).collect();
+    let parsed = parse_doc_sections(raw_src, &expected);
+
+    let api_doc = normalize_doc_lines(fdata.doc.as_deref().unwrap_or(&[]));
+    if parsed.summary != api_doc {
+        changes.push(if is_constructor {
+            ModifyChange::SetConstructorDoc {
+                ctor_name: fn_name.to_string(),
+                doc: parsed.summary,
+            }
+        } else {
+            ModifyChange::SetFunctionDoc {
+                fn_name: fn_name.to_string(),
+                doc: parsed.summary,
+            }
+        });
+    }
+
+    let mut desired_args: indexmap::IndexMap<&str, Vec<String>> = indexmap::IndexMap::new();
+    for (param, arg_doc) in param_names.iter().zip(parsed.args.into_iter()) {
+        if !arg_doc.is_empty() {
+            desired_args.insert(*param, arg_doc);
+        }
+    }
+    let current_args = fdata.arg_docs.as_ref();
+    for (param, desired_doc) in &desired_args {
+        let current_doc = current_args
+            .and_then(|m| m.get(*param))
+            .map(|v| normalize_doc_lines(v))
+            .unwrap_or_default();
+        if *desired_doc != current_doc {
+            changes.push(if is_constructor {
+                ModifyChange::SetConstructorArgDoc {
+                    ctor_name: fn_name.to_string(),
+                    arg_name: (*param).to_string(),
+                    doc: desired_doc.clone(),
+                }
+            } else {
+                ModifyChange::SetFunctionArgDoc {
+                    fn_name: fn_name.to_string(),
+                    arg_name: (*param).to_string(),
+                    doc: desired_doc.clone(),
+                }
+            });
+        }
+    }
+    for existing_arg in current_args.into_iter().flat_map(|m| m.keys()) {
+        if !desired_args.contains_key(existing_arg.as_str()) {
+            changes.push(if is_constructor {
+                ModifyChange::SetConstructorArgDoc {
+                    ctor_name: fn_name.to_string(),
+                    arg_name: existing_arg.clone(),
+                    doc: Vec::new(),
+                }
+            } else {
+                ModifyChange::SetFunctionArgDoc {
+                    fn_name: fn_name.to_string(),
+                    arg_name: existing_arg.clone(),
+                    doc: Vec::new(),
+                }
+            });
+        }
+    }
+
+    if fdata.returns.is_some() || (is_constructor && parsed.returns.is_some()) {
+        let desired_ret = parsed.returns.unwrap_or_default();
+        let current_ret = fdata
+            .returns
+            .as_ref()
+            .and_then(|r| r.doc.as_deref())
+            .map(normalize_doc_lines)
+            .unwrap_or_default();
+        if desired_ret != current_ret {
+            changes.push(if is_constructor {
+                ModifyChange::SetConstructorReturnDoc {
+                    ctor_name: fn_name.to_string(),
+                    doc: desired_ret,
+                }
+            } else {
+                ModifyChange::SetFunctionReturnDoc {
+                    fn_name: fn_name.to_string(),
+                    doc: desired_ret,
+                }
+            });
+        }
+    }
+}
+
+/// Compare Rust source `///` comments (ground truth) against `api.json` doc fields
+/// and return `(module_name, class_name, changes)` per class needing updates.
+pub fn doc_sync_changes(
+    index: &TypeIndex,
+    api_data: &ApiData,
+) -> Vec<(String, String, Vec<super::patch_format::ModifyChange>)> {
+    use super::patch_format::ModifyChange;
+
+    let Some(version) = api_data.get_latest_version_str() else {
+        return Vec::new();
+    };
+    let Some(version_data) = api_data.get_version(version) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for (module_name, module) in &version_data.api {
+        for (class_name, class) in &module.classes {
+            let Some(external) = class.external.as_deref() else {
+                continue;
+            };
+            let Some(def) = index
+                .get_by_path(external)
+                .or_else(|| index.resolve(class_name, None))
+                .or_else(|| index.resolve(&format!("Az{class_name}"), None))
+            else {
+                continue;
+            };
+            if !super::diff::paths_are_equivalent(external, &def.full_path) {
+                continue;
+            }
+            if def.is_macro_generated() {
+                continue;
+            }
+
+            let mut changes = Vec::new();
+
+            // 1. Class doc (plus callback_typedef `# Arguments` and `# Returns` sections)
+            let api_cls_doc = normalize_doc_lines(class.doc.as_deref().unwrap_or(&[]));
+            if let Some(cb) = &class.callback_typedef {
+                let param_names: Vec<Option<&str>> =
+                    cb.fn_args.iter().map(|a| a.name.as_deref()).collect();
+                let parsed = parse_doc_sections(&def.doc, &param_names);
+                if parsed.summary != api_cls_doc {
+                    changes.push(ModifyChange::SetDoc {
+                        doc: parsed.summary,
+                    });
+                }
+                for (idx, arg) in cb.fn_args.iter().enumerate() {
+                    let desired = parsed.args.get(idx).cloned().unwrap_or_default();
+                    let current = normalize_doc_lines(arg.doc.as_deref().unwrap_or(&[]));
+                    if desired != current {
+                        changes.push(ModifyChange::SetCallbackArgDoc {
+                            arg_index: idx,
+                            doc: desired,
+                        });
+                    }
+                }
+                if let Some(ret) = &cb.returns {
+                    let desired = parsed.returns.unwrap_or_default();
+                    let current = normalize_doc_lines(ret.doc.as_deref().unwrap_or(&[]));
+                    if desired != current {
+                        changes.push(ModifyChange::SetCallbackReturnDoc { doc: desired });
+                    }
+                }
+            } else {
+                let src_cls_doc = normalize_doc_lines(&def.doc);
+                if src_cls_doc != api_cls_doc {
+                    changes.push(ModifyChange::SetDoc { doc: src_cls_doc });
+                }
+            }
+
+            // 2. Struct fields
+            if let TypeDefKind::Struct { fields, .. } = &def.kind {
+                for fmap in class.struct_fields.iter().flatten() {
+                    for (fname, fdata) in fmap {
+                        if let Some(fdef) = fields.get(fname) {
+                            let src = normalize_doc_lines(&fdef.doc);
+                            let api = normalize_doc_lines(fdata.doc.as_deref().unwrap_or(&[]));
+                            if src != api {
+                                changes.push(ModifyChange::SetFieldDoc {
+                                    field: fname.clone(),
+                                    doc: src,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Enum variants
+            if let TypeDefKind::Enum { variants, .. } = &def.kind {
+                for emap in class.enum_fields.iter().flatten() {
+                    for (vname, vdata) in emap {
+                        if let Some(vdef) = variants.get(vname) {
+                            let src = normalize_doc_lines(&vdef.doc);
+                            let api = normalize_doc_lines(vdata.doc.as_deref().unwrap_or(&[]));
+                            if src != api {
+                                changes.push(ModifyChange::SetVariantDoc {
+                                    variant: vname.clone(),
+                                    doc: src,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Constructors
+            for (cname, cdata) in class.constructors.iter().flatten() {
+                if let Some(raw_src) =
+                    resolve_rust_fn_doc(index, def, external, cdata.fn_body.as_deref())
+                {
+                    diff_function_docs(true, cname, cdata, raw_src, &mut changes);
+                }
+            }
+
+            // 5. Functions
+            for (fname, fdata) in class.functions.iter().flatten() {
+                if let Some(raw_src) =
+                    resolve_rust_fn_doc(index, def, external, fdata.fn_body.as_deref())
+                {
+                    diff_function_docs(false, fname, fdata, raw_src, &mut changes);
+                }
+            }
+
+            if !changes.is_empty() {
+                out.push((module_name.clone(), class_name.clone(), changes));
+            }
+        }
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2593,6 +3115,7 @@ mod tests {
             },
             source_code: String::new(),
             methods: methods(source).into_values().collect(),
+            doc: Vec::new(),
         }
     }
 
@@ -3286,6 +3809,105 @@ mod tests {
             fix.fixed.returns.as_ref().map(|r| r.r#type.as_str()),
             Some("AudioDecoder"),
             "the rest of the entry is kept"
+        );
+    }
+
+    #[test]
+    fn parses_arguments_and_returns_sections_in_order() {
+        let doc: Vec<String> = [
+            "Creates a styled node.",
+            "",
+            "# Arguments",
+            "* `node_type` - Kind of DOM node (e.g. `NodeType::Div`).",
+            "* `children`: Child DOM subtree attached to this node",
+            "  in document order.",
+            "",
+            "# Returns",
+            "A new `Dom` subtree (for example `Dom::create_div()`).",
+            "",
+            "# Example",
+            "```rust",
+            "// keep fenced # Arguments literal",
+            "```",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+
+        let parsed = parse_doc_sections(&doc, &[Some("node_type"), Some("children")]);
+        assert_eq!(
+            parsed.summary,
+            vec![
+                "Creates a styled node.",
+                "",
+                "# Example",
+                "```rust",
+                "// keep fenced # Arguments literal",
+                "```",
+            ]
+        );
+        assert_eq!(
+            parsed.args,
+            vec![
+                vec!["Kind of DOM node (e.g. `NodeType::Div`)."],
+                vec![
+                    "Child DOM subtree attached to this node",
+                    "in document order.",
+                ],
+            ]
+        );
+        assert_eq!(
+            parsed.returns,
+            Some(vec![
+                "A new `Dom` subtree (for example `Dom::create_div()`).".to_string(),
+            ])
+        );
+    }
+
+    #[test]
+    fn parses_unnamed_callback_bullets_with_optional_self_skip() {
+        let cb_doc: Vec<String> = [
+            "User callback invoked on click.",
+            "",
+            "# Arguments",
+            "- Pointer to caller state (`RefAny`).",
+            "- `info` - Event details for the active window.",
+            "",
+            "# Returns",
+            "Return `Update::RefreshDom` when state changes.",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+
+        let cb_parsed = parse_doc_sections(&cb_doc, &[None, None]);
+        assert_eq!(cb_parsed.summary, vec!["User callback invoked on click."]);
+        assert_eq!(
+            cb_parsed.args,
+            vec![
+                vec!["Pointer to caller state (`RefAny`)."],
+                vec!["Event details for the active window."],
+            ]
+        );
+        assert_eq!(
+            cb_parsed.returns,
+            Some(vec![
+                "Return `Update::RefreshDom` when state changes.".to_string(),
+            ])
+        );
+
+        let self_doc: Vec<String> = [
+            "# Parameters",
+            "* `self` - Target widget",
+            "* `value`: New text value (e.g. `\"hello\"`)",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let method_parsed = parse_doc_sections(&self_doc, &[Some("value")]);
+        assert_eq!(
+            method_parsed.args,
+            vec![vec!["New text value (e.g. `\"hello\"`)"]]
         );
     }
 }

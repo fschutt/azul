@@ -10,7 +10,7 @@ fn env(pairs: &[(&str, &str)]) -> MapEnv {
     map
 }
 
-/// `Default` is the behaviour of an EMPTY environment, for every group.
+/// Verifies that default settings match an empty environment across all setting groups.
 #[test]
 fn an_empty_environment_is_the_default_settings() {
     let from_nothing = CoreSettings::from_lookup(&NoEnv);
@@ -42,13 +42,13 @@ fn a_set_of_suppressed_tags_is_a_list_without_case_or_blanks() {
 fn the_diagnostic_dials_read_their_variables_and_the_alias() {
     let diag = DiagSettings::from_lookup(&env(&[("AZ_SUPPRESS", "var_fallback")]));
     assert!(diag.suppress.contains("var_fallback"));
-    // the misspelt alias counts where AZ_SUPPRESS is unset ...
+    // Misspelled AZ_SUPRESS alias applies when AZ_SUPPRESS is unset.
     let diag = DiagSettings::from_lookup(&env(&[("AZ_SUPRESS", "image_churn")]));
     assert!(diag.suppress.contains("image_churn"));
-    // ... and AZ_SUPPRESS wins when both are set, even set to nothing
+    // AZ_SUPPRESS takes precedence over AZ_SUPRESS even when set to an empty string.
     let diag = DiagSettings::from_lookup(&env(&[("AZ_SUPPRESS", ""), ("AZ_SUPRESS", "all")]));
     assert!(!diag.suppress.contains("all"));
-    // the trace is on when the variable is set at all, the flat build when it is not 0 or empty
+    // Trace activates when set at all; flat widgets activate when non-empty and not "0".
     assert!(DiagSettings::from_lookup(&env(&[("AZ_CASCADE_TRACE", "")])).cascade_trace);
     assert!(!DiagSettings::from_lookup(&NoEnv).cascade_trace);
     for (value, on) in [("1", true), ("yes", true), ("0", false), ("", false)] {
@@ -90,7 +90,7 @@ fn the_profile_settings_name_the_modes_the_destination_and_what_to_say() {
 fn the_text_antialiasing_of_the_environment_keeps_its_defaults_and_overrides() {
     let default = TextAntialiasing::default();
     assert_eq!(TextAntialiasing::from_lookup(&NoEnv), default);
-    // the pretile is ON by default, and the numbers have defaults
+    // Pretiling is enabled by default alongside numeric contrast and gamma defaults.
     assert!(default.lcd_pretile && default.lcd_coverage_gamma == 220);
     let asked = TextAntialiasing::from_lookup(&env(&[
         ("AZ_TEXT_AA", "grayscale"),
@@ -106,7 +106,7 @@ fn the_text_antialiasing_of_the_environment_keeps_its_defaults_and_overrides() {
     assert_eq!(legacy.mode, TextAntialiasMode::LcdLegacy);
     let no_tiles = TextAntialiasing::from_lookup(&env(&[("AZ_NO_LCD_PRETILE", "")]));
     assert!(!no_tiles.lcd_pretile);
-    // a closure of the old shape is still an environment
+    // Closures matching the lookup signature also act as environments.
     let by_closure =
         TextAntialiasing::from_vars(|name| (name == "AZ_TEXT_AA").then(|| "none".into()));
     assert_eq!(by_closure.mode, TextAntialiasMode::Aliased);

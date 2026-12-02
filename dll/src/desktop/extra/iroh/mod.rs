@@ -41,7 +41,9 @@ pub use self::types::*;
 #[repr(C)]
 #[derive(Debug)]
 pub struct IrohEndpoint {
+    /// Opaque pointer to the underlying `IrohEndpoint` state.
     pub ptr: *mut c_void,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -119,9 +121,17 @@ impl IrohEndpoint {
         }
     }
 
-    /// Binds an endpoint. On failure `is_bound` is false and the first `recv` returns the `Error` event.
-    /// On Android a bind before the activity exists (from the library's constructor, or from `main`)
-    /// fails that way too, and never aborts the process: bind from a callback once the window exists.
+    /// Binds an endpoint; on failure, `is_bound` is `false` and the first `recv` yields an `Error` event.
+    ///
+    /// On Android, calling this before the activity exists (such as from a constructor or `main`) fails in the same way instead of aborting; bind from a callback after the window is created.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - Config parameter (`IrohConfig`, passed as `IrohConfig`).
+    ///
+    /// # Returns
+    ///
+    /// A new `IrohEndpoint` instance initialized via `bind` (for example `IrohEndpoint::bind(...)`).
     pub fn bind(config: IrohConfig) -> Self {
         #[cfg(az_iroh_engine)]
         {
@@ -145,6 +155,10 @@ impl IrohEndpoint {
     }
 
     /// Whether the endpoint is bound and not closed.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     pub fn is_bound(&self) -> bool {
         #[cfg(az_iroh_engine)]
         {
@@ -157,6 +171,10 @@ impl IrohEndpoint {
     }
 
     /// Public key identifying this endpoint, as lowercase hex. Empty when not bound.
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     pub fn endpoint_id(&self) -> AzString {
         #[cfg(az_iroh_engine)]
         if let Some(engine) = self.engine() {
@@ -166,6 +184,10 @@ impl IrohEndpoint {
     }
 
     /// The 32-byte identity key, for `IrohConfig::with_secret_key` on the next start. Empty when not bound.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `U8Vec` value from `IrohEndpoint::secret_key`.
     pub fn secret_key(&self) -> U8Vec {
         #[cfg(az_iroh_engine)]
         if let Some(engine) = self.engine() {
@@ -175,6 +197,10 @@ impl IrohEndpoint {
     }
 
     /// Dialing string with this endpoint's id and current addresses. Empty when not bound.
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     pub fn ticket(&self) -> AzString {
         #[cfg(az_iroh_engine)]
         if let Some(engine) = self.engine() {
@@ -183,9 +209,15 @@ impl IrohEndpoint {
         AzString::from_const_str("")
     }
 
-    /// Dials the endpoint in `ticket`, or a bare endpoint id. The outcome arrives as `PeerConnected` or `Error`.
+    /// Dials the peer identified by `ticket` or endpoint ID; queues `PeerConnected` or `Error` events and returns `false` if dialing cannot start.
     ///
-    /// Returns false, and queues the `Error` event, when the ticket cannot be dialed at all.
+    /// # Arguments
+    ///
+    /// * `ticket` - Ticket string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `connect` succeeded or matched, or `false` otherwise.
     pub fn connect(&self, ticket: AzString) -> bool {
         #[cfg(az_iroh_engine)]
         let result = match self.engine() {
@@ -206,7 +238,20 @@ impl IrohEndpoint {
         }
     }
 
-    /// Sends `data` to the endpoint `endpoint_id` (an id or a ticket), dialed at `addresses` (`ip:port`, no discovery needed) and through `relay_url` (empty: none), on a new bidirectional stream of this endpoint's protocol, and returns what the peer writes until it finishes its side (at most `max_frame_bytes`). With `half_close` this side is finished right after `data` (a peer that reads the request to its end); without, it stays open until the answer ended (an HTTP/1.1 server). One connection per peer serves every request; it is not a peer of `recv`. Blocks up to `timeout_secs`: call it from a thread, never from a UI callback.
+    /// Sends `data` over a bidirectional stream to `endpoint_id` (using `addresses` and optional `relay_url`) and returns the peer's response. Blocking: call from a background thread.
+    ///
+    /// # Arguments
+    ///
+    /// * `endpoint_id` - Endpoint id string (for example `"Hello"`).
+    /// * `addresses` - Addresses parameter (`StringVec`, passed as `StringVec`).
+    /// * `relay_url` - Relay url string (for example `"https://example.com"`).
+    /// * `data` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    /// * `half_close` - Boolean flag controlling `half_close` (`true` or `false`).
+    /// * `timeout_secs` - Timeout secs value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// `ResultU8VecString::Ok(...)` on success, or `Err(...)` describing what failed.
     pub fn request(
         &self,
         endpoint_id: AzString,
@@ -245,6 +290,16 @@ impl IrohEndpoint {
     }
 
     /// Queues a frame for one peer. A newer frame of the same track replaces one that has not left yet.
+    ///
+    /// # Arguments
+    ///
+    /// * `peer` - Peer value as `u64` (for example `0` or `1`).
+    /// * `track` - Track value as `u32` (for example `0` or `1`).
+    /// * `data` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `send_frame` succeeded or matched, or `false` otherwise.
     pub fn send_frame(&self, peer: u64, track: u32, data: U8Vec) -> bool {
         #[cfg(az_iroh_engine)]
         if let Some(engine) = self.engine() {
@@ -256,6 +311,15 @@ impl IrohEndpoint {
     }
 
     /// Queues a frame for every connected peer, replacing unsent frames of the track. False without peers.
+    ///
+    /// # Arguments
+    ///
+    /// * `track` - Track value as `u32` (for example `0` or `1`).
+    /// * `data` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `broadcast_frame` succeeded or matched, or `false` otherwise.
     pub fn broadcast_frame(&self, track: u32, data: U8Vec) -> bool {
         #[cfg(az_iroh_engine)]
         if let Some(engine) = self.engine() {
@@ -267,6 +331,15 @@ impl IrohEndpoint {
     }
 
     /// Sends a reliable message. The peer receives messages in the order they were sent.
+    ///
+    /// # Arguments
+    ///
+    /// * `peer` - Peer value as `u64` (for example `0` or `1`).
+    /// * `data` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `send_message` succeeded or matched, or `false` otherwise.
     pub fn send_message(&self, peer: u64, data: U8Vec) -> bool {
         #[cfg(az_iroh_engine)]
         if let Some(engine) = self.engine() {
@@ -277,7 +350,16 @@ impl IrohEndpoint {
         false
     }
 
-    /// Sends the frames of `track`, to every peer, at `priority` from the next frame on. Higher goes first when the link cannot carry everything; frames start at 0, messages at 1, so an audio track set to 2 outranks video sent as messages. False when not bound.
+    /// Sets send priority for `track` across connected peers (higher values take precedence; returns `false` if unbound).
+    ///
+    /// # Arguments
+    ///
+    /// * `track` - Track value as `u32` (for example `0` or `1`).
+    /// * `priority` - Priority value as `i32` (for example `0` or `-1`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `set_track_priority` succeeded or matched, or `false` otherwise.
     pub fn set_track_priority(&self, track: u32, priority: i32) -> bool {
         #[cfg(az_iroh_engine)]
         if let Some(engine) = self.engine() {
@@ -289,6 +371,14 @@ impl IrohEndpoint {
     }
 
     /// Sends messages, to every peer, at `priority` from the next message on (default 1, above frames at 0). False when not bound.
+    ///
+    /// # Arguments
+    ///
+    /// * `priority` - Priority value as `i32` (for example `0` or `-1`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `set_message_priority` succeeded or matched, or `false` otherwise.
     pub fn set_message_priority(&self, priority: i32) -> bool {
         #[cfg(az_iroh_engine)]
         if let Some(engine) = self.engine() {
@@ -299,10 +389,15 @@ impl IrohEndpoint {
         false
     }
 
-    /// Accepts incoming connections from these endpoint ids only, from the next connection on
-    /// (a pairing that just completed lists the new device); an empty list accepts nobody, and
-    /// any other peer is refused before any of its streams is read (an `Error` event names
-    /// it). Returns false when an id does not parse (nothing changes) or nothing is bound.
+    /// Restricts incoming connections to `peers` (an empty list rejects all peers). Returns `false` if any peer ID fails to parse or the endpoint is unbound.
+    ///
+    /// # Arguments
+    ///
+    /// * `peers` - Peers parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `set_allowed_peers` succeeded or matched, or `false` otherwise.
     pub fn set_allowed_peers(&self, peers: StringVec) -> bool {
         #[cfg(az_iroh_engine)]
         if let Some(engine) = self.engine() {
@@ -317,10 +412,11 @@ impl IrohEndpoint {
         false
     }
 
-    /// Accepts incoming connections from every peer again, from the next connection on: the
-    /// list of `with_allowed_peers` or `set_allowed_peers` is cleared (an app that accepts only
-    /// its paired devices opens its pairing window this way, and closes it again with
-    /// `set_allowed_peers`). Returns false when nothing is bound.
+    /// Clears the peer allowlist configured by `with_allowed_peers` or `set_allowed_peers` so future connections are accepted from any peer; returns `false` if unbound.
+    ///
+    /// # Returns
+    ///
+    /// `true` if `clear_allowed_peers` succeeded or matched, or `false` otherwise.
     pub fn clear_allowed_peers(&self) -> bool {
         #[cfg(az_iroh_engine)]
         if let Some(engine) = self.engine() {
@@ -329,10 +425,15 @@ impl IrohEndpoint {
         false
     }
 
-    /// Changes what this endpoint tells the computers on the local network about itself while it
-    /// is bound (`IrohConfig::advertised` sets the first text): the same cleaning and the same
-    /// 245 bytes apply, and `local_discovery_status` says when the text was cut. An empty text
-    /// advertises nothing again. Returns false when nothing is bound.
+    /// Updates the local-network advertisement text while bound (applying the same sanitization and 245-byte limit as `IrohConfig::advertised`; `local_discovery_status` reports truncation). Passing an empty string stops advertising; returns `false` if unbound.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `set_advertised` succeeded or matched, or `false` otherwise.
     pub fn set_advertised(&self, text: AzString) -> bool {
         #[cfg(az_iroh_engine)]
         if let Some(engine) = self.engine() {
@@ -343,11 +444,13 @@ impl IrohEndpoint {
         false
     }
 
-    /// The endpoints that announced themselves on the local network and are still announcing,
-    /// by endpoint id: what they advertise about themselves and the addresses a dial can use (at
-    /// most 64 endpoints, 16 addresses each). It is the state behind the `NearbyAppeared` and
-    /// `NearbyGone` events, filled while local discovery is on; nothing is dialed by it: an app
-    /// that wants to join one passes its endpoint id to `connect`. Empty when nothing is bound.
+    /// Returns endpoints currently announcing on the local network (up to 64 peers with 16 addresses each) backing `NearbyAppeared` and `NearbyGone` events, or empty if unbound.
+    ///
+    /// Does not initiate connections; pass a peer's endpoint ID to `connect` to dial it.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `IrohNearbyPeerVec` value from `IrohEndpoint::nearby_peers`.
     pub fn nearby_peers(&self) -> IrohNearbyPeerVec {
         #[cfg(az_iroh_engine)]
         if let Some(engine) = self.engine() {
@@ -362,10 +465,11 @@ impl IrohEndpoint {
         IrohNearbyPeerVec::from_vec(Vec::new())
     }
 
-    /// What local-network discovery does for this endpoint: `off` (switched off by the config,
-    /// or `relay_only`), `on`, or `unavailable: <reason>` when the network or the OS refused it
-    /// (no multicast, no permission): the endpoint works without it. Empty when nothing is
-    /// bound.
+    /// Returns local-network discovery status (`"off"`, `"on"`, or `"unavailable: <reason>"` when multicast or permissions are denied), or empty if unbound; the endpoint operates normally without local discovery.
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     pub fn local_discovery_status(&self) -> AzString {
         #[cfg(az_iroh_engine)]
         if let Some(engine) = self.engine() {
@@ -375,6 +479,14 @@ impl IrohEndpoint {
     }
 
     /// Closes the connection to `peer`. Returns false when no such connection is open.
+    ///
+    /// # Arguments
+    ///
+    /// * `peer` - Peer value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `disconnect` succeeded or matched, or `false` otherwise.
     pub fn disconnect(&self, peer: u64) -> bool {
         #[cfg(az_iroh_engine)]
         if let Some(engine) = self.engine() {
@@ -385,6 +497,10 @@ impl IrohEndpoint {
     }
 
     /// Number of open connections.
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     pub fn peer_count(&self) -> usize {
         #[cfg(az_iroh_engine)]
         if let Some(engine) = self.engine() {
@@ -394,6 +510,14 @@ impl IrohEndpoint {
     }
 
     /// Endpoint id of the peer behind a connection handle. Empty when the connection is gone.
+    ///
+    /// # Arguments
+    ///
+    /// * `peer` - Peer value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     pub fn peer_endpoint_id(&self, peer: u64) -> AzString {
         #[cfg(az_iroh_engine)]
         if let Some(id) = self
@@ -407,6 +531,14 @@ impl IrohEndpoint {
     }
 
     /// Path and throughput statistics of a connection. All zero when the connection is gone.
+    ///
+    /// # Arguments
+    ///
+    /// * `peer` - Peer value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `IrohPeerStats` value from `IrohEndpoint::peer_stats`.
     pub fn peer_stats(&self, peer: u64) -> IrohPeerStats {
         #[cfg(az_iroh_engine)]
         if let Some(engine) = self.engine() {
@@ -417,6 +549,10 @@ impl IrohEndpoint {
     }
 
     /// Takes the next event. Connection events and messages come first, then the newest frame of each track in turn.
+    ///
+    /// # Returns
+    ///
+    /// `OptionIrohEvent::Some(IrohEvent)` when available, or `OptionIrohEvent::None` if absent.
     pub fn recv(&self) -> OptionIrohEvent {
         let Some(inner) = self.inner() else {
             return OptionIrohEvent::None;

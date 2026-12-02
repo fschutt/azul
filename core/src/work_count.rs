@@ -1,27 +1,16 @@
-//! A count of the work an instance has done, kept in the instance and read from it.
+//! Per-instance step counters for test performance assertions.
 //!
-//! A test that guards the cost of a pass ("a hover that changes no style builds no cache", "a
-//! parent of many children is walked once") needs the number of steps the pass took. It used to
-//! read them from thread-locals that the pass bumped, which any other pass of the thread bumped
-//! too; the struct that does the work keeps its own [`WorkCount`] now, and the test asks that
-//! struct.
+//! Each instrumented struct owns a [`WorkCount`] so tests can measure pass work
+//! without thread-local cross-talk.
 
 #[cfg(test)]
 use core::sync::atomic::{AtomicU64, Ordering};
 
-/// How many steps of one kind of work the struct that holds it has done.
+/// Counter for steps of a single pass, active only in `azul-core` test builds.
 ///
-/// The steps are counted only in azul-core's own test build, which is where the counts are read:
-/// the passes they guard (the cascade's matching, the inherited-value store, the key
-/// reconciliation) run millions of steps per layout, and a count that costs a locked
-/// instruction (or a shared cache line written by every reader) per step would be paid by every
-/// app for the sake of a test. In any other build a `WorkCount` holds nothing, counts nothing and
-/// reads 0.
-///
-/// It is no part of what the struct IS: two structs equal in content are equal whatever their
-/// counts (a derived `PartialEq` over a struct that holds one still compares only content), and a
-/// clone starts at the count of what it copies. Atomic so that a `&self` method, and a struct
-/// that is shared between threads, can count.
+/// Compiles to a zero-sized no-op returning `0` in non-test builds to avoid atomic overhead in
+/// production. Equality always returns `true` so counters do not affect structural equality, and
+/// cloning copies the current count.
 // Outside the test build it has no field and could be `Copy`; with the atomic it cannot, and a
 // `Copy` count would silently fork.
 #[allow(missing_copy_implementations)]
@@ -31,11 +20,10 @@ pub struct WorkCount {
     count: AtomicU64,
 }
 
-// Without the test build there is nothing to count into: `self` and `steps` go unused, and
-// every method is empty.
+// Outside test builds `self` and `steps` are unused and every method is a no-op.
 #[allow(clippy::unused_self, clippy::missing_const_for_fn)]
 impl WorkCount {
-    /// A count of nothing done.
+    /// Creates a zeroed counter.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -76,7 +64,7 @@ impl WorkCount {
         }
     }
 
-    /// Back to nothing done: what a test calls before the pass it means to count.
+    /// Resets the counter to zero.
     pub fn reset(&self) {
         #[cfg(test)]
         self.count.store(0, Ordering::Relaxed);

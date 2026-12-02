@@ -147,6 +147,16 @@ impl WizardPageEvent {
 }
 
 /// Callback invoked for a report from a wizard page.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `WizardPageEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type WizardPageOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, WizardPageEvent) -> Update;
 impl_widget_callback!(
@@ -230,6 +240,15 @@ impl_vec_mut!(WizardComponent, WizardComponentVec);
 
 impl WizardComponent {
     /// A ticked top-level component `label` of `size_bytes`.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `size_bytes` - Size bytes value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `WizardComponent` instance ready for configuration or use.
     #[must_use]
     pub const fn create(label: AzString, size_bytes: u64) -> Self {
         Self {
@@ -310,6 +329,15 @@ impl_vec_mut!(WizardOption, WizardOptionVec);
 
 impl WizardOption {
     /// An independent checkbox option.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `checked` - Boolean flag controlling `checked` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `WizardOption` instance ready for configuration or use.
     #[must_use]
     pub const fn create(label: AzString, checked: bool) -> Self {
         Self {
@@ -615,7 +643,7 @@ macro_rules! page_theme_and_dom {
                 self.theme = OptionUiTheme::Some(theme);
             }
 
-            /// [`Self::set_theme`] for the builder chain.
+            /// Builder method for `set_theme`.
             #[must_use]
             pub const fn with_theme(mut self, theme: UiTheme) -> Self {
                 self.set_theme(theme);
@@ -667,13 +695,21 @@ pub struct WizardWelcomePage {
     pub title: AzString,
     /// The text; paragraphs are `\n\n` apart.
     pub text: AzString,
-    /// The widget theme this page is PINNED to, or `None` to follow the app
-    /// theme.
+    /// Widget theme override for this page, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
 }
 
 impl WizardWelcomePage {
     /// A welcome page titled `title` saying `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `WizardWelcomePage` instance ready for configuration or use.
     #[must_use]
     pub const fn create(title: AzString, text: AzString) -> Self {
         Self {
@@ -689,7 +725,7 @@ impl WizardWelcomePage {
         self.logo = logo;
     }
 
-    /// [`Self::set_logo`] for the builder chain.
+    /// Builder method for `set_logo`.
     #[must_use]
     pub fn with_logo(mut self, logo: AzString) -> Self {
         self.set_logo(logo);
@@ -733,7 +769,7 @@ pub struct WizardLicensePage {
     pub reason: AzString,
     /// Hears `LicenseAccepted`.
     pub on_event: OptionWizardPageOnEvent,
-    /// The widget theme this page is PINNED to, or `None` to follow.
+    /// Widget theme override for this page, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// Whether "I accept" is ticked.
     pub accepted: bool,
@@ -741,6 +777,14 @@ pub struct WizardLicensePage {
 
 impl WizardLicensePage {
     /// A license page showing `text`, not accepted yet.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `WizardLicensePage` instance ready for configuration or use.
     #[must_use]
     pub fn create(text: AzString) -> Self {
         Self {
@@ -759,7 +803,7 @@ impl WizardLicensePage {
         self.intro = intro;
     }
 
-    /// [`Self::set_intro`] for the builder chain.
+    /// Builder method for `set_intro`.
     #[must_use]
     pub fn with_intro(mut self, intro: AzString) -> Self {
         self.set_intro(intro);
@@ -772,7 +816,7 @@ impl WizardLicensePage {
         self.reason = reason;
     }
 
-    /// [`Self::set_labels`] for the builder chain.
+    /// Builder method for `set_labels`.
     #[must_use]
     pub fn with_labels(mut self, accept_label: AzString, reason: AzString) -> Self {
         self.set_labels(accept_label, reason);
@@ -784,7 +828,7 @@ impl WizardLicensePage {
         self.accepted = accepted;
     }
 
-    /// [`Self::set_accepted`] for the builder chain.
+    /// Builder method for `set_accepted`.
     #[must_use]
     pub const fn with_accepted(mut self, accepted: bool) -> Self {
         self.set_accepted(accepted);
@@ -792,11 +836,25 @@ impl WizardLicensePage {
     }
 
     /// The callback that hears `LicenseAccepted`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `WizardPageOnEventCallback` invoked by `WizardLicensePage::set_on_event` (`WizardPageOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<WizardPageOnEventCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_event = on_event_of(data, callback);
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `WizardPageOnEventCallback` invoked by `WizardLicensePage::with_on_event` (`WizardPageOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `WizardLicensePage` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<WizardPageOnEventCallback>>(
         mut self,
@@ -807,7 +865,7 @@ impl WizardLicensePage {
         self
     }
 
-    /// The validation hook: empty once accepted, else [`Self::reason`].
+    /// The validation hook: empty once accepted, else `reason`.
     #[must_use]
     pub fn blocked_reason(&self) -> AzString {
         if self.accepted {
@@ -896,7 +954,7 @@ pub struct WizardDestinationPage {
     pub available_bytes: u64,
     /// Hears `PathChanged`.
     pub on_event: OptionWizardPageOnEvent,
-    /// The widget theme this page is PINNED to, or `None` to follow.
+    /// Widget theme override for this page, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// Whether `available_bytes` is known (the app asked the drive:
     /// `file::disk_space_for_new`).
@@ -906,6 +964,15 @@ pub struct WizardDestinationPage {
 impl WizardDestinationPage {
     /// A destination page for `path`, the components needing
     /// `required_bytes`; the free space is unknown.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    /// * `required_bytes` - Required bytes value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `WizardDestinationPage` instance ready for configuration or use.
     #[must_use]
     pub fn create(path: AzString, required_bytes: u64) -> Self {
         Self {
@@ -934,7 +1001,7 @@ impl WizardDestinationPage {
         self.available_known = true;
     }
 
-    /// [`Self::set_available`] for the builder chain.
+    /// Builder method for `set_available`.
     #[must_use]
     pub const fn with_available(mut self, bytes: u64) -> Self {
         self.set_available(bytes);
@@ -946,7 +1013,7 @@ impl WizardDestinationPage {
         self.intro = intro;
     }
 
-    /// [`Self::set_intro`] for the builder chain.
+    /// Builder method for `set_intro`.
     #[must_use]
     pub fn with_intro(mut self, intro: AzString) -> Self {
         self.set_intro(intro);
@@ -970,7 +1037,7 @@ impl WizardDestinationPage {
         self.available_label = available_label;
     }
 
-    /// [`Self::set_labels`] for the builder chain.
+    /// Builder method for `set_labels`.
     #[must_use]
     pub fn with_labels(
         mut self,
@@ -996,7 +1063,7 @@ impl WizardDestinationPage {
         self.short_reason = short_reason;
     }
 
-    /// [`Self::set_reasons`] for the builder chain.
+    /// Builder method for `set_reasons`.
     #[must_use]
     pub fn with_reasons(mut self, empty_reason: AzString, short_reason: AzString) -> Self {
         self.set_reasons(empty_reason, short_reason);
@@ -1004,11 +1071,25 @@ impl WizardDestinationPage {
     }
 
     /// The callback that hears `PathChanged`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `WizardPageOnEventCallback` invoked by `WizardDestinationPage::set_on_event` (`WizardPageOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<WizardPageOnEventCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_event = on_event_of(data, callback);
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `WizardPageOnEventCallback` invoked by `WizardDestinationPage::with_on_event` (`WizardPageOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `WizardDestinationPage` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<WizardPageOnEventCallback>>(
         mut self,
@@ -1120,16 +1201,24 @@ pub struct WizardComponentsPage {
     pub intro: AzString,
     /// The label before the total ("Space required:").
     pub total_label: AzString,
-    /// The reason Next is held while nothing is ticked.
+    /// Explanation shown while Next is disabled because no components are selected.
     pub reason: AzString,
     /// Hears `ComponentToggled`.
     pub on_event: OptionWizardPageOnEvent,
-    /// The widget theme this page is PINNED to, or `None` to follow.
+    /// Widget theme override for this page, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
 }
 
 impl WizardComponentsPage {
     /// A components page over `components`.
+    ///
+    /// # Arguments
+    ///
+    /// * `components` - Components parameter (`WizardComponentVec`, passed as `WizardComponentVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `WizardComponentsPage` instance ready for configuration or use.
     #[must_use]
     pub fn create(components: WizardComponentVec) -> Self {
         Self {
@@ -1147,7 +1236,7 @@ impl WizardComponentsPage {
         self.intro = intro;
     }
 
-    /// [`Self::set_intro`] for the builder chain.
+    /// Builder method for `set_intro`.
     #[must_use]
     pub fn with_intro(mut self, intro: AzString) -> Self {
         self.set_intro(intro);
@@ -1159,19 +1248,33 @@ impl WizardComponentsPage {
         self.total_label = label;
     }
 
-    /// [`Self::set_total_label`] for the builder chain.
+    /// Builder method for `set_total_label`.
     #[must_use]
     pub fn with_total_label(mut self, label: AzString) -> Self {
         self.set_total_label(label);
         self
     }
 
-    /// The callback that hears `ComponentToggled`.
+    /// The callback that hears `OptionToggled`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `WizardPageOnEventCallback` invoked by `WizardOptionsPage::set_on_event` (`WizardPageOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<WizardPageOnEventCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_event = on_event_of(data, callback);
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `WizardPageOnEventCallback` invoked by `WizardOptionsPage::with_on_event` (`WizardPageOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `WizardOptionsPage` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<WizardPageOnEventCallback>>(
         mut self,
@@ -1193,9 +1296,7 @@ impl WizardComponentsPage {
             .sum()
     }
 
-    /// Ticks (`checked`) or clears component `index`: its parts follow it
-    /// (a required part stays ticked), and every group above it is ticked
-    /// while any of its parts is. A required component cannot be cleared.
+    /// Checks or unchecks component `index`, propagating selection to child parts and ancestor groups (required components remain checked).
     pub fn toggle(&mut self, index: usize, checked: bool) {
         let mut v = core::mem::replace(
             &mut self.components,
@@ -1351,12 +1452,20 @@ pub struct WizardOptionsPage {
     pub intro: AzString,
     /// Hears `OptionToggled`.
     pub on_event: OptionWizardPageOnEvent,
-    /// The widget theme this page is PINNED to, or `None` to follow.
+    /// Widget theme override for this page, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
 }
 
 impl WizardOptionsPage {
     /// An options page over `options`.
+    ///
+    /// # Arguments
+    ///
+    /// * `options` - Options parameter (`WizardOptionVec`, passed as `WizardOptionVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `WizardOptionsPage` instance ready for configuration or use.
     #[must_use]
     pub fn create(options: WizardOptionVec) -> Self {
         Self {
@@ -1372,19 +1481,33 @@ impl WizardOptionsPage {
         self.intro = intro;
     }
 
-    /// [`Self::set_intro`] for the builder chain.
+    /// Builder method for `set_intro`.
     #[must_use]
     pub fn with_intro(mut self, intro: AzString) -> Self {
         self.set_intro(intro);
         self
     }
 
-    /// The callback that hears `OptionToggled`.
+    /// The callback that hears `DetailsToggled`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `WizardPageOnEventCallback` invoked by `WizardProgressPage::set_on_event` (`WizardPageOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<WizardPageOnEventCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_event = on_event_of(data, callback);
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `WizardPageOnEventCallback` invoked by `WizardProgressPage::with_on_event` (`WizardPageOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `WizardProgressPage` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<WizardPageOnEventCallback>>(
         mut self,
@@ -1429,12 +1552,20 @@ pub struct WizardSummaryPage {
     pub rows: StringPairVec,
     /// The line over the entries ("Setup is ready to install `AzOffice`.").
     pub intro: AzString,
-    /// The widget theme this page is PINNED to, or `None` to follow.
+    /// Widget theme override for this page, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
 }
 
 impl WizardSummaryPage {
     /// A summary of `rows`.
+    ///
+    /// # Arguments
+    ///
+    /// * `rows` - Rows parameter (`StringPairVec`, passed as `StringPairVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `WizardSummaryPage` instance ready for configuration or use.
     #[must_use]
     pub const fn create(rows: StringPairVec) -> Self {
         Self {
@@ -1453,7 +1584,7 @@ impl WizardSummaryPage {
         self.rows = StringPairVec::from_vec(v);
     }
 
-    /// [`Self::add_row`] for the builder chain.
+    /// Builder method for `add_row`.
     #[must_use]
     pub fn with_row(mut self, key: AzString, value: AzString) -> Self {
         self.add_row(key, value);
@@ -1465,7 +1596,7 @@ impl WizardSummaryPage {
         self.intro = intro;
     }
 
-    /// [`Self::set_intro`] for the builder chain.
+    /// Builder method for `set_intro`.
     #[must_use]
     pub fn with_intro(mut self, intro: AzString) -> Self {
         self.set_intro(intro);
@@ -1529,7 +1660,7 @@ pub struct WizardProgressPage {
     pub on_event: OptionWizardPageOnEvent,
     /// How far along, 0 to 100.
     pub percent: f32,
-    /// The widget theme this page is PINNED to, or `None` to follow.
+    /// Widget theme override for this page, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// Whether the log is shown.
     pub show_log: bool,
@@ -1537,6 +1668,14 @@ pub struct WizardProgressPage {
 
 impl WizardProgressPage {
     /// A progress page at `percent`.
+    ///
+    /// # Arguments
+    ///
+    /// * `percent` - Percent value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `WizardProgressPage` instance ready for configuration or use.
     #[must_use]
     pub fn create(percent: f32) -> Self {
         Self {
@@ -1557,7 +1696,7 @@ impl WizardProgressPage {
         self.status = status;
     }
 
-    /// [`Self::set_status`] for the builder chain.
+    /// Builder method for `set_status`.
     #[must_use]
     pub fn with_status(mut self, status: AzString) -> Self {
         self.set_status(status);
@@ -1569,7 +1708,7 @@ impl WizardProgressPage {
         self.current_item = item;
     }
 
-    /// [`Self::set_current_item`] for the builder chain.
+    /// Builder method for `set_current_item`.
     #[must_use]
     pub fn with_current_item(mut self, item: AzString) -> Self {
         self.set_current_item(item);
@@ -1581,7 +1720,7 @@ impl WizardProgressPage {
         self.log = log;
     }
 
-    /// [`Self::set_log`] for the builder chain.
+    /// Builder method for `set_log`.
     #[must_use]
     pub fn with_log(mut self, log: StringVec) -> Self {
         self.set_log(log);
@@ -1593,7 +1732,7 @@ impl WizardProgressPage {
         self.show_log = show;
     }
 
-    /// [`Self::set_show_log`] for the builder chain.
+    /// Builder method for `set_show_log`.
     #[must_use]
     pub const fn with_show_log(mut self, show: bool) -> Self {
         self.set_show_log(show);
@@ -1606,19 +1745,33 @@ impl WizardProgressPage {
         self.hide_label = hide;
     }
 
-    /// [`Self::set_details_labels`] for the builder chain.
+    /// Builder method for `set_details_labels`.
     #[must_use]
     pub fn with_details_labels(mut self, show: AzString, hide: AzString) -> Self {
         self.set_details_labels(show, hide);
         self
     }
 
-    /// The callback that hears `DetailsToggled`.
+    /// The callback that hears `OptionToggled`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `WizardPageOnEventCallback` invoked by `WizardFinishPage::set_on_event` (`WizardPageOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<WizardPageOnEventCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_event = on_event_of(data, callback);
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `WizardPageOnEventCallback` invoked by `WizardFinishPage::with_on_event` (`WizardPageOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `WizardFinishPage` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<WizardPageOnEventCallback>>(
         mut self,
@@ -1743,12 +1896,21 @@ pub struct WizardFinishPage {
     pub options: WizardOptionVec,
     /// Hears `OptionToggled`.
     pub on_event: OptionWizardPageOnEvent,
-    /// The widget theme this page is PINNED to, or `None` to follow.
+    /// Widget theme override for this page, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
 }
 
 impl WizardFinishPage {
     /// A finish page titled `title` saying `text`, with no actions.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `WizardFinishPage` instance ready for configuration or use.
     #[must_use]
     pub fn create(title: AzString, text: AzString) -> Self {
         Self {
@@ -1766,7 +1928,7 @@ impl WizardFinishPage {
         self.logo = logo;
     }
 
-    /// [`Self::set_logo`] for the builder chain.
+    /// Builder method for `set_logo`.
     #[must_use]
     pub fn with_logo(mut self, logo: AzString) -> Self {
         self.set_logo(logo);
@@ -1778,7 +1940,7 @@ impl WizardFinishPage {
         self.options = options;
     }
 
-    /// [`Self::set_options`] for the builder chain.
+    /// Builder method for `set_options`.
     #[must_use]
     pub fn with_options(mut self, options: WizardOptionVec) -> Self {
         self.set_options(options);
@@ -1786,11 +1948,25 @@ impl WizardFinishPage {
     }
 
     /// The callback that hears `OptionToggled`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `WizardPageOnEventCallback` invoked by `WizardFinishPage::set_on_event` (`WizardPageOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<WizardPageOnEventCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_event = on_event_of(data, callback);
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `WizardPageOnEventCallback` invoked by `WizardFinishPage::with_on_event` (`WizardPageOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `WizardFinishPage` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<WizardPageOnEventCallback>>(
         mut self,

@@ -1,27 +1,14 @@
-//! Apple (iOS + macOS) keyring backend: Keychain generic passwords (`security-framework`: `SecItemAdd` /
-//! `SecItemCopyMatching` / `SecItemDelete`), bound to a user check by the OS where the level asks for one.
+//! Apple (iOS + macOS) keyring backend using Keychain generic passwords (`security-framework`).
 //!
-//! The model (briefs/mobile_capabilities_ledger_2026-11-28.md): a PROTECTED item (`UserPresence`, `Biometric`) is an
-//! item with a `SecAccessControl` (`.userPresence` / `.biometryCurrentSet`, accessible only while a passcode is set
-//! on this device): the Secure Enclave releases its secret only after the user check, and a read with
-//! `kSecUseAuthenticationContext` (an `LAContext` carrying the reason text and the cancel title) shows the sheet.
-//! Beside it lives an UNPROTECTED META item (service `<service>.azul-meta`, account = key) that says which level it
-//! is and outlives it: the OS deletes a `biometryCurrentSet` item when the enrolled set changes, and meta present
-//! with the item gone is `Invalidated`, not `NotFound`.
+//! Protected items (`UserPresence`, `Biometric`) carry `SecAccessControl` (`.userPresence` /
+//! `.biometryCurrentSet`) alongside an unprotected metadata item (`<service>.azul-meta`) so
+//! enrolled-biometry deletions report `Invalidated` instead of `NotFound`.
 //!
-//! * the sheet appears only for [`KeyringRequest::Unlock`] (and nothing else shows one): `Get` and every quiet or
-//!   blocking op read unprotected items only, with `kSecUseAuthenticationUISkip` so that no sheet can show, and
-//!   answer `WouldPrompt` for a protected item;
-//! * a protected `Store` is refused where the device cannot do the check (`NotEnrolled`: no passcode / biometric,
-//!   `Unavailable`): never a silently weaker item;
-//! * every answer is one cause: `Cancelled`, `Failed`, `LockedOut`, `NotEnrolled`, `Invalidated`, `WouldPrompt`,
-//!   `Denied` (the system refused this app), `Unavailable`, `Error` (the decisions are `apple_logic.rs`, tested on
-//!   every host);
-//! * the op runs on the dispatcher's worker thread: an `Unlock` blocks it on the sheet, the UI thread never waits.
-//!
-//! macOS: the legacy (file-based) keychain has no access-control items, and the data-protection keychain needs the
-//! `keychain-access-groups` entitlement (`errSecMissingEntitlement`, -34018, on an unsigned build): a protected level
-//! is `Unavailable` there until the library gate lands; unprotected items work in the login keychain as before.
+//! - Only [`KeyringRequest::Unlock`] may show an `LAContext` prompt; `Get` and quiet operations pass
+//!   `kSecUseAuthenticationUISkip` and return `WouldPrompt` for protected items.
+//! - Protected `Store` fails with `NotEnrolled`/`Unavailable` rather than weakening protection.
+//! - Operations run on the dispatcher's worker thread so authentication sheets never block the UI.
+//! - On macOS without `keychain-access-groups` entitlement, protected levels return `Unavailable`.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -52,9 +39,7 @@ use super::{
 const POLICY_BIOMETRICS: isize = 1;
 const POLICY_WITH_PASSCODE: isize = 2;
 
-/// The keychain ops of this process take turns: turning the prompts off is one switch for the
-/// whole process (`SecKeychainSetUserInteractionAllowed`), which must not catch another thread's
-/// op that may ask. An op that waits for the user holds the turn; a quiet one waits behind it.
+/// Serializes keychain operations because toggling `SecKeychainSetUserInteractionAllowed` is process-wide.
 static TURN: Mutex<()> = Mutex::new(());
 
 /// Runs `op` in this process's turn at the keychain; `quiet`: with the keychain's prompts off
@@ -73,8 +58,7 @@ pub(super) fn in_turn<T>(quiet: bool, op: impl FnOnce() -> T) -> T {
     op()
 }
 
-/// One op on the items of `service`, on the calling thread (an `Unlock` waits for the sheet here; nothing else
-/// ever does).
+/// Dispatches a keyring operation on the calling thread (`Unlock` may block on an authentication sheet).
 pub(super) fn handle(service: &str, req: &KeyringRequest, interaction: Interaction) -> KeyringResult {
     let quiet = interaction.quiet();
     match req {
@@ -98,7 +82,7 @@ fn level_of(protection: KeyringProtection) -> Option<Level> {
     }
 }
 
-// ---- the device ---------------------------------------------------------------------------------------------------
+// Device
 
 /// What `LAContext.canEvaluatePolicy` says about the device for `level` (never a sheet).
 fn device_state_for(level: Level) -> DeviceState {
@@ -136,7 +120,7 @@ pub(super) fn support(level: KeyringProtection) -> KeyringSupport {
     }
 }
 
-// ---- the items ----------------------------------------------------------------------------------------------------
+// Items
 
 /// The meta record of `key`'s protected item, when there is one (an unprotected item has none).
 fn read_meta(service: &str, key: &str) -> Option<Level> {
@@ -157,8 +141,7 @@ fn delete_item(service: &str, key: &str) -> Result<(), i32> {
     }
 }
 
-/// Whether the item is there: asked WITHOUT its secret, so no sheet (the attributes of an item behind a user check are
-/// readable). `Err(status)` for a keychain that cannot say.
+/// Checks item presence by querying attributes only (never triggers an authentication prompt).
 fn item_state(service: &str, key: &str) -> Result<ItemState, i32> {
     let mut search = ItemSearchOptions::new();
     search
@@ -199,13 +182,12 @@ fn result_of(outcome: Outcome, stored: KeyringResult) -> KeyringResult {
     }
 }
 
-// ---- the ops ------------------------------------------------------------------------------------------------------
+// Operations
 
 fn store(service: &str, key: &str, secret: &[u8], protection: KeyringProtection, interaction: Interaction) -> KeyringResult {
     let Some(level) = level_of(protection) else {
-        // Unprotected: any interaction. An item that was protected once is REPLACED, not updated in place (the update of a
-        // bound item can ask for the check, and a delete never does); its meta record goes after the new item is in:
-        // it would make the plain item read as a protected one.
+        // Replace previously protected items rather than updating in place (updating can prompt);
+        // delete the meta record afterwards so it cannot misclassify the plain item.
         if read_meta(service, key).is_some() {
             let _ = delete_item(service, key);
         }
@@ -262,8 +244,7 @@ fn store(service: &str, key: &str, secret: &[u8], protection: KeyringProtection,
     }
 }
 
-/// `keyring_get`: the secret of an UNPROTECTED item. A protected one (its meta record is there, or the keychain skips
-/// it because it wants a user check) answers `WouldPrompt` with no sheet: the sheet is `unlock`'s.
+/// Reads an unprotected item, returning `WouldPrompt` without UI if metadata indicates protection.
 fn get(service: &str, key: &str) -> KeyringResult {
     let meta = read_meta(service, key);
     if meta.is_some() {
@@ -281,10 +262,8 @@ fn get(service: &str, key: &str) -> KeyringResult {
     read_unprotected(service, key)
 }
 
-/// A read that can never show a user-check sheet: the search skips an item behind Touch ID or a passcode
-/// (`kSecUseAuthenticationUISkip`), so an item that is there but was not read answers `WouldPrompt` (a legacy
-/// protected item without a meta record included). A keychain that does not take the skip (`errSecParam`) is read
-/// plainly (macOS: the login keychain, with the keychain's own prompts off under a quiet op).
+/// Reads an item without showing UI via `kSecUseAuthenticationUISkip`, returning `WouldPrompt` if
+/// authentication is required (falls back to `get_generic_password` on `errSecParam`).
 fn read_unprotected(service: &str, key: &str) -> KeyringResult {
     let mut search = ItemSearchOptions::new();
     search
@@ -424,10 +403,8 @@ pub(super) fn needs_prompt(service: &str, key: &str) -> KeyringNeed {
     }
 }
 
-/// Moves the item `key` from the service `from` to `to` by changing its service in place: its
-/// secret is never read (no prompt) and a protected item stays bound; its meta record moves with it. When `to` holds
-/// the entry already, that one is the newer: the old item goes. `true` when nothing is left
-/// in `from` (also when there was nothing).
+/// Moves `key` and its metadata from service `from` to `to` without reading the secret
+/// (preserving access control); removes the `from` entry if `to` already holds one.
 pub(super) fn move_entry(key: &str, from: &str, to: &str) -> bool {
     let moved = move_one(key, from, to);
     let meta_moved = move_one(key, &meta_service(from), &meta_service(to));

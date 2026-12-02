@@ -72,32 +72,17 @@ pub struct ClipboardContent {
     pub plain_text: AzString,
     /// Rich text runs with styling information
     pub styled_runs: StyledTextRunVec,
-    /// The HTML flavour, as markup (`text/html`, `public.html`, the fragment
-    /// of Windows' `CF_HTML`): what the source put on the clipboard for a
-    /// reader that keeps structure - paragraphs, lists, quotes, links - which
-    /// the styled runs have nowhere to put. A paste gets it next to the plain
-    /// text (an app's `Paste` callback reads both, `get_clipboard_content`);
-    /// a copy that sets it publishes it as the HTML flavour. `None` when the
-    /// source offered no HTML.
+    /// HTML clipboard flavor (`text/html`, `public.html`, or Windows `CF_HTML` fragment) preserving structure alongside plain text, or `None` if absent.
+    ///
+    /// Readable in `Paste` callbacks via `get_clipboard_content()` and published as the HTML flavor on copy.
     pub html: OptionString,
-    /// Files on disk, as absolute paths: what Finder, Explorer or a file
-    /// manager copied, and what a copy of files publishes (one pasteboard
-    /// item per file on macOS, `CF_HDROP` on Windows, `text/uri-list` on
-    /// Linux) so a file manager pastes them. Empty when there are none.
+    /// Absolute paths of copied files (empty when none), mapped to macOS pasteboard file items, Windows `CF_HDROP`, and Linux `text/uri-list`.
     pub files: StringVec,
-    /// An image, as the encoded file the source offered (PNG, JPEG, GIF or
-    /// TIFF; a Windows bitmap arrives as PNG): what a screenshot or a
-    /// "Copy image" put there. A copy publishes these bytes as they are, so
-    /// hand it PNG. `None` when there is none.
+    /// Encoded image bytes (`PNG`, `JPEG`, `GIF`, or `TIFF`; Windows bitmaps arrive as `PNG`), or `None` when absent; pass PNG bytes when publishing.
     pub image: OptionU8Vec,
     /// A link: a copied URL, a browser's address. `None` when there is none.
     pub link: OptionString,
-    /// A secret - a password, a one-time code: a copy marks it so clipboard
-    /// managers, history tools and cloud clipboards leave it alone
-    /// (`org.nspasteboard.ConcealedType` on macOS,
-    /// `ExcludeClipboardContentFromMonitorProcessing` on Windows,
-    /// `x-kde-passwordManagerHint` on Linux), and a paste says the source
-    /// marked it so.
+    /// Marks sensitive data (passwords, one-time codes) so clipboard managers and cloud sync ignore it (`org.nspasteboard.ConcealedType` on macOS, `ExcludeClipboardContentFromMonitorProcessing` on Windows, `x-kde-passwordManagerHint` on Linux).
     pub concealed: bool,
 }
 

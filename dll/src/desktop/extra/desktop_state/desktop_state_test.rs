@@ -1,4 +1,4 @@
-//! The desktop state a script says and a headless run reports. No desktop.
+//! Unit tests for scripted and headless desktop state without a live desktop.
 
 use super::*;
 

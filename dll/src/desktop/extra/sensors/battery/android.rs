@@ -1,16 +1,9 @@
-//! Android: the activity's `batterymanager` and `power` system services through JNI, read on the
-//! monitor thread (a handful of JNI calls; reached the way the network's reading reaches the
-//! connectivity service):
+//! Android battery/thermal backend reading `BatteryManager` and `PowerManager` via JNI on the monitor thread.
 //!
-//! - the level: `BatteryManager.getIntProperty(BATTERY_PROPERTY_CAPACITY)` (API 21;
-//!   `Integer.MIN_VALUE` where the device does not say - [`readings::level_of_percent`]); a
-//!   level is a battery (an Android TV box has none);
-//! - on its charger: `BatteryManager.isCharging()` (API 23; false before);
-//! - Low Power Mode: `PowerManager.isPowerSaveMode()` (Battery Saver);
-//! - the thermal state: `PowerManager.getCurrentThermalStatus()` (API 29; unknown before) -
-//!   [`readings::thermal_of_android`].
+//! - **Level / charger**: `BatteryManager.getIntProperty(BATTERY_PROPERTY_CAPACITY)` (API 21, `Integer.MIN_VALUE` if absent) and `isCharging()` (API 23).
+//! - **Low power / thermal**: `PowerManager.isPowerSaveMode()` and `getCurrentThermalStatus()` (API 29, unknown earlier).
 //!
-//! No permission is needed for any of them.
+//! Requires no Android permissions.
 
 use jni::{
     objects::{JObject, JValue},
@@ -92,7 +85,7 @@ fn read_with(env: &mut JNIEnv<'_>, activity: &JObject<'_>) -> Option<BatteryStat
     })
 }
 
-/// A reading now, kept for the next query; nothing before the activity published its VM.
+/// Updates the cached battery reading if the activity VM has been published.
 pub(super) fn refresh() {
     if let Some(state) = with_activity(read_with) {
         seen(state);

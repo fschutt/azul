@@ -1,20 +1,8 @@
-//! Compile-time coverage gate for the a11y soft-force constructor pattern.
+//! Compile-time coverage gate for accessibility-enforcing `Dom::create_*` constructors.
 //!
-//! Every interactive Dom element that takes accessibility info has two
-//! constructors:
-//!
-//! - `Dom::create_X(<a11y_struct>)` — the primary form; the required argument soft-forces the
-//!   developer to supply a11y at the call site.
-//! - `Dom::create_X_no_a11y(...)` — explicit opt-out; the longer name signals that the omission was
-//!   intentional.
-//!
-//! For elements with type-specific a11y semantics there's a tailored
-//! struct (`ProgressAriaInfo`, `MeterAriaInfo`, `DialogAriaInfo`). Other
-//! interactive elements use the generic `SmallAriaInfo`.
-//!
-//! The test never executes its bodies; if any of the listed constructors
-//! or struct builder methods is removed or renamed, this file stops
-//! compiling and CI catches the regression.
+//! Verifies that each interactive element retains both its primary `<a11y_struct>` constructor
+//! (`SmallAriaInfo`, `ProgressAriaInfo`, `MeterAriaInfo`, or `DialogAriaInfo`) and its explicit
+//! `*_no_a11y` opt-out variant, plus the builder methods on those structs.
 
 #![allow(unused_imports, dead_code, unused_variables, clippy::all)]
 
@@ -24,9 +12,7 @@ use azul_core::{
 };
 use azul_css::{AzString, OptionString};
 
-// ---------------------------------------------------------------------------
-// Type-relevant a11y struct constructors and builder methods.
-// ---------------------------------------------------------------------------
+// Type-specific accessibility struct constructors and builders.
 
 fn _coverage_progress_aria_info() {
     let _ = ProgressAriaInfo::create(AzString::from("Upload"))
@@ -55,9 +41,7 @@ fn _coverage_small_aria_info_builders() {
     let _ = SmallAriaInfo::label("Save").with_description("Save the current document");
 }
 
-// ---------------------------------------------------------------------------
-// Existing interactive elements (the original 7).
-// ---------------------------------------------------------------------------
+// Existing interactive element constructor pairs.
 
 fn _coverage_existing_pairs() {
     // The widget-level `Dom::create_*` ctors take text plus aria.
@@ -88,9 +72,7 @@ fn _coverage_existing_pairs() {
     let _ = Dom::create_label("name", "Name", SmallAriaInfo::label("Name"));
 }
 
-// ---------------------------------------------------------------------------
-// Type-specific a11y elements (progress, meter, dialog).
-// ---------------------------------------------------------------------------
+// Type-specific accessibility elements (progress, meter, dialog).
 
 fn _coverage_progress() {
     let _ = Dom::create_progress_no_a11y(0.5, 1.0);
@@ -116,9 +98,7 @@ fn _coverage_dialog() {
     let _ = Dom::create_dialog(DialogAriaInfo::create(AzString::from("Confirm")).with_modal(true));
 }
 
-// ---------------------------------------------------------------------------
-// Generic a11y elements (use SmallAriaInfo).
-// ---------------------------------------------------------------------------
+// Generic accessibility elements (SmallAriaInfo).
 
 fn _coverage_disclosure() {
     let _ = Dom::create_details_no_a11y();

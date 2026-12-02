@@ -1,55 +1,21 @@
-//! POD types for the system-keyring surface
-//! (SUPER_PLAN_2 §4 P4.2 + research/02 §0 "hardware-bound" storage).
+//! POD request and result types for the OS system-keyring surface.
 //!
-//! A secret store backed by the OS keyring: iOS/macOS Keychain (`SecItem*`,
-//! optionally a `SecAccessControl` of `userPresence` / `biometryCurrentSet`), Android
-//! `KeyStore` (a key with `setUserAuthenticationRequired`, opened through a
-//! `BiometricPrompt` `CryptoObject`), Linux libsecret, Windows Credential Manager +
-//! the Windows Hello key. Defined here in `azul-core` so the request/result types
-//! cross the FFI without `azul-layout` being a dependency; the stateful side lives in
-//! `azul_layout::managers::keyring::KeyringManager`.
-//!
-//! One model on every platform (the guide has the table: platform x protection x
-//! enforced-by):
-//!
-//! - A secret has a [`KeyringProtection`]: `DeviceUnlocked` (never a sheet), `UserPresence` (a
-//!   biometric OR the device passcode on every read), `Biometric` (a biometric only, invalidated
-//!   when the enrolled set changes).
-//! - The user-check sheet appears only for [`KeyringRequest::Unlock`] and a protected
-//!   [`KeyringRequest::Store`]; a `Get`, a worker thread's blocking call and a quiet call on a
-//!   protected item answer [`KeyringResult::WouldPrompt`] without showing anything.
-//! - The answer says why: [`KeyringResult::Cancelled`] (the user dismissed the sheet),
-//!   `Failed` (no match), `LockedOut`, `NotEnrolled`, `Invalidated` (the enrolled set changed:
-//!   store again), `Denied` (the system refused this app), `WouldPrompt` (a check would be
-//!   needed, none was shown).
-//! - [`KeyringNeed`] (what a read of this key needs) and [`KeyringSupport`] (what this device
-//!   does for a level, in hardware or in the library) are quiet probes, so an app can explain
-//!   BEFORE the OS sheet.
-//!
-//! Request-driven and channel-delivered, mirroring biometric ([`crate::
-//! biometric`]): an `Unlock` of a protected item shows the OS prompt and
-//! resolves asynchronously, so *every* op resolves through the result
-//! channel for a uniform, engine-agnostic surface. One op is in flight at
-//! a time (the demo reveals one entry at a time); request↔result
-//! correlation by id is a future refinement.
+//! Crosses FFI between `azul-core` and `azul_layout::managers::keyring::KeyringManager` for
+//! macOS/iOS Keychain, Android `KeyStore`, Linux libsecret, and Windows Credential Manager /
+//! Windows Hello. Interactive user checks only run for [`KeyringRequest::Unlock`] and protected
+//! [`KeyringRequest::Store`]; non-interactive reads return [`KeyringResult::WouldPrompt`].
 
 use alloc::string::ToString;
 
 use azul_css::AzString;
 
-/// Which keyring service an entry lives in.
+/// Keyring namespace (service) isolating stored entries.
 ///
-/// An app sees only the entries of the namespaces it names. The default (an empty service) is the app's own id
-/// (`AppConfig::app_id`, or what its bundle / package declares), so two azul
-/// apps never read each other's secrets by accident; apps that share entries
-/// (the Azlin apps, `io.azlin.shared`) name the same service.
-///
-/// On macOS and iOS the service is the Keychain item's service, on Linux the
-/// libsecret schema, on Windows the credential's target prefix. Android keeps
-/// every app's entries in the app's own storage already, so there the
-/// namespace changes nothing. On Linux and Windows any program of the same
-/// user can still read every entry: a namespace stops accidental sharing, not
-/// a hostile program.
+/// - An empty service defaults to `AppConfig::app_id` (or bundle/package ID) so apps do not
+///   read each other's secrets; cooperating apps can share a common service string.
+/// - Maps to Keychain service on macOS/iOS, libsecret schema on Linux, and credential target
+///   prefix on Windows; ignored on Android where storage is already app-private.
+/// - On Linux and Windows, any process running as the same user can still access entries.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct KeyringNamespace {
@@ -64,6 +30,14 @@ impl KeyringNamespace {
 
     /// The namespace `service` (reverse-DNS, `io.azlin.shared`); an empty one
     /// is the app's own.
+    ///
+    /// # Arguments
+    ///
+    /// * `service` - Service string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `KeyringNamespace` instance ready for configuration or use.
     #[must_use]
     pub fn create(service: AzString) -> Self {
         let trimmed = service.as_str().trim();
@@ -77,6 +51,10 @@ impl KeyringNamespace {
     }
 
     /// The app's own namespace: its id, which the platform layer fills in.
+    ///
+    /// # Returns
+    ///
+    /// A new `KeyringNamespace` instance initialized via `app` (for example `KeyringNamespace::app(...)`).
     #[must_use]
     pub const fn app() -> Self {
         Self {
@@ -85,17 +63,20 @@ impl KeyringNamespace {
     }
 
     /// Whether this is the app's own namespace (no service named).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_app(&self) -> bool {
         self.service.as_str().trim().is_empty()
     }
 }
 
-/// How a stored secret is guarded when it is read back. Chosen when it is stored and kept with the
-/// item (a record readable without a user check says which level it has: [`KeyringNeed`]).
+/// Guard level enforced when reading back a stored secret.
 ///
-/// The brief called the first level `None`; it is `DeviceUnlocked` here because `None` is a macro
-/// of X11 (the C binding) and a keyword of Python.
+/// Chosen at store time and persisted with the item; `KeyringNeed` reports this level without
+/// triggering a prompt.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum KeyringProtection {
@@ -103,11 +84,11 @@ pub enum KeyringProtection {
     /// it. Never shows a sheet.
     #[default]
     DeviceUnlocked,
-    /// The user must be present on every read: a biometric OR the device passcode / PIN /
+    /// The user must be present on every read: a biometric or the device passcode / PIN /
     /// password. Survives a change of the enrolled biometrics (the passcode still works).
     UserPresence,
     /// A biometric match is required on every read, with no passcode fallback. The item is
-    /// invalidated ([`KeyringResult::Invalidated`]) when the enrolled set changes: a finger or a
+    /// invalidated (`KeyringResult::Invalidated`) when the enrolled set changes: a finger or a
     /// face is added or removed.
     Biometric,
 }
@@ -141,11 +122,11 @@ impl KeyringProtection {
     }
 }
 
-/// The text of the OS sheet an op may show.
+/// Text displayed on the OS authentication prompt (iOS `localizedReason`/`localizedCancelTitle`,
+/// Android `PromptInfo`, Windows Hello, or polkit).
 ///
-/// iOS `localizedReason` and `localizedCancelTitle`, Android `PromptInfo`, the Windows Hello
-/// message, the polkit message. An empty `reason` is "Unlock" and the app's name; an empty
-/// `cancel_label` is the platform's own, localised "Cancel".
+/// Empty `reason` defaults to `"Unlock"` with the app name; empty `cancel_label` uses the
+/// localized system cancel label.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct KeyringPrompt {
@@ -157,6 +138,14 @@ pub struct KeyringPrompt {
 
 impl KeyringPrompt {
     /// A prompt that shows `reason` and the platform's own cancel button.
+    ///
+    /// # Arguments
+    ///
+    /// * `reason` - Reason string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `KeyringPrompt` instance ready for configuration or use.
     #[must_use]
     pub const fn create(reason: AzString) -> Self {
         Self {
@@ -166,6 +155,14 @@ impl KeyringPrompt {
     }
 
     /// The same prompt with `cancel_label` on the sheet's cancel button.
+    ///
+    /// # Arguments
+    ///
+    /// * `cancel_label` - Cancel label string (for example `"Save"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `KeyringPrompt` with `cancel label` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_cancel_label(mut self, cancel_label: AzString) -> Self {
         self.cancel_label = cancel_label;
@@ -177,17 +174,17 @@ impl KeyringPrompt {
 /// pass.
 ///
 /// The callbacks are `CallbackInfo::keyring_store`, `keyring_store_protected`, `keyring_get`,
-/// `keyring_unlock` and `keyring_delete`. `secret` is an [`AzString`] — the common case is a password / token;
-/// binary blobs are base64-encoded by the caller. `key` is the lookup
-/// name, scoped to a [`KeyringNamespace`] (the app's own unless the call
-/// names one).
+/// `keyring_unlock` and `keyring_delete`. `secret` is an [`AzString`] (typically a password or
+/// token; binary blobs should be base64-encoded by the caller), and `key` is scoped to a
+/// [`KeyringNamespace`] (the app's own unless specified).
 #[repr(C, u8)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyringRequest {
-    /// Write `secret` under `key`, overwriting any existing value, guarded as `protection` says.
-    /// A level above `DeviceUnlocked` may show the sheet (`prompt`: the Windows Hello key is
-    /// made behind a gesture) and is refused with `NotEnrolled` / `Unavailable` when the device
-    /// cannot meet it: an item is never stored weaker than asked.
+    /// Writes `secret` under `key`, overwriting any existing value while enforcing `protection`.
+    ///
+    /// Protection above `DeviceUnlocked` may display the authentication sheet (`prompt`) and
+    /// returns `NotEnrolled` or `Unavailable` if the device cannot satisfy the requested level;
+    /// items are never downgraded.
     Store {
         key: AzString,
         secret: AzString,
@@ -232,11 +229,8 @@ impl KeyringRequest {
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
-/// The outcome of a [`KeyringRequest`], delivered to the result channel
-/// and read by callbacks via `CallbackInfo::get_keyring_result()`.
-///
-/// The first seven variants are the ones of the first version and keep their numbers; the six
-/// after `Error` say WHY an op did not go through, where `Denied` once said all of it.
+/// Outcome of a `KeyringRequest`, delivered to callbacks via `CallbackInfo::get_keyring_result()`.
+/// Variants after `Error` indicate specific failure reasons.
 #[repr(C, u8)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyringResult {
@@ -248,9 +242,8 @@ pub enum KeyringResult {
     Deleted,
     /// The requested key was not present in the keyring.
     NotFound,
-    /// The SYSTEM refused this app: another app's item, an access-control list, a policy. Never
-    /// "the user cancelled" ([`Self::Cancelled`]) and never "a check would be needed"
-    /// ([`Self::WouldPrompt`]).
+    /// System policy, ACL, or ownership refused access (distinct from user cancellation
+    /// `Cancelled` and prompt-required `WouldPrompt`).
     Denied,
     /// No keyring backend is available on this platform / it isn't
     /// configured (e.g. Linux without a running secret service).
@@ -265,7 +258,7 @@ pub enum KeyringResult {
     /// Too many failures: biometrics are locked until the passcode is entered.
     LockedOut,
     /// The protection cannot be met or bound: no biometric enrolled, no passcode / PIN set, no
-    /// Windows Hello key. The item was NOT stored weaker.
+    /// Windows Hello key. The item was not stored weaker.
     NotEnrolled,
     /// The enrolled biometric set changed (or the key was permanently invalidated): the secret
     /// is gone, store it again.
@@ -291,7 +284,7 @@ impl KeyringResult {
         matches!(self, Self::Stored | Self::Retrieved(_) | Self::Deleted)
     }
 
-    /// `true` when the USER'S check did not pass: they cancelled, the biometric did not match,
+    /// `true` when the user's check did not pass: they canceled, the biometric did not match,
     /// or biometrics are locked out. The app offers its own fallback (the password).
     #[must_use]
     pub const fn is_user_refusal(&self) -> bool {
@@ -306,20 +299,20 @@ impl KeyringResult {
     }
 }
 
-/// What a read of a key needs, asked quietly (never a sheet, from the item's record alone):
-/// what an app looks at BEFORE it calls `Unlock`, to explain the sheet that will come.
+/// Quiet pre-check indicating what reading a key requires (inspected from item metadata
+/// without showing a system prompt).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum KeyringNeed {
-    /// Nothing is stored under the key (a read answers `NotFound`).
+    /// No entry is stored under this key (reads return `NotFound`).
     #[default]
     NotFound,
     /// A read answers at once, no sheet (`DeviceUnlocked`).
     Nothing,
-    /// The system keyring itself is locked (a locked libsecret collection, a locked keychain): a
-    /// read shows the system's own unlock dialog unless it is quiet.
+    /// System keyring collection or keychain is locked; non-quiet reads trigger the OS unlock
+    /// dialog.
     Unlock,
-    /// `Unlock` shows a sheet that takes a biometric OR the device passcode.
+    /// `Unlock` shows a sheet that takes a biometric or the device passcode.
     UserPresence,
     /// `Unlock` shows a sheet that takes a biometric only.
     Biometric,
@@ -331,19 +324,19 @@ pub enum KeyringNeed {
     Error,
 }
 
-/// What this device does for a [`KeyringProtection`] level, asked quietly. The honest answer to
+/// What this device does for a `KeyringProtection` level, asked quietly. The honest answer to
 /// "is my secret held by hardware?": the guide has the per-platform table.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum KeyringSupport {
-    /// The OS or the secure hardware (Secure Enclave, the Keystore's TEE / `StrongBox`, a TPM)
-    /// releases the secret only after the user check.
+    /// OS or secure hardware (Secure Enclave, Android Keystore TEE/`StrongBox`, or TPM) gates
+    /// secret release behind user verification.
     Hardware,
     /// azul runs the user check and then reads an item that is not itself bound to it: a
     /// boolean gate. Another process of the same user can read the item without the check.
     Library,
-    /// The device has the means but nothing is set up: no biometric enrolled, no passcode / PIN,
-    /// no Hello key.
+    /// Device supports user verification, but no biometric, passcode, PIN, or Windows Hello
+    /// credential is enrolled.
     NotEnrolled,
     /// This device cannot do it: no sensor, no backend, or the platform has no such level (Windows
     /// Hello cannot require a biometric over the PIN).
@@ -351,10 +344,8 @@ pub enum KeyringSupport {
     Unavailable,
 }
 
-// FFI Option wrapper for `CallbackInfo::get_keyring_result() ->
-// Option<KeyringResult>` — `None` until the first op completes. Not Copy
-// (carries an `AzString` in `Retrieved`), so `copy = false` (mirrors
-// `OptionNodeType`).
+// FFI Option wrapper for `CallbackInfo::get_keyring_result() -> Option<KeyringResult>` (`copy = false`
+// because `Retrieved` carries an `AzString`).
 impl_option!(
     KeyringResult,
     OptionKeyringResult,

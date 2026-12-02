@@ -1,13 +1,10 @@
-//! Screen-capture backends for `ScreenCaptureWidget` (the `azul-screenshare`
-//! demo). Registers a per-OS [`CaptureVTable`] via `register_screen_backend`
-//! so the widget pulls REAL frames instead of its moving-band test pattern.
+//! Screen-capture backends for `ScreenCaptureWidget` (used by `azul-screenshare`).
 //!
-//! Linux: xdg-desktop-portal **ScreenCast** (the same dialog-driven flow OBS
-//! and browsers use — works on KDE/GNOME, X11 and Wayland) handing off to a
-//! **PipeWire** video stream (dlopen'd `libpipewire-0.3.so.0`, no link-time
-//! dependency). macOS: **ScreenCaptureKit**, dlopen'd at runtime (macOS 12.3+,
-//! no link-time dependency — older systems keep the test pattern). Windows:
-//! **DXGI desktop duplication**, dxgi/d3d11 loaded at runtime.
+//! Registers a per-OS [`CaptureVTable`] via `register_screen_backend` so the widget reads live
+//! frames instead of falling back to its test pattern:
+//! - Linux: `xdg-desktop-portal` ScreenCast + PipeWire (`libpipewire-0.3.so.0` loaded via dlopen).
+//! - macOS: ScreenCaptureKit loaded at runtime (macOS 12.3+; older versions use the test pattern).
+//! - Windows: DXGI Desktop Duplication (`dxgi.dll` / `d3d11.dll` loaded at runtime).
 
 #[cfg(target_os = "linux")]
 mod dmabuf;

@@ -112,15 +112,31 @@ pub(crate) const MIN_SIZE: f32 = 1.0;
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct AdornerFrame {
+    /// Left X coordinate in canvas units.
     pub x: f32,
+    /// Top Y coordinate in canvas units.
     pub y: f32,
+    /// Bounding frame width in canvas units.
     pub width: f32,
+    /// Bounding frame height in canvas units.
     pub height: f32,
+    /// Clockwise rotation angle around the frame center, in radians or degrees per canvas convention.
     pub rotation: f32,
 }
 
 impl AdornerFrame {
     /// An unrotated frame.
+    ///
+    /// # Arguments
+    ///
+    /// * `x` - X value as `f32` (for example `12.0`).
+    /// * `y` - Y value as `f32` (for example `24.0`).
+    /// * `width` - Horizontal size in logical pixels (for example `320.0`).
+    /// * `height` - Vertical size in logical pixels (for example `240.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `AdornerFrame` instance ready for configuration or use.
     #[must_use]
     pub const fn create(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
@@ -204,12 +220,22 @@ impl_vec_mut!(AdornerFrame, AdornerFrameVec);
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct AdornerItem {
+    /// Geometry and rotation of the selectable canvas item.
     pub frame: AdornerFrame,
+    /// Whether this item is currently included in the selection bounding box.
     pub selected: bool,
 }
 
 impl AdornerItem {
     /// An object at `frame`, not selected.
+    ///
+    /// # Arguments
+    ///
+    /// * `frame` - Frame parameter (`AdornerFrame`, passed as `AdornerFrame`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `AdornerItem` instance ready for configuration or use.
     #[must_use]
     pub const fn create(frame: AdornerFrame) -> Self {
         Self {
@@ -245,14 +271,29 @@ impl_vec_mut!(AdornerItem, AdornerItemVec);
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct AdornerGuide {
+    /// Coordinate along the perpendicular axis where the snap alignment line lies.
     pub position: f32,
+    /// Minimum coordinate along the guide line span.
     pub start: f32,
+    /// Maximum coordinate along the guide line span.
     pub end: f32,
+    /// `true` for a vertical X-alignment guide line; `false` for horizontal Y-alignment.
     pub vertical: bool,
 }
 
 impl AdornerGuide {
     /// A guide at `position` spanning `start..end`.
+    ///
+    /// # Arguments
+    ///
+    /// * `position` - Position value as `f32` (for example `1.0`).
+    /// * `start` - Start value as `f32` (for example `1.0`).
+    /// * `end` - End value as `f32` (for example `1.0`).
+    /// * `vertical` - Boolean flag controlling `vertical` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `AdornerGuide` instance ready for configuration or use.
     #[must_use]
     pub const fn create(position: f32, start: f32, end: f32, vertical: bool) -> Self {
         Self {
@@ -287,13 +328,21 @@ pub enum AdornerHandle {
     Canvas,
     /// An object's body: a move.
     Body,
+    /// Top-left diagonal resize handle.
     TopLeft,
+    /// Top-edge vertical resize handle.
     Top,
+    /// Top-right diagonal resize handle.
     TopRight,
+    /// Right-edge horizontal resize handle.
     Right,
+    /// Bottom-right diagonal resize handle.
     BottomRight,
+    /// Bottom-edge vertical resize handle.
     Bottom,
+    /// Bottom-left diagonal resize handle.
     BottomLeft,
+    /// Left-edge horizontal resize handle.
     Left,
     /// The rotate handle above the top edge.
     Rotate,
@@ -352,7 +401,7 @@ pub enum SelectionAdornerEventKind {
     /// A press on object `indices[0]`; `shift` / `ctrl` held: add it to the
     /// selection or toggle it, else select it alone.
     Select,
-    /// A press on the empty canvas without a modifier: select nothing.
+    /// Unmodified click on empty canvas cleared the selection.
     Clear,
     /// A drag step: `frames` are the new frames of the objects `indices`
     /// (`handle` says move, resize or rotate), `guides` the snapping guides.
@@ -372,7 +421,7 @@ pub enum SelectionAdornerEventKind {
     Nudge,
     /// Delete / Backspace: delete `indices`.
     Delete,
-    /// Escape: leave the text, or select nothing.
+    /// Escape key exited active text editing or cleared the current selection.
     Escape,
 }
 
@@ -420,6 +469,16 @@ impl SelectionAdornerEvent {
 }
 
 /// Callback invoked for an action on the canvas.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `SelectionAdornerEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type SelectionAdornerOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, SelectionAdornerEvent) -> Update;
 impl_widget_callback!(
@@ -473,8 +532,7 @@ pub struct SelectionAdorner {
     pub snap_distance: f32,
     /// An arrow key's step with Ctrl / Cmd, canvas units (ten without).
     pub nudge: f32,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// Moves and resizes snap to the canvas and the other objects.
     pub snap: bool,
@@ -483,6 +541,16 @@ pub struct SelectionAdorner {
 impl SelectionAdorner {
     /// An adorner over `content`, a canvas of `width` by `height` units at
     /// scale 1, no objects, snapping on.
+    ///
+    /// # Arguments
+    ///
+    /// * `content` - Content parameter (`Dom`, for example `Dom::create_div()`).
+    /// * `width` - Horizontal size in logical pixels (for example `320.0`).
+    /// * `height` - Vertical size in logical pixels (for example `240.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `SelectionAdorner` instance ready for configuration or use.
     #[must_use]
     pub fn create(content: Dom, width: f32, height: f32) -> Self {
         Self {
@@ -508,7 +576,7 @@ impl SelectionAdorner {
         self.items = items;
     }
 
-    /// [`Self::set_items`] for the builder chain.
+    /// Builder method for `set_items`.
     #[must_use]
     pub fn with_items(mut self, items: AdornerItemVec) -> Self {
         self.set_items(items);
@@ -523,7 +591,7 @@ impl SelectionAdorner {
         self.items = AdornerItemVec::from_vec(items);
     }
 
-    /// [`Self::add_item`] for the builder chain.
+    /// Builder method for `add_item`.
     #[must_use]
     pub fn with_item(mut self, item: AdornerItem) -> Self {
         self.add_item(item);
@@ -535,7 +603,7 @@ impl SelectionAdorner {
         self.scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
     }
 
-    /// [`Self::set_scale`] for the builder chain.
+    /// Builder method for `set_scale`.
     #[must_use]
     pub fn with_scale(mut self, scale: f32) -> Self {
         self.set_scale(scale);
@@ -547,7 +615,7 @@ impl SelectionAdorner {
         self.guides = guides;
     }
 
-    /// [`Self::set_guides`] for the builder chain.
+    /// Builder method for `set_guides`.
     #[must_use]
     pub fn with_guides(mut self, guides: AdornerGuideVec) -> Self {
         self.set_guides(guides);
@@ -559,7 +627,7 @@ impl SelectionAdorner {
         self.marquee = OptionAdornerFrame::Some(marquee);
     }
 
-    /// [`Self::set_marquee`] for the builder chain.
+    /// Builder method for `set_marquee`.
     #[must_use]
     pub const fn with_marquee(mut self, marquee: AdornerFrame) -> Self {
         self.set_marquee(marquee);
@@ -571,7 +639,7 @@ impl SelectionAdorner {
         self.editing = OptionUsize::Some(index);
     }
 
-    /// [`Self::set_editing`] for the builder chain.
+    /// Builder method for `set_editing`.
     #[must_use]
     pub const fn with_editing(mut self, index: usize) -> Self {
         self.set_editing(index);
@@ -583,7 +651,7 @@ impl SelectionAdorner {
         self.snap = snap;
     }
 
-    /// [`Self::set_snap`] for the builder chain.
+    /// Builder method for `set_snap`.
     #[must_use]
     pub const fn with_snap(mut self, snap: bool) -> Self {
         self.set_snap(snap);
@@ -595,7 +663,7 @@ impl SelectionAdorner {
         self.snap_distance = px.max(0.0);
     }
 
-    /// [`Self::set_snap_distance`] for the builder chain.
+    /// Builder method for `set_snap_distance`.
     #[must_use]
     pub const fn with_snap_distance(mut self, px: f32) -> Self {
         self.set_snap_distance(px);
@@ -607,7 +675,7 @@ impl SelectionAdorner {
         self.nudge = units.max(0.0);
     }
 
-    /// [`Self::set_nudge`] for the builder chain.
+    /// Builder method for `set_nudge`.
     #[must_use]
     pub const fn with_nudge(mut self, units: f32) -> Self {
         self.set_nudge(units);
@@ -619,7 +687,7 @@ impl SelectionAdorner {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -627,6 +695,11 @@ impl SelectionAdorner {
     }
 
     /// Every action on the canvas.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SelectionAdornerOnEventCallback` invoked by `SelectionAdorner::set_on_event` (`SelectionAdornerOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<SelectionAdornerOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_event = Some(SelectionAdornerOnEvent {
             refany: data,
@@ -635,7 +708,16 @@ impl SelectionAdorner {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SelectionAdornerOnEventCallback` invoked by `SelectionAdorner::with_on_event` (`SelectionAdornerOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SelectionAdorner` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<SelectionAdornerOnEventCallback>>(
         mut self,
@@ -651,7 +733,7 @@ impl SelectionAdorner {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -667,7 +749,11 @@ impl SelectionAdorner {
     }
 
     /// The adorner's DOM: the content, then the frames, handles, guides and
-    /// marquee, in the look of its theme (pinned, or the app's).
+    /// marquee, in the pinned theme's look or both looks merged.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `SelectionAdorner::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let look = look_for(self.theme);

@@ -1,9 +1,8 @@
-//! `normal` as a length and `none` as a value: `letter-spacing: normal` and `word-spacing: normal`
-//! are the zero length, `text-justify: none` is the typed value that turns the justification off.
+//! Tests for `letter-spacing: normal`, `word-spacing: normal`, and `text-justify: none`.
 //!
-//! The two spacings parsed a length only, so `normal` was a declaration that failed: dropped, and
-//! the box kept the spacing it inherited. And `none` of `text-justify` was read as the generic
-//! keyword `none`, which a property reads back as "no value": the initial `auto`, which justifies.
+//! Ensures `normal` parses as zero length instead of failing and falling back to
+//! inherited spacing, and `text-justify: none` parses as a typed value rather than
+//! the CSS-wide `none` keyword (which would reset to `auto`).
 
 #[cfg(feature = "parser")]
 use super::*;

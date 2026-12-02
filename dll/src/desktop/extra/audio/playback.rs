@@ -1,21 +1,15 @@
-//! The arithmetic of playing decoded audio - pure, every target, tested without a device.
+//! Pure decoded-audio playback math shared across all targets and testable without an audio device.
 //!
-//! A decoder hands out packets of whatever size its codec makes (1152 frames of MP3, 1024 of AAC,
-//! 4096 of FLAC, ...), at the FILE's rate and channel count. An output wants steady chunks at ITS
-//! rate and channel count, never more queued than a short lead (so a pause or a seek is heard at
-//! once), and a player wants to know which track the listener HEARS and where in it - which is
-//! not the track it is decoding: with gapless playback the next track is decoded while the end of
-//! the last one is still queued in the device.
+//! Decoders emit codec-sized packets at the file's sample rate and channel count, whereas audio
+//! outputs expect fixed-size chunks at the device rate with bounded queueing and an accurate
+//! heard-playback clock (ahead of which gapless decoding may already be processing the next track).
 //!
-//! - [`Rechunker`]: packets of any size in, chunks of a fixed frame count out.
-//! - [`LinearResampler`]: one rate to another, streaming (state carried across packets).
-//! - [`remix`]: one channel count to another (mono doubled, stereo averaged to mono).
-//! - [`apply_gain`]: the volume, ramped over a chunk so a change does not click.
-//! - [`chunk_peaks`] and [`LevelHistory`]: the level of what is heard now (a meter's input).
-//! - [`TrackClock`]: which track and which media time the listener hears, from the output's
-//!   frame count (gapless boundaries and seeks).
-//! - [`RealTimeClock`]: how many frames a device without a clock of its own (the headless
-//!   synthetic sink) has played by now - the wall clock, paused and restarted.
+//! - [`Rechunker`]: buffers arbitrary packets into fixed-frame chunks.
+//! - [`LinearResampler`]: streaming sample-rate conversion across packets.
+//! - [`remix`]: channel-count conversion (mono duplication, downmix averaging).
+//! - [`apply_gain`]: per-chunk linear volume ramp to avoid clicks.
+//! - [`chunk_peaks`] / [`LevelHistory`]: meter levels aligned to the output frame currently playing.
+//! - [`TrackClock`] / [`RealTimeClock`]: heard track/media time and wall-clock playback estimation.
 
 use std::collections::VecDeque;
 
@@ -74,10 +68,9 @@ impl Rechunker {
     }
 }
 
-/// Converts interleaved audio from one sample rate to another by linear interpolation, carrying
-/// the last frame and the fractional position across calls, so a stream cut into packets comes
-/// out the same as in one piece. Good for speech and for a rate the device refuses; a band-limited
-/// resampler (rubato) is the quality step for music.
+/// Streaming linear resampler for interleaved audio that carries the last frame and fractional
+/// phase across packet boundaries. Suitable for speech or unsupported device rates (use a
+/// band-limited resampler such as rubato when higher music quality is needed).
 #[derive(Debug, Clone)]
 pub(crate) struct LinearResampler {
     from: u32,
@@ -223,8 +216,8 @@ pub(crate) fn chunk_peaks(samples: &[f32], channels: u16) -> (f32, f32) {
     (left.min(1.0), right.min(1.0))
 }
 
-/// The peaks of the chunks handed to an output, by the output frame each chunk starts at, so a
-/// meter shows the level of what is HEARD (the output plays a lead behind the writes).
+/// Ring buffer of chunk peak levels indexed by starting output frame so meters reflect what is
+/// currently playing rather than what was just written ahead.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LevelHistory {
     chunks: VecDeque<(u64, f32, f32)>,
@@ -322,7 +315,7 @@ pub(crate) struct RealTimeClock {
     rate: u32,
     /// Frames played when the clock last (re)started.
     base_frames: u64,
-    /// When it last (re)started; `None` while stopped (paused, or nothing given yet).
+    /// Timestamp when playback last started or resumed; `None` while stopped or before any frames arrive.
     base_s: Option<f64>,
     paused: bool,
 }

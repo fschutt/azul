@@ -1,22 +1,18 @@
-//! Windows implementation using Win32 API.
+//! Win32 windowing backend integrating `LayoutWindow` with WebRender (WGL) and CPU rendering.
 //!
-//! This module implements window management for Windows using the Win32 API
-//! with dynamic loading to support cross-compilation from macOS.
+//! Win32, GDI, DWM, IMM32, and OpenGL/WGL entry points are dynamically loaded via `dlopen` to
+//! support cross-compilation.
 //!
-//! Architecture:
-//! - Win32Window: Main window struct integrating LayoutWindow
-//! - WindowProc: Win32 message handler
-//! - Dynamic loading: All Win32 APIs loaded via dlopen
-//!
-//! Integration points:
-//! - LayoutWindow: UI state and callbacks
-//! - WebRender: Rendering and display lists
-//! - Common shell2 modules: Compositor, error handling
+//! Key Win32/WGL constraints:
+//! - WGL lacks a buffer-age query, so GPU frames present without partial damage.
+//! - Modal OS loops (`TrackPopupMenu`, `WM_ENTERSIZEMOVE`) re-enter `window_proc` or stall the
+//!   outer loop; native menus are parked before tracking and resize/move runs via a timer pump.
+//! - Win32 sizing APIs operate on physical outer-frame coordinates, while layout uses logical
+//!   client-area dimensions.
 
 use crate::desktop::shell2::common::debug_server::LogCategory;
 
-/// `WM_SIZE` events seen. The Win32 half of the cross-backend resize census —
-/// see the Wayland `CONFIGURES_SEEN` for why the count matters.
+/// `WM_SIZE` events seen; Win32 counterpart to Wayland `CONFIGURES_SEEN` for resize counting.
 pub(super) static WM_SIZE_SEEN: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
 use crate::{impl_platform_window_getters, log_debug, log_error, log_info, log_trace, log_warn};
@@ -101,23 +97,15 @@ enum RenderMode {
     Cpu,
 }
 
-/// Win32 window implementation using LayoutWindow API
-/// Posted by the WebRender Notifier (backend thread) when a frame finished
-/// building — the wndproc presents it.
+/// Posted by the WebRender notifier thread when a frame finishes building so `window_proc` presents it.
 pub(crate) const WM_APP_FRAME_READY: u32 = 0x8000 + 0x0042; // WM_APP + 0x42
-/// Present a native popup menu that was PARKED by a handler.
+/// Present a parked native popup menu on a clean turn of the message loop.
 ///
-/// `TrackPopupMenu` runs a modal message loop, so calling it from inside
-/// `window_proc` re-enters `window_proc` (WM_TIMER is delivered in that loop)
-/// and hands out a SECOND `&mut Win32Window` while the outer one is still
-/// live — aliased `&mut`, i.e. UB. The handler parks the menu and posts this
-/// instead; the arm takes it and tracks with no borrow held. Same shape macOS
-/// uses for its nested tracking runloop.
+/// `TrackPopupMenu` runs a modal loop that re-enters `window_proc` (such as for `WM_TIMER`),
+/// which would alias `&mut Win32Window` if invoked directly from a handler.
 pub(crate) const WM_APP_SHOW_PENDING_MENU: u32 = 0x8000 + 0x0043; // WM_APP + 0x43
 
-/// A popup menu built and positioned, waiting for a turn of the message loop
-/// on which no `&mut Win32Window` is live. Holds only OS handles and screen
-/// coordinates — no Rust references into the window.
+/// Native popup menu positioned in screen coordinates, queued until no `&mut Win32Window` is active.
 pub(crate) struct PendingNativeMenu {
     hmenu: HMENU,
     /// Screen coordinates, already converted.
@@ -125,9 +113,9 @@ pub(crate) struct PendingNativeMenu {
     y: i32,
 }
 
-/// #27 native backbuffer (Windows): one persistent RGBA-mask DIB section per
-/// window — the CPU renderer's direct target. Created (and probe-verified)
-/// in the present path; recreated on size change.
+/// Persistent RGBA-mask DIB section used as the CPU renderer's direct render target.
+///
+/// Created and probe-verified in the present path; recreated on size change.
 #[cfg(feature = "cpurender")]
 struct NativeDib {
     mem_dc: dlopen::HDC,
@@ -140,9 +128,8 @@ struct NativeDib {
     has_frame: bool,
 }
 
-/// Set to `false` the first time the RGBA-mask probe fails — GDI stacks that
-/// ignore BI_BITFIELDS byte order get the legacy path for the whole process
-/// instead of a per-window retry loop (#27).
+/// Disabled process-wide on the first RGBA-mask probe failure so GDI stacks that ignore
+/// `BI_BITFIELDS` byte order use the legacy path without per-window retries.
 #[cfg(feature = "cpurender")]
 static NATIVE_DIB_SUPPORTED: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(true);
@@ -150,8 +137,7 @@ static NATIVE_DIB_SUPPORTED: core::sync::atomic::AtomicBool =
 pub struct Win32Window {
     /// Win32 window handle
     pub hwnd: HWND,
-    /// This window was created as an OWNED popup of another azul window
-    /// (a transient window or fallback menu): never made topmost.
+    /// Owned popup of another Azul window (transient window or fallback menu); never made topmost.
     owned_popup: bool,
     /// The owner's registry id (its HWND), for re-placing a
     /// `RelativeToParentWindow` popup against the owner's live position.
@@ -166,10 +152,8 @@ pub struct Win32Window {
     pub gl_functions: GlFunctions,
     /// Signal from WebRender that a new frame is ready
     pub new_frame_ready: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
-    /// Shared CPU rendering backend (same as headless + X11 + Wayland + macOS):
-    /// owns the retained pixmap, compositor, glyph cache, display-list damage diff
-    /// AND the scroll-shift / eligibility / present-split machinery. Replaces the
-    /// former per-backend glyph_cache / retained_pixmap / previous_display_list.
+    /// Shared CPU rendering backend owning the retained pixmap, compositor, glyph cache,
+    /// display-list damage diff, and scroll-shift machinery.
     #[cfg(feature = "cpurender")]
     cpu_backend: crate::desktop::shell2::headless::CpuBackend,
     /// Monitor the LCD stripe order was last read for.
@@ -178,11 +162,8 @@ pub struct Win32Window {
     /// Cached BGRA conversion buffer reused across CPU frames
     #[cfg(feature = "cpurender")]
     bgra_buffer: Vec<u8>,
-    /// #27 native backbuffer: persistent RGBA-mask DIB section the renderer
-    /// draws into directly (probe-verified per process; see the present
-    /// path). Recreated on size change; the GDI objects of the final DIB are
-    /// reclaimed by the OS at process exit (windows close rarely enough that
-    /// an explicit teardown hook wasn't added — noted for the live review).
+    /// Persistent RGBA-mask DIB section for direct CPU rendering, recreated on size change.
+    /// Final GDI objects are reclaimed by the OS at process exit.
     #[cfg(feature = "cpurender")]
     native_dib: Option<NativeDib>,
     /// Damage rects for incremental rendering (CPU and GPU)
@@ -205,33 +186,20 @@ pub struct Win32Window {
     wm_close_posted: bool,
     /// Whether the first frame has been shown (for deferred window visibility)
     pub first_frame_shown: bool,
-    /// A redraw was explicitly requested (route_main_window_result invalidated
-    /// after ShouldReRender/ShouldUpdateDisplayList). Read by the GPU
-    /// skip-heuristic so explicitly requested presents are never skipped;
-    /// cleared when the GPU render proceeds.
+    /// Set when a redraw is explicitly requested so the GPU skip heuristic never skips it;
+    /// cleared once the GPU render proceeds.
     pub needs_gpu_present: bool,
 
     // Menu and UI state
-    /// Surface Dial controller, kept alive for the window's lifetime.
-    ///
-    /// `None` where no Dial support exists, which is the common case: dropping
-    /// it would unregister the app from the Dial's menu, so it is held rather
-    /// than recreated per event.
+    /// Surface Dial controller kept alive for the window lifetime (`None` when unsupported);
+    /// dropping it unregisters the app from the Dial menu.
     pub radial_controller: Option<radial_controller::RadialControllerOwner>,
-    /// `hDevice` of the last raw MOUSE input this window received, for
-    /// `MouseState::pointer_device_id` (9b-ii). Win32's legacy mouse messages
-    /// carry no device field at all; raw input is the only channel that
-    /// names the physical mouse, and it is queued AHEAD of the legacy message
-    /// the same motion becomes (`RIDEV_NOLEGACY` exists precisely because raw
-    /// precedes legacy), so by the time `WM_MOUSEMOVE` reads this it names
-    /// the mouse that produced it. Windows has ONE cursor, so this is the
-    /// device driving the primary seat and never a second seat.
+    /// `hDevice` of the last raw mouse input received, used for `MouseState::pointer_device_id`.
+    /// Raw input precedes the legacy `WM_MOUSEMOVE` message it corresponds to, naming the
+    /// physical mouse driving the primary cursor.
     last_raw_mouse_device: u64,
-    /// DirectManipulation viewport for precision-touchpad pinch/pan.
-    ///
-    /// `None` where DirectManipulation is unavailable (Server SKUs without the
-    /// desktop experience, or no touchpad stack) - a normal outcome, not an
-    /// error, and the Ctrl+wheel synthesis in the wheel arm still works there.
+    /// DirectManipulation viewport for precision-touchpad pinch/pan (`None` when unavailable,
+    /// in which case Ctrl+wheel synthesis handles touchpad zoom).
     pub direct_manipulation: Option<direct_manipulation::DirectManipulationOwner>,
     /// Menu bar (if any)
     pub menu_bar: Option<menu::WindowsMenuBar>,
@@ -248,10 +216,8 @@ pub struct Win32Window {
     pub thread_timer_running: Option<usize>,
 
     // Input state
-    /// High surrogate for UTF-16 character composition
-    /// Contact separation at the start of the current WM_GESTURE zoom.
-    /// GID_ZOOM reports an absolute distance in pixels, not a ratio, so the
-    /// first message is a baseline rather than a scale.
+    /// Contact separation (px) at the start of the current `WM_GESTURE` zoom, used as the
+    /// baseline because `GID_ZOOM` reports an absolute distance rather than a ratio.
     pub gesture_zoom_baseline: f32,
     /// A WM_GESTURE zoom began and has not reported a scale yet: its first
     /// scale carries `DetectedPinch::began`.
@@ -259,17 +225,14 @@ pub struct Win32Window {
     pub high_surrogate: Option<u16>,
     /// IME composition string (for preview during typing)
     pub ime_composition: Option<String>,
-    /// MWA-C-text_input: whether the window's IME context is currently
-    /// associated (starts true — Windows associates a default context).
-    /// Diffed against editable focus in sync_ime_enabled_state.
+    /// Whether the window's IME context is currently associated (Windows defaults to true);
+    /// diffed against editable focus in `sync_ime_enabled_state`.
     pub ime_enabled: bool,
-    /// The HIMC returned by ImmAssociateContext(hwnd, NULL) when we disable
-    /// the IME, restored on re-enable (null while enabled).
+    /// Saved `HIMC` returned by `ImmAssociateContext(hwnd, NULL)` when disabling the IME;
+    /// restored on re-enable and null while enabled.
     pub ime_saved_himc: dlopen::HIMC,
-    /// The focus / editing-node / caret identity the OS-side IME was last
-    /// synced to. `sync_ime_state` recomputes the composition + candidate
-    /// windows only when this changes, so it can be called from every event
-    /// pass and every frame without walking the layout tree 60 times a second.
+    /// Last focus/editing-node/caret identity synced to the OS IME so `sync_ime_state` only
+    /// recomputes composition/candidate windows when it changes.
     ime_sync_key: event::ImeSyncKey,
 
     // System functions
@@ -284,10 +247,8 @@ pub struct Win32Window {
     pub dynamic_selector_context: azul_css::dynamic_selector::DynamicSelectorContext,
     /// Icon provider for resolving icon names to renderable content
     pub icon_provider: azul_core::icon::SharedIconProvider,
-    /// The `AppConfig` this window was built from, kept so a window can be
-    /// created from a context that has no access to `run.rs`'s locals — the
-    /// modal size/move pump, which has to service `pending_window_creates`
-    /// while USER32 owns the loop.
+    /// Config snapshot retained so modal size/move pumps can create pending windows without
+    /// access to the outer event loop locals.
     pub app_config: azul_core::resources::AppConfig,
 
     // Multi-window support
@@ -389,11 +350,8 @@ impl Win32Window {
         wcreate::register_window_class(hinstance, Some(window_proc), &win32)?;
         timing_log!("Register window class", "win:class_registered");
 
-        // A parent-owned popup (Menu type + parent id) gets its parent's HWND
-        // as OWNER: it orders above the owner, hides/minimises with it, and
-        // (with WS_EX_TOOLWINDOW, see create_hwnd) has no taskbar button —
-        // instead of HWND_TOPMOST floating over every other application. A
-        // dialog window (`anchor="dialog"`) is owned the same way, with its frame.
+        // Parent-owned popups and dialogs use the parent HWND as owner so they z-order above
+        // and minimize with it, avoiding `HWND_TOPMOST` over unrelated applications.
         let owner_hwnd: Option<HWND> = if (options.owned
             || matches!(
                 options.window_state.flags.window_type,
@@ -426,14 +384,9 @@ impl Win32Window {
         let mut options = options;
         options.window_state.size.dpi = dpi;
 
-        // The HWND was created with the requested LOGICAL client size passed
-        // raw to CreateWindowExW — which interprets it as the OUTER frame
-        // size in PHYSICAL px, so the client area came out smaller by the
-        // frame border (and by the whole DPI factor on scaled monitors). Now
-        // that the real per-monitor DPI is known, resize so the CLIENT area
-        // matches the requested logical size; get_client_rect below reads
-        // back the corrected size for everything downstream. size_to_content
-        // keeps its 1×1 placeholder and is sized after the first layout.
+        // `CreateWindowExW` interprets the initial size as physical outer-frame pixels. Now that
+        // per-monitor DPI is known, resize so the client area matches the requested logical size
+        // (`size_to_content` keeps its 1x1 placeholder until after the first layout).
         if !options.size_to_content {
             let want_w = libm::roundf(options.window_state.size.dimensions.width * dpi_factor)
                 .max(1.0) as i32;
@@ -451,12 +404,8 @@ impl Win32Window {
         // Initialize OpenGL context + WebRender (if hardware rendering requested)
         let mut gl_functions = GlFunctions::initialize(&win32);
 
-        // Determine renderer type via the unified backend resolution
-        // (AZ_BACKEND env var > programmatic hw_accel > Auto). Auto/Gpu try
-        // hardware first; the shader probe below falls back to CPU when the
-        // driver is unusable. Previously this read only options.renderer and
-        // ignored AZ_BACKEND entirely (the env var worked on every OTHER
-        // backend).
+        // Resolve renderer via `AzBackend::resolve` (`AZ_BACKEND` > `hw_accel` > Auto); hardware
+        // paths fall back to CPU below if the shader probe fails.
         let should_use_hardware = {
             use crate::desktop::shell2::common::compositor::AzBackend;
             let hw_accel = options
@@ -502,11 +451,8 @@ impl Win32Window {
                     RendererType::Hardware,
                     gl_functions.functions.clone(),
                 );
-                // PROVE the context: if our SVG/brush shaders won't compile at
-                // any GLSL version the driver is too broken for GPU rendering --
-                // bail to the CPU path (mirrors the X11 backend). Returning Err
-                // triggers the CPU fallback in the match below, and skips the
-                // (now-pointless) WebRender renderer creation.
+                // Verify SVG/brush shaders compile on this driver; otherwise fail back to CPU
+                // before creating a WebRender instance.
                 if !gl_ctx_inner.is_gl_usable() {
                     return Err(WindowError::PlatformError(
                         "GL context unusable (azul shaders failed to compile at any GLSL version)"
@@ -515,12 +461,8 @@ impl Win32Window {
                 }
                 let gl_context_ptr = OptionGlContextPtr::Some(gl_ctx_inner);
 
-                // Wake the message loop from WebRender's backend thread:
-                // PostMessageW is documented thread-safe, and WaitMessage
-                // returns when a posted message arrives. Without this the
-                // frame-ready condvar signalled nobody and the final frame
-                // of an interaction stayed unpresented until the next
-                // input event.
+                // Wake the Win32 message loop from WebRender's backend thread via thread-safe
+                // `PostMessageW` so `WaitMessage` returns and presents the final frame.
                 let post_message = win32.user32.PostMessageW;
                 let hwnd_for_notifier = hwnd as usize;
                 let (mut renderer, sender) = webrender::create_webrender_instance(
@@ -693,23 +635,10 @@ impl Win32Window {
         // TODO: Menu bar needs to be extracted from window state
         let menu_bar = None;
 
-        // Handle size_to_content
-        // TODO: size_to_content needs to be implemented with new layout API
-        /*
-        if options.size_to_content {
-            let content_size = layout_window.get_content_size();
-            wcreate::set_window_size(
-                hwnd,
-                libm::roundf(content_size.width) as i32,
-                libm::roundf(content_size.height) as i32,
-                &win32,
-            )?;
-        }
-        */
+        // `size_to_content` is applied after the first layout below.
 
-        // IMPORTANT: Do NOT show window yet!
-        // AccessKit's SubclassingAdapter requires the window to be invisible when initialized.
-        // We'll show the window AFTER a11y is set up.
+        // Keep the window hidden until a11y is initialized; AccessKit's `SubclassingAdapter`
+        // requires the window to be invisible during setup.
         let should_show_window = layout_window.current_window_state.flags.is_visible;
         let window_frame = layout_window.current_window_state.flags.frame;
         log_trace!(
@@ -718,13 +647,8 @@ impl Win32Window {
             should_show_window
         );
 
-        // Position window on the REQUESTED monitor (or centre on the first
-        // one). `Monitor::default().monitor_id` is MonitorId::PRIMARY, so
-        // passing it here threw `options.window_state.monitor_id` away and
-        // opened every window on monitors[0] regardless of what the caller
-        // asked for. `hash: 0` is right: position_window_on_monitor matches on
-        // index first and only falls back to a NON-zero hash, so a
-        // hash-less id means "resolve me by index".
+        // Position on the requested monitor (or center on primary). `hash: 0` tells
+        // `position_window_on_monitor` to match by index only.
         let target_monitor_id = azul_core::window::MonitorId {
             index: current_window_state.monitor_id.into_option().unwrap_or(0) as usize,
             hash: 0,
@@ -739,19 +663,9 @@ impl Win32Window {
         );
         timing_log!("Position window", "win:positioned");
 
-        // Raw mouse input, for RELATIVE motion. `WM_MOUSEMOVE` reports an
-        // ABSOLUTE client position, so once a pointer lock confines the cursor
-        // it stops changing and the deltas disappear exactly when a
-        // first-person camera needs them.
-        //
-        // Registered WITHOUT `RIDEV_INPUTSINK`, deliberately: that flag
-        // delivers raw motion while another application has the foreground,
-        // which is the privacy leak the X11 producer documents in
-        // `handle_xi_raw_motion`. Pointer lock implies focus, so nothing is
-        // lost by only receiving it in the foreground.
-        //
-        // Registration failing is not fatal — it costs raw motion, not the
-        // window — so it is logged and the window continues.
+        // Register raw mouse input for relative motion while pointer-locked (`WM_MOUSEMOVE`
+        // only yields clamped client coordinates). Omit `RIDEV_INPUTSINK` so raw motion is not
+        // leaked while unfocused; failure is non-fatal and only logged.
         unsafe {
             let rid = dlopen::RAWINPUTDEVICE {
                 usUsagePage: dlopen::HID_USAGE_PAGE_GENERIC,
@@ -771,16 +685,8 @@ impl Win32Window {
                 );
             }
 
-            // GENERIC HID (9f-i-b): joysticks, wheels, multi-axis controllers
-            // and anything else azul does not model. Registered as a SECOND
-            // call rather than extended into the array above, so a driver that
-            // rejects one usage cannot cost us the other - the whole array
-            // fails together.
-            //
-            // Registered per-usage because there is no "everything" wildcard:
-            // usage page 1 usages 4 (joystick), 5 (gamepad) and 8 (multi-axis)
-            // are the top-level collections a non-mouse, non-keyboard HID
-            // reports under.
+            // Register generic HID controllers (usage page 1: joystick 4, gamepad 5,
+            // multi-axis 8) separately per usage so a rejected usage does not fail the rest.
             for usage in [0x04u16, 0x05, 0x08] {
                 let rid = dlopen::RAWINPUTDEVICE {
                     usUsagePage: dlopen::HID_USAGE_PAGE_GENERIC,
@@ -801,10 +707,8 @@ impl Win32Window {
             );
         }
 
-        // File drag-and-drop is enabled via OLE `RegisterDragDrop` (modern
-        // hover + drop) in `register_drag_drop()`, called from the run loop
-        // AFTER the window pointer is in the global registry (the legacy
-        // `DragAcceptFiles`/`WM_DROPFILES` drop-only path has been removed).
+        // File drag-and-drop uses OLE `RegisterDragDrop` via `register_drag_drop()` once the
+        // window pointer is registered globally.
 
         // Get current window state
         let current_window_state = layout_window.current_window_state.clone();
@@ -847,18 +751,16 @@ impl Win32Window {
         common.renderer = renderer;
         common.render_api = render_api;
         common.hit_tester = hit_tester;
-        // Always allocated, GPU mode included. The CPU tester is now the ONLY
-        // hit tester (`perform_hit_test` no longer consults WebRender's), so
-        // gating it on the render backend left GPU windows with `None` and no
-        // way to resolve a pointer event at all.
+        // Allocate the CPU hit-tester unconditionally; `perform_hit_test` uses it in both CPU
+        // and GPU modes.
         common.cpu_hit_tester = Some(azul_layout::headless::CpuHitTester::new());
         common.document_id = document_id;
         common.id_namespace = id_namespace;
 
         let mut result = Win32Window {
             hwnd,
-            // Both built AFTER the window exists, below: `CreateViewport` and
-            // `CreateForWindow` each need a real HWND.
+            // Built after HWND creation below because `CreateViewport` and `CreateForWindow`
+            // require a live window handle.
             direct_manipulation: None,
             radial_controller: None,
             last_raw_mouse_device: 0,
@@ -910,8 +812,8 @@ impl Win32Window {
         };
         timing_log!("Build Win32Window struct", "win:struct_built");
 
-        // Initialize accessibility adapter BEFORE showing the window
-        // AccessKit's SubclassingAdapter requires the window to be invisible when initialized
+        // Initialize accessibility before showing the window (required by AccessKit's
+        // `SubclassingAdapter`).
         #[cfg(feature = "a11y")]
         {
             if let Err(e) = result.accessibility_adapter.initialize(hwnd) {
@@ -929,12 +831,8 @@ impl Win32Window {
         // This enables Mica/Acrylic effects on Windows 11
         {
             use azul_core::window::WindowBackgroundMaterial;
-            // PRECISION-TOUCHPAD pinch/pan. Built here because
-            // `CreateViewport` needs a live HWND and the client size.
-            // `None` is a normal outcome (no touchpad stack, or a Server SKU
-            // without the desktop experience) and the Ctrl+wheel synthesis in
-            // the wheel arm keeps working in that case - the two paths are
-            // complementary, not alternatives.
+            // Precision-touchpad pinch/pan; requires a live HWND and client size. `None` is
+            // normal when unavailable (Ctrl+wheel synthesis handles zoom fallback).
             {
                 let dims = result.common.current_window_state().size.dimensions;
                 result.direct_manipulation = direct_manipulation::DirectManipulationOwner::new(
@@ -944,11 +842,8 @@ impl Win32Window {
                 );
             }
 
-            // SURFACE DIAL (9c-i-c). `CreateForWindow` is what makes a
-            // UWP-only API reachable from a Win32 app, and it needs the HWND -
-            // so this happens here rather than in the struct literal.
-            // `None` (no Dial paired, or a Windows build without the
-            // interface) is the ordinary outcome and changes nothing else.
+            // Surface Dial controller; requires a live HWND for `CreateForWindow`. `None` is
+            // normal when no Dial is paired or supported.
             result.radial_controller = radial_controller::RadialControllerOwner::new(hwnd as isize);
 
             let initial_material = result
@@ -967,16 +862,11 @@ impl Win32Window {
         }
         timing_log!("Apply initial background material", "win:material_applied");
 
-        // Render FIRST FRAME before showing window to avoid black flash
-        // This ensures the window has content when it becomes visible
-        // NOTE: We do NOT show the window here! The window will be shown by run.rs
-        // after this function returns and after waiting for new_frame_ready signal.
+        // Render the first frame before showing to avoid a white/black flash; `run.rs` shows
+        // the window after `new_frame_ready` fires.
         {
-            // Send first frame: regenerate layout + full transaction.
-            // Epoch captured BEFORE the pass so the retirement below cannot eat
-            // a request raised by a lifecycle callback running inside it.
-            // Window / taskbar icon, before the first show so the title bar and
-            // Alt+Tab never flash the default icon.
+            // Set window/taskbar icons before first show so the title bar and Alt+Tab never
+            // flash the default icon, then capture the regen epoch before the first layout pass.
             unsafe {
                 apply_window_icons(
                     &result.win32,
@@ -997,10 +887,8 @@ impl Win32Window {
                 log_error!(LogCategory::Layout, "First frame layout error: {:?}", e);
             }
 
-            // size_to_content: the HWND was created as a 1×1 hidden placeholder
-            // (see wcreate::create_hwnd). Now that the first layout has produced
-            // a root size, resize the window to fit content before the
-            // first_frame_shown gate inside render_and_present calls ShowWindow.
+            // Resize `size_to_content` windows from their 1x1 placeholder using the first layout's
+            // root size before `render_and_present` shows the window.
             if options.size_to_content {
                 if let Some(layout_window) = result.common.layout_window.as_ref() {
                     if let Some(dom_result) = layout_window
@@ -1012,10 +900,8 @@ impl Win32Window {
                                 dom_result.layout_tree.root,
                             ),
                         );
-                        // root_size is LOGICAL; the OS sizes the OUTER frame
-                        // in PHYSICAL px — scale by DPI and fit the CLIENT
-                        // area (set_client_size adds the frame delta), or the
-                        // content gets clipped by frame + DPI factor.
+                        // Scale logical `root_size` by DPI so `set_client_size` accounts for
+                        // the physical outer frame without clipping content.
                         let w = libm::roundf(root_size.width * dpi_factor).max(1.0) as i32;
                         let h = libm::roundf(root_size.height * dpi_factor).max(1.0) as i32;
                         log_trace!(
@@ -1031,11 +917,8 @@ impl Win32Window {
                                 e
                             );
                         }
-                        // A window-drawn menu was placed from an ESTIMATE of its size
-                        // (`show_menu`). Placed again by its rule for the size it measured,
-                        // it flips above its control when it turned out taller than the room
-                        // below, and is cut to the screen when taller than that. The menu is
-                        // borderless, so its window rect is its client rect.
+                        // Re-place borderless window-drawn menus using the measured layout size so
+                        // tall menus flip above their anchor or clamp to the screen.
                         let ctx = result
                             .common
                             .current_window_state()
@@ -1083,8 +966,7 @@ impl Win32Window {
         // `first_frame_shown` gate inside render_and_present (CPU and GPU paths).
         timing_log!("Skip show window (will be shown after first frame render)", "win:show_deferred");
 
-        // Invoke create_callback if provided (for GL resource upload, config loading, etc.)
-        // This runs AFTER GL context is ready but BEFORE any layout is done
+        // Invoke `create_callback` after the GL context is ready and before the first layout.
         if let Some(mut callback) = create_callback.into_option() {
             use azul_core::window::RawWindowHandle;
 
@@ -1140,9 +1022,7 @@ impl Win32Window {
         Ok(result)
     }
 
-    /// Apply a batch of timer changes — convenience over the per-timer
-    /// `start_timer`/`stop_timer` trait methods, useful for callers that diff
-    /// timer state and want to apply the result in one call.
+    /// Apply a batch of timer additions and removals in one call.
     pub fn start_stop_timers(
         &mut self,
         added: HashMap<usize, azul_layout::timer::Timer>,
@@ -1160,10 +1040,8 @@ impl Win32Window {
     /// Win32 timer ID reserved for thread-polling (one tick per frame).
     const THREAD_POLL_TIMER_ID: usize = 0xFFFF;
 
-    /// One frame of this window in whole ms (at least 1) - the interval of
-    /// the thread poll and the modal size/move pump. From the one source,
-    /// `LayoutWindow::frame_interval_nanos`: the refresh rate of the monitor
-    /// the window is on, capped by `RendererOptions::max_frame_rate`.
+    /// Frame interval in whole ms (at least 1) from `LayoutWindow::frame_interval_nanos`,
+    /// capped by `RendererOptions::max_frame_rate`.
     fn frame_interval_ms(&self) -> u32 {
         u32::try_from(self.common.frame_interval().as_millis())
             .unwrap_or(16)
@@ -1172,16 +1050,12 @@ impl Win32Window {
 
     /// Win32 timer ID reserved for the modal size/move pump (one tick per frame).
     ///
-    /// Distinct from [`Self::THREAD_POLL_TIMER_ID`] on purpose: `SetTimer` with
-    /// an id that is already in use REPLACES that timer, so sharing one would
-    /// silently kill background-thread polling for the rest of the run and the
-    /// `KillTimer` at `WM_EXITSIZEMOVE` would never bring it back.
+    /// Distinct from [`Self::THREAD_POLL_TIMER_ID`] because `SetTimer` replaces an active
+    /// timer with the same ID, which would kill background-thread polling at `WM_EXITSIZEMOVE`.
     pub(crate) const MODAL_LOOP_TIMER_ID: usize = 0xFFFE;
 
-    /// Arm the stand-in for the outer event loop, for the duration of a modal
-    /// size/move loop (`WM_ENTERSIZEMOVE` … `WM_EXITSIZEMOVE`).
-    ///
-    /// See [`pump_modal_loop_work`] for what stalls without it.
+    /// Arm the modal-loop timer for `WM_ENTERSIZEMOVE` ... `WM_EXITSIZEMOVE`; see
+    /// [`pump_modal_loop_work`].
     pub(crate) fn start_modal_loop_pump(&mut self) {
         let interval_ms = self.frame_interval_ms();
         unsafe {
@@ -1194,9 +1068,8 @@ impl Win32Window {
         }
     }
 
-    /// Disarm it again. `KillTimer` must be passed the SAME nIDEvent given to
-    /// `SetTimer` for window timers (the same contract as `stop_timer`), and is
-    /// harmless if the timer was never armed.
+    /// Disarm the modal-loop timer; `KillTimer` requires the same `nIDEvent` passed to
+    /// `SetTimer` and is safe if never armed.
     pub(crate) fn stop_modal_loop_pump(&mut self) {
         unsafe {
             (self.win32.user32.KillTimer)(self.hwnd, Self::MODAL_LOOP_TIMER_ID);
@@ -1218,22 +1091,16 @@ impl Win32Window {
 
     /// Render and present a frame.
     ///
-    /// When `layout_was_regenerated = true`, the full WebRender transaction (display lists,
-    /// fonts, images, scroll offsets, GPU values) was already sent by `regenerate_layout()`.
-    /// When `layout_was_regenerated = false` (scroll-only update, image callback update),
-    /// we send a lightweight transaction with just scroll offsets, GPU values and image
-    /// callback re-invocations — no display list rebuild.
+    /// If `layout_was_regenerated`, `regenerate_layout()` already sent the full WebRender
+    /// transaction; otherwise sends a lightweight scroll, GPU-value, and image-callback update.
     pub fn render_and_present(&mut self, layout_was_regenerated: bool) -> Result<(), WindowError> {
         // CPU rendering path: skip WebRender, render directly via cpurender + StretchDIBits
         if let RenderMode::Cpu = &self.render_mode {
-            // Tracks whether this frame actually blitted content. The first-frame
-            // ShowWindow is gated on this (see the show block below) to avoid
-            // flashing a white window before anything was painted. Declared in
-            // this scope — not inside the cpurender block — so the show logic can
-            // read it.
+            // Tracks whether this frame blitted content so the first-frame `ShowWindow` below
+            // avoids revealing an unpainted window.
             #[allow(unused_assignments)]
             let mut rendered = false;
-            // No CPU renderer compiled in: nothing to render or defer — show as before.
+            // Without `cpurender`, skip deferred rendering and show immediately.
             #[cfg(not(feature = "cpurender"))]
             {
                 rendered = true;
@@ -1263,16 +1130,8 @@ impl Win32Window {
                     }
                 }
 
-                // Re-invoke any VirtualViews queued for in-place re-render (e.g.
-                // MapWidget tiles delivered by a background writeback that called
-                // trigger_all_virtual_view_rerender). The GPU path drains this
-                // inside common::layout::generate_frame; the CPU path has no
-                // generate_frame, so without this the queue is never drained and
-                // async-loaded VirtualView content never appears (same fix the
-                // X11 and Wayland CPU branches have). Must run BEFORE render_frame
-                // reads layout_results.
-                // One drain for every backend: it re-invokes in place AND rebuilds
-                // the CPU hit-tester (the rebuilt child DOMs carry fresh NodeIds).
+                // Drain queued in-place VirtualView updates and rebuild the CPU hit-tester before
+                // `render_frame` reads `layout_results`.
                 self.common.drain_virtual_view_updates();
 
                 // Shared per-frame content preparation (journal clock, image
@@ -1295,14 +1154,9 @@ impl Win32Window {
                         let ws = &layout_window.current_window_state;
                         // THE factor of the window's frame (A10-17).
                         let dpi = layout_window.frame_scale();
-                        // A10-05: the frame is as large as the CLIENT AREA, in
-                        // device pixels. The logical size is px / dpi, and the
-                        // renderer's ceil(logical * dpi) of that lands one
-                        // pixel above px wherever the f32 round trip
-                        // overshoots (1003 px at 175 %: a 1004 px frame, and a
-                        // DIB one pixel larger than the window). Hand it the
-                        // length that renders to exactly px: px is
-                        // round(logical * dpi), with the frame's own factor.
+                        // Derive logical dimensions from the rounded physical client-area pixel
+                        // count so `ceil(logical * dpi)` inside the renderer matches `phys_w`/`phys_h`
+                        // exactly instead of overshooting by 1 px (e.g. 1003 px at 175%).
                         let phys_w = azul_layout::window::present_geometry::surface_len_px(
                             ws.size.dimensions.width, dpi,
                         );
@@ -1317,20 +1171,10 @@ impl Win32Window {
                         );
 
                         if width > 0.0 && height > 0.0 {
-                            // #27 native backbuffer (Windows): a persistent
-                            // RGBA-mask DIB section is the render target —
-                            // the renderer draws into it directly and the
-                            // present BitBlts damage rects from the memory
-                            // DC. Whether GDI honors BI_BITFIELDS masks in
-                            // R=0x000000FF order varies by stack, so a
-                            // one-time RUNTIME PROBE (write a red pixel, read
-                            // it back via GetPixel) decides; failure disables
-                            // native mode for the process and the legacy
-                            // swizzle+StretchDIBits path continues unchanged.
-                            // Single buffer + synchronous BitBlt ⇒ it always
-                            // holds frame N−1 (catch-up by construction).
-                            // BLIND-IMPLEMENTED per USER directive 2026-08-12
-                            // — not yet run on real Windows.
+                            // Persistent RGBA-mask DIB section used as the direct CPU render
+                            // target, blitted synchronously via `BitBlt` (single-buffered, always
+                            // holds frame N-1). A one-time red-pixel probe disables this path
+                            // process-wide if GDI ignores `BI_BITFIELDS` masks.
                             let native_pw = (width * dpi).ceil() as i32;
                             let native_ph = (height * dpi).ceil() as i32;
                             if self.common.app.settings().shell.native_backbuffer
@@ -1393,9 +1237,8 @@ impl Win32Window {
                                                     let old = (self.win32.gdi32.SelectObject)(
                                                         mem_dc, bitmap,
                                                     );
-                                                    // PROBE: RGBA red at (0,0)
-                                                    // must read back as COLORREF
-                                                    // red (0x000000FF).
+                                                    // Probe: RGBA red at (0,0) must read back as
+                                                    // `COLORREF` red (`0x000000FF`).
                                                     let p = bits as *mut u8;
                                                     *p.add(0) = 0xFF;
                                                     *p.add(1) = 0x00;
@@ -1411,7 +1254,7 @@ impl Win32Window {
                                                             ptr: bits as *mut u8,
                                                             w: native_pw,
                                                             h: native_ph,
-                                                            // Nothing rendered into a new DIB yet.
+                                                            // New DIB has no rendered frame yet.
                                                             has_frame: false,
                                                         });
                                                     } else {
@@ -1441,12 +1284,8 @@ impl Win32Window {
                                     }
                                 }
                                 if let Some(ref d) = self.native_dib {
-                                    // A DIB created by `CreateDIBSection` is
-                                    // ZEROED, and a window that GREW got a new
-                                    // one: rastering only the damage strips
-                                    // into it presents black everywhere the
-                                    // diff found nothing. `has_frame` is set
-                                    // once a frame has been rendered into it.
+                                    // Newly allocated DIBs are zeroed (e.g. after window growth),
+                                    // so `has_frame` stays false until a full frame is rendered.
                                     self.cpu_backend.native_target_holds_previous_frame =
                                         d.has_frame;
                                     self.cpu_backend.native_target = unsafe {
@@ -1457,14 +1296,9 @@ impl Win32Window {
                                 }
                             }
 
-                            // Shared CPU renderer (same path as headless + X11 +
-                            // Wayland + macOS): damage diff + scroll-offset feed +
-                            // thin-strip scroll-shift with eligibility + offset-aware
-                            // render. Replaces the logic that used to live here and
-                            // lacked all the scroll machinery (#13/#14).
-                            // Transparent material: the frame clears to alpha 0;
-                            // the DWM (blur-behind, see apply_background_material)
-                            // composites the DIB's premultiplied alpha.
+                            // Render via shared `CpuBackend` (damage diff, scroll-shift, and
+                            // offset-aware raster). Transparent material clears to alpha 0 for DWM
+                            // composition.
                             self.cpu_backend
                                 .sync_window_flags(&layout_window.current_window_state);
                             self.cpu_backend.render_frame(
@@ -1522,16 +1356,9 @@ impl Win32Window {
                                 }
                                 rendered = true;
                             } else
-                            // Blit the rendered pixmap to the window via
-                            // StretchDIBits — PARTIALLY: only the present-damage
-                            // rects are swizzled + uploaded (each as its own
-                            // packed top-down DIB, sidestepping the top-down
-                            // sub-rect ySrc quirk). The old code converted +
-                            // blitted the FULL frame on every WM_PAINT.
-                            // FrameDamage::None → ONE full-window rect: WM_PAINT
-                            // can mean "uncovered, repaint everything", so an
-                            // unchanged frame still re-presents in full from the
-                            // retained pixmap (status-quo correctness).
+                            // Swizzle and upload each damage rect as its own top-down DIB via
+                            // `StretchDIBits` (avoiding top-down sub-rect `ySrc` quirks). Empty
+                            // damage falls back to a full-window rect to repaint uncovered areas.
                             if let Some(ref pixmap) = self.cpu_backend.last_frame {
                                 let pw = pixmap.width() as i32;
                                 let ph = pixmap.height() as i32;
@@ -1641,14 +1468,8 @@ impl Win32Window {
 
             self.common.display_list_initialized = true;
 
-            // Show window after first CPU render — but ONLY once a frame has
-            // actually rendered content. Showing on a not-ready frame
-            // (`rendered == false`, the "layout not ready" fallback above)
-            // produces a white window that persists until the next repaint
-            // (the reported "white first frame"). When the buffer isn't ready
-            // yet, keep the window hidden and request another paint; we show on
-            // the first frame that has content. (Invisible windows still mark
-            // first_frame_shown so we don't loop forever.)
+            // Defer `ShowWindow` until the first frame actually renders content so the window
+            // never flashes blank; invisible windows still set `first_frame_shown`.
             if !self.first_frame_shown {
                 if self.common.current_window_state().flags.is_visible && !rendered {
                     log_trace!(
@@ -1752,14 +1573,8 @@ impl Win32Window {
                         .as_ref()
                         .map(|lw| !lw.pending_virtual_view_updates.is_empty())
                         .unwrap_or(false);
-                    // want_redraw: this WM_PAINT was explicitly requested
-                    // (InvalidateRect from route_main_window_result — drag GPU
-                    // transforms, GPU-value updates, display-list rebuilds).
-                    // The skip-heuristic used to guess "did anything change?"
-                    // from scroll/fade/vview only, so those explicitly
-                    // requested redraws were SKIPPED — a dragged node's
-                    // transform froze on Windows GPU. X11 gained the same
-                    // `!want_redraw` guard earlier; this mirrors it.
+                    // Never skip explicitly invalidated redraws (e.g. drag GPU transforms, GPU
+                    // values, or display-list rebuilds).
                     let want_redraw = self.needs_gpu_present || self.common.display_list_dirty;
                     if !want_redraw && !scroll_active && !scrollbar_fade && !virtual_view_pending {
                         log_trace!(
@@ -1795,13 +1610,9 @@ impl Win32Window {
 
                     let has_virtual_view_updates =
                         !layout_window.pending_virtual_view_updates.is_empty();
-                    // display_list_dirty: the DL was regenerated internally
-                    // WITHOUT a relayout (caret blink, selection, text
-                    // undo/redo, ChangeNodeImage). The image-only transaction
-                    // below skip_scene_builder()s, so the new DL would never
-                    // reach WebRender — caret/selection/undo looked frozen in
-                    // GPU mode. Consume the flag and take the full-frame path
-                    // (mirrors the macOS + X11 consumers).
+                    // Consume `display_list_dirty` so internal display-list rebuilds without a
+                    // relayout (caret blink, selection, undo/redo, image updates) take the full
+                    // scene-builder path instead of `submit_lightweight_frame`.
                     let display_list_dirty = self.common.display_list_dirty;
                     self.common.display_list_dirty = false;
                     if has_virtual_view_updates || display_list_dirty {
@@ -1815,8 +1626,7 @@ impl Win32Window {
                             render_api.flush_scene_builder();
                         }
                     } else if let Some(document_id) = self.common.document_id {
-                        // Sends nothing when nothing changed - see
-                        // common::layout::submit_lightweight_frame.
+                        // No-op if the lightweight frame has no changes (see `submit_lightweight_frame`).
                         let _sent =
                             crate::desktop::shell2::common::layout::submit_lightweight_frame(
                                 layout_window,
@@ -1830,22 +1640,15 @@ impl Win32Window {
                 }
             }
 
-            // First content frame: the display list submitted by
-            // regenerate_layout() is built asynchronously on WebRender's
-            // scene-builder thread. If we render before that build completes,
-            // the first frame is empty and the window shows white until the
-            // next repaint (the reported "white first frame", which a resize
-            // happened to fix). Block until the scene is built so the first
-            // VISIBLE frame has content. Only the first frame pays this cost —
-            // later frames repaint on demand and never reach here.
+            // Flush the scene builder on the first content frame so WebRender finishes building the
+            // initial display list before the window becomes visible.
             if layout_was_regenerated && !self.first_frame_shown {
                 if let Some(render_api) = self.common.render_api.as_mut() {
                     render_api.flush_scene_builder();
                 }
             }
 
-            // Update and render WebRender. The canvas follows the mode the
-            // window shows (THE clear colour).
+            // Update WebRender using the window theme's clear color.
             self.common.sync_renderer_clear_color();
             let renderer = self
                 .common
@@ -1957,9 +1760,7 @@ impl Win32Window {
     pub fn regenerate_layout_inner(
         &mut self,
     ) -> Result<crate::desktop::shell2::common::layout::LayoutRegenerateResult, String> {
-        // Consume the reason tag BEFORE borrowing the layout window: this is
-        // the regeneration this window asked for, and the tag travels with
-        // the request (see CommonWindowState::request_regeneration).
+        // Consume the relayout reason tag before borrowing `layout_window`.
         let relayout_reason = self.common.take_relayout_reason();
 
         let borrows = self.common.layout_borrows();
@@ -2004,9 +1805,8 @@ impl Win32Window {
             }
         }
 
-        // Update accessibility tree after layout (take, not clone — the
-        // flush_a11y_tree_update hook drains the same slot at end-of-pass;
-        // MWA-A3e, matches the wayland/macOS backends)
+        // Take pending a11y tree update so `flush_a11y_tree_update` does not re-drain it at
+        // end-of-pass.
         #[cfg(feature = "a11y")]
         {
             // Scroll moved the content: throttled full rebuild into the slot
@@ -2027,7 +1827,7 @@ impl Win32Window {
             hdc: stored_hdc,
         } = &self.render_mode
         {
-            // Make OpenGL context current BEFORE generate_frame
+            // Make OpenGL context current before `generate_frame`
             if let Some(wgl) = self.win32.opengl32 {
                 unsafe {
                     let hdc = if !stored_hdc.is_null() {
@@ -2054,39 +1854,20 @@ impl Win32Window {
             }
         }
 
-        // CPU mode: rebuild the shared hit-tester from the new layout so pointer
-        // events resolve to the correct node. GPU mode uses WebRender's async
-        // hit-tester (common.hit_tester) instead. Mirrors macOS/headless; without
-        // this, clicks in the CPU-render fallback hit nothing and widget callbacks
-        // (e.g. a button's on_click) never fire.
-        // Unconditional: the CPU tester is the only hit tester now, so a GPU
-        // window needs it rebuilt exactly as much as a CPU one.
+        // Rebuild the shared CPU hit-tester unconditionally so both CPU and GPU windows resolve
+        // pointer events against the new layout.
         self.common.rebuild_cpu_hit_tester_after(&result);
 
-        // Drain lifecycle events (Mount / AfterMount / Unmount) produced by this
-        // layout's reconciliation — the SAME step headless + X11 run. Without it,
-        // EventFilter::Component(AfterMount) callbacks never fire on Windows (e.g.
-        // the MapWidget's first tile fetch never starts). Windows already polls
-        // background threads via its WM_TIMER (start_thread_poll_timer → SetTimer),
-        // so once AfterMount spawns them their writebacks drain.
-
-        // Phase 2: Post-Layout callback - sync IME position after layout (MOST IMPORTANT)
+        // Sync IME state after layout.
         self.sync_ime_state();
 
         Ok(result)
     }
 
-    /// Build + send the WebRender display-list transaction (GPU) / rebuild the CPU
-    /// hit-tester after an *incremental* relayout — the "finalize" tail that
-    /// `regenerate_layout()` runs after layout, MINUS the layout-callback /
-    /// StyledDom rebuild.
+    /// Send the WebRender frame (GPU) and rebuild the CPU hit-tester after `incremental_relayout()`.
     ///
-    /// `incremental_relayout()` (called from the `ShouldIncrementalRelayout` event
-    /// arm) re-runs layout on the existing StyledDom but, unlike
-    /// `regenerate_layout()`, does NOT send a frame. The relayout-only
-    /// WM_PAINT branch calls this so the restyle still reaches `generate_frame` /
-    /// the present path. Mirrors `regenerate_layout()`'s GPU `generate_frame` + CPU
-    /// hit-tester tail.
+    /// Unlike `regenerate_layout()`, `incremental_relayout()` does not submit a frame; the
+    /// relayout-only `WM_PAINT` branch calls this to flush the updated layout.
     fn send_frame_after_incremental_relayout(&mut self) {
         // Send frame to WebRender (GPU mode only - CPU mode reads display list directly)
         if let RenderMode::Gpu {
@@ -2094,7 +1875,7 @@ impl Win32Window {
             hdc: stored_hdc,
         } = &self.render_mode
         {
-            // Make OpenGL context current BEFORE generate_frame
+            // Make OpenGL context current before `generate_frame`
             if let Some(wgl) = self.win32.opengl32 {
                 unsafe {
                     let hdc = if !stored_hdc.is_null() {
@@ -2121,18 +1902,12 @@ impl Win32Window {
             }
         }
 
-        // CPU mode: rebuild the shared hit-tester from the new layout so pointer
-        // events resolve to the correct node after a restyle changes node rects.
-        // GPU mode uses WebRender's async hit-tester instead.
-        // Unconditional: the CPU tester is the only hit tester now, so a GPU
-        // window needs it rebuilt exactly as much as a CPU one.
+        // Rebuild the shared CPU hit-tester unconditionally so pointer events match restyled rects.
         self.common.rebuild_cpu_hit_tester();
     }
 
-    /// The `ShowWindow` command that first shows this window, from its frame
-    /// state - and, for a popup that LEAVES focus on its invoker (a
-    /// combobox's list), without activating it: its owner keeps every key
-    /// (see the `WS_EX_NOACTIVATE` in `wcreate::create_hwnd`).
+    /// `ShowWindow` command for first display; non-activating popups (e.g. combobox lists) use
+    /// `SW_SHOWNOACTIVATE` so the owner keeps keyboard focus (`WS_EX_NOACTIVATE`).
     fn show_command(&self) -> i32 {
         use azul_core::window::WindowFrame;
         use dlopen::constants::{SW_MAXIMIZE, SW_MINIMIZE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL};
@@ -2149,28 +1924,11 @@ impl Win32Window {
         }
     }
 
-    /// Route a `ProcessEventResult` produced by a MAIN-WINDOW input handler
-    /// (`WM_MOUSEMOVE` / `WM_LBUTTONDOWN` / `WM_LBUTTONUP` / `WM_KEYDOWN` /
-    /// `WM_KEYUP` / `WM_CHAR` / `WM_MOUSEWHEEL` / `WM_IME_CHAR` / …) exactly the
-    /// way the `WM_COMMAND` menu-callback arm routes its `event_result`.
-    ///
-    /// Before this, every main-window input handler did
-    /// `if !matches!(result, DoNothing) { InvalidateRect }` and IGNORED the
-    /// variant — so a restyle / runtime edit triggered from plain input
-    /// (hover/focus CSS, `set_css_property`, `set_node_text` →
-    /// `ShouldIncrementalRelayout`, or a `ShouldRegenerateDom*`) never set
-    /// requested a regeneration NOR took the incremental-relayout fast path, and
-    /// WM_PAINT then just repainted the STALE layout.
-    ///
-    /// Mirrors the `WM_COMMAND` `match event_result` arm:
-    /// - `ShouldIncrementalRelayout` → `incremental_relayout()` on the existing StyledDom +
-    ///   `request_relayout_only()`, then invalidate (WM_PAINT's relayout-only branch sends the
-    ///   frame).
-    /// - `ShouldRegenerateDom* | UpdateHitTesterAndProcessAgain` → `request_regeneration()` +
-    ///   invalidate (full `regenerate_layout()` in WM_PAINT).
-    /// - `ShouldUpdateDisplayListCurrentWindow | ShouldReRenderCurrentWindow` → invalidate only
-    ///   (preserves the old `!DoNothing` repaint).
-    /// - `DoNothing` → nothing (preserves the old no-op).
+    /// Route a `ProcessEventResult` from a main-window input handler, matching `WM_COMMAND`:
+    /// - `ShouldIncrementalRelayout`: restyle/relayout the existing `StyledDom` and invalidate.
+    /// - `ShouldRegenerateDom*` / `UpdateHitTesterAndProcessAgain`: request full regeneration and invalidate.
+    /// - `ShouldUpdateDisplayListCurrentWindow` / `ShouldReRenderCurrentWindow`: invalidate only.
+    /// - `DoNothing`: no-op.
     fn route_main_window_result(
         &mut self,
         hwnd: HWND,
@@ -2179,13 +1937,8 @@ impl Win32Window {
         use azul_core::events::ProcessEventResult;
         match result {
             ProcessEventResult::ShouldIncrementalRelayout => {
-                // Restyle / runtime edit (hover/focus CSS, set_css_property,
-                // set_node_text): re-run layout on the EXISTING StyledDom instead of
-                // a full regenerate_layout() (which would re-invoke the user's
-                // layout_callback + rebuild the StyledDom). Mirrors the macOS backend
-                // + the WM_COMMAND menu arm. The relayout-only request then makes WM_PAINT
-                // skip regenerate_layout and only rebuild + send the WebRender
-                // transaction.
+                // Re-run layout on the existing `StyledDom` without rebuilding via
+                // `layout_callback`; `WM_PAINT` sends only the updated display-list transaction.
                 let mut debug_messages = None;
                 if let Err(e) = self.incremental_relayout_dispatching(
                     crate::desktop::shell2::common::event::IncrementalRelayout::Restyle,
@@ -2201,11 +1954,7 @@ impl Win32Window {
             ProcessEventResult::ShouldRegenerateDomCurrentWindow
             | ProcessEventResult::ShouldRegenerateDomAllWindows
             | ProcessEventResult::UpdateHitTesterAndProcessAgain => {
-                // RefreshDomAllWindows: ALSO mark every other registered
-                // window (mirrors the X11 fan-out). Without this, a
-                // popup/second-window callback mutating shared app data
-                // (app-global undo/redo) refreshed only itself; every other
-                // window kept showing the stale DOM until its own input.
+                // `ShouldRegenerateDomAllWindows` invalidates all other registered windows too.
                 if result == ProcessEventResult::ShouldRegenerateDomAllWindows {
                     for other_hwnd in registry::get_all_window_handles() {
                         if other_hwnd == hwnd {
@@ -2244,38 +1993,23 @@ impl Win32Window {
             }
         }
 
-        // The focus, the editing session or the caret may have moved in the
-        // pass whose result this is routing — the IME association and the
-        // over-the-spot composition/candidate windows follow from exactly
-        // those, and NONE of the routes above run `regenerate_layout_inner`'s
-        // tail (the only place this used to happen). Gated internally on the
-        // identity actually having changed. Every main-window input handler
-        // plus WM_SETFOCUS / WM_KILLFOCUS ends here; the WM_COMMAND menu arm
-        // routes its own result and is picked up by the WM_PAINT it schedules.
+        // Sync OS IME association and caret rect after routing; gated internally on state change.
         self.sync_ime_state();
 
         // A close the pass raised (`close_window`, the CSD close button).
         self.post_app_close();
     }
 
-    /// A close the APP raised (`CallbackInfo::close_window`, the CSD
-    /// titlebar's close button) is posted as WM_CLOSE: its handler runs the
-    /// close protocol exactly as for the title-bar X, so the app's
-    /// CloseRequested callbacks can veto it, and the window goes only if none
-    /// did. Nothing on the run loop's path used to read the raised flag, so
-    /// such a close did nothing at all on Windows.
+    /// Post `WM_CLOSE` when the app requests window close so `CloseRequested` callbacks run
+    /// with the same veto protocol as the title-bar close button.
     fn post_app_close(&mut self) {
         if self.common.take_close_unconfirmed() && self.is_open {
             self.close();
         }
     }
 
-    /// The items picked in the window-drawn menus this window opened run
-    /// here, as its own (`PlatformWindow::run_menu_picks`) - outside any
-    /// window procedure: the run loop calls this once per turn, after the
-    /// dispatch that delivered the pick to the menu and closed it. A rebuild
-    /// they ask for is picked up by the loop's render pass; a close they ask
-    /// for (Quit) goes through WM_CLOSE, as after an input pass.
+    /// Execute queued selections from window-drawn menus outside `window_proc` (called once per
+    /// event-loop turn after menu dispatch); rebuilds and close requests follow on the next pass.
     pub(crate) fn run_menu_picks_from_loop(&mut self) {
         use crate::desktop::shell2::common::event::PlatformWindow;
         if self.common.menu_picks.is_empty() {
@@ -2287,24 +2021,12 @@ impl Win32Window {
         self.post_app_close();
     }
 
-    // --- File drag-and-drop (OLE IDropTarget) ------------------------------
-    //
-    // These three handlers mirror the macOS `NSDraggingDestination` flow
-    // (`macos/events.rs` `handle_file_drag_entered`/`handle_file_drag_exited`/
-    // `handle_file_drop`): save-prev-state -> mutate the `FileDropManager` ->
-    // refresh the hit test at the cached cursor -> `process_window_events(0)`.
-    // `FileHover`/`FileHoverCancel`/`FileDrop` are DERIVED from the manager
-    // state in `event_determination.rs`. The OLE `IDropTarget` COM object in
-    // `windows::dnd` forwards `DragEnter`/`DragOver` -> entered,
-    // `DragLeave` -> exited, `Drop` -> drop, then routes the returned
-    // `ProcessEventResult` via `route_main_window_result`.
+    // File drag-and-drop (OLE `IDropTarget`): `windows::dnd` forwards DragEnter/DragOver,
+    // DragLeave, and Drop here to update `FileDropManager` and route the resulting event pass.
 
-    /// Refresh the hit test at the cached cursor position (OLE drags do not
-    /// deliver `WM_MOUSEMOVE`, so the cached position is the best available —
-    /// same approach as the macOS backend, which reuses its cached cursor).
-    /// MWA-B7: convert an OLE drag POINTL (screen px) to logical window
-    /// coords and make it the current cursor position — no WM_MOUSEMOVE
-    /// arrives during an OS drag, so the cached cursor is stale.
+    /// Convert an OLE drag screen coordinate (`POINTL`) to logical window coordinates, update
+    /// the cached cursor position, and refresh the hover hit-test (`WM_MOUSEMOVE` is suppressed
+    /// during OS drags).
     fn set_drag_cursor_from_screen(&mut self, screen_x: i32, screen_y: i32) {
         use azul_core::window::CursorPosition;
         let mut pt = dlopen::POINT {
@@ -2324,9 +2046,7 @@ impl Win32Window {
         self.common.mouse_state_mut().cursor_position = CursorPosition::InWindow(pos);
     }
 
-    /// MWA-B7: the OS drag moved over the window (OLE DragOver) — refresh
-    /// position + hit test so HoveredFile re-targets the node under the
-    /// drag. Previously DragOver did nothing positional at all.
+    /// Update cursor position and hit-test as an OLE drag moves over the window (`DragOver`).
     pub fn handle_file_drag_moved(&mut self, screen_pt: (i32, i32)) -> ProcessEventResult {
         self.snapshot_window_state_baseline("windows.handle_file_drag_moved");
         self.set_drag_cursor_from_screen(screen_pt.0, screen_pt.1);
@@ -2354,12 +2074,11 @@ impl Win32Window {
         screen_pt: (i32, i32),
     ) -> ProcessEventResult {
         self.snapshot_window_state_baseline("windows.handle_file_drag_entered");
-        self.set_drag_cursor_from_screen(screen_pt.0, screen_pt.1); // MWA-B7
+        self.set_drag_cursor_from_screen(screen_pt.0, screen_pt.1);
 
         if !paths.is_empty() {
             if let Some(layout_window) = self.common.layout_window.as_mut() {
-                // MWA-B7: pass EVERY path — multi-file drops were silently
-                // truncated to the first file at this ingress.
+                // Pass all dragged file paths, not just the first.
                 layout_window
                     .file_drop_manager
                     .set_hovered_files(paths.iter().map(|p| p.clone().into()).collect());
@@ -2389,20 +2108,18 @@ impl Win32Window {
         result
     }
 
-    /// Process a file drop (the user released the dragged files over the
-    /// window — emits `EventType::FileDrop`).
+    /// Process a file drop when dragged files are released over the window (`EventType::FileDrop`).
     pub fn handle_file_drop(
         &mut self,
         paths: Vec<String>,
         screen_pt: (i32, i32),
     ) -> ProcessEventResult {
         self.snapshot_window_state_baseline("windows.handle_file_drop");
-        self.set_drag_cursor_from_screen(screen_pt.0, screen_pt.1); // MWA-B7
+        self.set_drag_cursor_from_screen(screen_pt.0, screen_pt.1);
 
         if !paths.is_empty() {
             if let Some(layout_window) = self.common.layout_window.as_mut() {
-                // MWA-B7: pass EVERY path — multi-file drops were silently
-                // truncated to the first file at this ingress.
+                // Pass all dropped file paths, not just the first.
                 layout_window
                     .file_drop_manager
                     .set_dropped_files(paths.iter().map(|p| p.clone().into()).collect());
@@ -2420,10 +2137,10 @@ impl Win32Window {
         result
     }
 
-    /// Register this window as an OLE drop target (modern hover + drop).
-    /// Replaces the legacy `DragAcceptFiles`/`WM_DROPFILES` (drop-only) path.
-    /// Must be called AFTER the window pointer is in the global registry, so
-    /// the COM callbacks can resolve `Win32Window` from the HWND.
+    /// Register this window as an OLE drop target and session-lock observer.
+    ///
+    /// Must be called after the window pointer is in the global registry so COM callbacks can
+    /// resolve `Win32Window` from the HWND.
     pub fn register_drag_drop(&self) {
         dnd::register_drag_drop(self.hwnd);
         // The screen's lock and unlock reach this window too
@@ -2446,21 +2163,7 @@ impl Win32Window {
         }
     }
 
-    /// Apply initial window state at startup for fields not set during window creation.
-    ///
-    /// During new(), the following are already applied directly:
-    /// - title (via CreateWindowExW)
-    /// - size (via CreateWindowExW)
-    /// - position (via position_window_on_monitor)
-    /// - decorations (via wcreate.rs style flags)
-    /// - background_material (via apply_background_material)
-    /// - is_visible (deferred to first_frame_shown logic)
-    /// - frame (handled by first_frame_shown show command)
-    ///
-    /// This method applies the remaining fields and seeds both baselines
-    /// (event-diff and OS-sync) so that sync_window_state() works correctly for
-    /// future changes.
-    /// Created as an owned popup of another azul window (see `new`).
+    /// Returns whether this window was created as an owned popup of another Azul window.
     const fn is_owned_popup(&self) -> bool {
         self.owned_popup
     }
@@ -2527,40 +2230,16 @@ impl Win32Window {
             }
         }
 
-        // Seed BOTH baselines: the event-diff one (so the first pass has
-        // something to diff against) and the OS-sync one — everything above is
-        // now applied on the HWND, so the first sync_window_state() must not
-        // re-push the whole initial state (title, size, position, visibility,
-        // frame) at the OS.
+        // Seed both event-diff and OS-sync baselines so `sync_window_state()` does not
+        // re-push initial state back to the OS.
         self.seed_window_state_baseline("windows.apply_initial_window_state");
         self.common.mark_os_synced();
     }
 
-    /// Hand the drag to WINDOWS via `WM_NCLBUTTONDOWN` with `HTCAPTION` — the
-    /// standard way to say "treat this as a title-bar press".
+    /// Confine (`ClipCursor`) and hide (`ShowCursor`) the cursor on pointer lock transitions.
     ///
-    /// `ReleaseCapture()` first, because the click that started the drag left
-    /// this window holding the mouse capture and Windows will not run its own
-    /// move loop while someone else owns it.
-    ///
-    /// The manual alternative — reading the cursor each mouse-move and writing
-    /// a new window position — makes the window trail the pointer, and once the
-    /// pointer leaves the dragged element the moves stop arriving at all, so
-    /// the drag dies mid-gesture. The OS loop owns the pointer until the button
-    /// comes up, and brings snap layouts and multi-monitor DPI with it.
-    ///
-    /// Wayland and macOS already took their native paths; Windows and X11 fell
-    /// through to the no-op default in `common::event`, which is why dragging
-    /// felt worse on exactly those two.
-    /// Pointer lock via `ClipCursor` on the client rect, plus hiding the
-    /// cursor.
-    ///
-    /// Win32 has no single "lock" call: confinement (`ClipCursor`) and
-    /// visibility (`ShowCursor`) are separate, and `ShowCursor` is a COUNTER
-    /// rather than a flag — every hide must be matched by exactly one show or
-    /// the cursor stays invisible for the whole process. So the toggle is
-    /// driven off the CURRENT flag and runs only on a real transition; asking
-    /// to lock twice must not hide twice.
+    /// `ShowCursor` maintains an internal display counter, so calls only run on actual state
+    /// transitions to keep hide/show calls balanced.
     fn handle_set_pointer_lock(&mut self, locked: bool) -> bool {
         use self::dlopen::{POINT, RECT};
         let was = self
@@ -2576,10 +2255,7 @@ impl Win32Window {
                 }
                 return false;
             }
-            // Clip to the CLIENT area in SCREEN coordinates: `GetClientRect`
-            // answers in client space (origin always 0,0), so both corners
-            // have to be mapped or the clip lands at the top-left of the
-            // display instead of over the window.
+            // Map both client-rect corners (origin 0,0) to screen coordinates for `ClipCursor`.
             let mut rect = RECT {
                 left: 0,
                 top: 0,
@@ -2623,15 +2299,11 @@ impl Win32Window {
         const HTCAPTION: usize = 2;
         unsafe {
             (self.win32.user32.ReleaseCapture)();
-            // `WM_NCLBUTTONDOWN`'s lParam is documented as the cursor in
-            // SCREEN coordinates. DefWindowProc's move loop anchors on the
-            // live cursor rather than on lParam, so `0` works — but a
-            // hook or a future `WM_NCHITTEST` handler reads it, so send
-            // what the contract says.
+            // Pass cursor screen coordinates in `lParam` per `WM_NCLBUTTONDOWN` contract.
             let mut pt = dlopen::POINT { x: 0, y: 0 };
             (self.win32.user32.GetCursorPos)(&mut pt);
-            // MAKELPARAM: LOWORD = x, HIWORD = y, each a WORD — a negative
-            // (left-of-primary) coordinate must truncate, not sign-extend.
+            // Pack as `u16` halves so negative (left-of-primary) coordinates truncate rather
+            // than sign-extend.
             let lparam = ((pt.y as u16 as usize) << 16) | (pt.x as u16 as usize);
             (self.win32.user32.PostMessageW)(
                 self.hwnd,
@@ -2642,14 +2314,8 @@ impl Win32Window {
         }
     }
 
-    /// A native size/move loop just ended. USER32 swallows the `WM_LBUTTONUP`
-    /// that ends it (the loop breaks on it without dispatching; the app only
-    /// sees `WM_EXITSIZEMOVE` / `WM_CAPTURECHANGED`), so `left_down` — set
-    /// true by the press that STARTED the drag — would stay latched: the next
-    /// press diffs `true → true` and produces no `MouseDown`, and every motion
-    /// reads as a drag. Same shape as the `WM_KILLFOCUS` reset, gated on the
-    /// button really being up so a loop that ends for another reason (Esc)
-    /// with the button still held does not fake a release.
+    /// Clear mouse buttons swallowed when USER32 breaks out of a modal size/move loop without
+    /// dispatching `WM_LBUTTONUP`, gated on `GetKeyState` confirming the button is actually up.
     fn release_buttons_swallowed_by_modal_loop(&mut self, hwnd: HWND) {
         const VK_LBUTTON: i32 = 0x01;
         const VK_RBUTTON: i32 = 0x02;
@@ -2683,16 +2349,11 @@ impl Win32Window {
         self.route_main_window_result(hwnd, r);
     }
 
-    /// `WM_NCCALCSIZE` for a frameless window: the whole window rect is
-    /// client area — the frame styles stay (so the DWM draws the shadow and
-    /// corners, and `SC_SIZE` can resize), the frame's AREA goes to us.
+    /// Handle `WM_NCCALCSIZE` for frameless windows by turning the full window rect into client
+    /// area while retaining frame styles for DWM shadow, rounded corners, and `SC_SIZE`.
     ///
-    /// Maximized, the OS lays the (now invisible) frame out OUTSIDE the
-    /// monitor, so "the whole window rect" would overhang it on every side
-    /// and, without a caption to reserve it, cover the taskbar. Pin the
-    /// client rect to the monitor's work area instead.
-    ///
-    /// Returns `Some(lresult)` when handled, `None` for DefWindowProc.
+    /// When maximized, clamps to the monitor work area so the invisible frame does not overhang.
+    /// Returns `Some(lresult)` when handled, or `None` to fall back to `DefWindowProc`.
     fn handle_nccalcsize(
         &mut self,
         hwnd: HWND,
@@ -2706,10 +2367,8 @@ impl Win32Window {
         ) {
             return None;
         }
-        // wParam == FALSE: lParam is a bare RECT and "return 0" already means
-        // "client = window". wParam == TRUE: lParam is NCCALCSIZE_PARAMS,
-        // whose first RECT is the proposed window rect to turn into the
-        // client rect — the same memory either way.
+        // When `wParam` is `FALSE`, `lParam` is a `RECT`; when non-zero, `NCCALCSIZE_PARAMS`
+        // starts with the same proposed window `RECT` at offset 0.
         if lparam == 0 {
             return Some(0);
         }
@@ -2734,20 +2393,12 @@ impl Win32Window {
         Some(0)
     }
 
-    /// `WM_NCHITTEST` for a frameless window.
+    /// Handle `WM_NCHITTEST` for frameless windows.
     ///
-    /// DefWindowProc answers this from the window STYLE, not from what
-    /// `WM_NCCALCSIZE` said: with the frame styles kept (see `wcreate.rs`)
-    /// it would still report the top ~31 px of our client area as
-    /// `HTCAPTION` — every press there would start a native drag or, on a
-    /// double-click, maximize — and the outer 8 px as a resize band. So
-    /// answer it ourselves: the resize band (when resizable and not
-    /// maximized) stays native, because `SC_SIZE` is what makes the CSD
-    /// edges resize at all; everything else is `HTCLIENT`, and the
-    /// `-azul-app-region: drag` path turns the regions the app chose into a
-    /// native move via `WM_NCLBUTTONDOWN` / `HTCAPTION` on its own.
-    ///
-    /// Returns `Some(hit code)` when handled, `None` for DefWindowProc.
+    /// `DefWindowProc` inspects window style rather than `WM_NCCALCSIZE` and would report a
+    /// non-existent caption; returns native resize-band hit codes when resizable and unmaximized,
+    /// and `HTCLIENT` elsewhere (`-azul-app-region: drag` handles moves separately).
+    /// Returns `Some(hit_code)` when handled, or `None` for `DefWindowProc`.
     fn handle_nchittest(&mut self, hwnd: HWND, lparam: dlopen::LPARAM) -> Option<dlopen::LRESULT> {
         use azul_core::window::WindowDecorations;
         const HTCLIENT: isize = 1;
@@ -2767,7 +2418,7 @@ impl Win32Window {
         let resizable = ws.flags.is_resizable;
         let dpi_factor = dpi::dpi_to_scale_factor(ws.size.dpi);
 
-        // lParam: cursor in SCREEN coordinates, signed 16-bit halves.
+        // `lParam`: cursor in screen coordinates (signed 16-bit halves).
         let x = (lparam & 0xFFFF) as u16 as i16 as i32;
         let y = ((lparam >> 16) & 0xFFFF) as u16 as i16 as i32;
 
@@ -2783,10 +2434,8 @@ impl Win32Window {
             return Some(HTCLIENT);
         }
 
-        // ONE edge classifier for every frameless backend (X11 / Wayland /
-        // Win32): `csd_resize_edge_at` is pure and unit-tested on every CI
-        // host, so the band geometry cannot drift per platform. Everything
-        // here is in PHYSICAL screen pixels — position, size and band alike.
+        // Use shared `csd_resize_edge_at` classifier in physical screen pixels so band geometry
+        // matches X11 and Wayland.
         use azul_core::geom::{LogicalPosition, LogicalSize};
 
         use crate::desktop::shell2::common::event::{
@@ -2811,12 +2460,9 @@ impl Win32Window {
         })
     }
 
-    /// A window CREATED frameless got its creation-time `WM_NCCALCSIZE`
-    /// before `GWLP_USERDATA` pointed at this struct, i.e. DefWindowProc
-    /// answered it and the window still has a caption-sized non-client
-    /// area. Now that `window_proc` can reach `handle_nccalcsize`, recompute
-    /// the frame, then re-apply the requested client size against the real
-    /// (zero) frame. Call once, right after `GWLP_USERDATA` is set.
+    /// Recompute the frame and client size once `GWLP_USERDATA` is set so frameless windows
+    /// drop the caption-sized non-client area produced before `window_proc` could handle
+    /// `WM_NCCALCSIZE`.
     pub fn finish_frameless_frame(&mut self) {
         use azul_core::window::WindowDecorations;
         use dlopen::constants::*;
@@ -2935,25 +2581,18 @@ impl Win32Window {
         }
     }
 
-    /// Synchronize window state with Windows OS
-    ///
-    /// Applies changes from current_window_state to the OS window.
-    /// Called after callbacks have potentially modified window state.
+    /// Push changes from `current_window_state` to the Win32 HWND after callbacks run.
     fn sync_window_state(&mut self) {
         use std::{ffi::OsStr, os::windows::ffi::OsStrExt};
 
         // A close a timer, a thread writeback or a menu item raised.
         self.post_app_close();
 
-        // Diff against the OS-SYNC baseline, never `previous_window_state` (the
-        // event-diff baseline, which is free to hold a live delta): diffing that
-        // here echoed WM_SIZE back as a SetWindowPos and re-issued
-        // SetFocus/SetForegroundWindow after WM_SETFOCUS, stealing focus back
-        // from whatever the user Alt+Tabbed to. `take_os_sync_diff` advances the
-        // baseline as part of the call.
+        // Diff against the OS-sync baseline rather than `previous_window_state` so OS-reported
+        // moves/resizes/focus changes are not echoed back to `SetWindowPos` or `SetFocus`.
         let (previous, current) = match self.common.take_os_sync_diff() {
             Some(pair) => pair,
-            None => return, // First frame, nothing to sync
+            None => return, // Initial frame; no diff to sync
         };
 
         // App-driven theme change (system changes arrive via WM_SETTINGCHANGE).
@@ -2974,12 +2613,8 @@ impl Win32Window {
 
         // Size changed?
         if previous.size.dimensions != current.size.dimensions {
-            // dimensions are the LOGICAL CLIENT-AREA size; SetWindowPos takes
-            // the OUTER frame size in PHYSICAL px. Scale by the window DPI and
-            // add the current frame delta (outer − client, same trick as the
-            // WM_GETMINMAXINFO arm) — passing the raw logical values shrank
-            // the client by the frame border on every programmatic resize,
-            // and by the whole DPI factor on scaled monitors.
+            // Scale logical client dimensions by DPI and add the current frame delta (outer - client)
+            // because `SetWindowPos` expects physical outer-frame dimensions.
             let hf = current.size.get_hidpi_factor().inner.get();
             let client_w = libm::roundf(current.size.dimensions.width * hf) as i32;
             let client_h = libm::roundf(current.size.dimensions.height * hf) as i32;
@@ -3112,10 +2747,8 @@ impl Win32Window {
             use dlopen::constants::*;
             unsafe {
                 let style = (self.win32.user32.GetWindowLongPtrW)(self.hwnd, GWL_STYLE);
-                // Frameless keeps EVERY frame style (see `wcreate.rs` for why:
-                // the DWM shadow, the corners, snap and `SC_SIZE` all need a
-                // frame to exist) and loses only the non-client AREA, which
-                // `WM_NCCALCSIZE` hands to the client while `WS_POPUP` is set.
+                // Frameless keeps frame styles for DWM shadow/corners/snap/`SC_SIZE` while
+                // `WM_NCCALCSIZE` gives the non-client area to the client under `WS_POPUP`.
                 let new_style = match current.flags.decorations {
                     WindowDecorations::None => {
                         style
@@ -3147,26 +2780,9 @@ impl Win32Window {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
                 );
 
-                // A frameless window loses more than its title bar. WS_POPUP
-                // strips the DROP SHADOW, the rounded corners on Windows 11,
-                // and the snap-layouts affordance with it — the window ends up
-                // a flat rectangle that does not look like it belongs to the
-                // desktop.
-                //
-                // DwmExtendFrameIntoClientArea pushes the DWM frame back INTO
-                // the client area, which restores all three while leaving the
-                // whole surface ours to draw. This is what Electron does — and
-                // it is not an option Electron exposes: Chromium calls it
-                // internally for every frameless window, which is why an
-                // Electron app with `frame: false` still has a shadow and still
-                // snaps. So azul does it here, in the backend, rather than
-                // making an application ask.
-                //
-                // A ONE-pixel top margin, not -1: `-1` ("sheet of glass")
-                // extends the frame over the entire client area and the DWM
-                // then composites the whole window as frame, which shows
-                // through anywhere the app draws with alpha. One pixel is
-                // enough for the shadow and the corners.
+                // Extend the DWM frame 1 px into the top of the client area so frameless `WS_POPUP`
+                // windows keep Windows 11 drop shadow, rounded corners, and snap layouts without
+                // triggering full-window "sheet of glass" (`-1`) alpha bleed.
                 if matches!(current.flags.decorations, WindowDecorations::None) {
                     if let Some(ref dwm) = self.win32.dwmapi_funcs {
                         let margins = dlopen::MARGINS {
@@ -3318,17 +2934,10 @@ impl Win32Window {
         }
     }
 
-    /// Apply window background material using DWM (Windows 11+)
+    /// Apply window background material (Mica, Acrylic, or `Transparent`) via DWM on Windows 11+.
     ///
-    /// This enables Mica, Acrylic, or transparent window effects using the
-    /// Desktop Window Manager (DWM) on Windows 11 22H2 and later.
-    ///
-    /// For `Transparent`, uses DwmEnableBlurBehindWindow with an empty blur region
-    /// to achieve true background transparency while keeping rendered content opaque.
-    /// This requires an alpha channel in the pixel format and glClearColor(0,0,0,0).
-    ///
-    /// On older Windows versions, this will gracefully fail (DWM returns error)
-    /// and the window will remain opaque.
+    /// `Transparent` uses `DwmEnableBlurBehindWindow` with an empty blur region (requires an alpha
+    /// pixel format and `glClearColor(0,0,0,0)`). Older Windows versions ignore the DWM error.
     fn apply_background_material(&mut self, material: azul_core::window::WindowBackgroundMaterial) {
         use azul_core::window::WindowBackgroundMaterial;
         use dlopen::{
@@ -3348,11 +2957,8 @@ impl Win32Window {
         };
 
         unsafe {
-            // For Transparent: use DwmEnableBlurBehindWindow with a minimal blur region
-            // This achieves true OpenGL background transparency where:
-            // - Background is fully transparent (shows desktop/windows behind)
-            // - Rendered content (UI elements) remains opaque
-            // Based on: https://stackoverflow.com/a/12290229
+            // Minimal blur region makes background transparent while keeping opaque UI content
+            // (https://stackoverflow.com/a/12290229).
             if material == WindowBackgroundMaterial::Transparent {
                 // Create a minimal region (0, 0, -1, -1) which effectively disables blur
                 // but enables the transparent background compositing
@@ -3465,15 +3071,8 @@ impl Win32Window {
         }
     }
 
-    // Scrollbar presses, thumb drags and releases
-    //
-    // NOTE: route_pointer_press(), route_pointer_move() and end_scrollbar_drag()
-    // are provided by the PlatformWindow trait. They wrap the ONE press router
-    // (`LayoutWindow::route_press` & co. in azul_layout::press_router), which a
-    // scripted press and the E2E runner go through too.
-    //
-    // Windows-specific note: Mouse capture (SetCapture) is handled in WM_LBUTTONDOWN,
-    // and redraw requests (InvalidateRect) are handled by checking ProcessEventResult.
+    // Scrollbar presses/drags use `PlatformWindow::{route_pointer_press, route_pointer_move,
+    // end_scrollbar_drag}` (`LayoutWindow::route_press`), paired with `SetCapture` in `WM_LBUTTONDOWN`.
 
     /// Get raw window handle for callbacks
     pub fn get_raw_window_handle(&self) -> azul_core::window::RawWindowHandle {
@@ -3504,10 +3103,7 @@ impl Win32Window {
         };
 
         if frame_ready {
-            // A frame is ready in WebRender's backbuffer - present it
-            // No layout regeneration happened here, but the transaction was already
-            // sent when the regeneration request was processed in WM_PAINT.
-            // If no transaction was pending, this is a no-op render.
+            // Present a frame queued in WebRender's backbuffer (no-op if no transaction is pending).
             if let Err(e) = self.render_and_present(false) {
                 log_error!(LogCategory::Rendering, "Failed to present frame: {:?}", e);
             }
@@ -3551,28 +3147,14 @@ impl Win32Window {
             return true;
         }
 
-        // --- Drain the THREAD queue (hwnd filter = NULL) ---
-        // The hwnd-filtered peek above cannot see two whole classes of
-        // message (same hole run.rs's Win32 loop had, fixed the same way):
-        //   * WM_QUIT, which `PostQuitMessage` posts to the THREAD and which is associated with no
-        //     window at all — an hwnd-filtered PeekMessage/GetMessage can NEVER retrieve it, so a
-        //     PostQuitMessage from user or library code was invisible to this pump;
-        //   * genuine thread messages (`PostThreadMessage`, hwnd == NULL), which stayed in the
-        //     queue forever and, being "available", defeat any WaitMessage a caller blocks on
-        //     between polls — an idle block turns into a spin.
-        // An hwnd filter of NULL retrieves messages for any window of this
-        // thread PLUS thread messages, which is exactly the remainder;
-        // DispatchMessageW routes window messages by msg.hwnd, so nothing is
-        // misdelivered.
+        // Drain thread-level messages (`hwnd = NULL`), including `WM_QUIT` and `PostThreadMessage`
+        // messages that the `hwnd`-filtered `PeekMessageW` above cannot retrieve.
         let has_thread_message = unsafe {
             (self.win32.user32.PeekMessageW)(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE)
         };
         if has_thread_message != 0 {
-            // WM_QUIT = "terminate the message loop". The bool contract here
-            // cannot say "quit", so surface it the way poll-driven callers
-            // observe shutdown: mark the window closed and report the event
-            // as handled. (Deliberately NOT close_requested — that flag is
-            // the WM_CLOSE veto-protocol's, and WM_QUIT is not veto-able.)
+            // Surface `WM_QUIT` by closing the window without setting `close_requested` (not
+            // vetoable via `WM_CLOSE`).
             const WM_QUIT: u32 = 0x0012;
             if msg.message == WM_QUIT {
                 self.is_open = false;
@@ -3588,16 +3170,9 @@ impl Win32Window {
         false
     }
 
-    /// Try to show the context menu under the pointer at the given client
-    /// position. Returns true if a context menu was shown.
-    ///
-    /// WHICH menu is the engine's one answer
-    /// (`LayoutWindow::context_menu_under_pointer`, shared with every other
-    /// shell): the front-most node under the pointer, walking up - out of a
-    /// `VirtualView` page into its host too - to the nearest node carrying a
-    /// menu. This used to take the first node with a menu in `NodeId` order,
-    /// the OUTERMOST one, so a box with its own menu inside a page with
-    /// another opened the page's.
+    /// Show the context menu for the front-most node under `(client_x, client_y)` (walking out
+    /// of `VirtualView` hosts via `LayoutWindow::context_menu_under_pointer`). Returns whether a
+    /// menu was shown.
     fn try_show_context_menu(&mut self, client_x: i32, client_y: i32) -> bool {
         let Some((owner, menu)) = self
             .common
@@ -3663,18 +3238,12 @@ impl Win32Window {
         // Store callbacks for WM_COMMAND
         self.context_menu = Some(callbacks);
 
-        // Show menu (blocks until closed)
-        // PARK, do not track: TrackPopupMenu is a modal loop and `&mut self`
-        // is live all the way up to window_proc.
+        // Park the HMENU so `TrackPopupMenu` runs outside `window_proc` with no `&mut self` held.
         self.park_native_menu(hmenu, pt.x, pt.y);
     }
 
-    /// Show a context menu using Azul window-based menu system
-    ///
-    /// This uses the same unified menu system as regular menus (crate::desktop::menu::show_menu)
-    /// but spawns at cursor position instead of below a trigger rect.
-    ///
-    /// The menu window creation is queued and will be processed in Phase 3 of the event loop.
+    /// Queue an Azul window-based context menu at `(client_x, client_y)` (created in Phase 3 of
+    /// the event loop).
     fn show_window_based_context_menu(
         &mut self,
         menu: &azul_core::menu::Menu,
@@ -3698,7 +3267,7 @@ impl Win32Window {
             None,             // No trigger rect for context menus (they spawn at cursor)
             Some(cursor_pos), // Cursor position for menu positioning
             None,             // No parent menu
-            // The item picked in it runs in THIS window (`run_menu_picks_from_loop`).
+            // Menu selections run in this parent window (`run_menu_picks_from_loop`).
             self.common.menu_picks.clone(),
         );
 
@@ -3777,16 +3346,10 @@ static CACHED_DEF_WINDOW_PROC_W: std::sync::atomic::AtomicPtr<core::ffi::c_void>
 
 // Win32 message handler
 impl Win32Window {
-    /// Feed a WM_POINTER touch/pen sample into azul's input state. WM_POINTER
-    /// fires alongside the promoted WM_MOUSE messages (which drive cursor +
-    /// click), so this only adds the extra data Windows doesn't promote: pen
-    /// pressure/tilt/eraser -> the gesture manager's pen state, and per-finger
-    /// touch points -> the window's `touch_state`. `is_up` = WM_POINTERUP.
-    /// Mirrors the iOS/Android pen+touch feed; no-op on pre-Win8 (fns absent).
+    /// Feed a `WM_POINTER` pen/touch sample into pen and touch state (`is_up` = `WM_POINTERUP`);
+    /// no-op on pre-Windows 8 hosts lacking pointer APIs.
     ///
-    /// Returns `true` when it actually changed input state, i.e. when the
-    /// caller owes the state-diff pipeline a pass (touch/gesture transitions
-    /// are derived from the previous→current delta like everything else).
+    /// Returns `true` if input state changed so the caller runs a state-diff pass.
     unsafe fn feed_pointer(&mut self, hwnd: HWND, pointer_id: u32, is_up: bool) -> bool {
         use winapi::um::winuser::{
             PEN_FLAG_BARREL, PEN_FLAG_ERASER, POINTER_FLAG_INCONTACT, POINTER_PEN_INFO,
@@ -3834,11 +3397,8 @@ impl Win32Window {
                     (pi.rotation as f32) * core::f32::consts::PI / 180.0,
                     0,
                 );
-                // Which END of the stylus. `update_pen_state_full` takes
-                // `is_eraser` for the SAMPLE, but `tool_kind` is separate
-                // state and nothing set it here, so `get_pen_tool_kind()`
-                // answered `Unknown` on Windows however clearly the flag said
-                // otherwise. Same fact, same call, mirroring Wayland.
+                // Update pen `tool_kind` from `PEN_FLAG_ERASER` (tracked separately from
+                // `update_pen_state_full`'s per-sample `is_eraser` flag).
                 lw.gesture_drag_manager.set_pen_tool_kind(
                     if (pi.penFlags & PEN_FLAG_ERASER) != 0 {
                         azul_layout::managers::gesture::TabletToolKind::Eraser
@@ -3873,12 +3433,8 @@ impl Win32Window {
             let was_present = pts.iter().any(|p| p.id == pointer_id as u64);
             pts.retain(|p| p.id != pointer_id as u64);
             if !is_up {
-                // POINTER_TOUCH_INFO carries the contact RECTANGLE, in
-                // physical px. rcContact defaults to a zero-size rect centred
-                // on the pointer when the digitizer reports no area, so a
-                // degenerate rect means "not reported" rather than "a contact
-                // of zero size" — and must not be turned into a 0.0 x 0.0
-                // ellipse that a caller would read as real.
+                // `rcContact` is a zero-size rect centered on the pointer when no area is
+                // reported; keep `0.0 x 0.0` distinct from a real contact ellipse.
                 let (major, minor) = {
                     let w = (ti.rcContact.right - ti.rcContact.left) as f32 / hf;
                     let h = (ti.rcContact.bottom - ti.rcContact.top) as f32 / hf;
@@ -3888,8 +3444,7 @@ impl Win32Window {
                         (0.0, 0.0)
                     }
                 };
-                // `orientation` is DEGREES clockwise from the x-axis, 0..359 —
-                // already the axis TouchPoint uses, unlike Wayland's.
+                // `orientation` is degrees clockwise from the x-axis (0..359), matching `TouchPoint`.
                 let orientation_rad = (ti.orientation as f32).to_radians();
                 pts.push(TouchPoint {
                     seat_id: azul_core::window::PRIMARY_POINTER_SEAT,
@@ -3907,8 +3462,7 @@ impl Win32Window {
             }
             ts.touch_points = TouchPointVec::from_vec(pts);
             ts.num_touches = ts.touch_points.len();
-            // MWA-B4: per-finger gesture sessions (pinch/rotate need two
-            // live sessions). Screen position from the raw pixel location.
+            // Update per-finger gesture sessions (pinch/rotate require two active sessions).
             {
                 let now = azul_core::task::Instant::from(std::time::Instant::now());
                 let screen = azul_core::geom::LogicalPosition::new(
@@ -3935,16 +3489,8 @@ impl Win32Window {
         true
     }
 
-    /// [`Self::feed_pointer`] plus the state-diff pass it owes.
-    ///
-    /// Touch points live in `current_window_state.touch_state` and the gesture
-    /// sessions in the layout window — both are diff-derived like every other
-    /// input. A SECOND finger going down is not promoted to a WM_MOUSE
-    /// message, so without a pass here that transition reached nobody: the
-    /// gesture recogniser saw pinch/rotate start one event late, or not at
-    /// all. The pass runs BEFORE `DefWindowProc` promotes the pointer to
-    /// WM_MOUSE messages, because those arms snapshot `previous` themselves
-    /// and would otherwise consume the touch delta first.
+    /// Call [`Self::feed_pointer`] and run a state-diff pass before `DefWindowProc` promotes the
+    /// pointer event to `WM_MOUSE`, which does not fire for secondary touch contacts.
     unsafe fn feed_pointer_and_dispatch(&mut self, hwnd: HWND, pointer_id: u32, is_up: bool) {
         let prev_snapshot = self.common.current_window_state().clone();
         if !self.feed_pointer(hwnd, pointer_id, is_up) {
@@ -3955,12 +3501,8 @@ impl Win32Window {
         self.route_main_window_result(hwnd, r);
     }
 
-    /// (Re-)arm the `WM_MOUSELEAVE` notification.
-    ///
-    /// `TrackMouseEvent(TME_LEAVE)` is a ONE-SHOT: it has to be re-armed after
-    /// every pointer move, and again after a captured drag ends — the leave
-    /// that fired mid-capture was suppressed, and Win32 posts a fresh one
-    /// immediately if the pointer is already outside the client area.
+    /// Arm one-shot `WM_MOUSELEAVE` tracking; re-armed after each move and after mouse capture
+    /// ends so deferred leaves outside the client area are not lost.
     unsafe fn arm_mouse_leave(&self) {
         use self::dlopen::{TME_LEAVE, TRACKMOUSEEVENT};
         let mut tme = TRACKMOUSEEVENT {
@@ -3972,17 +3514,10 @@ impl Win32Window {
         (self.win32.user32.TrackMouseEvent)(&mut tme);
     }
 
-    /// Re-read the pressed-key set from the OS.
+    /// Sync `pressed_virtual_keycodes` from `GetKeyboardState` to drop keys released while
+    /// unfocused (e.g. Alt during Alt+Tab) and keep modifiers still held on focus gain.
     ///
-    /// Key RELEASES go to whichever window has the focus: after Alt+Tab this
-    /// window saw LAlt's `WM_KEYDOWN` but never its `WM_KEYUP`, so Alt stayed
-    /// latched in `pressed_virtual_keycodes` and every later click behaved as
-    /// Alt+click. `GetKeyboardState` is the only way to learn about those
-    /// releases — on focus GAIN it also preserves a modifier that is genuinely
-    /// still held (clicking into a window with Shift down).
-    ///
-    /// Mutates `current_window_state` only; the caller owns the diff snapshot
-    /// and the event pass.
+    /// Mutates `current_window_state` only; the caller manages the diff snapshot and event pass.
     unsafe fn resync_keyboard_state_from_os(&mut self) {
         use azul_core::window::{
             OptionVirtualKeyCode, ScanCodeVec, VirtualKeyCode, VirtualKeyCodeVec,
@@ -3993,10 +3528,8 @@ impl Win32Window {
 
         let mut pressed: Vec<VirtualKeyCode> = Vec::new();
         if ok {
-            // High bit set = key is down. Mouse buttons (VK_LBUTTON …
-            // VK_XBUTTON2) have no VirtualKeyCode and drop out in the
-            // translation; the generic and side-specific modifier codes both
-            // map onto the left variant, hence the dedup.
+            // High bit indicates key down; skip mouse buttons (`VK_LBUTTON`..`VK_XBUTTON2`) and
+            // deduplicate generic vs. side-specific modifier codes.
             for (vk, state) in keys.iter().enumerate() {
                 if *state & 0x80 == 0 {
                     continue;
@@ -4013,10 +3546,8 @@ impl Win32Window {
         ks.current_virtual_keycode = OptionVirtualKeyCode::None;
         ks.pressed_virtual_keycodes = VirtualKeyCodeVec::from_vec(pressed);
         ks.sync_modifiers();
-        // Scancodes are physical-key ids and cannot be recovered from a
-        // virtual-key snapshot; dropping the set is the honest reading (the
-        // next WM_KEYDOWN refills it) — keeping it would keep exactly the
-        // stale entries this resync exists to remove.
+        // Clear `pressed_scancodes` since physical scancodes cannot be recovered from a VK snapshot;
+        // subsequent `WM_KEYDOWN` events refill them.
         ks.pressed_scancodes = ScanCodeVec::from_vec(Vec::new());
     }
 }
@@ -4027,33 +3558,14 @@ thread_local! {
     static MODAL_PUMP_ACTIVE: std::cell::Cell<bool> = std::cell::Cell::new(false);
 }
 
-/// One iteration of the outer event loop's per-window work, for use INSIDE a
-/// modal size/move loop.
+/// Run one event-loop pass (deferred window frees, pending creates, accessibility actions, and
+/// cross-window layout regenerations) from inside a modal size/move loop via `WM_TIMER`.
 ///
-/// `WM_ENTERSIZEMOVE` … `WM_EXITSIZEMOVE` brackets a loop USER32 runs itself:
-/// `DispatchMessageW` does not return until the user releases the mouse, so for
-/// the whole of a drag-resize or a drag-move the body of `run.rs`'s
-/// `'event_loop` — pending window creates, the accessibility drain, the
-/// cross-window regeneration sweep and the deferred free of closed windows —
-/// simply does not run. A window opened from a callback (a tooltip, a menu, a
-/// progress dialog) stayed queued, a screen reader's queued actions stayed
-/// unhandled, and a SECOND window whose DOM a resize callback invalidated kept
-/// rendering the stale one until the user let go. Messages ARE pumped inside
-/// that loop, so a `WM_TIMER` gets us back in; this is what it runs.
-///
-/// The dragged window itself is unaffected by the missing render sweep — it
-/// keeps getting `WM_SIZE` + `WM_PAINT` — which is exactly why the stall was
-/// invisible with one window open.
-///
-/// Every window is re-borrowed from the registry for the shortest possible
-/// span and no `&mut Win32Window` is live across a call that can create or free
-/// one, which is the same rule the outer loop follows for the same reason.
+/// Each window is borrowed briefly from the registry without holding `&mut Win32Window` across
+/// window creation or destruction.
 fn pump_modal_loop_work() {
-    // RE-ENTRANCY GUARD. The sweep below holds a `&mut Win32Window` across
-    // `regenerate_layout()`, which runs user callbacks — and anything those do
-    // that spins yet another nested message loop (a modal dialog, a tracked
-    // menu) delivers this same `WM_TIMER` again and would hand a SECOND `&mut`
-    // to the very window we are holding. One pump at a time.
+    // Re-entrancy guard: `regenerate_layout()` runs user callbacks that can open another nested
+    // modal loop and re-deliver this `WM_TIMER` while a `&mut Win32Window` borrow is held.
     if MODAL_PUMP_ACTIVE.with(|active| active.get()) {
         return;
     }
@@ -4139,9 +3651,8 @@ fn pump_modal_loop_work() {
             unsafe {
                 let window = &mut *wptr;
                 if window.common.regeneration_pending() {
-                    // Captured BEFORE the regeneration: a lifecycle callback
-                    // inside it can raise a new request, and only what we saw
-                    // here may be retired.
+                    // Capture epoch before regeneration so requests raised by lifecycle callbacks
+                    // during the pass are not retired.
                     let regen_epoch_seen = window.common.regen_epoch();
                     if let Err(e) = window.regenerate_layout() {
                         log_error!(
@@ -4164,33 +3675,13 @@ fn pump_modal_loop_work() {
     MODAL_PUMP_ACTIVE.with(|active| active.set(false));
 }
 
-/// Whether a `WM_SETTINGCHANGE` could have changed what `discover_system_style`
-/// would return.
+/// Return whether a `WM_SETTINGCHANGE` broadcast could affect `discover_system_style`.
 ///
-/// The message is a BROADCAST to every top-level window in the session and most
-/// of what it carries has nothing to do with how this app looks: an installer
-/// editing `PATH` ("Environment"), a policy refresh ("Policy"), a locale change
-/// ("intl"), a device arriving ("Devices"). Re-discovering for those costs six
-/// `reg query` subprocesses on the UI thread, each with a two-second timeout.
-///
-/// Either of two things says "appearance", and both tests are needed because
-/// they cover disjoint senders:
-///
-///   * `lParam` naming one of the documented theme sections. "ImmersiveColorSet" is THE dark-mode /
-///     accent-colour notification — it is what Windows sends when the user flips Settings >
-///     Personalisation > Colours, and it arrives with `wParam` 0, so the wParam test below would
-///     never catch it.
-///   * a non-zero `wParam`, which means the message came from `SystemParametersInfo` and names an
-///     `SPI_*` action. Every metric `discover()` reads — non-client fonts, caret width and blink,
-///     wheel scroll lines, hover time, double-click time and distance, high contrast, client-area
-///     animation — changes through one of those, and enumerating them individually would be a list
-///     to keep in sync with a discovery function that reads more of them over time. The noisy
-///     broadcasts above all carry `wParam` 0, so the coarse test is enough to exclude them.
-///
-/// A NULL `lParam` with `wParam` 0 is accepted: some senders pass neither, and
-/// paying a discovery for an ambiguous message is the safe side of this filter
-/// — the failure mode of being too strict is silently keeping the old theme,
-/// which is the entire bug being fixed.
+/// Filters out noisy non-appearance broadcasts (e.g. `Environment`, `Policy`, `intl`, `Devices`)
+/// to avoid running `reg query` subprocesses synchronously on the UI thread. Accepts:
+/// - Known theme sections in `lParam` (such as `"ImmersiveColorSet"` for dark-mode/accent changes).
+/// - Non-zero `wParam` (`SystemParametersInfo` `SPI_*` actions).
+/// - Ambiguous broadcasts where `wParam == 0` and `lParam` is null.
 unsafe fn settingchange_touches_appearance(wparam: dlopen::WPARAM, lparam: dlopen::LPARAM) -> bool {
     if wparam != 0 {
         return true;
@@ -4339,9 +3830,8 @@ unsafe extern "system" fn window_proc(
         return (win32.user32.DefWindowProcW)(hwnd, msg, wparam, lparam);
     }
 
-    // Use cached pointers (set during WM_NCCREATE) to avoid a full Win32Libraries::load()
-    // — that load opens user32/kernel32/gdi32/… via dlopen on every message, which is
-    // measurable overhead under high-frequency input (WM_MOUSEMOVE, WM_TIMER, etc.).
+    // Use function pointers cached in `WM_NCCREATE` to avoid `Win32Libraries::load()` on every
+    // high-frequency window message.
     let get_wlp = CACHED_GET_WINDOW_LONG_PTR_W.load(std::sync::atomic::Ordering::Acquire);
     let def_wp = CACHED_DEF_WINDOW_PROC_W.load(std::sync::atomic::Ordering::Acquire);
 
@@ -4367,10 +3857,7 @@ unsafe extern "system" fn window_proc(
 
     let window = &mut *window_ptr;
 
-    // Raw-event trace: every incoming window message, so the per-OS run shows
-    // how raw system events map to app actions and surfaces message storms
-    // (e.g. a flood of WM_WINDOWPOSCHANGED = a geometry feedback loop). Cheap
-    // (trace-level, no-op unless logging is enabled). Mirrors the X11 [x11 ev] trace.
+    // Trace-level raw message log (no-op unless tracing is enabled).
     crate::plog_trace!("[win32 ev] raw {} (0x{:04X})", win32_msg_name(msg), msg);
 
     // Handle messages
@@ -4382,28 +3869,14 @@ unsafe extern "system" fn window_proc(
 
         WM_DESTROY => {
             log_debug!(LogCategory::Window, "[Win32] WM_DESTROY - Window destroyed");
-            // Revoke the OLE drop target BEFORE the HWND dies (releases the
-            // COM ref held by RegisterDragDrop). Must happen here, not in the
-            // registry cleanup, because RevokeDragDrop needs a live HWND.
+            // Revoke OLE drop target before the HWND is destroyed (`RevokeDragDrop` needs a live HWND).
             dnd::revoke_drag_drop(hwnd);
-            // Fallback teardown for destroy paths that never went through
-            // WM_CLOSE (a destroyed parent, an external DestroyWindow): the
-            // HWND and the GL context are still alive here, and
-            // deinit_renderer() takes the renderer, so the WM_CLOSE path
-            // having run first makes this a no-op.
+            // Fallback GPU teardown when destroyed without `WM_CLOSE`; no-op if already released.
             window.release_gpu_resources();
             // Window destroyed - unregister from global registry
             window.is_open = false;
-            // The registry holds the only owning pointer (run.rs boxed the
-            // window and handed it over). Dropping it HERE is a
-            // use-after-free — WM_DESTROY is dispatched from inside
-            // DestroyWindow, i.e. inside this very window procedure, and the
-            // event loop holds a `&mut Win32Window` across the dispatch. Park
-            // it instead; the loop reclaims it via
-            // registry::drain_closed_windows() at a safe point. Discarding the
-            // pointer (what this used to do) leaked the whole window — GL
-            // context, WebRender renderer and layout window — per closed
-            // window.
+            // Unregister and defer freeing the boxed `Win32Window` via `queue_window_free` because
+            // `WM_DESTROY` runs while the event loop still holds a `&mut Win32Window`.
             if let Some(freed) = registry::unregister_window(hwnd) {
                 registry::queue_window_free(freed);
             }
@@ -4416,16 +3889,9 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_NCDESTROY => {
-            // Belt-and-braces half of the deferred-free fix: WM_NCDESTROY is
-            // the LAST message a window receives (after WM_DESTROY parked the
-            // box for registry::drain_closed_windows). Null GWLP_USERDATA here
-            // so any straggler SendMessage that still reaches this HWND takes
-            // window_proc's null early-out instead of dereferencing a pointer
-            // whose box the event loop may since have reclaimed. The parked
-            // box itself is still alive at THIS point (the drain only runs
-            // from the loop, never from inside a dispatch), so touching
-            // `window` above this line was sound — but nothing after this arm
-            // may use it again.
+            // Clear `GWLP_USERDATA` on the final message so straggler `SendMessage` calls exit early
+            // instead of dereferencing a box reclaimed by `drain_closed_windows`; do not use
+            // `window` after this.
             (window.win32.user32.SetWindowLongPtrW)(hwnd, GWLP_USERDATA, 0);
             def_window_proc_w(hwnd, msg, wparam, lparam)
         }
@@ -4433,16 +3899,8 @@ unsafe extern "system" fn window_proc(
         WM_CLOSE => {
             log_debug!(LogCategory::Window, "[Win32] WM_CLOSE - Close requested");
             window.wm_close_posted = false;
-            // User clicked close button - set close_requested flag
-            // and process callbacks to allow cancellation. Snapshot first so the
-            // false -> true transition is what the pass diffs, rather than
-            // relying on the last completed pass having left the two equal.
-            // A close callback can cancel the close AND restyle (e.g. show a styled
-            // "unsaved changes" prompt) — route the result so any restyle takes the
-            // incremental fast path / repaints, same as every other input handler.
-            // If the close proceeds below, the InvalidateRect is harmless.
-            // Against the DOM the app's state describes now (a rebuild its last
-            // callback asked for is built first).
+            // Run close callbacks to allow vetoing or restyling (e.g. an unsaved-changes prompt),
+            // then route the result so any UI update repaints if the close is cancelled.
             let outcome = window.run_close_protocol("windows.wm_close");
             window.route_main_window_result(hwnd, outcome.result);
 
@@ -4450,12 +3908,7 @@ unsafe extern "system" fn window_proc(
             if outcome.confirmed {
                 // Not cancelled - proceed with close
                 window.is_open = false;
-                // Release the GPU side while the HWND and the GL context are
-                // still alive — WebRender's Renderer must be deinit()'d, not
-                // dropped (texture deletion has to happen inside a frame).
-                // Only Win32Window::close() used to do this, and nothing calls
-                // it on the user-clicked-X path, so closing a window through
-                // its title-bar button leaked the renderer.
+                // Release GPU/WebRender resources while the HWND and GL context are still alive.
                 window.release_gpu_resources();
                 (window.win32.user32.DestroyWindow)(hwnd);
             } else {
@@ -4467,12 +3920,8 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_QUERYENDSESSION => {
-            // Windows asks every top-level window before a logout, a restart or a shutdown.
-            // It is the title bar's close request (`common::session_end`): a window with
-            // unsaved work asks its question and answers no, which holds the session's end
-            // (Windows then lists this app as one that prevents it, in the user's language).
-            // A window that agrees stays open until WM_ENDSESSION says the session really
-            // ends: another app may still cancel it.
+            // Run the close protocol for top-level windows before logout/shutdown; an agreeing
+            // window stays open until `WM_ENDSESSION` confirms the session is actually ending.
             let window_type = window.common.current_window_state().flags.window_type;
             if !super::common::session_end::asks_before_session_end(window_type) {
                 return 1;
@@ -4513,29 +3962,12 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_PAINT => {
-            // Retire the update region FIRST. "The DefWindowProc function
-            // validates the update region" (MSDN WM_PAINT) — and it validates
-            // it AS IT STANDS at call time. This call used to sit at the END
-            // of this arm, AFTER the render: any InvalidateRect raised DURING
-            // the render (scrollbar-fade next-frame request, the deferred
-            // first-frame request_redraw when layout wasn't ready, a
-            // callback-driven repaint) was part of the update region by then
-            // and was validated away one line later — the requested WM_PAINT
-            // never arrived, freezing the fade mid-animation and leaving a
-            // not-ready first frame with no repaint scheduled (window could
-            // stay hidden until the next input event). Validating first means
-            // invalidations raised by the render below stay pending and
-            // generate the next WM_PAINT.
+            // Validate the update region via `DefWindowProcW` before rendering so any
+            // `InvalidateRect` triggered during render/layout stays pending for the next `WM_PAINT`.
             let def_result = (window.win32.user32.DefWindowProcW)(hwnd, msg, wparam, lparam);
 
-            // Determine if layout needs regeneration (DOM changed).
-            // Captured BEFORE either branch renders: a callback inside the render
-            // can raise a new regeneration request, and only what we saw here may
-            // be retired.
-            // RESIZE FAST PATH (coalesced): any number of WM_SIZE events since
-            // the last paint become ONE incremental relayout of the EXISTING
-            // StyledDom at the latest size. A concurrent full regeneration
-            // request supersedes it (it lays out at the new size anyway).
+            // Coalesce pending `WM_SIZE` events into one incremental relayout of the existing
+            // `StyledDom` at the latest size unless a full regeneration supersedes it.
             if window.common.take_resize_relayout() && !window.common.regeneration_pending() {
                 let mut resize_relayout_failed = false;
                 let mut debug_messages = None;
@@ -4561,12 +3993,8 @@ unsafe extern "system" fn window_proc(
 
             let regen_epoch_seen = window.common.regen_epoch();
             let layout_was_regenerated = if window.common.take_relayout_only() {
-                // Restyle / runtime edit: incremental_relayout() already re-ran layout
-                // on the existing StyledDom in the ShouldIncrementalRelayout event arm.
-                // Skip the full regenerate_layout() (no layout_callback / StyledDom
-                // rebuild), but still build + send the WebRender display-list
-                // transaction (GPU) / rebuild the CPU hit-tester so the restyle reaches
-                // the screen — render_and_present(true) then presents the new scene.
+                // Incremental relayout already ran in the event arm; rebuild/send the WebRender
+                // frame and update the CPU hit-tester without calling `layout_callback`.
                 window.send_frame_after_incremental_relayout();
                 // Retire ONLY the request this frame observed: a lifecycle callback
                 // running inside the render above can raise a new one, and a bare
@@ -4590,12 +4018,8 @@ unsafe extern "system" fn window_proc(
                 false
             };
 
-            // The caret may have moved on ANY of those paths — including the
-            // relayout-only fast path, which skips `regenerate_layout_inner`'s
-            // tail entirely. Without this an over-the-spot IME kept drawing its
-            // composition and candidate windows wherever the caret was at the
-            // last FULL regeneration. Gated internally on the caret/focus
-            // identity actually having changed.
+            // Sync IME position across all paint paths (including relayout-only); gated internally
+            // on caret/focus identity change.
             window.sync_ime_state();
 
             match window.render_and_present(layout_was_regenerated) {
@@ -4604,9 +4028,7 @@ unsafe extern "system" fn window_proc(
                     log_error!(LogCategory::Rendering, "Render error: {:?}", e);
                 }
             }
-            // Update region already validated by the DefWindowProc call ABOVE
-            // (before the render) — calling it again here would swallow any
-            // repaint the render just requested.
+            // Update region was validated before rendering above so post-render invalidations stick.
             def_result
         }
 
@@ -4615,22 +4037,15 @@ unsafe extern "system" fn window_proc(
             let width = (lparam & 0xFFFF) as u32;
             let height = ((lparam >> 16) & 0xFFFF) as u32;
 
-            // The viewport rect is in CLIENT coordinates and does not follow
-            // the window on its own: left stale, DirectManipulation keeps
-            // hit-testing the old client area and a pinch near the new edge
-            // is ignored. Skipped for the 0x0 that SIZE_MINIMIZED delivers.
+            // Keep DirectManipulation viewport bounds in sync with client dimensions (skip 0x0 on minimize).
             if width > 0 && height > 0 {
                 if let Some(ref dm) = window.direct_manipulation {
                     dm.resize(width as i32, height as i32);
                 }
             }
 
-            // SIZE_MINIMIZED delivers 0x0 and used to fall through the size
-            // gate without recording ANY state change: frame stayed Normal,
-            // timers kept invalidating, and WM_PAINT kept doing full CPU
-            // renders + blits of an invisible window. Record the minimize
-            // through the diff pipeline (Minimize callbacks fire, render
-            // paths see frame == Minimized) and skip the resize handling.
+            // `SIZE_MINIMIZED` sends 0x0; record `WindowFrame::Minimized` via the diff pipeline and
+            // skip normal resize handling.
             const SIZE_MINIMIZED: usize = 1;
             if (wparam as usize) == SIZE_MINIMIZED {
                 use azul_core::window::WindowFrame;
@@ -4693,8 +4108,7 @@ unsafe extern "system" fn window_proc(
                     );
                 }
 
-                // The EVENT-DIFF baseline for the pass at the end of this arm:
-                // the state as it was BEFORE the resize was applied.
+                // Capture pre-resize state as the event-diff baseline for the pass below.
                 let prev_snapshot = window.common.current_window_state().clone();
 
                 // Determine window frame state
@@ -4705,11 +4119,8 @@ unsafe extern "system" fn window_proc(
                     _ => WindowFrame::Normal,         // SIZE_RESTORED
                 };
 
-                // WM_SIZE is an OS-reported geometry/frame change (already
-                // applied by the OS), so it is acknowledged into the OS-sync
-                // baseline — otherwise sync_window_state() pushes it straight
-                // back out via SetWindowPos/ShowWindow, the OS→app→OS loop.
-                // (Source = Os, not App.)
+                // Acknowledge OS-reported geometry into the OS-sync baseline (`Source = Os`) so
+                // `sync_window_state()` does not echo it back via `SetWindowPos`/`ShowWindow`.
                 window.common.update_window_state(
                     crate::desktop::shell2::common::event::WindowStateSource::Os,
                     |ws| {
@@ -4741,12 +4152,8 @@ unsafe extern "system" fn window_proc(
                     render_api.send_transaction(wr_translate_document_id(document_id), txn);
                 }
 
-                // RESIZE POLICY (user ruling 2026-08-08, same as Wayland/X11):
-                // a drag delivers one WM_SIZE per frame; the app's layout() is
-                // only re-invoked when a recorded window-size query answer flips
-                // or a CSS breakpoint / orientation is crossed. Everything else
-                // re-flows the existing StyledDom — one coalesced relayout per
-                // WM_PAINT, at the latest size.
+                // Only trigger full regeneration when a size query or CSS breakpoint/orientation
+                // flips; other resize frames coalesce into an incremental relayout in `WM_PAINT`.
                 let old_logical = azul_core::geom::LogicalSize::new(
                     old_context.viewport_width,
                     old_context.viewport_height,
@@ -4763,26 +4170,9 @@ unsafe extern "system" fn window_proc(
                     );
                 }
 
-                // The relayout is already scheduled above; this pass exists so
-                // the app's WindowResize callbacks actually run. `WindowResize`
-                // is DERIVED from the previous→current delta, so an arm that
-                // applies the new geometry to both sides and never runs a pass
-                // (what this used to do) cannot fire it at all — no resize
-                // event has ever reached a Windows app. Mirrors the Wayland
-                // xdg_toplevel.configure handler.
-                //
-                // The MAXIMIZE/RESTORE half of `wparam` fires NO callback: there
-                // is no frame `EventType` (no Maximize, no Restore, no
-                // Minimize, no Fullscreen) and `first_differing_state_field`
-                // deliberately excludes `flags.frame` — including it would make
-                // every maximize trip the unconsumed-delta guard. Writing it is
-                // still required: it is what the app reads back from the window
-                // state and what the CSD titlebar widget draws its
-                // maximize/restore button from, and advancing `os_synced_state`
-                // in lockstep (source = Os above) is what stops
-                // `sync_window_state` from re-issuing `ShowWindow` off a stale
-                // diff. The `size.dimensions` half of this same delta IS
-                // event-bearing and is the reason for the pass.
+                // Run the event pass so `WindowResize` fires from the `size.dimensions` delta;
+                // `flags.frame` has no `EventType` and is excluded from the unconsumed-delta guard,
+                // while still updating state and `os_synced_state` in lockstep.
                 window.set_previous_window_state(prev_snapshot);
                 let r = window.process_window_events(0);
                 window.route_main_window_result(hwnd, r);
@@ -4795,17 +4185,8 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_MOVE => {
-            // Window moved — update current_window_state.position from OS.
-            // This is critical for incremental titlebar drag: the callback reads
-            // current_window_state.position and adds the frame delta, so if the
-            // OS independently moves the window (DPI change, clamping, snap),
-            // the position must reflect the actual OS value.
-            // MWA-C-csd: WM_MOVE's lparam is the CLIENT-area origin, but
-            // sync_window_state positions via SetWindowPos, which takes the
-            // FRAME origin — storing the client origin made the round-trip
-            // drift by the frame border on decorated windows (coincided
-            // only for WS_POPUP). Read the frame rect instead; fall back to
-            // the client origin if the call fails.
+            // Update `position` from `GetWindowRect` (frame origin, matching `SetWindowPos`) rather
+            // than `WM_MOVE`'s client-area `lParam`, falling back to `lParam` on failure.
             let (x, y) = {
                 let mut rect = dlopen::RECT {
                     left: 0,
@@ -4825,12 +4206,10 @@ unsafe extern "system" fn window_proc(
             let pos = azul_core::window::WindowPosition::Initialized(
                 azul_core::geom::PhysicalPositionI32::new(x, y),
             );
-            // The EVENT-DIFF baseline for the pass at the end of this arm: the
-            // state as it was BEFORE the move was applied.
+            // Capture pre-move state as the event-diff baseline for the pass below.
             let prev_snapshot = window.common.current_window_state().clone();
-            // F4: position REPORTED by the OS (source = Os) — acknowledge into both
-            // current and the sync baseline so sync_window_state() doesn't echo it
-            // back via SetWindowPos (the OS→app→OS geometry loop).
+            // Acknowledge OS-reported position into the OS-sync baseline (`Source = Os`) so
+            // `sync_window_state()` does not echo it back.
             window.common.update_window_state(
                 crate::desktop::shell2::common::event::WindowStateSource::Os,
                 |ws| ws.position = pos,
@@ -4869,11 +4248,7 @@ unsafe extern "system" fn window_proc(
                                 .map(|m| m.monitor_id.index as u32)
                         });
                         if let Some(index) = found {
-                            // Also OS-reported, and it goes through the same
-                            // helper as the position above — writing
-                            // current_window_state directly left the two
-                            // halves of one OS geometry report on different
-                            // state authorities.
+                            // Acknowledge OS-reported `monitor_id` through the same `Os` baseline.
                             window.common.update_window_state(
                                 crate::desktop::shell2::common::event::WindowStateSource::Os,
                                 |ws| {
@@ -4891,15 +4266,8 @@ unsafe extern "system" fn window_proc(
                 lw.current_window_state.monitor_id = monitor_id;
             }
 
-            // Dispatch WindowMove / WindowMonitorChanged NOW rather than
-            // leaving a live delta for whatever pass happens to run next
-            // (which, before this, was also what tripped
-            // check_input_delta_consumed's "position" arm at the next
-            // WM_TIMER under AZ_VALIDATE / debug). The old feedback-loop
-            // worry — a move callback writing `position` back — died with
-            // the baseline split: an OS-equal write leaves a zero
-            // current-vs-os_synced diff, so sync_window_state() has nothing
-            // to echo. Same snapshot/ack/restore/pass shape as WM_SIZE.
+            // Dispatch `WindowMove`/`WindowMonitorChanged` immediately; the OS-sync baseline
+            // prevents echoing an OS-equal position back via `sync_window_state()`.
             window.set_previous_window_state(prev_snapshot);
             let r = window.process_window_events(0);
             window.route_main_window_result(hwnd, r);
@@ -4930,25 +4298,16 @@ unsafe extern "system" fn window_proc(
                 logical_pos,
                 "windows.wm_mousemove.scrollbar_drag",
             ) {
-                // Route the result! The drag answers ShouldReRenderCurrentWindow
-                // — discarding it (`let _`) meant NO InvalidateRect: the content
-                // scrolled internally but the screen froze until an unrelated
-                // event.
+                // Route scrollbar drag result so `ShouldReRenderCurrentWindow` invalidates immediately.
                 window.route_main_window_result(hwnd, r);
                 return 0;
             }
 
-            // Save previous state BEFORE making changes
+            // Save previous state before making changes
             window.snapshot_window_state_baseline("windows.wm_mousemove");
 
-            // What kind of device produced this. Win32 has no per-event device
-            // field on the classic mouse messages; instead, when a mouse
-            // message was SYNTHESIZED from a pen or a finger, the injector
-            // stamps `GetMessageExtraInfo` with a known signature, and the low
-            // bits carry a per-contact id (so the value must be MASKED before
-            // comparing — an unmasked equality test matches only contact 0).
-            // An ordinary mouse leaves it clear, which is exactly the
-            // three-way answer this field wants.
+            // Classify pointer source (mouse vs. pen/touch-synthesized) from masked
+            // `GetMessageExtraInfo` signature (low bits hold per-contact IDs).
             {
                 let extra = unsafe { (window.win32.user32.GetMessageExtraInfo)() } as usize;
                 window.common.mouse_state_mut().pointer_source =
@@ -4956,11 +4315,7 @@ unsafe extern "system" fn window_proc(
                         extra,
                     );
             }
-            // The physical mouse behind this motion, from the raw-input
-            // message that preceded it (9b-ii). Stamped on motion only: a
-            // click with no move before it keeps the device that last moved
-            // the cursor, which is the honest answer to "which mouse is
-            // driving".
+            // Stamp `pointer_device_id` from the preceding raw mouse input on motion events.
             {
                 let device = window.last_raw_mouse_device;
                 window.common.mouse_state_mut().pointer_device_id = device;
@@ -4987,17 +4342,7 @@ unsafe extern "system" fn window_proc(
             };
             window.record_input_sample(logical_pos, button_state, false, false, Some(screen_pos));
 
-            // CPU mode (no WR hit_tester/document_id): resolve the hit test via
-            // the shared perform_hit_test → cpu_hit_tester path. Without this,
-            // events dispatched against a stale/empty hover state — hover CSS,
-            // clicks, wheel targeting and MouseEnter/Leave were all dead in the
-            // Windows CPU fallback (the GPU-gated block below has no CPU arm).
-            // One hit tester for every render mode. This used to run only as a
-            // CPU fallback, with a parallel WebRender path below for GPU mode;
-            // the two disagreed on coordinate space, so which node a click
-            // resolved to depended on the renderer.
-            // ONE hit test, pushed once below (A6-10: `update_hit_test_at` as
-            // well pushed a second, identical frame: no hover change to see).
+            // Resolve hit-test via the shared CPU hit-tester for all render modes (pushed once below).
             let hit_test = window.common.perform_hit_test(logical_pos);
 
             // Update hit test (GPU mode only — CPU mode handled above)
@@ -5007,8 +4352,7 @@ unsafe extern "system" fn window_proc(
                         .hover_manager
                         .push_hit_test(InputPointId::Mouse, hit_test.clone());
 
-                    // Update cursor based on CSS cursor properties
-                    // This is done BEFORE callbacks so callbacks can override the cursor
+                    // Update CSS cursor before callbacks so callbacks can override it.
                     let cursor_type_hit_test =
                         layout_window.compute_cursor_type_hit_test(&hit_test);
                     let new_cursor_type = cursor_type_hit_test.cursor_icon;
@@ -5041,18 +4385,8 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_MOUSELEAVE => {
-            // Mouse left the window area.
-            //
-            // NOT while a capture is held: TME_LEAVE is re-armed on every
-            // WM_MOUSEMOVE and fires as soon as the pointer crosses the client
-            // edge, but a captured drag (text selection, scrollbar thumb) is
-            // still receiving those moves and is still logically inside the
-            // window. Handling the leave there pushed an empty hit test and
-            // OutOfWindow, zeroing the hover chain mid-drag. WM_LBUTTONUP
-            // re-arms TME_LEAVE right after ReleaseCapture, and Win32 then
-            // posts WM_MOUSELEAVE immediately if the pointer really is
-            // outside — so the leave is deferred to the end of the drag, not
-            // lost.
+            // Ignore `WM_MOUSELEAVE` while mouse capture is held (drags extending outside the
+            // client area are still active); `WM_LBUTTONUP` re-arms `TME_LEAVE` after `ReleaseCapture`.
             if (window.win32.user32.GetCapture)() == hwnd {
                 return 0;
             }
@@ -5076,11 +4410,7 @@ unsafe extern "system" fn window_proc(
             use azul_core::{geom::LogicalPosition, window::CursorPosition};
             window.common.mouse_state_mut().cursor_position = CursorPosition::OutOfWindow(last_pos);
 
-            // MWA-C-hover: clear the hover manager (macOS/X11/Wayland all
-            // push an empty hit test on leave) — without it the hover-chain
-            // diff saw no change, so per-node MouseLeave never fired and
-            // stale :hover styling persisted while the pointer was
-            // off-window.
+            // Push an empty hit-test on leave so hover state clears and `MouseLeave` fires.
             if let Some(ref mut layout_window) = window.common.layout_window {
                 layout_window.hover_manager.push_hit_test(
                     InputPointId::Mouse,
@@ -5101,20 +4431,14 @@ unsafe extern "system" fn window_proc(
             // Touch + pen (Win8+). Promoted WM_MOUSE messages still drive
             // cursor/click; this adds pressure/tilt + multi-touch state.
             let pointer_id = (wparam & 0xFFFF) as u32;
-            // Hand the contact to DirectManipulation BEFORE the engine sees
-            // it. A viewport with no contact stays idle no matter how many
-            // fingers are on the pad, so this call is what starts a gesture -
-            // and it must happen on the DOWN, not the update.
+            // Pass new contact to DirectManipulation on pointer down so gesture recognition starts.
             if msg == WM_POINTERDOWN {
                 if let Some(ref dm) = window.direct_manipulation {
                     dm.set_contact(pointer_id);
                 }
             }
-            // Remember the pointer id for pen haptics (9g-i-c):
-            // `PenDevice::GetFromPointerId` is the only route to a pen's
-            // actuator and needs an id that exists solely while the pen is
-            // tracked, so it has to be captured from the stream rather than
-            // looked up when the haptic is requested.
+            // Capture active pointer ID for pen haptics (`PenDevice::GetFromPointerId` only
+            // resolves while the pen is in range).
             crate::desktop::extra::haptics::windows::note_pen_pointer(pointer_id);
             window.feed_pointer_and_dispatch(hwnd, pointer_id, false);
             def_window_proc_w(hwnd, msg, wparam, lparam)
@@ -5140,10 +4464,7 @@ unsafe extern "system" fn window_proc(
                 y as f32 / hidpi_factor,
             );
 
-            // Check for scrollbar hit FIRST (before state changes)
-            // MWA-B11: CSD resize edges — a left press in the border band
-            // of a frameless window hands the sizing loop to the OS via
-            // WM_NCLBUTTONDOWN with the matching hit-test code.
+            // Start native OS resize loop via `WM_NCLBUTTONDOWN` when pressing a frameless CSD border.
             if window.common.current_window_state().flags.decorations
                 == azul_core::window::WindowDecorations::None
             {
@@ -5165,8 +4486,7 @@ unsafe extern "system" fn window_proc(
                     };
                     unsafe {
                         (window.win32.user32.ReleaseCapture)();
-                        // lParam of WM_NCLBUTTONDOWN is the cursor in SCREEN
-                        // coordinates; WM_LBUTTONDOWN's is client-relative.
+                        // `WM_NCLBUTTONDOWN` takes screen coordinates (`WM_LBUTTONDOWN` is client-relative).
                         let mut pt = dlopen::POINT { x: 0, y: 0 };
                         (window.win32.user32.GetCursorPos)(&mut pt);
                         let screen_lparam = (((pt.y as u16 as usize) << 16)
@@ -5183,21 +4503,16 @@ unsafe extern "system" fn window_proc(
                 }
             }
 
-            // The press router: scrollbar first, then content. A press a
-            // scrollbar takes is recorded (the button is still PHYSICALLY
-            // DOWN for the whole drag) and swallowed by the shared helper.
+            // Route press to scrollbars first; scrollbar presses are swallowed while the button
+            // remains physically held during the drag.
             if let Some(r) = PlatformWindow::route_pointer_press(
                 &mut *window,
                 logical_pos,
                 azul_core::events::MouseButton::Left,
                 "windows.wm_lbuttondown.scrollbar_click",
             ) {
-                // Capture the mouse so a fast thumb-drag leaving the client
-                // area keeps receiving WM_MOUSEMOVE (this early-return used to
-                // skip the SetCapture further down, so the drag died at the
-                // window edge — and WM_LBUTTONUP's ReleaseCapture released a
-                // capture that was never taken). Route the result so the
-                // track-click jump repaints immediately.
+                // Capture mouse so thumb drags leaving the client area still receive `WM_MOUSEMOVE`,
+                // and route the result so track-click jumps repaint immediately.
                 unsafe {
                     (window.win32.user32.SetCapture)(hwnd);
                 }
@@ -5205,7 +4520,7 @@ unsafe extern "system" fn window_proc(
                 return 0;
             }
 
-            // Save previous state BEFORE making changes
+            // Save previous state before making changes
             window.snapshot_window_state_baseline("windows.wm_lbuttondown");
 
             // Update mouse state
@@ -5230,17 +4545,7 @@ unsafe extern "system" fn window_proc(
                 Some(screen_pos),
             );
 
-            // CPU mode (no WR hit_tester/document_id): resolve the hit test via
-            // the shared perform_hit_test → cpu_hit_tester path. Without this,
-            // events dispatched against a stale/empty hover state — hover CSS,
-            // clicks, wheel targeting and MouseEnter/Leave were all dead in the
-            // Windows CPU fallback (the GPU-gated block below has no CPU arm).
-            // One hit tester for every render mode. This used to run only as a
-            // CPU fallback, with a parallel WebRender path below for GPU mode;
-            // the two disagreed on coordinate space, so which node a click
-            // resolved to depended on the renderer.
-            // ONE hit test, pushed once below (A6-10: `update_hit_test_at` as
-            // well pushed a second, identical frame: no hover change to see).
+            // Resolve hit-test via the shared CPU hit-tester for all render modes (pushed once below).
             let hit_test = window.common.perform_hit_test(logical_pos);
 
             // Update hit test (GPU mode only — CPU mode handled above)
@@ -5279,10 +4584,7 @@ unsafe extern "system" fn window_proc(
                 y as f32 / hidpi_factor,
             );
 
-            // End scrollbar drag if active (before state changes). The shared
-            // helper also CLEARS the button the press latched — a release that
-            // skipped that write left `left_down == true` for good after the
-            // first thumb drag.
+            // End any active scrollbar drag before state changes; also clears the latched button state.
             let scrollbar_release = PlatformWindow::end_scrollbar_drag(
                 &mut *window,
                 logical_pos,
@@ -5300,7 +4602,7 @@ unsafe extern "system" fn window_proc(
                 return 0;
             }
 
-            // Save previous state BEFORE making changes
+            // Save previous state before making changes
             window.snapshot_window_state_baseline("windows.wm_lbuttonup");
 
             // Update mouse state
@@ -5325,17 +4627,7 @@ unsafe extern "system" fn window_proc(
                 Some(screen_pos),
             );
 
-            // CPU mode (no WR hit_tester/document_id): resolve the hit test via
-            // the shared perform_hit_test → cpu_hit_tester path. Without this,
-            // events dispatched against a stale/empty hover state — hover CSS,
-            // clicks, wheel targeting and MouseEnter/Leave were all dead in the
-            // Windows CPU fallback (the GPU-gated block below has no CPU arm).
-            // One hit tester for every render mode. This used to run only as a
-            // CPU fallback, with a parallel WebRender path below for GPU mode;
-            // the two disagreed on coordinate space, so which node a click
-            // resolved to depended on the renderer.
-            // ONE hit test, pushed once below (A6-10: `update_hit_test_at` as
-            // well pushed a second, identical frame: no hover change to see).
+            // Resolve hit-test via the shared CPU hit-tester for all render modes (pushed once below).
             let hit_test = window.common.perform_hit_test(logical_pos);
 
             // Update hit test (GPU mode only — CPU mode handled above)
@@ -5378,24 +4670,14 @@ unsafe extern "system" fn window_proc(
                 y as f32 / hidpi_factor,
             );
 
-            // Save previous state BEFORE making changes
+            // Save previous state before making changes
             window.snapshot_window_state_baseline("windows.wm_rbuttondown");
 
             // Update mouse state
             window.common.mouse_state_mut().cursor_position = CursorPosition::InWindow(logical_pos);
             window.common.mouse_state_mut().right_down = true;
 
-            // CPU mode (no WR hit_tester/document_id): resolve the hit test via
-            // the shared perform_hit_test → cpu_hit_tester path. Without this,
-            // events dispatched against a stale/empty hover state — hover CSS,
-            // clicks, wheel targeting and MouseEnter/Leave were all dead in the
-            // Windows CPU fallback (the GPU-gated block below has no CPU arm).
-            // One hit tester for every render mode. This used to run only as a
-            // CPU fallback, with a parallel WebRender path below for GPU mode;
-            // the two disagreed on coordinate space, so which node a click
-            // resolved to depended on the renderer.
-            // ONE hit test, pushed once below (A6-10: `update_hit_test_at` as
-            // well pushed a second, identical frame: no hover change to see).
+            // Resolve hit-test via the shared CPU hit-tester for all render modes (pushed once below).
             let hit_test = window.common.perform_hit_test(logical_pos);
 
             // Update hit test (GPU mode only — CPU mode handled above)
@@ -5431,24 +4713,14 @@ unsafe extern "system" fn window_proc(
                 y as f32 / hidpi_factor,
             );
 
-            // Save previous state BEFORE making changes
+            // Save previous state before making changes
             window.snapshot_window_state_baseline("windows.wm_rbuttonup");
 
             // Update mouse state
             window.common.mouse_state_mut().cursor_position = CursorPosition::InWindow(logical_pos);
             window.common.mouse_state_mut().right_down = false;
 
-            // CPU mode (no WR hit_tester/document_id): resolve the hit test via
-            // the shared perform_hit_test → cpu_hit_tester path. Without this,
-            // events dispatched against a stale/empty hover state — hover CSS,
-            // clicks, wheel targeting and MouseEnter/Leave were all dead in the
-            // Windows CPU fallback (the GPU-gated block below has no CPU arm).
-            // One hit tester for every render mode. This used to run only as a
-            // CPU fallback, with a parallel WebRender path below for GPU mode;
-            // the two disagreed on coordinate space, so which node a click
-            // resolved to depended on the renderer.
-            // ONE hit test, pushed once below (A6-10: `update_hit_test_at` as
-            // well pushed a second, identical frame: no hover change to see).
+            // Resolve hit-test via the shared CPU hit-tester for all render modes (pushed once below).
             let hit_test = window.common.perform_hit_test(logical_pos);
 
             // Update hit test (GPU mode only — CPU mode handled above)
@@ -5460,12 +4732,8 @@ unsafe extern "system" fn window_proc(
                 }
             }
 
-            // The context menu first. It is PARKED, not tracked here
-            // (`show_native_context_menu` -> `park_native_menu`), so the pass
-            // below runs either way: skipping it when a menu opened left
-            // `right_down: true -> false` in the unconsumed delta, so
-            // MouseUp(Right) and ContextMenu callbacks never fired on a node
-            // with a menu (macOS and X11 had the same hole, closed earlier).
+            // Park any context menu before running the event pass so `MouseUp(Right)` and
+            // `ContextMenu` callbacks still receive the `right_down` release transition.
             let _showed_context_menu = window.try_show_context_menu(x, y);
 
             // V2 system will detect MouseUp event
@@ -5537,15 +4805,8 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_XBUTTONDOWN | WM_XBUTTONUP => {
-            // Mouse buttons 4 and 5 (the thumb "back"/"forward" pair). There
-            // was no arm at all, so on Windows they fell through to
-            // DefWindowProc and the engine never even learned the cursor had
-            // moved with them — macOS routes the same buttons through
-            // `otherMouse*` and X11 through buttons 8/9.
-            //
-            // Two Win32 peculiarities, both of them traps: the button is in the
-            // HIGH word of wParam (the low word is the modifier set), and MSDN
-            // requires TRUE, not 0, as the return value.
+            // Mouse buttons 4/5 (Back/Forward): button ID is in the high word of `wParam`, and
+            // `WM_XBUTTON*` expects `TRUE` (`1`) rather than `0` when handled.
             let is_down = msg == WM_XBUTTONDOWN;
             let button = match crate::desktop::shell2::common::event::win32_xbutton_to_mouse_button(
                 wparam,
@@ -5574,10 +4835,7 @@ unsafe extern "system" fn window_proc(
                 "windows.wm_xbuttonup"
             });
 
-            // `MouseState.other_down` now carries buttons 4/5, and
-            // `apply_pointer_button_state` records them, so a press reaches
-            // callbacks as a real MouseDown/MouseUp with a Back/Forward
-            // filter rather than as bare pointer motion.
+            // Record buttons 4/5 in `MouseState.other_down` so Back/Forward callbacks fire.
             crate::desktop::shell2::common::event::apply_pointer_button_state(
                 window.common.mouse_state_mut(),
                 logical_pos,
@@ -5593,13 +4851,8 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_ENTERSIZEMOVE => {
-            // A drag-resize or drag-move hands control to a MODAL loop inside
-            // USER32: `DispatchMessageW` does not return until the user lets
-            // go, so `run.rs`'s loop body — pending window creates, the
-            // accessibility drain, the cross-window regeneration sweep and the
-            // deferred free of closed windows — does not run for the whole
-            // drag. Messages ARE still pumped inside that loop, so a timer is
-            // the way back in: `WM_TIMER` runs the same per-iteration work.
+            // Start the modal-loop timer so `WM_TIMER` pumps pending creates, a11y, and
+            // cross-window updates while USER32 owns the size/move loop.
             window.start_modal_loop_pump();
             0
         }
@@ -5625,7 +4878,7 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_NCHITTEST => {
-            // Frameless windows: resize band or client, never HTCAPTION
+            // Frameless windows: resize band or client, never `HTCAPTION`
             // from the style (see `handle_nchittest`).
             match window.handle_nchittest(hwnd, lparam) {
                 Some(r) => r,
@@ -5634,18 +4887,8 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_INPUT => {
-            // RELATIVE pointer motion. Gated on the pointer lock for the same
-            // reason X11 gates `XI_RawMotion`: raw input describes the physical
-            // device rather than this window's cursor, so delivering it while
-            // the user is not locked into the window reports their mouse
-            // movements across the whole desktop.
-            // GENERIC HID first, and NOT gated on the pointer lock: the lock
-            // gate exists because raw MOUSE motion describes the user's
-            // movements across the whole desktop, which is a privacy leak
-            // while unfocused. A joystick axis is not that - it carries no
-            // desktop position - and gating it would make `get_hid_reports()`
-            // silent unless a game happened to hold a pointer lock.
-            // The reports are parked in the App's HID channel.
+            // Process generic HID reports unconditionally (no desktop pointer position) and feed
+            // relative raw mouse motion only while pointer-locked to avoid leaking global cursor input.
             let hid = window.common.undo_manager.services().hid.clone();
             crate::desktop::extra::hid::windows::handle_wm_input(&window.win32.user32, &hid, lparam);
 
@@ -5657,9 +4900,7 @@ unsafe extern "system" fn window_proc(
             unsafe {
                 let mut data = core::mem::zeroed::<dlopen::RAWINPUTMOUSE>();
                 let mut size = core::mem::size_of::<dlopen::RAWINPUTMOUSE>() as u32;
-                // Returns the byte count, or u32::MAX on error - NOT a
-                // BOOL. Treating a nonzero return as success would accept
-                // the error code as a length.
+                // `GetRawInputData` returns byte count or `u32::MAX` on error (not a `BOOL`).
                 let written = (window.win32.user32.GetRawInputData)(
                     lparam,
                     dlopen::RID_INPUT,
@@ -5668,18 +4909,11 @@ unsafe extern "system" fn window_proc(
                     core::mem::size_of::<dlopen::RAWINPUTHEADER>() as u32,
                 );
                 if written != u32::MAX && data.header.dwType == dlopen::RIM_TYPEMOUSE {
-                    // WHICH MOUSE, read whether or not the pointer is locked
-                    // (9b-ii): the privacy gate below is about MOTION - the
-                    // user's movements across the whole desktop - and a
-                    // device handle carries none of that. Raw input has been
-                    // registered for this window since creation, so this is
-                    // the same data, read one field further.
+                    // Record the physical mouse device handle even when unlocked; only motion
+                    // deltas are gated by pointer lock.
                     window.last_raw_mouse_device = data.header.hDevice as u64;
 
-                    // A few devices (RDP, some tablets and KVMs) report
-                    // ABSOLUTE positions here. Those are not deltas, and
-                    // accumulating them as if they were sends the camera
-                    // to the corner of the screen on the first event.
+                    // Skip devices (RDP, tablets, KVMs) that report absolute positions rather than deltas.
                     let absolute = (data.mouse.usFlags & dlopen::MOUSE_MOVE_ABSOLUTE) != 0;
                     let dx = data.mouse.lLastX;
                     let dy = data.mouse.lLastY;
@@ -5706,28 +4940,15 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-            // Mouse wheel scrolled - similar to macOS handle_scroll_wheel.
-            // WM_MOUSEHWHEEL (tilt wheel / trackpad horizontal) previously fell
-            // through to DefWindowProc — horizontal scroll containers were
-            // unusable via wheel.
+            // Handle vertical (`WM_MOUSEWHEEL`) and horizontal (`WM_MOUSEHWHEEL`) wheel input.
             let delta = ((wparam >> 16) & 0xFFFF) as i16 as i32;
             // Raw amount; direction sign is applied centrally in ScrollManager
             // (natural-scroll flag), not hardcoded here.
             let scroll_amount = delta as f32 / WHEEL_DELTA as f32;
             let horizontal = msg == WM_MOUSEHWHEEL;
 
-            // Pixels per wheel notch, from the USER's setting.
-            // SystemParametersInfo(SPI_GETWHEELSCROLLLINES) was already being
-            // captured into SystemStyle.input.wheel_scroll_lines and then read
-            // by nobody — the notch was hardcoded at WHEEL_TICK_PIXELS, so the
-            // Control Panel / mouse-driver scroll speed did nothing on
-            // Windows.
-            //
-            // The ratio-against-the-default rule and the WHEEL_PAGESCROLL
-            // sentinel live in `common` so they are tested on every host —
-            // nothing in CI compiles this module. 0 lines is a legal setting
-            // meaning "wheel scrolling off", and the `px_per_notch > 0.0` gate
-            // below is what honours it.
+            // Scale wheel notch distance from `SystemStyle.input.wheel_scroll_lines` (0 disables
+            // wheel scrolling via `px_per_notch > 0.0`).
             let wheel_lines = window.common.system_style.input.wheel_scroll_lines;
             let dims = window.common.current_window_state().size.dimensions;
             let px_per_notch = crate::desktop::shell2::common::event::win32_wheel_pixels_per_notch(
@@ -5735,11 +4956,7 @@ unsafe extern "system" fn window_proc(
                 if horizontal { dims.width } else { dims.height },
             );
 
-            // MWA-C-scroll: WM_MOUSEWHEEL/WM_MOUSEHWHEEL carry SCREEN
-            // coordinates in lparam (unlike the client-relative WM_MOUSE*
-            // messages) — convert first, or on any window not at the
-            // desktop origin the wheel hit-tested a spot offset by the
-            // window position and scrolled the wrong (or no) container.
+            // Convert `WM_MOUSE*WHEEL` screen coordinates in `lParam` to client space before hit-testing.
             let mut wheel_pt = dlopen::POINT {
                 x: (lparam & 0xFFFF) as i16 as i32,
                 y: ((lparam >> 16) & 0xFFFF) as i16 as i32,
@@ -5762,19 +4979,7 @@ unsafe extern "system" fn window_proc(
             // Save previous state
             window.snapshot_window_state_baseline("windows.wm_mousewheel");
 
-            // MWA-C-scroll: refresh the hit test BEFORE recording the wheel
-            // delta (macOS/X11 order). record_scroll_from_hit_test targets
-            // hover_manager.get_current(), so recording first aimed the
-            // delta at wherever the pointer was on the LAST mouse-move —
-            // wrong container right after a layout change or fast move.
-            // CPU mode (no WR hit_tester/document_id) uses the shared
-            // perform_hit_test → cpu_hit_tester path.
-            // One hit tester for every render mode. This used to run only as a
-            // CPU fallback, with a parallel WebRender path below for GPU mode;
-            // the two disagreed on coordinate space, so which node a click
-            // resolved to depended on the renderer.
-            // ONE hit test, pushed once below (A6-10: `update_hit_test_at` as
-            // well pushed a second, identical frame: no hover change to see).
+            // Refresh the shared CPU hit-test at the wheel position before recording the scroll delta.
             let hit_test = window.common.perform_hit_test(logical_pos);
             if let Some(ref mut layout_window) = window.common.layout_window {
                 {
@@ -5784,22 +4989,8 @@ unsafe extern "system" fn window_proc(
                 }
             }
 
-            // PRECISION-TOUCHPAD PINCH. A Windows touchpad does not deliver
-            // pinch through `WM_GESTURE` - that message is the touchSCREEN
-            // path - it reports it as Ctrl+wheel, which is what every browser
-            // zooms on. Synthesizing here is what makes pinch-to-zoom work on
-            // the overwhelming majority of Windows laptops.
-            //
-            // It cannot be told apart from a real mouse with a real Ctrl key
-            // at this layer, which is why `AppConfig::
-            // synthesize_pinch_from_ctrl_wheel` exists: an app where Ctrl+wheel
-            // means something else turns it off and reads the wheel event with
-            // its Ctrl modifier instead.
-            //
-            // The wheel event is STILL DELIVERED either way. Swallowing it
-            // would break Ctrl+wheel for anything that reads it directly, and
-            // an app that wants only the pinch can ignore a scroll whose
-            // modifiers include Ctrl.
+            // Synthesize pinch events from Ctrl+wheel (used by Windows precision touchpads) when
+            // `synthesize_pinch_from_ctrl_wheel()` is enabled; the wheel event is still delivered.
             let ctrl_held = {
                 let ks = &window.common.current_window_state().keyboard_state;
                 ks.ctrl_down()
@@ -5844,15 +5035,7 @@ unsafe extern "system" fn window_proc(
 
                     if let Some((_dom_id, _node_id, start_timer)) =
                         layout_window.scroll_manager.record_scroll_from_hit_test(
-                            // MWA-C-scroll: WM_MOUSEHWHEEL positive = wheel
-                            // tilted RIGHT (MSDN), but azul's raw-delta
-                            // chokepoint uses the X11 convention where
-                            // button 6 / LEFT = +1 and button 7 / RIGHT = −1
-                            // (Wayland negates its positive-right axis value
-                            // the same way). Vertical already matches
-                            // (positive = rotated away = up = +1); horizontal
-                            // must be NEGATED or tilt-wheel / trackpad
-                            // horizontal scrolling runs backwards.
+                            // Negate `WM_MOUSEHWHEEL` (MSDN positive = right, Azul positive = left).
                             if horizontal {
                                 -scroll_amount * px_per_notch
                             } else {
@@ -5864,25 +5047,16 @@ unsafe extern "system" fn window_proc(
                                 scroll_amount * px_per_notch
                             },
                             ScrollInputSource::WheelDiscrete,
-                            // WM_MOUSEWHEEL is also what precision touchpads
-                            // fall back to; without DirectManipulation there
-                            // is no reliable way to tell them apart, so the
-                            // physical wheel is the honest default here.
+                            // Default to `MouseWheel` since precision-touchpad wheel fallbacks are
+                            // indistinguishable here without DirectManipulation.
                             azul_layout::managers::scroll_state::ScrollInputDevice::MouseWheel,
                             &layout_window.hover_manager,
                             &InputPointId::Mouse,
                             now,
                         )
                     {
-                        // GUARD: `start_timer` only means "the input queue was drained
-                        // when this event arrived", which the 16 ms physics tick
-                        // makes true for almost every event of a gesture. Without
-                        // also checking that the timer is not already registered,
-                        // `start_timer` below REPLACED the live `ScrollPhysicsState`
-                        // — throwing away velocity, animate targets and pending
-                        // positions mid-gesture, and resetting the tick phase. The
-                        // shared arming site in `common/event.rs` has always had
-                        // this check.
+                        // Guard against replacing an already-running `SCROLL_MOMENTUM_TIMER_ID`,
+                        // which would reset velocity and tick phase mid-gesture.
                         should_start_timer = start_timer
                             && !layout_window
                                 .timers
@@ -5925,14 +5099,8 @@ unsafe extern "system" fn window_proc(
             let is_repeat = repeat_count > 1 || ((lparam >> 30) & 1) == 1; // bit 30 = previous key
                                                                            // state
 
-            // Translate virtual key to azul key. `None` — a key the table has
-            // no entry for — is NOT a reason to skip the handler: the SCANCODE
-            // names the physical key and needs no table to be true, and gating
-            // its write on the translation left media keys, the browser cluster
-            // and every OEM key on a non-US layout missing from
-            // `pressed_scancodes`. The pass has to run either way, or the
-            // keyboard-state delta this leaves behind trips the
-            // unconsumed-input guard in the next handler.
+            // Translate VK to Azul key; still run the pass if `None` so physical scancodes
+            // (media/OEM keys) update `pressed_scancodes` and consume the state delta.
             let virtual_key = win_event::vkey_to_winit_vkey(vk_code as i32);
 
             // Save previous state. For key repeats, clear current_virtual_keycode
@@ -5952,28 +5120,20 @@ unsafe extern "system" fn window_proc(
                 true,
             );
 
-            // The lock TOGGLES, which no key event describes: a lock stays
-            // engaged after its key is released, so it is not derivable from
-            // the pressed set and has to be read from the OS. `GetKeyState`
-            // reports it in the LOW bit (the high bit is "currently held",
-            // which is a different question).
+            // Read lock toggle states from the low bit of `GetKeyState` (persists after key release).
             let toggled = |vk: i32| ((window.win32.user32.GetKeyState)(vk) & 1) != 0;
             const VK_CAPITAL: i32 = 0x14;
             const VK_NUMLOCK: i32 = 0x90;
             const VK_SCROLL: i32 = 0x91;
             {
                 let ks = window.common.keyboard_state_mut();
-                // `is_repeat` was already computed above for the state-diff
-                // fix-up, but nothing carried it to a callback.
+                // Forward computed repeat flag to callbacks.
                 ks.is_repeat = is_repeat;
                 ks.locks.caps_lock = toggled(VK_CAPITAL);
                 ks.locks.num_lock = toggled(VK_NUMLOCK);
                 ks.locks.scroll_lock = toggled(VK_SCROLL);
-                // The PHYSICAL position, which the virtual key cannot answer
-                // (it names what the LAYOUT produces). `lParam` bit 24 is the
-                // `E0` prefix, and without it Enter/NumpadEnter,
-                // ControlLeft/ControlRight and the arrow cluster vs the numpad
-                // are the same scancode.
+                // Bit 24 is the extended (`E0`) scancode flag needed to distinguish Enter/Ctrl/arrows
+                // from numpad keys.
                 let extended = ((lparam >> 24) & 1) != 0;
                 ks.current_physical_key = azul_core::window::OptionPhysicalKey::Some(
                     azul_core::window::PhysicalKey::from_windows_scancode(scan_code, extended),
@@ -5985,13 +5145,8 @@ unsafe extern "system" fn window_proc(
 
             window.route_main_window_result(hwnd, result);
 
-            // The SYS variants MUST reach DefWindowProc: that is what turns
-            // Alt+F4's WM_SYSKEYDOWN into WM_SYSCOMMAND/SC_CLOSE and what puts
-            // F10 / Alt into menu mode. Neither produces a WM_SYSCHAR (the arm
-            // below that already forwards), so swallowing WM_SYSKEYDOWN killed
-            // Alt+F4, F10 and every Alt mnemonic outright. The plain
-            // WM_KEYDOWN stays swallowed — DefWindowProc has nothing to add
-            // there, and the WM_CHAR text path comes from TranslateMessage.
+            // Forward `WM_SYSKEYDOWN` to `DefWindowProc` for Alt+F4 (`SC_CLOSE`) and F10/Alt menu
+            // mode; swallow plain `WM_KEYDOWN` (`TranslateMessage` still generates `WM_CHAR`).
             if msg == WM_SYSKEYDOWN {
                 def_window_proc_w(hwnd, msg, wparam, lparam)
             } else {
@@ -6004,11 +5159,7 @@ unsafe extern "system" fn window_proc(
             let vk_code = wparam as u32;
             let scan_code = ((lparam >> 16) & 0xFF) as u32;
 
-            // Translate virtual key. Ungated for the same reason as the
-            // key-down arm: an unmapped key that got INTO `pressed_scancodes`
-            // has to be able to come back out, and the gate used to stop both
-            // halves — so any key the table does not know would have stayed
-            // latched down for the rest of the session.
+            // Translate VK unconditionally so unmapped scancodes pressed on key-down also release.
             let virtual_key = win_event::vkey_to_winit_vkey(vk_code as i32);
 
             // Save previous state
@@ -6047,13 +5198,8 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_SYSCHAR => {
-            // Alt+key (WM_SYSKEYDOWN → TranslateMessage). This is NOT text:
-            // feeding it into record_text_input made Alt+X type an 'x' into
-            // the focused field, and returning 0 without DefWindowProc ALSO
-            // ate the system-menu / menu-mnemonic handling (Alt+Space,
-            // Alt+F for a native HMENU menu bar). AltGr characters on
-            // international layouts arrive as plain WM_CHAR (AltGr =
-            // Ctrl+Alt clears the sys flag), so text input is unaffected.
+            // Forward Alt+key (`WM_SYSCHAR`) to `DefWindowProc` for system/HMENU mnemonics rather
+            // than inserting text; AltGr characters arrive as plain `WM_CHAR`.
             (window.win32.user32.DefWindowProcW)(hwnd, msg, wparam, lparam)
         }
 
@@ -6061,8 +5207,7 @@ unsafe extern "system" fn window_proc(
             // Character input - for text input
             let char_code = wparam as u32;
 
-            // UTF-16 surrogate pairing lives in `common` so it is tested on
-            // every host — nothing in CI compiles this module.
+            // Pair UTF-16 surrogates via shared `common` helper.
             let char_opt = crate::desktop::shell2::common::event::win32_utf16_stream_char(
                 &mut window.high_surrogate,
                 char_code,
@@ -6097,10 +5242,8 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_IME_COMPOSITION => {
-            // IME composition in progress or completed
-            // lparam flags indicate what changed:
-            // GCS_RESULTSTR (0x0800) = final composed string ready
-            // GCS_COMPSTR (0x0008) = intermediate composition string
+            // IME composition flags: `GCS_RESULTSTR` (0x0800) commits final text;
+            // `GCS_COMPSTR` (0x0008) updates intermediate preedit text.
 
             const GCS_RESULTSTR: isize = 0x0800;
             const GCS_COMPSTR: isize = 0x0008;
@@ -6110,24 +5253,15 @@ unsafe extern "system" fn window_proc(
                 window.ime_composition = None;
                 // Clear preedit in cursor manager
                 if let Some(ref mut lw) = window.common.layout_window {
-                    // Commit rather than a bare clear, so `CompositionEnd`
-                    // can report what was committed.
-                    //
-                    // Win32 does not hand us the result string here — it lets
-                    // DefWindowProc turn it into WM_IME_CHAR messages, which
-                    // arrive after this branch returns. The preedit as it
-                    // stands at GCS_RESULTSTR is what the user was looking at
-                    // when they accepted the candidate, so that is what the
-                    // event reports; the actual insertion still happens via
-                    // WM_IME_CHAR -> record_text_input as before.
+                    // Commit the preedit text for `CompositionEnd`; `DefWindowProc` then emits
+                    // `WM_IME_CHAR` messages to insert the committed characters via `record_text_input`.
                     let committed = lw
                         .text_edit_manager
                         .preedit_text
                         .clone()
                         .unwrap_or_default();
                     lw.text_edit_manager.commit_composition(committed);
-                    // MWA-C-text_input: restore the pre-preedit text cache
-                    // (apply with empty preedit = restore + re-shape).
+                    // Restore pre-preedit text cache (applying empty preedit reshapes without it).
                     if let Some((dom_id, node_id)) = lw
                         .text_edit_manager
                         .get_editing_dom_id()
@@ -6181,11 +5315,8 @@ unsafe extern "system" fn window_proc(
                                                 0,
                                                 text.len() as i32,
                                             );
-                                            // MWA-C-text_input: splice the composition
-                                            // glyphs into the text cache (macOS-only
-                                            // before) — Windows CJK composition showed
-                                            // only an approximate-width underline with
-                                            // no visible text.
+                                            // Splice composition glyphs into the text cache so the
+                                            // preedit text renders inline.
                                             if let Some((dom_id, node_id)) = lw
                                                 .text_edit_manager
                                                 .get_editing_dom_id()
@@ -6209,15 +5340,8 @@ unsafe extern "system" fn window_proc(
                     }
                 }
 
-                // Re-run layout on the existing StyledDom so the caret rect
-                // accounts for the preedit that was just spliced into the text
-                // cache, then push the new rect to the IME. Only
-                // WM_IME_STARTCOMPOSITION, WM_SETFOCUS and the
-                // regenerate_layout tail used to sync it, so the composition
-                // and candidate windows stayed pinned to the
-                // composition-START rect while the preedit grew and wrapped —
-                // a long Japanese phrase ended up with its candidate list
-                // lines away from the text it belonged to.
+                // Re-run layout on the existing `StyledDom` and update the OS IME rect so the
+                // candidate window tracks wrapped/growing preedit text.
                 let mut debug_messages = None;
                 if let Err(e) = window.incremental_relayout_dispatching(
                     crate::desktop::shell2::common::event::IncrementalRelayout::Restyle,
@@ -6244,7 +5368,7 @@ unsafe extern "system" fn window_proc(
             // Clear preedit in cursor manager
             if let Some(ref mut lw) = window.common.layout_window {
                 lw.text_edit_manager.clear_preedit();
-                // MWA-C-text_input: restore the pre-preedit text cache.
+                // Restore pre-preedit text cache.
                 if let Some((dom_id, node_id)) = lw
                     .text_edit_manager
                     .get_editing_dom_id()
@@ -6264,13 +5388,8 @@ unsafe extern "system" fn window_proc(
             // This character will be processed by the event system automatically
             let char_code = wparam as u32;
 
-            // WM_IME_CHAR carries UTF-16 exactly like WM_CHAR, so a
-            // supplementary-plane commit (rare CJK ideographs, emoji from an
-            // IME) arrives as two surrogate halves. Feeding a half straight to
-            // char::from_u32 returns None, which silently DROPPED both halves
-            // — pair them with the same `high_surrogate` slot WM_CHAR uses
-            // (the two messages never interleave: an IME commit produces one
-            // or the other, not both).
+            // Pair UTF-16 surrogate halves from `WM_IME_CHAR` using `high_surrogate` for
+            // supplementary-plane commits (does not interleave with `WM_CHAR`).
             let char_opt = crate::desktop::shell2::common::event::win32_utf16_stream_char(
                 &mut window.high_surrogate,
                 char_code,
@@ -6295,12 +5414,8 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_IME_REQUEST => {
-            // IMR_QUERYCHARPOSITION is how a TSF-based IME (i.e. every modern
-            // one) asks where the caret is; it does NOT read the IMM
-            // composition form. The message was declared but never matched, so
-            // it fell through to DefWindowProc, which answers FALSE — and the
-            // IME then guessed, parking the candidate list at the window
-            // origin. Answer it with the live caret rect in SCREEN coords.
+            // Answer `IMR_QUERYCHARPOSITION` for TSF-based IMEs with the live caret rect in screen
+            // coordinates so candidate windows anchor at the caret rather than the window origin.
             const IMR_QUERYCHARPOSITION: usize = 0x0006;
 
             if (wparam as usize) == IMR_QUERYCHARPOSITION && lparam != 0 {
@@ -6398,10 +5513,7 @@ unsafe extern "system" fn window_proc(
                 }
             }
 
-            // Re-read the pressed-key set: the releases that happened while
-            // another window had the focus never reached us (Alt+Tab's LAlt
-            // release is the classic one), so without this Alt stays latched
-            // and every later click is treated as an Alt+click.
+            // Resync pressed keys from OS to clear releases missed while unfocused (e.g. Alt+Tab).
             window.resync_keyboard_state_from_os();
 
             window.set_previous_window_state(prev_snapshot);
@@ -6409,11 +5521,7 @@ unsafe extern "system" fn window_proc(
             // Phase 2: OnFocus callback - sync IME position after focus
             window.sync_ime_position_to_os();
 
-            // Run the state-diff pass NOW: focus/blur callbacks fire off the
-            // window_focused transition, and focus-conditional styling needs a
-            // repaint. Returning without processing let the next input event
-            // overwrite previous_window_state, erasing the transition —
-            // focus/blur callbacks never fired on Windows.
+            // Run the state-diff pass immediately so focus callbacks fire and focus styles repaint.
             let r = window.process_window_events(0);
             window.route_main_window_result(hwnd, r);
 
@@ -6432,11 +5540,8 @@ unsafe extern "system" fn window_proc(
             );
             window.dynamic_selector_context.window_focused = false;
 
-            // Drop every held key. Nothing that happens while we are unfocused
-            // reaches us — least of all the KEY-UP of the modifier that caused
-            // the focus change (Alt of Alt+Tab), which is exactly the key that
-            // would stay latched. `current_virtual_keycode = None` also makes
-            // the diff fire the matching KeyUp.
+            // Drop every held key on focus loss (key-up events go to the foreground window) so
+            // modifiers like Alt do not stay latched; `current_virtual_keycode = None` emits `KeyUp`.
             {
                 use azul_core::window::{OptionVirtualKeyCode, ScanCodeVec, VirtualKeyCodeVec};
                 let ks = window.common.keyboard_state_mut();
@@ -6446,13 +5551,8 @@ unsafe extern "system" fn window_proc(
                 ks.sync_modifiers();
             }
 
-            // The same argument, for the mouse — and it was missing on every
-            // platform. A button held when focus leaves has its BUTTON-UP
-            // delivered to whoever took focus, so `left_down` stays latched
-            // exactly like the Alt of Alt+Tab. Every later move then reads as a
-            // drag: text selects and buttons stop clicking, with nothing able
-            // to clear it. Clearing here makes the diff fire the matching
-            // MouseUp.
+            // Clear held mouse buttons on focus loss so `left_down` etc. do not stay latched as
+            // drags; diffing emits the corresponding `MouseUp`.
             {
                 let ms = window.common.mouse_state_mut();
                 ms.left_down = false;
@@ -6460,11 +5560,8 @@ unsafe extern "system" fn window_proc(
                 ms.middle_down = false;
             }
 
-            // And the pointer lock, for the same reason plus a sharper one:
-            // Windows drops the `ClipCursor` clip itself on deactivation, so
-            // the flag is already a lie — and `ShowCursor` is a COUNTER, so
-            // leaving the lock "held" would strand the cursor hidden for the
-            // whole process with no matching show left to run.
+            // Release pointer lock on focus loss (Windows clears `ClipCursor`, and `ShowCursor`
+            // counter state would otherwise stay hidden).
             window.release_pointer_lock_on_focus_loss();
 
             window.set_previous_window_state(prev_snapshot);
@@ -6481,10 +5578,7 @@ unsafe extern "system" fn window_proc(
             // Timer fired — process_timers_and_threads() handles both user timers
             // (invoke_expired_timers) and thread polling (invoke_thread_callbacks).
             use crate::desktop::shell2::common::event::PlatformWindow;
-            // Pump DirectManipulation. The viewport is MANUALUPDATE, so
-            // NOTHING moves without this call - no content update, no
-            // `OnContentUpdated`, no pinch. It rides the timer because that is
-            // the shell's per-frame slot; DM itself is cheap when idle.
+            // Pump `DirectManipulation` (`MANUALUPDATE` viewport requires periodic `update()` calls).
             if let Some(ref dm) = window.direct_manipulation {
                 dm.update();
             }
@@ -6494,11 +5588,8 @@ unsafe extern "system" fn window_proc(
             }
 
             if modal_tick {
-                // Inside a modal size/move loop this timer is the only thing
-                // still driving `run.rs`'s per-iteration work. NOTHING below
-                // may touch `window` again: the pump re-borrows every window
-                // from the registry — this one included — and may free one, so
-                // the `&mut Win32Window` above has to be dead by here.
+                // Pump modal-loop work; do not access `window` afterward because the pump
+                // re-borrows and may free windows from the registry.
                 pump_modal_loop_work();
             }
 
@@ -6582,14 +5673,8 @@ unsafe extern "system" fn window_proc(
                     use azul_core::events::ProcessEventResult;
                     match event_result {
                         ProcessEventResult::ShouldIncrementalRelayout => {
-                            // Restyle / runtime edit (hover/focus CSS, set_css_property,
-                            // set_node_text): re-run layout on the EXISTING StyledDom
-                            // instead of a full regenerate_layout() (which would
-                            // re-invoke the user's layout_callback + rebuild the
-                            // StyledDom). Mirrors the macOS backend's
-                            // ShouldIncrementalRelayout arm. The relayout-only request then
-                            // makes WM_PAINT skip regenerate_layout and only rebuild +
-                            // send the WebRender transaction.
+                            // Re-run layout on the existing `StyledDom` without invoking
+                            // `layout_callback`; `WM_PAINT` sends only the updated frame.
                             let mut debug_messages = None;
                             if let Err(e) = window.incremental_relayout_dispatching(
                                 crate::desktop::shell2::common::event::IncrementalRelayout::Restyle,
@@ -6612,10 +5697,8 @@ unsafe extern "system" fn window_proc(
                             );
                             (window.win32.user32.InvalidateRect)(hwnd, ptr::null(), 0);
                         }
-                        // ShouldUpdateDisplayListCurrentWindow: pending VirtualView updates are
-                        // queued in layout_window.pending_virtual_view_updates and will be
-                        // processed in the render path — no full layout
-                        // regeneration needed.
+                        // Pending `VirtualView` updates are drained in the render path; no full
+                        // layout regeneration needed.
                         ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
                         | ProcessEventResult::ShouldReRenderCurrentWindow => {
                             (window.win32.user32.InvalidateRect)(hwnd, ptr::null(), 0);
@@ -6646,22 +5729,14 @@ unsafe extern "system" fn window_proc(
             let new_dpi = ((wparam >> 16) & 0xFFFF) as u32;
             let old_dpi = window.common.current_window_state().size.dpi;
 
-            // Update DPI in window state. The SetWindowPos below dispatches
-            // WM_SIZE SYNCHRONOUSLY and that handler reads size.dpi to convert
-            // the physical client rect, so the new DPI has to be in place
-            // first — which is also why the diff baseline cannot simply be
-            // snapshotted here: the nested WM_SIZE runs its own pass, and a
-            // pass ends by consuming the delta (previous = current), so a
-            // baseline taken now would be gone before this arm could dispatch
-            // WindowDpiChanged. It is rebuilt AFTER the nested resize settles,
-            // at the bottom of this arm.
+            // Store the new DPI before `SetWindowPos` synchronously dispatches `WM_SIZE` (which
+            // reads `size.dpi`); the `WindowDpiChanged` baseline is constructed after `WM_SIZE`
+            // settles so the nested pass does not consume the DPI delta.
             window.common.update_window_state(
                 crate::desktop::shell2::common::event::WindowStateSource::Os,
                 |ws| ws.size.dpi = new_dpi,
             );
-            // A CPU frame at another scale is repainted in full (A10-08): the
-            // list's diff is in logical px, and the frame kept from the old
-            // scale shares no pixel with the new one.
+            // Force a full CPU repaint on DPI change since cached frames at the old scale do not match.
             #[cfg(feature = "cpurender")]
             {
                 if new_dpi != old_dpi {
@@ -6669,23 +5744,14 @@ unsafe extern "system" fn window_proc(
                 }
             }
 
-            // Get suggested size from lParam (RECT*). Per MSDN this is "a
-            // suggested size and position of the current window scaled for
-            // the new DPI" — an OUTER window rect (frame included, screen
-            // coords), to be applied verbatim via SetWindowPos.
+            // Apply MSDN's suggested outer window rect (frame-inclusive screen coords) via `SetWindowPos`.
             if lparam != 0 {
                 let rect = unsafe { &*(lparam as *const dlopen::RECT) };
                 let width = rect.right - rect.left;
                 let height = rect.bottom - rect.top;
 
-                // Update window size to suggested dimensions. SetWindowPos
-                // dispatches WM_SIZE synchronously, and THAT handler derives
-                // size.dimensions from the actual CLIENT rect with the new
-                // DPI (stored above). Do NOT overwrite dimensions from this
-                // rect afterwards: it is the frame-inclusive WINDOW size, and
-                // treating it as the client size inflated the logical layout
-                // by the title bar + borders after every monitor change —
-                // oversized layout, clipped bottom/right, offset hit tests.
+                // `SetWindowPos` synchronously triggers `WM_SIZE`, which sets `size.dimensions` from
+                // the client rect; do not overwrite dimensions with this outer window rect.
                 unsafe {
                     (window.win32.user32.SetWindowPos)(
                         hwnd,
@@ -6699,11 +5765,8 @@ unsafe extern "system" fn window_proc(
                 }
             }
 
-            // Belt-and-braces: if the suggested rect happened to equal the
-            // current geometry (or lparam was 0), SetWindowPos dispatched no
-            // WM_SIZE — re-derive the logical size from the ACTUAL client
-            // rect under the new DPI so dimensions are consistent either way
-            // (same physical client / new scale = different logical size).
+            // Re-derive logical dimensions from the actual client rect in case `SetWindowPos` did
+            // not emit `WM_SIZE` (e.g. unchanged physical rect or `lParam == 0`).
             if let Ok((w, h)) = wcreate::get_client_rect(hwnd, &window.win32) {
                 let physical_size = azul_core::geom::PhysicalSizeU32::new(w, h);
                 let logical = physical_size.to_logical(new_dpi as f32 / 96.0);
@@ -6713,22 +5776,13 @@ unsafe extern "system" fn window_proc(
                 );
             }
 
-            // DPI change requires a full relayout, tagged `Resize` — the enum's
-            // own definition covers "DPI scale change", and the X11 DPI path
-            // already tags it that way. WM_DPICHANGED used to leave the tag
-            // untouched, so the same physical event reported a different reason
-            // to the user's `layout()` depending on which OS delivered it.
+            // Tag DPI change as `RelayoutReason::Resize` for consistency across backends.
             window
                 .common
                 .request_regeneration(azul_core::callbacks::RelayoutReason::Resize);
 
-            // Dispatch the DPI transition. `WindowDpiChanged` is derived from
-            // the size.dpi delta, so the baseline is the state as it stands
-            // NOW with the dpi rolled back — that is the one and only
-            // difference left, so the nested WM_SIZE's WindowResize is not
-            // dispatched a second time here. Building the baseline this way
-            // (rather than snapshotting at the top of the arm) is what makes
-            // the transition survive that nested pass.
+            // Construct the diff baseline with `old_dpi` after the nested `WM_SIZE` so only
+            // `WindowDpiChanged` fires here without re-emitting `WindowResize`.
             {
                 let mut baseline = window.common.current_window_state().clone();
                 baseline.size.dpi = old_dpi;
@@ -6745,14 +5799,8 @@ unsafe extern "system" fn window_proc(
             0
         }
 
-        // NOTE: the legacy `WM_DROPFILES` (drop-only) arm has been removed —
-        // file drag-and-drop now goes through the OLE `IDropTarget` COM object
-        // (`windows::dnd`), which delivers hover (`DragEnter`/`DragOver`),
-        // leave (`DragLeave`) AND drop (`Drop`). OLE supersedes `WM_DROPFILES`;
-        // keeping both would double-fire the drop.
-        // The machine about to sleep or awake, the screen locked or
-        // unlocked: the session's change, for every window
-        // (`extra::session`). A power broadcast is answered TRUE.
+        // Forward sleep/wake and session lock/unlock events (`extra::session`); power broadcasts
+        // return `TRUE` (`1`).
         crate::desktop::extra::session::windows::WM_POWERBROADCAST
         | crate::desktop::extra::session::windows::WM_WTSSESSION_CHANGE => {
             crate::desktop::extra::session::windows::handle(
@@ -6768,18 +5816,9 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_DISPLAYCHANGE => {
-            // Monitor topology changed (monitor added/removed/resolution changed)
-            // Refresh the cached monitor list, and turn the before/after count
-            // into MonitorConnected / MonitorDisconnected.
-            //
-            // WM_DISPLAYCHANGE does not say WHAT changed — it fires for a
-            // resolution or colour-depth change just as readily as for a
-            // monitor being unplugged — so the count is the only signal that
-            // separates a hotplug from a mode change. Equal counts emit
-            // nothing, which is what keeps dragging a window between displays
-            // from looking like an unplug.
-            //
-            // A display change can swap the panel behind the same monitor handle.
+            // Refresh monitor topology and panel subpixel order on `WM_DISPLAYCHANGE`; only
+            // changes in monitor count emit `MonitorConnected`/`MonitorDisconnected` so mode changes
+            // do not look like hotplugs.
             #[cfg(feature = "cpurender")]
             window.sync_panel_subpixel_order(true);
             if let Some(ref mut lw) = window.common.layout_window {
@@ -6799,17 +5838,8 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_GESTURE => {
-            // Touchscreen gestures. DefWindowProc is still called on the
-            // WM_POINTER* arms, so Windows does synthesize these for us — they
-            // simply had no handler.
-            //
-            // Scope worth being honest about: WM_GESTURE is the touch path.
-            // A Windows precision touchpad does NOT deliver pinch here — it
-            // reports pan and zoom as WM_MOUSEWHEEL / WM_MOUSEHWHEEL (zoom as
-            // Ctrl+wheel, which is the convention browsers zoom on), and the
-            // raw finger geometry is only reachable through Direct
-            // Manipulation. So this closes the touchscreen half on Windows;
-            // the touchpad half is a different API and a separate item.
+            // Touchscreen gestures synthesized by `DefWindowProc` from `WM_POINTER*` (precision
+            // touchpads use `WM_MOUSEWHEEL` or DirectManipulation instead).
             let (Some(get_info), Some(close_info)) = (
                 window.win32.user32.GetGestureInfo,
                 window.win32.user32.CloseGestureInfoHandle,
@@ -6825,11 +5855,7 @@ unsafe extern "system" fn window_proc(
                 return def_window_proc_w(hwnd, msg, wparam, lparam);
             }
 
-            // ptsLocation is in SCREEN coordinates, like WM_MOUSEWHEEL's
-            // lParam and unlike the client-relative WM_MOUSE* messages — so
-            // it needs the same ScreenToClient + hidpi conversion the wheel
-            // path does, or a gesture on a window away from the desktop
-            // origin lands at an offset.
+            // `ptsLocation` is in screen coordinates, so convert via `ScreenToClient` and HiDPI.
             let center = {
                 let mut pt = dlopen::POINT {
                     x: i32::from(gi.ptsLocation_x),
@@ -6854,9 +5880,7 @@ unsafe extern "system" fn window_proc(
 
             match gi.dwID {
                 dlopen::GID_ZOOM => {
-                    // ullArguments is the current distance between the two
-                    // contacts, in pixels. The FIRST message of a zoom carries
-                    // the baseline and no scale, so it is stored, not acted on.
+                    // `ullArguments` is contact distance in px; store the initial value as baseline.
                     let distance = gi.ullArguments as f32;
                     if gi.dwFlags & dlopen::GF_BEGIN != 0 || window.gesture_zoom_baseline <= 0.0 {
                         window.gesture_zoom_baseline = distance.max(1.0);
@@ -6924,14 +5948,8 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_APPCOMMAND => {
-            // Media and browser keys. Windows does NOT deliver these as
-            // WM_KEYDOWN — a keyboard's media row and a mouse's thumb buttons
-            // both arrive here, on a separate message — so with no handler
-            // they reached DefWindowProc and vanished.
-            //
-            // The command id lives in the HIGH word of lParam with the device
-            // and key-state bits masked off; the low word is the window
-            // handle, not a coordinate.
+            // Handle media and browser keys (`WM_APPCOMMAND`); command ID is in the high word of
+            // `lParam` masked by `FAPPCOMMAND_MASK`.
             const FAPPCOMMAND_MASK: u16 = 0xF000;
             let cmd = (((lparam >> 16) & 0xFFFF) as u16) & !FAPPCOMMAND_MASK;
 
@@ -6943,12 +5961,7 @@ unsafe extern "system" fn window_proc(
 
             window.snapshot_window_state_baseline("windows.wm_appcommand");
 
-            // Delivered as a KEY, because that is what VirtualKeyCode::
-            // PlayPause already is — an app binding it works unchanged on the
-            // platforms that do route these as ordinary keys. WM_APPCOMMAND
-            // has no release message, so the press is immediately followed by
-            // the release: leaving the key latched would make it look held
-            // forever.
+            // Emit immediate press and release since `WM_APPCOMMAND` has no key-up message.
             {
                 use azul_core::window::OptionVirtualKeyCode;
                 let kb = window.common.keyboard_state_mut();
@@ -6972,18 +5985,8 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_DEVICECHANGE => {
-            // DBT_DEVNODES_CHANGED (0x0007) is the broadcast every top-level
-            // window receives with no RegisterDeviceNotification call at all —
-            // which is why it is worth handling: the richer per-interface
-            // notifications need a registration and a filter, and this one
-            // covers the case an app actually cares about (something was
-            // plugged in or pulled out).
-            //
-            // It does not say which direction, so it cannot be turned into a
-            // connect/disconnect pair honestly. Gamepads are already covered
-            // by gilrs (4b) with real edges; this is the catch-all for
-            // everything else, reported as an arrival because that is the
-            // transition an app reacts to by re-enumerating.
+            // `DBT_DEVNODES_CHANGED` (0x0007) fires for any device change without registration;
+            // report as an arrival so apps can re-enumerate (gamepads are handled separately by gilrs).
             const DBT_DEVNODES_CHANGED: usize = 0x0007;
             if wparam == DBT_DEVNODES_CHANGED {
                 if let Some(ref mut lw) = window.common.layout_window {
@@ -6994,10 +5997,8 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_APP_SHOW_PENDING_MENU_LOCAL => {
-            // Take the menu and the function pointers, then STOP touching
-            // `window`. TrackPopupMenu below runs a modal loop that re-enters
-            // window_proc, which fetches its own `&mut` from GWLP_USERDATA —
-            // sound only because this one is dead by then.
+            // Take the menu and function pointers before dropping the `&mut Win32Window` borrow, as
+            // `TrackPopupMenu` runs a modal loop that re-enters `window_proc`.
             let Some(pending) = window.pending_native_menu.take() else {
                 return 0;
             };
@@ -7056,9 +6057,8 @@ unsafe extern "system" fn window_proc(
             if !mmi.is_null() {
                 let hidpi = window.common.current_window_state().size.get_hidpi_factor();
                 let hf = hidpi.inner.get();
-                // Frame overhead: constraints are on the CLIENT area; the
-                // track size is the OUTER window. Derive the current frame
-                // delta from the actual window vs client rects.
+                // Add the outer-vs-client frame delta because min/max constraints are client-area
+                // sizes while `MINMAXINFO` track sizes are outer window dimensions.
                 let (frame_w, frame_h) = unsafe {
                     let mut wr: dlopen::RECT = std::mem::zeroed();
                     let mut cr: dlopen::RECT = std::mem::zeroed();
@@ -7098,25 +6098,9 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_SETTINGCHANGE | WM_THEMECHANGED => {
-            // System theme / colors / metrics changed at runtime (dark-mode
-            // toggle). The style was captured once at creation, so apps kept
-            // the startup theme until restart. Re-discover the system style,
-            // update the window theme through the diff pipeline (ThemeChange
-            // events fire) and rebuild.
-            //
-            // But only when the message is plausibly ABOUT appearance.
-            // WM_SETTINGCHANGE is a broadcast to every top-level window, sent
-            // for environment-variable edits, policy refreshes, locale and
-            // device changes — none of which this window cares about — and
-            // `discover_system_style()` on Windows is not cheap: it spawns
-            // `reg query` (dark mode, accent) plus several more subprocesses,
-            // each with a two-second timeout, SYNCHRONOUSLY inside this
-            // wndproc. An `setx` from a background installer would have frozen
-            // the UI for the duration. The equality check inside
-            // `adopt_system_style` makes an unnecessary re-discovery free of
-            // RELAYOUT, but not free of the discovery itself, which is the
-            // expensive half.
-            // The ClearType tuner changes the stripe order without the window moving.
+            // Sync ClearType subpixel orientation on font-smoothing setting changes, and filter
+            // `WM_SETTINGCHANGE` to appearance-related broadcasts before running `discover_system_style`
+            // (which spawns `reg query` subprocesses synchronously on the UI thread).
             #[cfg(feature = "cpurender")]
             if msg == WM_SETTINGCHANGE {
                 const SPI_SETFONTSMOOTHING: usize = 0x004B;
@@ -7144,9 +6128,7 @@ unsafe extern "system" fn window_proc(
                 &window.common.app.settings().platform,
             ));
             let desktop_theme = new_style.mode;
-            // The DESKTOP's light / dark: the window takes it only while the
-            // app follows the desktop (an app that pins its mode stays put;
-            // the desktop is remembered for when it follows again).
+            // Apply the desktop light/dark theme only when the window follows system mode.
             if let Some(new_theme) = window.common.adopt_desktop_theme(desktop_theme) {
                 // OS-reported (source = Os): the theme is the system's
                 // decision, so the OS-sync baseline advances with `current`
@@ -7159,18 +6141,8 @@ unsafe extern "system" fn window_proc(
             window.apply_titlebar_theme();
             let r = window.process_window_events(0);
             window.route_main_window_result(hwnd, r);
-            // Full rebuild or restyle, decided from what the app's `layout()`
-            // declared it reads — see `PlatformWindow::adopt_system_style`.
-            // The rebuild is tagged ModeChange, not RefreshDom: the reason
-            // reaches the user's layout callback via
-            // LayoutCallbackInfo::relayout_reason(), and a theme switch is
-            // exactly the case where a callback wants to know it may re-read
-            // system colours rather than assume a generic refresh.
-            //
-            // WM_SETTINGCHANGE is also the arm that fires for settings this
-            // window does not care about at all — it is broadcast for
-            // environment and policy changes too — so the equality check
-            // inside `adopt_system_style` is what keeps those free.
+            // Apply the new style (`RelayoutReason::ModeChange`); `adopt_system_style` is a no-op
+            // if the discovered style did not change.
             window.adopt_system_style(new_style);
             unsafe {
                 (window.win32.user32.InvalidateRect)(hwnd, ptr::null(), 0);
@@ -7179,11 +6151,8 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_SETCURSOR => {
-            // The window class registers hCursor = NULL, so DefWindowProc
-            // never resets the cursor — entering the client area from a
-            // resize border kept the sizing arrows. In the client area,
-            // re-assert the current CSS cursor (or the default arrow);
-            // elsewhere let DefWindowProc handle the frame cursors.
+            // Re-assert the current CSS cursor in the client area because the window class
+            // registers `hCursor = NULL`; let `DefWindowProc` handle non-client frame cursors.
             let hit = (lparam & 0xFFFF) as isize;
             if hit == HTCLIENT {
                 let cursor_type = match window
@@ -7323,13 +6292,7 @@ impl Win32Window {
             return;
         }
 
-        // Body shared with every other backend
-        // (`PlatformWindow::dispatch_accessibility_actions`): apply each action,
-        // mark the display list dirty for a non-empty affected set, dispatch the
-        // callbacks it mapped to and honour the `Update` they return. This used
-        // to be a hand-copy per backend, and a hand-copy is how the callback
-        // dispatch went missing in the first place — Narrator could Invoke a
-        // button and no `on_click` ran.
+        // Dispatch accessibility actions through the shared `PlatformWindow` implementation.
         use crate::desktop::shell2::common::event::PlatformWindow as _;
         self.dispatch_accessibility_actions(actions);
         self.request_redraw();
@@ -7339,27 +6302,13 @@ impl Win32Window {
         self.is_open
     }
 
-    /// Release the GPU-side resources of this window.
+    /// Release GPU resources (WebRender renderer, document textures, shader programs, and GL
+    /// context) while the HWND and GL context are still alive, switching to that context first so
+    /// deletions do not affect another window.
     ///
-    /// The window's GPU side, released while the HWND and the GL context are
-    /// still alive (before `DestroyWindow`), in the window's OWN context:
-    /// WebRender's renderer is `deinit()`'d (texture deletion happens inside a
-    /// frame), the app's GL textures of this document go, and so does the GL
-    /// context pointer, whose last clone deletes the SVG / FXAA / brush shader
-    /// programs. Every one of those is a real GL call, and with several
-    /// windows open the current context is whichever window drew last: run in
-    /// that one, the deletions would free another window's textures and
-    /// programs that happen to have the same numbers. Then the context itself
-    /// is deleted, and the context that was current before comes back.
-    ///
-    /// Runs once: a second call (WM_DESTROY after WM_CLOSE) finds no GL
-    /// context left. `pub(crate)` because the WM_QUIT exit in `shell2::run`
-    /// tears its windows down without a WM_CLOSE/WM_DESTROY ever running.
+    /// Idempotent (`pub(crate)` so `shell2::run` can tear down windows on `WM_QUIT`).
     pub(crate) fn release_gpu_resources(&mut self) {
-        // Every close path of a Win32 window runs this teardown (WM_CLOSE,
-        // WM_DESTROY, the WM_QUIT exit): the popups this window opened close
-        // with it here too (a popup's own popup has no other parent to close
-        // it). Idempotent, as the rest of this teardown.
+        // Close owned transient popups across all teardown paths (`WM_CLOSE`, `WM_DESTROY`, `WM_QUIT`).
         PlatformWindow::close_transient_windows(self);
         let gpu = match self.render_mode {
             RenderMode::Gpu { gl_context, hdc } => Some((gl_context, hdc)),
@@ -7393,20 +6342,14 @@ impl Win32Window {
                     }
                 }
             }
-            // Nothing GL is left: the window draws no more frames (its HWND
-            // goes next), and a second call has no context to release.
+            // Clear GL mode so subsequent calls find no context left to release.
             self.render_mode = RenderMode::Cpu;
         }
     }
 
     pub fn close(&mut self) {
-        // Request the close through WM_CLOSE, which is VETO-ABLE: the close
-        // callback can cancel it. Tearing the renderer down here (what this
-        // used to do, before the message was even posted) left a cancelled
-        // close with a live, visible window and no renderer — every later
-        // frame had nothing to render with. The WM_CLOSE handler releases the
-        // GPU resources on the path where the close actually proceeds, and
-        // WM_DESTROY clears `is_open`.
+        // Request close via `WM_CLOSE` so close callbacks can veto it; GPU teardown runs in
+        // `WM_CLOSE` once confirmed, and `WM_DESTROY` clears `is_open`.
         self.wm_close_posted = true;
         unsafe {
             const WM_CLOSE: u32 = 0x0010;
@@ -7414,15 +6357,11 @@ impl Win32Window {
         }
     }
 
-    /// A close a pass confirmed and nothing carried out yet: a popup its
-    /// parent closed, or that dismissed itself on Escape or a focus loss
-    /// (`request_window_close`), raises `close_requested` with its protocol
-    /// already run, and no WM_CLOSE comes for it - the popup would stay on
-    /// screen. It goes here as after an agreed WM_CLOSE: the GPU side first,
-    /// then the HWND (WM_DESTROY parks the box for the loop to free). Only the
-    /// run loop calls this, between dispatches, so no handler of the window
-    /// is on the stack. A close still owed to its protocol (the app's, posted
-    /// as WM_CLOSE) is left to WM_CLOSE. Returns whether the window closed.
+    /// Destroy a window whose close was already confirmed without `WM_CLOSE` (such as a popup
+    /// dismissed via Escape, focus loss, or parent close).
+    ///
+    /// Called by the run loop between dispatches; leaves pending `WM_CLOSE` closes to `WM_CLOSE`.
+    /// Returns whether the window closed.
     pub(crate) fn finish_confirmed_close(&mut self) -> bool {
         if !self.is_open
             || self.wm_close_posted
@@ -7480,14 +6419,9 @@ impl Win32Window {
 }
 
 impl Win32Window {
-    /// Inject a menu bar into the window
+    /// Inject a native `HMENU` menu bar into the window, wired to trigger callbacks via `WM_COMMAND`.
     ///
-    /// On Windows, this creates a native HMENU hierarchy attached to the window.
-    /// Menu callbacks are wired up to trigger via WM_COMMAND messages.
-    ///
-    /// # Returns
-    /// * `Ok(())` if menu injection succeeded
-    /// * `Err(String)` if menu injection failed
+    /// Returns `Ok(())` on success or `Err(String)` on failure.
     pub fn inject_menu_bar(&mut self) -> Result<(), String> {
         // Extract menu from current window state (clone since we can't return a reference)
         let menu_opt: Option<azul_core::menu::Menu> =
@@ -7565,9 +6499,7 @@ impl Win32Window {
         Ok(())
     }
 
-    /// Hide the currently displayed tooltip
-    ///
-    /// Does nothing if no tooltip is shown.
+    /// Hide the currently displayed tooltip (no-op if none is shown).
     pub fn hide_tooltip(&mut self) -> Result<(), String> {
         if let Some(ref mut tooltip) = self.tooltip {
             tooltip.hide()?;
@@ -7682,30 +6614,20 @@ impl PlatformWindow for Win32Window {
         Some(views as &mut dyn crate::desktop::shell2::common::webview::WebViewBackend)
     }
 
-    /// Hand the drag to the window manager (`WM_NCLBUTTONDOWN` + `HTCAPTION`).
-    ///
-    /// Forwarder to the inherent implementation, which was unreachable for
-    /// exactly the same reason X11's was - written into `impl Win32Window`
-    /// instead of here, so the trait's old no-op default ran and a CSD
-    /// titlebar drag did nothing. NOT verified on a Windows box (found by the
-    /// X11 audit and fixed for parity).
+    /// Forward interactive window dragging to `Win32Window::handle_begin_interactive_move`.
     fn handle_begin_interactive_move(&mut self) {
         Win32Window::handle_begin_interactive_move(self);
     }
 
-    /// `ShowWindow(SW_SHOWNORMAL)` activates the owned popup that takes
-    /// focus, so Windows sends it its own keys; a key that reaches the parent
-    /// was typed into the parent. (A list popup is shown without activation
-    /// and never activated: its keys reach the parent, which forwards the
-    /// navigation ones.)
+    /// Return `true`: activating owned popups receive native keys while non-activating list popups
+    /// forward navigation keys from their parent.
     fn popups_route_keys_natively(&self) -> bool {
         true
     }
 
     fn deliver_forwarded_keys(&mut self) {
-        // The popups are this app's own windows: run the pass of every one
-        // the parent just forwarded a key to, right now - a list popup is
-        // never the active window, so nothing else would wake it.
+        // Run event passes immediately for popups with forwarded keys (non-activating popups are
+        // never foregrounded).
         let hwnd = self.hwnd;
         for other_hwnd in registry::get_all_window_handles() {
             if other_hwnd == hwnd {
@@ -7727,10 +6649,8 @@ impl PlatformWindow for Win32Window {
         crate::desktop::eyedropper::windows::capture(self)
     }
 
-    /// `SetWindowRgn` with the union of the alpha-shape rects (window-client
-    /// coordinates: the DIB covers the client area of a borderless popup;
-    /// a decorated window's region is offset by its frame, which a shaped
-    /// window does not have). The region's ownership passes to the system.
+    /// Apply the union of `rects` in client coordinates via `SetWindowRgn` (borderless popups
+    /// only; ownership of the region passes to the OS).
     fn apply_window_shape(&mut self, rects: &[azul_layout::cpurender::ShapeRect]) {
         const RGN_OR: i32 = 2;
         if rects.is_empty() {
@@ -7800,9 +6720,7 @@ impl PlatformWindow for Win32Window {
     }
 
     fn flush_a11y_tree_update(&mut self) {
-        // MWA-A3e: push incremental a11y updates (text edits / caret moves)
-        // parked in last_tree_update by the event pass; previously they only
-        // reached UIA on the next full relayout.
+        // Push pending incremental accessibility tree updates (text edits, caret moves) to UIA.
         #[cfg(feature = "a11y")]
         {
             let pending = self
@@ -7836,11 +6754,8 @@ impl PlatformWindow for Win32Window {
     }
 
     fn stop_timer(&mut self, timer_id: usize) {
-        // Stop Win32 timer. KillTimer must be passed the SAME nIDEvent given
-        // to SetTimer for window timers — for hwnd != NULL, SetTimer's return
-        // value is only documented as "a nonzero integer", NOT the timer id,
-        // so killing by the stored return value relied on an implementation
-        // detail (a mismatch leaves the timer firing forever).
+        // Pass the original `nIDEvent` (`timer_id`) to `KillTimer` rather than `SetTimer`'s return
+        // value, which is only specified as non-zero when `hwnd != NULL`.
         if self.timers.remove(&timer_id).is_some() {
             unsafe {
                 (self.win32.user32.KillTimer)(self.hwnd, timer_id);
@@ -7968,7 +6883,7 @@ impl PlatformWindow for Win32Window {
         self.pending_window_creates.push(options);
     }
 
-    // REQUIRED: Menu Display
+    // Menu display
 
     fn show_menu_from_callback(
         &mut self,
@@ -8015,10 +6930,8 @@ impl PlatformWindow for Win32Window {
 }
 
 impl Win32Window {
-    /// Park a built menu for presentation on a later turn of the message loop.
-    ///
-    /// Replacing an already-parked menu destroys it first, so a second
-    /// right-click before the first was presented cannot leak an HMENU.
+    /// Park a built `HMENU` for presentation on a later turn of the message loop, destroying any
+    /// already-parked menu so it cannot leak.
     fn park_native_menu(&mut self, hmenu: HMENU, screen_x: i32, screen_y: i32) {
         if let Some(stale) = self.pending_native_menu.take() {
             unsafe {
@@ -8043,11 +6956,7 @@ impl Win32Window {
     ) {
         let mut hmenu = unsafe { (self.win32.user32.CreatePopupMenu)() };
         if hmenu.is_null() {
-            // PRE-EXISTING: `show_fallback_menu` gained an `anchor` in
-            // 35de92bbe (drop-down width follows its control) and this call
-            // site was missed, because nothing has compiled this target since.
-            // `None` is the correct value here: this is the fallback path,
-            // which has no control to anchor to.
+            // Fallback menus have no anchor control, so pass `None`.
             self.show_fallback_menu(menu, position, None);
             return;
         }
@@ -8072,8 +6981,7 @@ impl Win32Window {
 
         self.context_menu = Some(callbacks);
 
-        // PARK, do not track: TrackPopupMenu is a modal loop and `&mut self`
-        // is live all the way up to window_proc.
+        // Park the menu rather than tracking inline so `TrackPopupMenu` runs without `&mut self` held.
         self.park_native_menu(hmenu, pt.x, pt.y);
     }
 
@@ -8093,7 +7001,7 @@ impl Win32Window {
             anchor,         // The node the menu was opened for (drives min-width)
             Some(position), // Position for menu
             None,           // No parent menu
-            // The item picked in it runs in THIS window (`run_menu_picks_from_loop`).
+            // Menu selections run in this parent window (`run_menu_picks_from_loop`).
             self.common.menu_picks.clone(),
         );
 
@@ -8109,13 +7017,8 @@ impl Win32Window {
     }
 }
 
-/// Position window on requested monitor, or center on primary monitor
-/// Resolve a parent window's CLIENT-area top-left on the screen (physical
-/// pixels), for `WindowPosition::RelativeToParentWindow`: a popup's offset is
-/// measured from the content its anchor lies in, not from the parent's frame,
-/// whose title bar and border would push the popup down and right by their
-/// size. Returns `None` if there is no parent (caller treats the offset as
-/// monitor-relative).
+/// Resolve a parent window's client-area top-left in physical screen pixels for
+/// `WindowPosition::RelativeToParentWindow`, returning `None` if there is no parent.
 #[allow(clippy::cast_possible_truncation)] // whole screen pixels
 fn resolve_windows_parent_origin(parent_window_id: u64) -> Option<(i32, i32)> {
     if parent_window_id == 0 {
@@ -8169,9 +7072,7 @@ fn position_window_on_monitor(
             )
         }
         WindowPosition::Uninitialized => {
-            // No explicit position - center on target monitor.
-            // Monitor geometry is PHYSICAL px; dimensions are LOGICAL —
-            // scale, or centering drifts right/down on scaled monitors.
+            // Center on target monitor, scaling logical dimensions to physical monitor pixels.
             let hf = size.get_hidpi_factor().inner.get();
             let window_width = libm::roundf(size.dimensions.width * hf) as isize;
             let window_height = libm::roundf(size.dimensions.height * hf) as isize;
@@ -8228,11 +7129,7 @@ impl Win32Window {
                         CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_RECT, COMPOSITIONFORM, POINT, RECT,
                     };
 
-                    // rect is LOGICAL (cursor rect from layout);
-                    // COMPOSITIONFORM takes CLIENT-AREA coordinates in
-                    // PHYSICAL px — unscaled, the IME candidate window
-                    // drifted toward the top-left of the caret on any
-                    // scaled monitor (off by 1.5x/2x the caret offset).
+                    // Scale logical layout caret rect to physical client pixels for `COMPOSITIONFORM`.
                     let hf = self
                         .common
                         .current_window_state()
@@ -8257,10 +7154,7 @@ impl Win32Window {
 
                     (imm32.ImmSetCompositionWindow)(himc, &comp_form);
 
-                    // The CANDIDATE list is a separate form: without this it
-                    // stays wherever the IME first opened it while the caret
-                    // moves on. CFS_CANDIDATEPOS places its top-left corner,
-                    // so anchor it under the caret's BOTTOM-left.
+                    // Anchor `CANDIDATEFORM` below the caret's bottom-left corner (`CFS_CANDIDATEPOS`).
                     let cand_form = CANDIDATEFORM {
                         dwIndex: 0,
                         dwStyle: CFS_CANDIDATEPOS,
@@ -8275,11 +7169,8 @@ impl Win32Window {
         }
     }
 
-    /// Sync ime_position from window state to OS
-    /// MWA-C-text_input: associate/dissociate the window's IME context per
-    /// editable focus (Wayland/macOS gate their IME the same way) — the
-    /// context was always associated, so the IME candidate window could
-    /// activate while nothing editable was focused.
+    /// Associate or dissociate the window's IME context based on whether an editable node is
+    /// focused so the IME candidate window does not activate outside text inputs.
     pub fn sync_ime_enabled_state(&mut self) {
         let Some(ref imm32) = self.win32.imm32 else {
             return;
@@ -8312,22 +7203,10 @@ impl Win32Window {
         }
     }
 
-    /// Keep the OS-side IME in step with the LIVE focus / editing / caret state.
+    /// Sync the OS IME association and caret/candidate position with the current focus and editing state.
     ///
-    /// The three calls this replaces had exactly ONE call site between them —
-    /// the tail of a FULL `regenerate_layout_inner`. Clicking into a
-    /// contenteditable produces a focus restyle, an INCREMENTAL relayout and a
-    /// re-render, none of which run that tail, so the IME context stayed
-    /// dissociated and a CJK input method never engaged at all; and while
-    /// typing, the relayout-only frame path never moved the composition or
-    /// candidate window, so they kept drawing at the caret's position from
-    /// whenever the last full regeneration happened.
-    ///
-    /// Called from every event pass (`route_main_window_result`), every frame
-    /// (`WM_PAINT`) and the regeneration tail. The association diffs internally
-    /// against `ime_enabled`; the caret-rect recompute — a walk of the layout
-    /// tree — is gated on [`event::ImeSyncKey`] actually having changed. The
-    /// X11 backend's `sync_ime_state`, same contract.
+    /// Called from event routing, `WM_PAINT`, and `regenerate_layout_inner`. Association diffs against
+    /// `ime_enabled`, and caret-rect updates are gated on [`event::ImeSyncKey`] changes.
     pub(crate) fn sync_ime_state(&mut self) {
         let key = event::ime_sync_key(
             self.common.current_window_state().window_focused,
@@ -8356,10 +7235,8 @@ mod tests {
         assert!(size > 0);
     }
 
-    /// `SetTimer` with an nIDEvent that is already in use REPLACES that timer.
-    /// The modal size/move pump sharing the thread-poll id would therefore kill
-    /// background-thread polling for the rest of the run, silently — and the
-    /// `KillTimer` at `WM_EXITSIZEMOVE` would never bring it back.
+    /// Verify `MODAL_LOOP_TIMER_ID` and `THREAD_POLL_TIMER_ID` are distinct (`SetTimer` replaces
+    /// existing timers with the same ID).
     #[test]
     fn reserved_win32_timer_ids_do_not_collide() {
         assert_ne!(
@@ -8369,10 +7246,8 @@ mod tests {
         );
     }
 
-    /// Buttons 4/5 arrive with the button in the HIGH word of wParam and the
-    /// modifier keys in the low one. This is the mapping the `WM_XBUTTON*` arm
-    /// runs; it lives in `common` so it is also tested on hosts that cannot
-    /// compile this module at all.
+    /// Verify `win32_xbutton_to_mouse_button` maps the high word of `WM_XBUTTON*` `wParam` to
+    /// buttons 4/5 (tested via `common` on all hosts).
     #[test]
     fn xbutton_wparam_names_the_thumb_buttons() {
         use azul_core::events::MouseButton;
@@ -8390,23 +7265,12 @@ mod tests {
     }
 }
 
-/// Build an `HICON` from straight-alpha RGBA8, or `None` if GDI refuses.
+/// Build an `HICON` from straight-alpha RGBA8 pixels, or `None` if GDI allocation fails.
 ///
-/// Three traps, each of which silently produces a wrong icon rather than an
-/// error:
-///
-/// 1. **`CreateIconIndirect` wants STRAIGHT alpha**, unlike `AlphaBlend` / `UpdateLayeredWindow`
-///    which want premultiplied. Feeding it premultiplied pixels gives dark fringes on every
-///    antialiased edge.
-/// 2. **Channel order is B,G,R,A**, not the R,G,B,A we are handed.
-/// 3. **Rows are bottom-up unless the height is NEGATIVE.** A positive height with top-down data
-///    yields a vertically mirrored icon, which reads as "wrong icon" rather than as a bug.
-///
-/// The 1bpp AND mask is required by `ICONINFO` even though a 32bpp colour
-/// bitmap blends by its own alpha; all-zero means "draw every pixel".
-///
-/// Both bitmaps are owned by US - `CreateIconIndirect` copies them - so they are
-/// deleted before returning, or every icon update leaks two GDI objects.
+/// `CreateIconIndirect` copies both bitmaps (which are deleted before returning) and requires:
+/// - Straight alpha (not premultiplied) in `B,G,R,A` byte order.
+/// - Negative `biHeight` for top-down row order.
+/// - An all-zero 1bpp AND mask alongside the 32bpp color bitmap.
 unsafe fn hicon_from_rgba(
     win32: &dlopen::Win32Libraries,
     rgba: &[u8],
@@ -8429,7 +7293,7 @@ unsafe fn hicon_from_rgba(
     let header = dlopen::BitmapInfoHeader {
         biSize: core::mem::size_of::<dlopen::BitmapInfoHeader>() as u32,
         biWidth: width as i32,
-        // NEGATIVE: our rows are top-down. See trap 3.
+        // Negative height indicates top-down row order.
         biHeight: -(height as i32),
         biPlanes: 1,
         biBitCount: 32,
@@ -8477,7 +7341,7 @@ unsafe fn hicon_from_rgba(
     };
     let icon = (win32.user32.CreateIconIndirect)(&info);
 
-    // CreateIconIndirect COPIES both bitmaps; ours leak otherwise.
+    // `CreateIconIndirect` copies both bitmaps; delete our handles to avoid GDI leaks.
     (win32.gdi32.DeleteObject)(color);
     (win32.gdi32.DeleteObject)(mask);
 
@@ -8488,20 +7352,10 @@ unsafe fn hicon_from_rgba(
     }
 }
 
-/// Apply `WindowsWindowOptions::{window_icon, taskbar_icon}` to a live HWND.
+/// Apply `WindowsWindowOptions::{window_icon, taskbar_icon}` to a live HWND via `WM_SETICON`.
 ///
-/// Both fields were public API that NO backend read - setting them did nothing,
-/// silently.
-///
-/// `WM_SETICON` has exactly two settable slots: `ICON_SMALL` (title bar, Alt+Tab)
-/// and `ICON_BIG` (the taskbar button of a running, un-pinned window).
-/// `ICON_SMALL2` is NOT settable - Windows derives it - so there is no third
-/// call to make. A PINNED taskbar entry shows the shortcut's icon and is not
-/// ours to change, and the EXE resource icon cannot be rewritten while the
-/// process is running at all.
-///
-/// `WM_SETICON` does not take ownership and RETURNS the previous icon; that one
-/// is destroyed here so repeated updates do not leak.
+/// Updates `ICON_SMALL` (title bar, Alt+Tab) and `ICON_BIG` (unpinned taskbar button); `WM_SETICON`
+/// returns the prior icon handle, which is destroyed to prevent leaks.
 unsafe fn apply_window_icons(
     win32: &dlopen::Win32Libraries,
     hwnd: HWND,

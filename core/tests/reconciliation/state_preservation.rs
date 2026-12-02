@@ -1,11 +1,5 @@
-// Tests for state preservation across DOM reconciliation.
-//
-// When the DOM is rebuilt by a callback, the framework must carry over:
-// - Cursor position + selection (via contenteditable key matching)
-// - Focus state (which node is focused)
-// - Scroll position (per-node scroll offsets)
-//
-// State is transferred via reconcile_dom → create_migration_map → transfer_states.
+// Tests for state preservation across DOM reconciliation (cursor/selection, focus, and scroll),
+// transferred via reconcile_dom -> create_migration_map -> transfer_states.
 
 use azul_core::{
     diff::{
@@ -46,9 +40,7 @@ fn reconcile(old: &[NodeData], new: &[NodeData]) -> azul_core::diff::DiffResult 
     )
 }
 
-// =========================================================================
-// MIGRATION MAP: old NodeId → new NodeId
-// =========================================================================
+// Migration map: old NodeId -> new NodeId
 
 #[test]
 fn migration_map_identity() {
@@ -81,9 +73,7 @@ fn migration_map_reorder() {
 
 #[test]
 fn migration_map_new_node_not_in_map() {
-    // old: [div]
-    // new: [div, span]
-    // The span is new, so old node 1 shouldn't exist
+    // prev: [div], next: [div, span]; new span has no prior node 1.
     let old = vec![NodeData::create_div()];
     let new = vec![
         NodeData::create_div(),
@@ -91,9 +81,9 @@ fn migration_map_new_node_not_in_map() {
     ];
     let result = reconcile(&old, &new);
     let map = create_migration_map(&result.node_moves);
-    // old node 0 → new node 0 (both are divs)
+    // Node 0 (div) maps to new node 0.
     assert_eq!(map.get(&NodeId::new(0)), Some(&NodeId::new(0)));
-    // There's no old node 1
+    // Node 1 is newly added and has no prior mapping.
     assert_eq!(map.get(&NodeId::new(1)), None);
 }
 
@@ -108,14 +98,12 @@ fn migration_map_removed_node() {
     let new = vec![NodeData::create_div()];
     let result = reconcile(&old, &new);
     let map = create_migration_map(&result.node_moves);
-    // old node 0 should map to new node 0
+    // Node 0 (div) remains mapped to new node 0.
     assert_eq!(map.get(&NodeId::new(0)), Some(&NodeId::new(0)));
-    // old node 1 (span) was removed — may or may not be in map
+    // Removed span (node 1) has no corresponding new node.
 }
 
-// =========================================================================
-// TRANSFER STATES: moving state from old DOM to new DOM
-// =========================================================================
+// Transfer states from previous DOM to new DOM
 
 #[test]
 fn transfer_states_preserves_structure() {
@@ -139,9 +127,7 @@ fn transfer_states_with_node_moves() {
     transfer_states(&mut old_nodes, &mut new_nodes, &node_moves);
 }
 
-// =========================================================================
-// KEY-BASED MATCHING preserves identity
-// =========================================================================
+// Key-based matching preserves identity
 
 #[test]
 fn keyed_nodes_match_across_reorder() {
@@ -174,14 +160,11 @@ fn keyed_node_survives_siblings_changing() {
 
     let result = reconcile(&old, &new);
     let map = create_migration_map(&result.node_moves);
-    // Old node 0 (keyed) should map to new node 1
-    // OR the reconciliation may match differently, but the keyed node should persist
+    // Keyed node should persist in the migration map.
     assert!(!map.is_empty());
 }
 
-// =========================================================================
-// HASH-BASED MATCHING for unkeyed nodes
-// =========================================================================
+// Hash-based matching for unkeyed nodes
 
 #[test]
 fn identical_unkeyed_nodes_match_by_hash() {
@@ -209,9 +192,7 @@ fn different_unkeyed_nodes_may_not_match() {
     let _ = result;
 }
 
-// =========================================================================
-// STATE PRESERVATION across text edits
-// =========================================================================
+// State preservation across text edits
 
 #[test]
 fn text_node_edit_preserves_match() {
@@ -250,9 +231,7 @@ fn contenteditable_text_edit_match() {
     );
 }
 
-// =========================================================================
-// ACCUMULATOR + RECONCILIATION integration
-// =========================================================================
+// Accumulator and reconciliation integration
 
 #[test]
 fn accumulator_tracks_mount_unmount_from_diff() {
@@ -275,9 +254,7 @@ fn accumulator_tracks_mount_unmount_from_diff() {
     assert!(acc.needs_layout());
 }
 
-// =========================================================================
-// MULTIPLE DOM REBUILDS: verify stability
-// =========================================================================
+// Multiple DOM rebuilds stability
 
 #[test]
 fn repeated_identical_rebuild_stable() {
@@ -321,9 +298,7 @@ fn incremental_changes_produce_correct_migration() {
     assert_eq!(map.get(&NodeId::new(0)), Some(&NodeId::new(0)));
 }
 
-// =========================================================================
-// LARGE DOM: performance sanity
-// =========================================================================
+// Large DOM performance sanity
 
 #[test]
 fn large_dom_reconciliation_completes() {
@@ -363,6 +338,6 @@ fn large_dom_to_empty() {
     let new: Vec<NodeData> = vec![];
 
     let result = reconcile(&old, &new);
-    // All old nodes removed, no new matches
+    // All prior nodes removed, so no matches remain.
     assert!(result.node_moves.is_empty());
 }

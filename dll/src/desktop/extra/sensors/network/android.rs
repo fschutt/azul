@@ -1,23 +1,13 @@
-//! Android: `ConnectivityManager` through JNI - the activity's `connectivity` system service,
-//! reached the way the haptics path reaches the vibrator. Android tells changes only to a Java
-//! `NetworkCallback` subclass, which this path has none of, so a thread of its own reads the
-//! service every [`POLL`] (a handful of JNI calls) and a query reads the last reading:
+//! Android network state via JNI polling of `ConnectivityManager` every [`POLL`].
 //!
-//! - connected: `getActiveNetwork()` (API 23) is not null and its `NetworkCapabilities` have BOTH
-//!   `NET_CAPABILITY_INTERNET` (the network is meant to reach the internet) and `NET_CAPABILITY_VALIDATED` (the system
-//!   checked that it does): behind a captive portal, or on a Wi-Fi with no route out, the first alone is true and
-//!   `connected` said so for every request that then failed;
-//! - metered: `isActiveNetworkMetered()`;
-//! - constrained: `getRestrictBackgroundStatus()` (API 24) is `ENABLED`: Data Saver is on and
-//!   the app is not let past it;
-//! - hotspot: a metered Wi-Fi - another phone's hotspot, which Android recognises by its
-//!   `ANDROID_METERED` DHCP option ([`super::hotspot_guess`]); this phone's own mobile data is
-//!   cellular, and whether it shares it (tethering) is not asked;
-//! - the kind: `NetworkCapabilities.hasTransport` - Wi-Fi, cellular, Ethernet, anything else
-//!   other.
+//! - `connected`: requires both `NET_CAPABILITY_INTERNET` and `NET_CAPABILITY_VALIDATED` (API 23+)
+//!   to filter out captive portals and unrouted Wi-Fi.
+//! - `metered`: `isActiveNetworkMetered()`.
+//! - `constrained`: `getRestrictBackgroundStatus() == ENABLED` (API 24+ Data Saver).
+//! - `hotspot`: metered Wi-Fi (Android detects `ANDROID_METERED` DHCP; [`super::hotspot_guess`]).
+//! - `kind`: `NetworkCapabilities.hasTransport` (Wi-Fi, cellular, Ethernet, or other).
 //!
-//! The app's manifest needs the `ACCESS_NETWORK_STATE` permission (a normal one, granted at
-//! install); without it the service throws, and there is no reading ([`NetworkState::UNKNOWN`]).
+//! Requires `ACCESS_NETWORK_STATE` in the manifest; otherwise reads fail and return [`NetworkState::UNKNOWN`].
 
 use std::{sync::OnceLock, time::Duration};
 
@@ -78,7 +68,7 @@ fn read_with(env: &mut JNIEnv<'_>, activity: &JObject<'_>) -> Option<NetworkStat
     if caps.is_null() {
         return Some(NetworkState::OFFLINE);
     }
-    // INTERNET alone is true behind a captive portal and on a Wi-Fi that leads nowhere: the system's own check says more.
+    // Require NET_CAPABILITY_VALIDATED too so captive portals and dead Wi-Fi read as offline.
     let connected = caps_say(env, &caps, "hasCapability", NET_CAPABILITY_INTERNET)
         && caps_say(env, &caps, "hasCapability", NET_CAPABILITY_VALIDATED);
     let kind = if caps_say(env, &caps, "hasTransport", TRANSPORT_WIFI) {

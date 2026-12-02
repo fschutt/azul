@@ -1,22 +1,11 @@
-//! System-clipboard seam: typed multi-flavor payloads between azul and the OS.
+//! System clipboard seam converting typed multi-flavor payloads between Azul and OS backends.
 //!
-//! Clipboard support has three layers (rich-clipboard's `plan/INTEGRATION.md`):
-//!
-//! 1. **Transport** — `shell2/<platform>/clipboard.rs`: OS calls only (`NSPasteboard`,
-//!    `OpenClipboard`, ICCCM selections, `wl_data_offer`), no format knowledge. Produces and
-//!    consumes [`ClipboardPayload`]: every encoding the source offered, still as bytes.
-//! 2. **Codecs + policy** — the `rich-clipboard` crate: picks the richest flavor on a read (RTF
-//!    over HTML over plain text), and fans one item out to every flavor the platform wants on a
-//!    write, so styled text is published as RTF *and* HTML *and* plain text simultaneously and a
-//!    paste lands in Word styled rather than flattened.
-//! 3. **azul** — [`ClipboardContent`] (the FFI type: plain text plus styled runs). This module owns
-//!    the conversions in both directions.
-//!
-//! The platform transports currently ship only the plain-text flavor, so
-//! [`get_system_clipboard`] wraps their text into a payload and
-//! [`set_system_clipboard`] reduces the payload back to text. Each backend
-//! graduates to real payload transport in its own step without the callers in
-//! `event.rs` changing again.
+//! Architecture (three layers):
+//! 1. Transport (`shell2/<platform>/clipboard.rs`): raw OS calls (`NSPasteboard`, `OpenClipboard`,
+//!    ICCCM selections, `wl_data_offer`) producing and consuming [`ClipboardPayload`].
+//! 2. Codecs and policy (`rich-clipboard`): selects the richest flavor on read (RTF > HTML > plain)
+//!    and fans styled writes out to RTF, HTML, and plain text.
+//! 3. Azul bridge (this module): converts between [`ClipboardPayload`] and [`ClipboardContent`].
 
 use azul_css::props::basic::ColorU;
 use azul_layout::managers::selection::{ClipboardContent, StyledTextRun};
@@ -33,39 +22,21 @@ pub use rich_clipboard::{ClipboardPayload, Platform};
 /// pixels. Both converters below use this one constant.
 const PX_PER_PT: f32 = 4.0 / 3.0;
 
-/// Largest single flavor a transport will copy off the OS clipboard.
+/// Maximum single-flavor byte size accepted by OS transports before reading bytes into memory.
 ///
-/// This is the FIRST line of defence and it belongs to the transport, because
-/// only the transport can act before the bytes are resident: Windows and macOS
-/// can state the exact size and X11 a lower bound, all of them before any copy
-/// happens. Refusing a flavor here just falls through to the next-best one, so
-/// a 400 MB TIFF goes and the plain text alongside it stays.
-///
-/// The decode limits below are the second line, and they cannot substitute:
-/// by the time a [`ClipboardPayload`] exists the bytes are already in this
-/// process. What they stop is the *amplification* — a 60 MB 8-bit `CF_DIB`
-/// becomes 240 MB of RGBA.
-///
-/// 64 MiB matches `rclip_core::Limits::default().max_flavor_bytes`, so a
-/// flavor that survives the transport is one the decoder will also accept.
+/// Refusing oversized flavors at the transport falls back to smaller flavors (e.g., plain text
+/// alongside a large TIFF). Matches `rclip_core::Limits::default().max_flavor_bytes` (64 MiB) so
+/// decode limits handle any post-decode amplification (such as 8-bit `CF_DIB` expansion to RGBA).
 pub const MAX_FLAVOR_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Read the OS clipboard as a typed payload.
+/// Read the OS clipboard as a typed payload for `window` (`PlatformWindow::registry_window_id`,
+/// or `0` if none). Most platforms ignore `window`; Wayland requires it to look up the seat's
+/// `wl_data_device` and input serial (`linux/wayland/clipboard.rs::route_selection`).
 ///
-/// `window` is the asking window's key in the backend's registry
-/// (`PlatformWindow::registry_window_id`); 0 means "no window to name". Most
-/// platforms have one app-wide clipboard and ignore it. Wayland does not: a
-/// selection there belongs to a SEAT, reached through one window's
-/// `wl_data_device` and validated against that window's input serial, so a
-/// paste has to say which window it is for. See
-/// `linux/wayland/clipboard.rs::route_selection`.
-///
-/// `None` means an empty clipboard, an unreachable clipboard, or a platform
-/// without one wired up — callers treat all three as "nothing to paste".
+/// Returns `None` if empty, unreachable, or unsupported on the current target.
 pub fn get_system_clipboard(window: u64) -> Option<ClipboardPayload> {
     let _ = window;
-    // Every flavor the source offered — one group per pasteboard item on
-    // macOS, one flat set everywhere else.
+    // One item group per pasteboard item on macOS; flat flavor set elsewhere.
     #[cfg(target_os = "windows")]
     {
         crate::desktop::shell2::windows::clipboard::read_payload()
@@ -89,10 +60,7 @@ pub fn get_system_clipboard(window: u64) -> Option<ClipboardPayload> {
     {
         crate::desktop::shell2::ios::clipboard::read_payload()
     }
-    // Android had no arm here at all and fell through to the `None` below,
-    // so Paste found nothing on a platform that has had a clipboard since
-    // API 1. `ClipData` speaks MIME types, so the payload is tagged
-    // `Platform::Unix` like X11 and Wayland.
+    // Android `ClipData` uses MIME types, so payloads are tagged `Platform::Unix`.
     #[cfg(target_os = "android")]
     {
         crate::desktop::shell2::android::clipboard::read_payload()
@@ -109,28 +77,19 @@ pub fn get_system_clipboard(window: u64) -> Option<ClipboardPayload> {
     }
 }
 
-/// A registry id, as the Wayland router wants it: `None` for "nobody named a
-/// window", which is what 0 means at a call site that has no handle yet.
+/// Map `window` ID to `Some(id)`, or `None` when `0` (no window handle).
 #[cfg(target_os = "linux")]
 fn asking_window(window: u64) -> Option<crate::desktop::shell2::linux::registry::LinuxWindowId> {
     (window != 0).then_some(window)
 }
 
-/// Publish a typed payload to the OS clipboard.
+/// Publish a typed payload to the OS clipboard for `window` (`0` if none; Wayland requires the
+/// source window's `wl_data_source` and input serial).
 ///
-/// `window` names the asking window, for the same reason it does on the read
-/// side — see [`get_system_clipboard`]. A Wayland copy goes out on THAT
-/// window's `wl_data_source` with THAT window's input serial; sending another
-/// window's is how a copy made in the second window of an app got dropped by
-/// the compositor without a word.
-///
-/// Returns `true` only when the platform transport accepted the content —
-/// `CutToClipboard` gates the DELETION of the selected text on this, so a
-/// failed copy must never report success.
+/// Returns `true` only if accepted by the platform transport (`CutToClipboard` skips deletion on failure).
 pub fn set_system_clipboard(window: u64, payload: &ClipboardPayload) -> bool {
     let _ = window;
-    // macOS and Windows publish EVERY flavor of the fan-out, which is what
-    // makes a paste land in Word as styled text rather than flattened.
+    // macOS and Windows publish every fan-out flavor so rich editors preserve styling.
     #[cfg(target_os = "macos")]
     {
         crate::desktop::shell2::macos::clipboard::write_payload(payload)
@@ -141,13 +100,8 @@ pub fn set_system_clipboard(window: u64, payload: &ClipboardPayload) -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        // Route to the active session backend. This previously hardcoded the
-        // X11 write, so copy never reached the clipboard under a Wayland
-        // session.
-        //
-        // Wayland publishes the whole fan-out natively; X11 cannot (its
-        // selection owner serves one target — see `x11/clipboard.rs`), so it
-        // gets the plain-text reading.
+        // Wayland publishes the full fan-out natively; X11 selection owners serve one target, so
+        // write the decoded plain-text representation there.
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
             crate::desktop::shell2::linux::wayland::clipboard::write_payload(
                 asking_window(window),
@@ -165,11 +119,7 @@ pub fn set_system_clipboard(window: u64, payload: &ClipboardPayload) -> bool {
     {
         crate::desktop::shell2::ios::clipboard::write_payload(payload)
     }
-    // See the read side: Android had no arm and answered `false`, which
-    // `CutToClipboard` reads as "the copy failed, do not delete" - so Cut
-    // was inert too, not just Copy. A clip carries one HTML representation
-    // plus its plain-text coercion, so the fan-out lands as
-    // `ClipData.newHtmlText` when the payload has markup.
+    // Android `ClipData.newHtmlText` supports HTML plus plain-text fallback.
     #[cfg(target_os = "android")]
     {
         crate::desktop::shell2::android::clipboard::write_payload(payload)
@@ -187,43 +137,31 @@ pub fn set_system_clipboard(window: u64, payload: &ClipboardPayload) -> bool {
     }
 }
 
-/// Wrap plain text into a payload under the platform's native identifier
-/// (`public.utf8-plain-text` / `CF_UNICODETEXT` / `text/plain;charset=utf-8`).
-///
-/// Every transport speaks payloads now, so this is only what the tests below
-/// build their fixtures from — and what a future platform without a payload
-/// transport would wrap its string read in.
+/// Wrap plain text into a native [`ClipboardPayload`] (used by tests and plain-text transports).
 #[cfg_attr(not(test), allow(dead_code))]
 fn payload_of_text(text: String) -> Option<ClipboardPayload> {
     encode(&RichItem::Text(text), Platform::native()).ok()
 }
 
-/// The plain-text reading of a payload, through the full decode policy
-/// (richest flavor first), so RTF/HTML-only payloads still paste as text.
-///
-/// Used by the transports that cannot publish a fan-out — X11, whose selection
-/// owner serves exactly one target.
+/// Decode the richest flavor of `payload` to plain text (for single-target transports such as X11).
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 fn payload_plain_text(payload: &ClipboardPayload) -> Option<String> {
     let item = decode_payload(payload).ok()?;
     item.plain_text().map(str::to_owned)
 }
 
-/// azul's FFI clipboard type → a typed item ready for the write fan-out.
+/// Convert [`ClipboardContent`] into a multi-flavor [`ClipboardPayload`].
 ///
-/// `None` only when encoding failed outright; an empty `ClipboardContent`
-/// still encodes (as empty plain text), preserving the old "copy nothing
-/// clears the clipboard" behavior.
+/// Returns `None` only on encoding failure; empty content encodes as empty plain text so an empty
+/// copy still clears the clipboard.
 pub fn clipboard_content_to_payload(content: &ClipboardContent) -> Option<ClipboardPayload> {
     let text = text_payload(content)?;
     let extras = extra_items(content, Platform::native());
     if extras.is_empty() {
         return Some(text);
     }
-    // Files, an image and a link next to the text, in one payload: on macOS
-    // the first file's URL and the text share the first pasteboard item, the
-    // other files take one item each. A flavour the text already set on an
-    // item (a link's plain-text twin) is not set twice.
+    // Merge extra items (files, image, link), skipping duplicates already encoded with text.
+    // On macOS, the first file URL shares pasteboard item 0 with text.
     let mut out = if has_text(content) {
         text
     } else {
@@ -241,16 +179,14 @@ pub fn clipboard_content_to_payload(content: &ClipboardContent) -> Option<Clipbo
     Some(out)
 }
 
-/// Whether `content` carries text of its own (an empty copy still publishes
-/// the empty text: copying nothing clears the clipboard).
+/// True if `content` carries text, styled runs, or HTML (empty copy still clears the clipboard).
 fn has_text(content: &ClipboardContent) -> bool {
     !content.plain_text.as_str().is_empty()
         || !content.styled_runs.as_slice().is_empty()
         || content.html.is_some()
 }
 
-/// The flavours of `content`'s files, image and link, as `platform` spells
-/// them (`rich-clipboard`'s fan-out of each).
+/// Encode `content`'s files, image, link, and concealed markers for `platform`.
 fn extra_items(content: &ClipboardContent, platform: Platform) -> Vec<rich_clipboard::ClipboardItem> {
     let mut items = Vec::new();
     let mut add = |item: RichItem| {
@@ -282,11 +218,8 @@ fn extra_items(content: &ClipboardContent, platform: Platform) -> Vec<rich_clipb
     items
 }
 
-/// The flavours that tell a platform's clipboard managers, history tools
-/// and cloud clipboards to leave a copy alone: the nspasteboard.org
-/// convention on macOS, the Windows clipboard history and monitor formats
-/// (a DWORD 0 where the format carries a value), KDE's password manager
-/// hint (Klipper, and the Wayland managers that follow it).
+/// Platform-specific concealed-content markers to exclude clipboard entries from history/cloud sync
+/// (`nspasteboard.org` on macOS, DWORD 0 formats on Windows, KDE/Wayland password hint on Unix).
 fn concealed_markers(platform: Platform) -> &'static [(&'static str, &'static [u8])] {
     match platform {
         Platform::MacOs => &[("org.nspasteboard.ConcealedType", b"")],
@@ -328,18 +261,15 @@ fn image_format_of(bytes: &[u8]) -> rich_clipboard::ImageFormat {
     }
 }
 
-/// The text flavours of `content`: the styled runs' fan-out (RTF, HTML, plain
-/// text), with the content's own markup as the HTML flavour when it has one.
+/// Encode styled text fan-out (RTF, HTML, plain), overriding the HTML flavor with `content.html` if set.
 fn text_payload(content: &ClipboardContent) -> Option<ClipboardPayload> {
     let platform = Platform::native();
     let payload = encode(&content_to_rich_item(content), platform).ok()?;
     let Some(html) = content.html.as_ref() else {
         return Some(payload);
     };
-    // The content's OWN markup is the HTML flavour (a mail's reply with its
-    // quotes and links), in place of the one the runs would have given; the
-    // RTF and plain flavours of the fan-out stay. Through the encoder, so
-    // Windows gets its `CF_HTML` wrapper.
+    // Replace generated HTML with `content.html` while keeping RTF/plain; encode via `RichItem::Html`
+    // so Windows receives the `CF_HTML` header wrapper.
     let fragment = HtmlFragment {
         markup: html.as_str().to_owned(),
         context: None,
@@ -361,9 +291,8 @@ fn text_payload(content: &ClipboardContent) -> Option<ClipboardPayload> {
     Some(out)
 }
 
-/// The HTML flavour of `payload` as markup, when the source offered one:
-/// bare markup on macOS and Unix, the fragment of Windows' `CF_HTML`. Over
-/// [`MAX_FLAVOR_BYTES`] it is left out, as the transports leave it.
+/// Extract the HTML markup from `payload` (bare markup on macOS/Unix, fragment from `CF_HTML` on
+/// Windows), ignoring flavors above [`MAX_FLAVOR_BYTES`].
 fn html_flavour_of(payload: &ClipboardPayload) -> Option<String> {
     let item = payload.get(Flavor::Html)?;
     if item.bytes.len() as u64 > MAX_FLAVOR_BYTES {
@@ -397,11 +326,8 @@ fn content_to_rich_item(content: &ClipboardContent) -> RichItem {
                 },
             );
         }
-        // The runs are authoritative only when they spell the same characters
-        // as the plain text. A producer that filled the two fields
-        // inconsistently must not publish a rich flavor that disagrees with
-        // the plain one — receivers would paste different text depending on
-        // which flavor they picked.
+        // Only publish rich flavors when styled runs match `plain_text` verbatim so different
+        // paste flavors never yield mismatched text.
         if rich.as_str() == plain {
             return RichItem::RichText(rich);
         }
@@ -409,12 +335,8 @@ fn content_to_rich_item(content: &ClipboardContent) -> RichItem {
     RichItem::Text(plain.to_owned())
 }
 
-/// Typed payload → azul's FFI clipboard type.
-///
-/// Styled flavors (RTF/HTML) arrive as populated `styled_runs`; anything
-/// text-shaped arrives as plain text; files, an image and a link arrive in
-/// their own fields, next to the text the source offered with them. `None`
-/// for a payload with none of these.
+/// Decode a [`ClipboardPayload`] into [`ClipboardContent`] (plain text, styled runs, HTML, files,
+/// image, link, and concealed flag). Returns `None` if no supported fields are present.
 pub fn payload_to_clipboard_content(payload: &ClipboardPayload) -> Option<ClipboardContent> {
     let plain = |text: String| ClipboardContent {
         plain_text: text.into(),
@@ -437,9 +359,7 @@ pub fn payload_to_clipboard_content(payload: &ClipboardPayload) -> Option<Clipbo
     }
     let concealed = is_concealed(payload);
     let mut content = text.unwrap_or_default();
-    // The markup NEXT to the runs: paragraphs, lists, quotes and links have
-    // nowhere to go in the runs, and a rich editor's paste (or a mail app's
-    // sanitizer) wants them.
+    // Preserve raw HTML markup alongside styled runs for elements that runs cannot represent (lists, links).
     content.html = html_flavour_of(payload).map(azul_css::AzString::from).into();
     content.files = files
         .into_iter()
@@ -452,9 +372,7 @@ pub fn payload_to_clipboard_content(payload: &ClipboardPayload) -> Option<Clipbo
     Some(content)
 }
 
-/// The text of `payload`'s plain-text flavour. The richest item of a payload that carries
-/// files or a link is their list, which has no text of its own, so the text that came with
-/// them is read here.
+/// Read the plain-text flavor directly (fallback when the richest item, e.g. file list, lacks text).
 fn plain_text_flavor_of(payload: &ClipboardPayload) -> Option<String> {
     let platform = payload.platform();
     let item = payload
@@ -470,10 +388,7 @@ fn plain_text_flavor_of(payload: &ClipboardPayload) -> Option<String> {
     }
 }
 
-/// Every local file `payload` carries, in the source's order: one per
-/// pasteboard item on macOS, the list of `CF_HDROP` or `text/uri-list`
-/// elsewhere. A URI that names no local file (an `smb://` share a file
-/// manager copied from) is not a path, and is left out.
+/// Extract local file paths in order (ignoring non-local URIs such as `smb://`).
 fn files_of(payload: &ClipboardPayload) -> Vec<String> {
     let platform = payload.platform();
     let mut files = Vec::new();
@@ -494,8 +409,7 @@ fn files_of(payload: &ClipboardPayload) -> Vec<String> {
     files
 }
 
-/// The image `payload` carries, as encoded bytes: the first of PNG, JPEG,
-/// GIF and TIFF the source offered, or a Windows bitmap encoded as PNG.
+/// Extract the first supported encoded image (PNG, JPEG, GIF, TIFF) or convert Windows DIB to PNG.
 fn image_of(payload: &ClipboardPayload) -> Option<Vec<u8>> {
     let platform = payload.platform();
     let preference = [
@@ -546,8 +460,7 @@ fn png_of_rgba(_rgba: rich_clipboard::RgbaImage) -> Option<Vec<u8>> {
     None
 }
 
-/// The link `payload` carries (`public.url`, `UniformResourceLocatorW`, a
-/// `text/uri-list` of a web address), as its address.
+/// Extract a URL from native link flavors or a single-URI Unix `text/uri-list`.
 fn link_of(payload: &ClipboardPayload) -> Option<String> {
     let platform = payload.platform();
     let fits = |i: &&rich_clipboard::ClipboardItem| i.bytes.len() as u64 <= MAX_FLAVOR_BYTES;
@@ -621,16 +534,10 @@ fn rich_text_to_content(rich: &RichText) -> ClipboardContent {
     }
 }
 
-/// What a node drag carries that another application can take when the
-/// drag leaves the window - files to drop on Finder or Explorer, text, an
-/// image - as clipboard content (the OS drag session is published like a
-/// copy). The drag data names its parts by MIME type, as the web's
-/// `dataTransfer` does: `text/uri-list` (files, as `file://` URIs),
-/// `text/plain`, `text/html`, `image/png` / `jpeg` / `gif` / `tiff`. `None`
-/// for a drag that carries only the app's own types: it stays inside the app.
+/// Convert external OS drag data (`text/uri-list`, `text/plain`, `text/html`, `image/*`) into
+/// [`ClipboardContent`]. Returns `None` if `data` contains only app-private MIME types.
 pub fn drag_data_to_clipboard_content(data: &azul_core::drag::DragData) -> Option<ClipboardContent> {
-    // The MIME names are the flavours' own names on X11 and Wayland, so the
-    // parts decode through the codecs a paste there takes.
+    // Decode MIME-named drag parts using the Unix/X11 clipboard codec path.
     let mut payload = ClipboardPayload::new(Platform::Unix);
     for part in data.data.as_ref() {
         let mime = part.mime_type.as_str();
@@ -680,9 +587,7 @@ mod tests {
         }
     }
 
-    /// Styled runs must survive azul → payload → azul: this is the round trip
-    /// a copy in one azul window and a paste in another takes, and it crosses
-    /// the wire as real RTF/HTML.
+    /// Verify styled runs survive the `ClipboardContent -> ClipboardPayload -> ClipboardContent` round-trip.
     #[test]
     fn styled_runs_round_trip_through_the_payload() {
         let content = ClipboardContent {
@@ -700,7 +605,7 @@ mod tests {
         assert!(runs[0].is_bold && !runs[1].is_bold);
         assert_eq!(runs[0].text.as_str(), "bold");
         assert_eq!(runs[1].text.as_str(), "plain");
-        // pt→px→pt conversion must not drift (16px = 12pt exactly).
+        // pt -> px -> pt conversion must not drift (16px = 12pt exactly).
         assert!((runs[0].font_size_px - 16.0).abs() < 0.01);
         assert_eq!(
             (runs[0].color.r, runs[0].color.g, runs[0].color.b),
@@ -708,10 +613,7 @@ mod tests {
         );
     }
 
-    /// A `ClipboardContent` whose runs disagree with its plain text (a
-    /// producer bug) must publish the PLAIN text, not the runs — receivers
-    /// must never paste different characters depending on the flavor they
-    /// picked.
+    /// Verify inconsistent styled runs fall back to publishing `plain_text`.
     #[test]
     fn inconsistent_runs_fall_back_to_plain_text() {
         let content = ClipboardContent {
@@ -726,8 +628,7 @@ mod tests {
         }
     }
 
-    /// Plain text through the whole seam: what every existing caller does
-    /// today, and what phase 1 must not change.
+    /// Verify plain text round-trips through `ClipboardPayload`.
     #[test]
     fn plain_text_round_trips_and_reduces() {
         let payload = payload_of_text("hello\nworld".to_owned()).expect("encodes");
@@ -740,8 +641,7 @@ mod tests {
         assert!(content.styled_runs.as_slice().is_empty());
     }
 
-    /// An unstyled `ClipboardContent` must encode as plain text, not as a
-    /// rich flavor claiming a fidelity it does not have.
+    /// Verify unstyled content encodes as plain text rather than a rich flavor.
     #[test]
     fn unstyled_content_encodes_as_plain_text() {
         let content = ClipboardContent {
@@ -756,10 +656,7 @@ mod tests {
         }
     }
 
-    /// E-PASTE: a paste keeps the HTML flavour NEXT to the plain text - the
-    /// markup as the source put it, which the styled runs cannot hold
-    /// (paragraphs, lists, links). What the default paste inserts, and what
-    /// an app's `Paste` callback (a mail app's sanitizer) reads.
+    /// Verify pasting preserves HTML markup alongside plain text.
     #[test]
     fn a_paste_keeps_the_html_flavour_next_to_the_plain_text() {
         let payload = ClipboardPayload::new(Platform::MacOs)
@@ -773,8 +670,7 @@ mod tests {
         );
     }
 
-    /// A copy whose content carries HTML publishes THAT as the HTML flavour
-    /// (next to the plain text), and it reads back as it was written.
+    /// Verify copying HTML publishes it as the HTML flavor alongside plain text.
     #[test]
     fn a_copy_with_html_publishes_it_as_the_html_flavour() {
         let content = ClipboardContent {
@@ -792,9 +688,7 @@ mod tests {
         );
     }
 
-    /// Three files copied in Finder are three pasteboard items, one
-    /// `public.file-url` each: a paste of them carries all three paths (the
-    /// URLs decoded), whatever else it carries.
+    /// Verify multi-item macOS `public.file-url` pasteboard entries decode to local file paths.
     #[test]
     fn files_copied_in_finder_paste_as_their_paths() {
         let mut payload = ClipboardPayload::new(Platform::MacOs);
@@ -840,8 +734,7 @@ mod tests {
         assert_eq!(back.plain_text.as_str(), "a b.png\nnotes.txt");
     }
 
-    /// A screenshot copied to the clipboard is an image and nothing else: the
-    /// paste carries its encoded bytes as the source offered them.
+    /// Verify an image payload decodes to its raw encoded bytes.
     #[test]
     fn an_image_on_the_pasteboard_pastes_as_its_bytes() {
         let png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
@@ -929,8 +822,7 @@ mod tests {
         assert_eq!(image.image.as_ref().map(|i| i.as_ref().to_vec()), Some(png.to_vec()));
     }
 
-    /// A drag that carries only the app's own type (a task moved between lists)
-    /// has nothing for another application: it stays a drag inside the app.
+    /// Verify drags carrying only app-private MIME types return `None`.
     #[test]
     fn a_drag_of_the_apps_own_data_stays_inside_the_app() {
         assert!(

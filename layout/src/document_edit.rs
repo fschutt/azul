@@ -40,24 +40,15 @@ pub struct AppliedEdit {
     /// Where the caret/anchor should land (passed through from the changeset
     /// - already expressed re-render-stably).
     pub resume: crate::managers::changeset::EditResumePoint,
-    /// The operation that undoes this one. `DomNodeId` fields are advisory
-    /// (they refer to the generation the ORIGINAL changeset was recorded
-    /// against); the structural payload (positions, ranges, fragments) is
-    /// what the undo path re-records.
+    /// Operation that undoes this edit; `DomNodeId` fields reflect the changeset's original generation while the structural payload (positions, ranges, fragments) is re-recorded on undo.
     pub inverse: DocumentOperation,
-    /// The resume point to re-record [`inverse`] WITH.
+    /// Resume point used when re-recording `inverse` so undo targets the exact nodes modified by the forward operation.
     ///
-    /// Index resolution is asymmetric - a split targets
-    /// `resume.node_path.last() - 1` while a merge keeps
-    /// `resume.node_path.last()` - so replaying the inverse with the
-    /// ORIGINAL resume point lands one node off and edits the wrong pair.
-    /// An application undoing an edit must not have to know that: this is
-    /// the resume point that makes `inverse` apply to exactly the nodes the
-    /// forward operation touched.
+    /// Compensates for asymmetric index resolution between splits (`resume.node_path.last() - 1`) and merges (`resume.node_path.last()`).
     pub inverse_resume: crate::managers::changeset::EditResumePoint,
 }
 
-/// Why an apply failed. Failures leave the tree UNCHANGED.
+/// Reason a document edit failed; failed edits leave the tree unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub enum DocumentEditError {
@@ -1143,23 +1134,27 @@ impl_result!(
     [Debug, Clone]
 );
 
-/// The two halves of [`split_dom_at_path`] as an ABI-crossable pair.
-///
-/// `head` = everything strictly BEFORE the addressed node (document order),
-/// `tail` = the addressed node and everything after it. An empty/invalid
-/// path yields the documented `split_dom_at_path` fallback in each half.
+/// FFI-safe pair containing the two halves returned by `split_dom_at_path`: `head` (everything strictly before the addressed node in document order) and `tail` (the addressed node and everything after it), using `split_dom_at_path`'s documented fallback on empty or invalid paths.
 #[repr(C)]
 #[derive(Debug)]
 pub struct DomSplit {
+    /// Prefix `Dom` subtree remaining before the split position.
     pub head: Dom,
+    /// Suffix `Dom` subtree separated after the split position.
     pub tail: Dom,
 }
 
 impl DomSplit {
-    /// [`split_dom_at_path`] for API consumers (the tuple return does not
-    /// cross the ABI): split `dom` at the root-to-node child-index `path` -
-    /// the same paths [`crate::solver3::paged_layout::StructuralBreak`]
-    /// carries and `PaginationSnapshot::break_path` hands out.
+    /// Splits `dom` at child-index `path` (such as a path from `PaginationSnapshot::break_path`).
+    ///
+    /// # Arguments
+    ///
+    /// * `dom` - Dom parameter (`*const Dom`, passed as `*const Dom`).
+    /// * `path` - Child-index path inside the tree (for example `[0, 2, 1]`).
+    ///
+    /// # Returns
+    ///
+    /// A new `DomSplit` instance initialized via `at_path` (for example `DomSplit::at_path(...)`).
     #[must_use]
     pub fn at_path(dom: &Dom, path: azul_css::corety::U32Vec) -> Self {
         let (head, tail) = split_dom_at_path(dom, path.as_ref());

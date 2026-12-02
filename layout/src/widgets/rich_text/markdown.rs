@@ -37,8 +37,16 @@ impl RichTextDoc {
         AzString::from(doc_to_markdown(self))
     }
 
-    /// A Markdown text read into a document (any `CommonMark` editor's
+    /// A Markdown text read into a document (any CommonMark editor's
     /// output; see the module docs).
+    ///
+    /// # Arguments
+    ///
+    /// * `markdown` - Markdown string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `RichTextDoc` instance initialized via `create_from_markdown` (for example `RichTextDoc::create_from_markdown(...)`).
     #[cfg(feature = "rich_text_markdown")]
     #[must_use]
     pub fn create_from_markdown(markdown: AzString) -> Self {

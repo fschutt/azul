@@ -4,9 +4,7 @@ pub use super::*;
 mod audit_tests {
     use super::*;
 
-    // AUDIT: FFI slice/str accessors must return an empty slice (not form a
-    // slice over a null/dangling ptr, which is UB) when handed a null or
-    // zero-length descriptor from C.
+    // FFI slice/str accessors must return an empty slice on null or zero-length descriptors.
     #[test]
     fn refstr_null_and_empty_is_empty_str() {
         let null = Refstr {
@@ -56,17 +54,8 @@ mod audit_tests {
 mod autotest_generated {
     use super::*;
 
-    // ---------------------------------------------------------------------
-    // Test scaffolding: a "null" GL context.
-    //
-    // Every field of `GenericGlContext` is a `*mut c_void` function pointer
-    // (780 of them, no other field types), and every gl-context-loader method
-    // null-checks its pointer and returns a default (0 / empty Vec / "") rather
-    // than calling through. So an all-zero context is a SAFE no-op GL driver:
-    // it lets us drive azul's whole wrapper surface off-GPU and assert how the
-    // wrappers behave when the driver hands back degenerate values -- which is
-    // exactly the "broken driver" path `is_gl_usable()` exists for.
-    // ---------------------------------------------------------------------
+    // Zeroed `GenericGlContext` scaffolding: every field is a `*mut c_void` function pointer,
+    // and `gl-context-loader` null-checks before calling, simulating a broken/no-op GL driver.
     fn null_gl() -> Rc<GenericGlContext> {
         // SAFETY: `GenericGlContext` is `repr(C)` and every field is a raw
         // pointer, for which the all-zero bit pattern (null) is valid.
@@ -113,10 +102,7 @@ mod autotest_generated {
         IndexBufferFormat::TriangleFan,
     ];
 
-    // =====================================================================
-    // Refstr / *VecRef / *VecRefMut -- FFI slice+str accessors
-    // (parsers: malformed / huge / boundary / unicode)
-    // =====================================================================
+    // Refstr / *VecRef / *VecRefMut FFI slice and string accessors
 
     #[test]
     fn refstr_roundtrips_unicode_multibyte_and_combining_marks() {
@@ -218,7 +204,7 @@ mod autotest_generated {
         .as_slice()
         .is_empty());
 
-        // ...and the same for the mutable variants, through BOTH accessors.
+        // ...and the same for the mutable variants through both accessors.
         let mut m64 = GLint64VecRefMut {
             ptr: core::ptr::null_mut(),
             len: GARBAGE_LEN,
@@ -385,9 +371,7 @@ mod autotest_generated {
         assert_eq!(got, strs);
     }
 
-    // =====================================================================
-    // GLsyncPtr (constructor + round-trip)
-    // =====================================================================
+    // GLsyncPtr
 
     #[test]
     fn glsync_ptr_roundtrips_null_and_nonnull() {
@@ -402,9 +386,7 @@ mod autotest_generated {
         assert!(p.run_destructor);
     }
 
-    // =====================================================================
-    // shader_with_glsl_version (parser: the `#version` line swap)
-    // =====================================================================
+    // shader_with_glsl_version
 
     #[cfg(feature = "std")]
     #[test]
@@ -428,8 +410,7 @@ mod autotest_generated {
     #[cfg(feature = "std")]
     #[test]
     fn shader_with_glsl_version_src_without_newline_is_kept_whole() {
-        // A src with NO newline has no first line to strip: body_start stays 0,
-        // so the version line is prepended and nothing is lost.
+        // Source without a newline has no first line to strip; prepend the version line intact.
         let out = shader_with_glsl_version(b"void main(){}", b"#version 150\n");
         assert_eq!(out, b"#version 150\nvoid main(){}".to_vec());
     }
@@ -460,7 +441,7 @@ mod autotest_generated {
         let out = shader_with_glsl_version(src, b"#version 100\n");
         assert_eq!(out, b"#version 100\n\xFF\xFE\x00\x80body".to_vec());
 
-        // A src that is ONLY invalid bytes with no newline is kept whole.
+        // Source containing only invalid UTF-8 bytes without a newline is kept whole.
         let out2 = shader_with_glsl_version(&[0xFF, 0xFE, 0x00], b"V\n");
         assert_eq!(out2, vec![b'V', b'\n', 0xFF, 0xFE, 0x00]);
     }
@@ -476,9 +457,7 @@ mod autotest_generated {
         assert!(out.ends_with(b"xxxx"));
     }
 
-    // =====================================================================
-    // glsl_version_candidates (invariants the version probe relies on)
-    // =====================================================================
+    // glsl_version_candidates
 
     #[test]
     fn glsl_version_candidates_are_wellformed_and_distinct() {
@@ -506,12 +485,12 @@ mod autotest_generated {
             }
         }
 
-        // The GL and GLES lists must be disjoint (a GLES driver rejects `#version 150`).
+        // GL and GLES candidate lists must be disjoint (GLES drivers reject `#version 150`).
         for g in glsl_version_candidates(GlType::Gl) {
             assert!(!glsl_version_candidates(GlType::Gles).contains(g));
         }
 
-        // Documented examples from the API docs: "150" (GL) and "300 es" (GLES).
+        // Pin the documented candidate prefixes ("150" for GL, "300 es" for GLES).
         let first_gl = core::str::from_utf8(glsl_version_candidates(GlType::Gl)[0]).unwrap();
         assert_eq!(first_gl.trim().trim_start_matches("#version "), "150");
         let first_es = core::str::from_utf8(glsl_version_candidates(GlType::Gles)[0]).unwrap();
@@ -524,9 +503,7 @@ mod autotest_generated {
         assert_eq!(GlType::from(GlContextGlType::GlEs), GlType::Gles);
     }
 
-    // =====================================================================
-    // GlContextPtr -- construction + the documented "unusable driver" fallback
-    // =====================================================================
+    // GlContextPtr construction and unusable-driver fallback
 
     #[test]
     fn gl_context_ptr_software_is_never_usable_and_has_no_shaders() {
@@ -543,11 +520,8 @@ mod autotest_generated {
 
     #[test]
     fn gl_context_ptr_hardware_with_broken_driver_falls_back_instead_of_panicking() {
-        // THE contract `is_gl_usable()` exists for: context creation "succeeds"
-        // but the driver compiles nothing. The probe must try every candidate
-        // version, fail them all, and leave every program id at 0 -- so the
-        // caller can fall back to CPU rendering -- rather than panicking or
-        // handing out a garbage program id.
+        // A driver that compiles no shaders must leave program IDs at 0 and report
+        // `is_gl_usable() == false` so callers fall back to CPU rendering.
         let ctx = GlContextPtr::new(RendererType::Hardware, null_gl());
         assert!(
             !ctx.is_gl_usable(),
@@ -565,8 +539,7 @@ mod autotest_generated {
 
     #[test]
     fn gl_context_ptr_get_type_defaults_to_desktop_gl_on_an_empty_version_string() {
-        // get_type() sniffs the GL_VERSION string for "OpenGL ES"; a driver that
-        // returns nothing must deterministically fall out as desktop Gl.
+        // `get_type()` sniffs `GL_VERSION` for "OpenGL ES" and defaults to desktop `Gl` when empty.
         assert_eq!(null_ctx().get_type(), GlType::Gl);
     }
 
@@ -593,9 +566,7 @@ mod autotest_generated {
 
     #[test]
     fn gl_context_ptr_gen_family_returns_empty_for_every_n_including_negatives() {
-        // A driver that generates nothing returns an EMPTY list. Callers index
-        // into this ([0] / .get(0).unwrap()), so the wrappers must at least not
-        // panic on the way out -- and must not choke on a negative/extreme n.
+        // Empty GL object lists and negative/extreme counts must return empty slices without panicking.
         let ctx = null_ctx();
         for n in [0, 1, -1, i32::MIN, i32::MAX] {
             assert!(ctx.gen_buffers(n).as_slice().is_empty(), "gen_buffers({n})");
@@ -699,13 +670,8 @@ mod autotest_generated {
 
     #[test]
     fn gl_context_ptr_read_pixels_sizes_the_buffer_from_the_dimensions() {
-        // NOTE: only SAFE (small, positive) dimensions are exercised here.
-        // Negative dimensions are a live hazard in this path -- see the report:
-        // gl-context-loader's read_pixels does
-        //   `vec![0; width as usize * height as usize * bit_depth]`
-        // BEFORE its null-pointer check, so a negative width sign-extends to
-        // ~usize::MAX and the multiply overflows (debug) / requests an
-        // exabyte-scale allocation (release). Deliberately not provoked.
+        // Only small positive dimensions are safe here: `gl-context-loader::read_pixels` allocates
+        // `width as usize * height as usize * bit_depth` before null-checking.
         let ctx = null_ctx();
         let px = ctx.read_pixels(0, 0, 2, 3, gl::RGBA, gl::UNSIGNED_BYTE);
         assert_eq!(
@@ -802,7 +768,7 @@ mod autotest_generated {
 
     #[test]
     fn gl_context_ptr_delete_family_accepts_empty_and_null_id_lists() {
-        // Deleting nothing must be a no-op, not an out-of-bounds read.
+        // Deleting an empty slice must be a no-op.
         let ctx = null_ctx();
         let empty: &[GLuint] = &[];
         ctx.delete_buffers(empty.into());
@@ -840,9 +806,7 @@ mod autotest_generated {
         });
     }
 
-    // =====================================================================
-    // VertexAttributeType / VertexAttribute / VertexLayout (numeric + invariants)
-    // =====================================================================
+    // VertexAttributeType / VertexAttribute / VertexLayout
 
     #[test]
     fn vertex_attribute_type_mem_size_matches_the_rust_type_it_names() {
@@ -912,9 +876,7 @@ mod autotest_generated {
         assert_eq!(attr(VertexAttributeType::Double, 4).get_stride(), 32);
         assert_eq!(attr(VertexAttributeType::UnsignedByte, 3).get_stride(), 3);
 
-        // The LARGEST item_count that does not overflow `mem_size * item_count`.
-        // (NOTE: get_stride() is a plain `*`, so an item_count above this bound
-        // overflow-panics in debug / wraps in release -- see the report.)
+        // Largest `item_count` that avoids `mem_size * item_count` overflow in `get_stride()`.
         for t in ALL_ATTRIB_TYPES {
             let max_items = usize::MAX / t.get_mem_size();
             assert_eq!(
@@ -977,16 +939,12 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
-    // Uniform / UniformType (NaN semantics feed GlShader::draw's dedupe)
-    // =====================================================================
+    // Uniform / UniformType
 
     #[test]
     fn uniform_type_nan_never_equals_itself_so_draw_always_reuploads_it() {
-        // GlShader::draw skips re-setting a uniform when
-        // `current_uniforms[i] != Some(uniform.uniform_type)`. With a NaN payload
-        // that comparison is ALWAYS unequal, so a NaN uniform is re-uploaded on
-        // every buffer -- correct (never stale), just not deduped. Pin it.
+        // `UniformType::Float(NaN)` compares unequal to itself, so `GlShader::draw` always
+        // re-uploads NaN uniforms rather than deduplicating them.
         let nan = UniformType::Float(f32::NAN);
         assert_ne!(nan, UniformType::Float(f32::NAN));
         assert_ne!(Some(nan), Some(nan));
@@ -994,9 +952,7 @@ mod autotest_generated {
         let nan_vec = UniformType::FloatVec4([f32::NAN, 0.0, 0.0, 0.0]);
         assert_ne!(nan_vec, nan_vec);
 
-        // The flip side: +0.0 and -0.0 compare EQUAL, so a -0.0 -> +0.0 change is
-        // deduped away and never re-uploaded. Harmless for a uniform, but pinned
-        // so a change in semantics is visible.
+        // `+0.0` and `-0.0` compare equal, so a sign-only change is deduplicated.
         assert_eq!(UniformType::Float(0.0), UniformType::Float(-0.0));
 
         // Integer uniforms have no such wrinkle: they dedupe exactly.
@@ -1033,15 +989,11 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
-    // GlShader -- the no-shader-compiler error path
-    // =====================================================================
+    // GlShader error paths
 
     #[test]
     fn gl_shader_new_reports_no_shader_compiler_instead_of_panicking() {
-        // A driver that reports no shader compiler (GL_SHADER_COMPILER == FALSE)
-        // must produce a clean Err -- for ANY source, including empty, garbage,
-        // unicode and very large ones.
+        // Missing shader compiler (`GL_SHADER_COMPILER == GL_FALSE`) must return `Err` without panicking.
         let ctx = null_ctx();
         let huge = "x".repeat(200_000);
         for (vert, frag) in [
@@ -1090,9 +1042,7 @@ mod autotest_generated {
             .contains("doesn't include a shader compiler"));
     }
 
-    // =====================================================================
-    // Texture -- getters, refcounting, and the degenerate-driver paths
-    // =====================================================================
+    // Texture getters, refcounting, and degenerate-driver paths
 
     #[test]
     fn texture_descriptor_mirrors_the_texture_including_extreme_sizes() {
@@ -1213,12 +1163,8 @@ mod autotest_generated {
 
     #[test]
     fn texture_copy_to_raw_image_returns_a_null_image_on_every_degenerate_input() {
-        // The `w <= 0 || h <= 0` guard is load-bearing: size is a u32 but is cast
-        // to i32 for glReadPixels, so a width >= 2^31 goes NEGATIVE. Without the
-        // guard that reaches gl-context-loader's
-        //   `vec![0; width as usize * height as usize * bit_depth]`
-        // which sign-extends the negative width to ~usize::MAX -> overflow panic
-        // (debug) / exabyte allocation (release). Prove the guard holds.
+        // `w <= 0 || h <= 0` guards `u32 -> i32` conversion for `glReadPixels` so widths >= 2^31
+        // do not sign-extend negatively inside `gl-context-loader`.
         let is_null_image = |img: &RawImage| img.width == 0 && img.height == 0;
 
         // texture id 0 -> null image
@@ -1228,7 +1174,7 @@ mod autotest_generated {
         assert!(is_null_image(&test_texture(1, 16, 0).copy_to_raw_image()));
         assert!(is_null_image(&test_texture(1, 0, 16).copy_to_raw_image()));
 
-        // u32::MAX / 2^31 both cast to a NEGATIVE i32 and MUST be caught by the guard.
+        // `u32::MAX` and `2^31` cast to negative `i32` and must be caught by the guard.
         assert!(is_null_image(
             &test_texture(1, u32::MAX, u32::MAX).copy_to_raw_image()
         ));
@@ -1244,17 +1190,12 @@ mod autotest_generated {
     #[test]
     #[should_panic(expected = "called `Option::unwrap()` on a `None` value")]
     fn texture_clear_panics_when_the_driver_allocates_no_framebuffer() {
-        // DOCUMENTED panic: "Panics if no framebuffer/depthbuffer was allocated
-        // (the GL object lists are empty)." A driver that generates nothing makes
-        // gen_framebuffers(1) return an EMPTY list, so `.get(0).unwrap()` panics.
-        // Pinned as documented behavior -- note that the sibling paths
-        // (paint_stroke / copy_to_raw_image) degrade gracefully instead.
+        // Documented panic when `gen_framebuffers` returns an empty list (unlike `paint_stroke`
+        // and `copy_to_raw_image`, which degrade gracefully).
         test_texture(1, 4, 4).clear();
     }
 
-    // =====================================================================
     // VertexArrayObject / VertexBuffer
-    // =====================================================================
 
     #[test]
     fn vertex_array_object_clone_and_drop_share_one_refcount() {
@@ -1333,8 +1274,7 @@ mod autotest_generated {
     #[test]
     #[should_panic(expected = "called `Option::unwrap()` on a `None` value")]
     fn vertex_buffer_new_panics_when_the_driver_allocates_no_vao() {
-        // DOCUMENTED panic: "Panics if the GL driver failed to create the
-        // vertex-array/buffer objects (the returned id lists are empty)."
+        // Documented panic when GL fails to allocate VAO/VBO IDs.
         let verts = [TestVertex { _xy: [0.0, 0.0] }];
         let _ = VertexBuffer::new(
             null_ctx(),
@@ -1348,10 +1288,8 @@ mod autotest_generated {
 
 #[cfg(test)]
 mod gl_state_restore_tests {
-    //! What the texture helpers leave bound: a renderer (WebRender, a canvas
-    //! callback) that had a texture or a framebuffer bound finds it bound
-    //! again. They read the bindings with the `*_BINDING` names; asking for
-    //! `GL_TEXTURE_2D` is an error in a core profile and answers nothing.
+    //! Verifies texture helpers restore pre-existing texture and framebuffer bindings via
+    //! `*_BINDING` queries (avoiding `GL_TEXTURE_2D`, which errors in core profiles).
 
     use core::cell::RefCell;
 
@@ -1475,9 +1413,8 @@ mod gl_state_restore_tests {
 
 #[cfg(test)]
 mod paint_stroke_state_tests {
-    //! A brush stroke on a texture leaves the GL state as the renderer had it, sets its attribute arrays on a
-    //! vertex array of its own, and composites as premultiplied alpha. The driver here is a fake that tracks
-    //! the state the stroke touches.
+    //! Verifies brush strokes preserve GL state, bind their own VAO attributes, and composite
+    //! premultiplied alpha against a mock GL driver.
 
     use core::cell::RefCell;
 
@@ -1710,7 +1647,7 @@ mod paint_stroke_state_tests {
         gl
     }
 
-    /// A context whose brush shader is program 77 (the driver here compiles nothing).
+    /// Mock GL context with brush shader program 77 (without shader compilation).
     fn painting_context() -> GlContextPtr {
         GlContextPtr {
             ptr: ManuallyDrop::new(Box::new(Rc::new(GlContextPtrInner {
@@ -1808,9 +1745,7 @@ mod paint_stroke_state_tests {
         with(|g| g.clone())
     }
 
-    /// A stroke that lies off the texture draws no dab and sets nothing up on the driver: before, a dab was drawn
-    /// along the whole of it, one buffer upload and one draw call each (6001 for 6,000 px), every one of them
-    /// outside the texture.
+    /// Off-texture brush strokes emit zero dabs and issue no GL buffer uploads or draw calls.
     #[test]
     fn a_stroke_off_the_texture_draws_nothing_and_sets_nothing_up() {
         for (x0, y0, x1, y1) in [
@@ -1844,8 +1779,7 @@ mod paint_stroke_state_tests {
         }
     }
 
-    /// A stroke on the texture draws every dab of it (the guard of the change above: nothing in view is dropped), and
-    /// a stroke shorter than a step draws its one dab.
+    /// In-bounds brush strokes emit all dabs, and sub-step strokes emit a single dab.
     #[test]
     fn a_stroke_on_the_texture_draws_every_dab_of_it() {
         // 32 px at a step of 1 px: 33 dabs, as before.
@@ -1857,8 +1791,7 @@ mod paint_stroke_state_tests {
         assert!((34..=40).contains(&enters.dabs.len()), "{} dabs", enters.dabs.len());
     }
 
-    /// A stroke with an end that is not a number or not finite draws nothing (a NaN length made one dab of NaN
-    /// corners, an infinite one two billion).
+    /// Brush strokes with NaN or infinite endpoints emit zero dabs.
     #[test]
     fn a_stroke_that_is_not_finite_draws_nothing() {
         for (x0, y0, x1, y1) in [
@@ -1871,7 +1804,7 @@ mod paint_stroke_state_tests {
         }
     }
 
-    /// One dab of a soft brush with its centre at texture row `y` of a 64 x 32 texture.
+    /// Single dab of a soft brush centered at texture row `y` of a 64x32 texture.
     fn dab_at(y: f32) -> [f32; 16] {
         with(|g| *g = renderers());
         let mut texture = Texture::create(

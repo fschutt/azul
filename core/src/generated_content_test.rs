@@ -1,16 +1,13 @@
-//! What `content: counter(page)` says: the page counters of paged media are not
-//! counters of the document, so they render 0 - and the engine tells the one
-//! who wrote them.
+//! Tests for paged-media page counter diagnostics in CSS `content` (`counter(page)` / `counter(pages)`),
+//! verifying they evaluate to `0` and emit a diagnostic unless shadowed by a document counter.
 
 use super::*;
 
 /// What every report of a page counter says.
 const FINDING: &str = "in `content` renders 0";
 
-/// Whether the engine reported `function(counter)`: the report starts with the
-/// function and the counter it is about. The bare name proves nothing - the hint
-/// every report ends with names `counter(page)`, so a report of `counter(pages)`
-/// holds it too.
+/// Returns whether a diagnostic was recorded for `function(counter)`, matching the prefix
+/// so the trailing hint mentioning `counter(page)` does not trigger false positives on `counter(pages)`.
 fn reported(function: &str, counter: &str) -> bool {
     crate::diagnostics::any_contains(&alloc::format!(
         "[azul][content] {function}({counter}) {FINDING}"
@@ -31,7 +28,7 @@ fn quiet_diagnostics() -> std::sync::MutexGuard<'static, ()> {
     lock
 }
 
-/// The silent zero this replaces: "Page 0 of 0" on every page, and nothing said.
+/// Verifies `counter(page)` and `counter(pages)` render as `0` and emit separate diagnostics.
 #[test]
 fn page_and_pages_render_zero_and_say_so() {
     let _lock = quiet_diagnostics();
@@ -80,8 +77,7 @@ fn counters_of_page_say_so_too() {
     assert!(reported("counters", "page"), "{:?}", crate::diagnostics::recorded());
 }
 
-/// A document that counts something of its own and calls it `page` has the
-/// counter: nothing is missing, nothing is reported.
+/// Verifies a document-defined `page` counter resolves to its value without emitting a diagnostic.
 #[test]
 fn a_counter_the_document_made_is_not_reported() {
     let _lock = quiet_diagnostics();

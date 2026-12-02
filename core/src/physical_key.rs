@@ -1,23 +1,10 @@
-//! Scancode -> [`PhysicalKey`] tables, one per platform convention.
+//! Scancode-to-[`PhysicalKey`] lookup tables by platform convention.
 //!
-//! `ScanCode` already carried the physical key as a raw `u32` on every
-//! backend, so nothing new has to be plumbed to fill
-//! `KeyboardState.current_physical_key` — what was missing is the tables that
-//! turn a platform-specific number into a name an application can match on.
+//! - `from_evdev`: Linux evdev codes (used by Wayland, Android, and X11 via `keycode - 8`).
+//! - `from_windows_scancode`: PS/2 set-1 scancodes (`WM_KEYDOWN` `lParam`, with bit 24 as `extended`).
+//! - `from_macos_keycode`: Carbon virtual keycodes (`NSEvent.keyCode`, positional despite the name).
 //!
-//! Three conventions cover every backend the engine has:
-//!
-//! * **evdev** (`from_evdev`) — Wayland's `wl_keyboard.key` IS an evdev code, X11 keycodes are
-//!   `evdev + 8`, and Android's `KeyEvent` scan code is evdev too. One table serves all three.
-//! * **PS/2 set 1** (`from_windows_scancode`) — what `WM_KEYDOWN`'s `lParam` carries, where the
-//!   `E0` prefix (bit 24 of `lParam`) is what separates NumpadEnter from Enter, ControlRight from
-//!   ControlLeft, and the arrow cluster from the numpad.
-//! * **Carbon virtual keycodes** (`from_macos_keycode`) — `NSEvent.keyCode`. These are POSITIONAL
-//!   despite the name; `kVK_ANSI_A` is the position, not the letter.
-//!
-//! Every table returns [`PhysicalKey::Unidentified`] for a code it does not
-//! name, which is a value the enum carries precisely so that an unknown key is
-//! reported honestly rather than guessed at or dropped.
+//! Unmapped hardware codes return [`PhysicalKey::Unidentified`].
 
 use crate::window::PhysicalKey;
 
@@ -200,9 +187,8 @@ impl PhysicalKey {
 
     /// PS/2 set-1 scancode -> position, as `WM_KEYDOWN` reports it.
     ///
-    /// `extended` is `lParam` bit 24 (the `E0` prefix). It is not optional
-    /// detail: without it Enter and `NumpadEnter`, `ControlLeft` and `ControlRight`,
-    /// and the whole arrow cluster versus the numpad are the SAME scancode.
+    /// `extended` is `lParam` bit 24 (the `E0` prefix). Without it, `Enter` and `NumpadEnter`,
+    /// `ControlLeft` and `ControlRight`, and the arrow cluster versus the numpad share the same scancode.
     #[must_use]
     // One arm per hardware code, and the code IS the documentation: collapsing
     // arms to get under the line count would hide which scancodes map where,
@@ -358,9 +344,8 @@ impl PhysicalKey {
 
     /// Carbon virtual keycode (`NSEvent.keyCode`) -> position.
     ///
-    /// Cross-checked entry by entry against
-    /// `macos_keycode_to_virtual_key`, the table this codebase already
-    /// trusts for the LOGICAL key; the two agree on every code both name.
+    /// Cross-checked entry by entry against `macos_keycode_to_virtual_key` (the logical key
+    /// mapping); the two agree on every code both name.
     #[must_use]
     // One arm per hardware code, and the code IS the documentation: collapsing
     // arms to get under the line count would hide which scancodes map where,
@@ -510,9 +495,7 @@ impl PhysicalKey {
 mod tests {
     use super::*;
 
-    /// The same physical key must get the same name from every platform's
-    /// table — that is the entire point of the enum, and a table typo would
-    /// otherwise only show up as a wrong binding on one OS.
+    /// Verifies that each physical key maps to the same variant across all platform tables.
     #[test]
     fn the_same_position_gets_the_same_name_on_every_platform() {
         // (name, evdev, windows set-1, macOS Carbon)
@@ -561,8 +544,7 @@ mod tests {
         }
     }
 
-    /// Without the `E0` prefix these pairs are the SAME scancode, so dropping
-    /// `extended` would silently merge them.
+    /// Verifies that the extended (`E0`) bit separates scancodes shared between clusters.
     #[test]
     fn the_windows_extended_bit_separates_the_duplicated_scancodes() {
         let pairs: &[(u32, PhysicalKey, PhysicalKey)] = &[
@@ -595,7 +577,7 @@ mod tests {
     }
 
     /// An unknown code is reported as unidentified, never guessed at and never
-    /// silently turned into a neighbouring key.
+    /// silently turned into a neighboring key.
     #[test]
     fn an_unnamed_code_is_unidentified() {
         assert_eq!(PhysicalKey::from_evdev(0), PhysicalKey::Unidentified);
@@ -634,8 +616,7 @@ mod tests {
         assert_eq!(PhysicalKey::from_x11_keycode(9), PhysicalKey::Escape); // evdev 1
     }
 
-    /// Left and right modifiers are distinct positions — the reason
-    /// `PhysicalKey` splits them where `KeyModifiers` deliberately does not.
+    /// Left and right modifier keys map to distinct `PhysicalKey` variants (unlike `KeyModifiers`).
     #[test]
     fn left_and_right_modifiers_are_distinct_positions() {
         assert_ne!(PhysicalKey::from_evdev(29), PhysicalKey::from_evdev(97));

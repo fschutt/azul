@@ -9,9 +9,7 @@ use crate::{
 
 // +spec:overflow:647a7b - overflow property (visible/hidden/clip/scroll/auto),
 // overflow-clip-margin, text-overflow defined in CSS Overflow 3
-/// Represents an `overflow-x` or `overflow-y` property.
-///
-/// Determines what to do when content overflows an element's box.
+/// Represents an `overflow-x` or `overflow-y` property. Determines what to do when content overflows an element's box.
 // +spec:overflow:3526f7 - overflow property with scroll/clip/hidden/visible/auto values
 // +spec:overflow:36c4f6 - overflow-x/overflow-y properties with clip value
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -19,7 +17,7 @@ use crate::{
 pub enum LayoutOverflow {
     /// Always shows a scroll bar, overflows on scroll.
     Scroll,
-    /// Shows a scroll bar only when content overflows.
+    /// Shows a scroll bar only when content overflows. This is the default.
     Auto,
     /// Clips overflowing content. The rest of the content will be invisible.
     Hidden,
@@ -70,20 +68,18 @@ impl LayoutOverflow {
 
     // +spec:overflow:3be57c - overflow:hidden disables user scrolling but programmatic scrolling
     // still works
-    /// Does this value establish a SCROLL CONTAINER (css-overflow-3 §3.1)?
+    /// Returns whether this value establishes a scroll container per CSS Overflow 3 section 3.1.
     ///
-    /// `hidden`, `scroll` and `auto` all do — an `overflow: hidden` box is
-    /// programmatically scrollable (scrollIntoView, scroll offsets set from
-    /// callbacks) even though its user-facing scrolling UI is disabled.
-    /// `visible` and `clip` do not scroll at all.
+    /// `hidden`, `scroll`, and `auto` create a scroll container (supporting programmatic scrolling
+    /// such as `scrollIntoView`), whereas `visible` and `clip` do not.
     #[must_use]
     pub const fn is_scroll_container(&self) -> bool {
         matches!(self, Self::Hidden | Self::Scroll | Self::Auto)
     }
 
-    /// Does this value allow scrolling DIRECTLY TRIGGERED BY THE USER
-    /// (wheel, trackpad, scrollbar drag, keyboard)? `hidden` does not —
-    /// only programmatic scrolling reaches it.
+    /// Returns whether user input (wheel, trackpad, scrollbar drag, keyboard) can scroll this box.
+    ///
+    /// Returns `true` only for `scroll` and `auto`; `hidden` permits programmatic scrolling only.
     #[must_use]
     pub const fn allows_user_scrolling(&self) -> bool {
         matches!(self, Self::Scroll | Self::Auto)
@@ -103,7 +99,7 @@ impl LayoutOverflow {
     }
 
     // +spec:overflow:833078 - visible/clip compute to auto/hidden if other axis is scrollable
-    /// Resolves the computed value per CSS Overflow 3 § 3.1:
+    /// Resolves the computed value per CSS Overflow 3 section 3.1:
     /// visible/clip values compute to auto/hidden (respectively)
     /// if the other axis is neither visible nor clip.
     #[must_use]
@@ -153,6 +149,7 @@ impl_display! { LayoutOverflowParseError<'a>, {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum LayoutOverflowParseErrorOwned {
+    /// Invalid or unrecognized `layout overflow` token.
     InvalidValue(AzString),
 }
 
@@ -246,6 +243,7 @@ impl_display! { StyleScrollbarGutterParseError<'a>, {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleScrollbarGutterParseErrorOwned {
+    /// Invalid or unrecognized `style scrollbar gutter` token.
     InvalidValue(AzString),
 }
 
@@ -291,20 +289,16 @@ pub fn parse_style_scrollbar_gutter(
 // -- StyleTextOverflow --
 // +spec:overflow:647a7b - text-overflow property defined in CSS Overflow 3
 
-/// Represents the `text-overflow` CSS property.
+/// CSS `text-overflow` property specifying how clipped inline overflow is indicated at the end of a line box (`clip`, `ellipsis`, etc.).
 ///
-/// Determines how inline content that is clipped (because the block container
-/// has `overflow` other than `visible`) is signaled to the user at the end of
-/// the line box.
-///
-/// CSS Overflow Module Level 3 §5: <https://www.w3.org/TR/css-overflow-3/#text-overflow>
+/// - Applies when the block container has `overflow` other than `visible`; follows CSS Overflow Module Level 3 Section 5 (<https://www.w3.org/TR/css-overflow-3/#text-overflow>).
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum StyleTextOverflow {
     /// Clip the inline content at the edge of its line box. This is the initial value.
     #[default]
     Clip,
-    /// Render an ellipsis (`…`, U+2026) to represent clipped inline content.
+    /// Render an ellipsis (`...`, U+2026) to represent clipped inline content.
     Ellipsis,
 }
 
@@ -337,6 +331,7 @@ impl_display! { StyleTextOverflowParseError<'a>, {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleTextOverflowParseErrorOwned {
+    /// Invalid or unrecognized `style text overflow` token.
     InvalidValue(AzString),
 }
 
@@ -380,10 +375,7 @@ pub fn parse_style_text_overflow(
 // -- VisualBox --
 
 // +spec:overflow:f6955f - box edge origin for overflow-clip-margin
-/// Represents the `<visual-box>` value used as the overflow clip edge origin.
-///
-/// Specifies which box edge to use as the starting point for the clip region.
-/// Defaults to `padding-box` per CSS Overflow Module Level 3.
+/// CSS `<visual-box>` edge reference (`padding-box` by default per CSS Overflow Module Level 3) used as the origin for overflow clipping.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum VisualBox {
@@ -408,11 +400,9 @@ impl PrintAsCssValue for VisualBox {
 
 // -- StyleOverflowClipMargin --
 
-/// Represents the `overflow-clip-margin` CSS property.
+/// CSS `overflow-clip-margin` property specifying how far past the clip edge content may paint before clipping under `overflow: clip`.
 ///
-/// Determines how far outside the element's box the content may paint
-/// before being clipped when `overflow: clip` is used.
-/// Syntax: `<visual-box> || <length [0,∞]>`
+/// - Syntax: `<visual-box> || <length [0, infinity]>`.
 // +spec:overflow:455786 - overflow-clip-margin has no effect on hidden/scroll, only on clip
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
@@ -454,6 +444,7 @@ impl_display! { StyleOverflowClipMarginParseError<'a>, {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleOverflowClipMarginParseErrorOwned {
+    /// Invalid or unrecognized `style overflow clip margin` token.
     InvalidValue(AzString),
 }
 
@@ -482,7 +473,7 @@ impl StyleOverflowClipMarginParseErrorOwned {
 #[cfg(feature = "parser")]
 /// Parses a `StyleOverflowClipMargin` from a string slice.
 ///
-/// Syntax: `<visual-box> || <length [0,∞]>`
+/// Syntax: `<visual-box> || <length [0, inf]>`
 /// The `<visual-box>` defaults to `padding-box` if omitted.
 /// The `<length>` defaults to `0px` if omitted.
 /// # Errors
@@ -522,15 +513,9 @@ pub fn parse_style_overflow_clip_margin(
 
 // -- StyleClipRect --
 
-/// Represents the deprecated CSS `clip` property value `rect(top, right, bottom, left)`.
+/// Deprecated CSS `clip: rect(top, right, bottom, left)` value (negative lengths allowed).
 ///
-/// Each edge can be a length or `auto`. When `auto`, the edge matches the
-/// element's generated border box edge:
-/// - `auto` for top/left = 0
-/// - `auto` for bottom = used height + vertical padding + vertical border
-/// - `auto` for right = used width + horizontal padding + horizontal border
-///
-/// Negative lengths are permitted.
+/// - `auto` edges resolve to the element's border box edges: `0` for `top`/`left`, `used_height + vertical_padding + vertical_border` for `bottom`, and `used_width + horizontal_padding + horizontal_border` for `right`.
 // +spec:overflow:297dc3 - clip rect() auto values resolve to border box edges
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
@@ -616,6 +601,7 @@ impl_display! { StyleClipRectParseError<'a>, {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleClipRectParseErrorOwned {
+    /// Invalid or unrecognized `style clip rect` token.
     InvalidValue(AzString),
 }
 
@@ -657,9 +643,9 @@ fn parse_clip_edge(token: &str) -> Result<OptionF32, StyleClipRectParseError<'_>
 /// Parses a `StyleClipRect` from a string slice.
 ///
 /// Accepts:
-/// - `auto` — equivalent to `rect(auto, auto, auto, auto)`.
-/// - `rect(<top>, <right>, <bottom>, <left>)` — comma-separated form.
-/// - `rect(<top> <right> <bottom> <left>)` — legacy space-separated form.
+/// - `auto` - equivalent to `rect(auto, auto, auto, auto)`.
+/// - `rect(<top>, <right>, <bottom>, <left>)` - comma-separated form.
+/// - `rect(<top> <right> <bottom> <left>)` - legacy space-separated form.
 ///
 /// Each edge is either `auto` or a `<length>`. Negative lengths are permitted.
 /// # Errors
@@ -853,10 +839,7 @@ mod autotest_generated {
     use super::*;
     use crate::props::basic::{length::SizeMetric, pixel::PixelValue};
 
-    // ---------------------------------------------------------------------
-    // Variant tables. Each is kept honest by an exhaustive `match` below:
-    // adding a variant to the enum stops the index fn from compiling.
-    // ---------------------------------------------------------------------
+    // Variant tables kept exhaustive by match below.
 
     const ALL_OVERFLOW: [LayoutOverflow; 5] = [
         LayoutOverflow::Scroll,
@@ -904,8 +887,8 @@ mod autotest_generated {
         }
     }
 
-    /// A value is "scrollable" (per CSS Overflow 3 § 3.1) when it is neither
-    /// `visible` nor `clip` — i.e. it establishes a scroll container.
+    /// A value is "scrollable" (per CSS Overflow 3 section 3.1) when it is neither
+    /// `visible` nor `clip` (i.e. it establishes a scroll container).
     const fn is_scrollable(o: LayoutOverflow) -> bool {
         !matches!(o, LayoutOverflow::Visible | LayoutOverflow::Clip)
     }
@@ -923,9 +906,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // LayoutOverflow — predicates & invariants
-    // ---------------------------------------------------------------------
+    // LayoutOverflow - predicates & invariants
 
     #[test]
     fn needs_scrollbar_truth_table_is_monotone_in_currently_overflowing() {
@@ -940,8 +921,7 @@ mod autotest_generated {
                 "{o:?} shows a scrollbar when idle but hides it when overflowing"
             );
 
-            // Only `scroll` shows a scrollbar unconditionally; only `auto`
-            // reacts to the flag; nothing else ever shows one.
+            // Only `scroll` shows a scrollbar unconditionally; `auto` reacts to overflow; other variants never do.
             let (expect_idle, expect_overflowing) = match o {
                 LayoutOverflow::Scroll => (true, true),
                 LayoutOverflow::Auto => (false, true),
@@ -1006,9 +986,7 @@ mod autotest_generated {
         assert!(!d.needs_scrollbar(true));
     }
 
-    // ---------------------------------------------------------------------
-    // LayoutOverflow::resolve_computed — CSS Overflow 3 § 3.1
-    // ---------------------------------------------------------------------
+    // LayoutOverflow::resolve_computed - CSS Overflow 3 § 3.1
 
     #[test]
     fn resolve_computed_is_identity_when_the_other_axis_is_not_scrollable() {
@@ -1107,9 +1085,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
     // parse_layout_overflow
-    // ---------------------------------------------------------------------
 
     #[test]
     fn layout_overflow_round_trips_through_print_as_css_value() {
@@ -1129,8 +1105,8 @@ mod autotest_generated {
 
     #[test]
     fn parse_layout_overflow_treats_overlay_as_a_one_way_alias_of_auto() {
-        // "overlay" is a legacy alias that parses to Auto but is never printed,
-        // so the round-trip is stable only after the first normalisation.
+        // "overlay" is a legacy alias that parses to Auto but prints as "auto",
+        // so round-trips stabilize after the first normalization.
         assert_eq!(
             parse_layout_overflow("overlay").unwrap(),
             LayoutOverflow::Auto
@@ -1173,10 +1149,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_layout_overflow_is_ascii_case_sensitive() {
-        // NOTE: CSS keywords are ASCII case-insensitive, but this parser only
-        // accepts the lowercase spelling (property *names* are lowercased
-        // upstream, values are not). Characterised here so a future fix has to
-        // update the test deliberately.
+        // CSS keywords are ASCII case-insensitive, but this parser currently accepts lowercase only.
         for input in [
             "SCROLL", "Scroll", "sCrOlL", "AUTO", "Hidden", "VISIBLE", "Clip",
         ] {
@@ -1264,9 +1237,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
     // parse_style_scrollbar_gutter
-    // ---------------------------------------------------------------------
 
     #[test]
     fn scrollbar_gutter_round_trips_through_print_as_css_value() {
@@ -1287,10 +1258,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_style_scrollbar_gutter_matches_the_keyword_string_verbatim() {
-        // The parser compares the whole trimmed string, so it accepts exactly
-        // one ASCII space between `stable` and `both-edges`. Per the grammar
-        // (`auto | stable && both-edges?`) the reversed order and collapsed
-        // runs of whitespace should also be legal — characterising the gap.
+        // Currently requires a single ASCII space between `stable` and `both-edges` (pinned behavior).
         assert_eq!(
             parse_style_scrollbar_gutter("stable both-edges").unwrap(),
             StyleScrollbarGutter::StableBothEdges
@@ -1357,9 +1325,7 @@ mod autotest_generated {
         assert!(parse_style_scrollbar_gutter(&nested).is_err());
     }
 
-    // ---------------------------------------------------------------------
     // parse_style_overflow_clip_margin
-    // ---------------------------------------------------------------------
 
     #[test]
     fn parse_style_overflow_clip_margin_accepts_either_component_in_either_order() {
@@ -1425,9 +1391,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_style_overflow_clip_margin_accepts_out_of_range_lengths() {
-        // The declared syntax is `<visual-box> || <length [0,∞]>`: negatives and
-        // percentages are invalid CSS. The parser delegates to parse_pixel_value
-        // and clamps nothing, so both are accepted. Characterised, not endorsed.
+        // Delegates to `parse_pixel_value` without clamping negatives or percentages (pinned behavior).
         let neg = parse_style_overflow_clip_margin("-5px").unwrap();
         assert!(neg.inner.number.get() < 0.0);
 
@@ -1443,10 +1407,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_style_overflow_clip_margin_saturates_nan_and_infinity() {
-        // Rust's f32 parser accepts "NaN"/"inf", so these reach PixelValue.
-        // FloatValue stores milli-units in an isize: NaN saturates to 0 and the
-        // infinities to the isize bounds — no non-finite value can escape into
-        // layout, which is the property that actually matters.
+        // `FloatValue` stores milli-units in `isize`, saturating NaN to 0 and infinities to bounds.
         let nan = parse_style_overflow_clip_margin("NaN").unwrap();
         assert!(!nan.inner.number.get().is_nan());
         assert_eq!(nan.inner.number.get(), 0.0);
@@ -1508,10 +1469,7 @@ mod autotest_generated {
 
     #[test]
     fn overflow_clip_margin_zero_length_prints_only_the_box_and_forgets_the_unit() {
-        // A zero length is elided from the printed form, so its unit is lost on
-        // the way back (0em == 0px semantically, so this is benign — but the
-        // struct is *not* preserved bit-for-bit, which a naive round-trip
-        // assertion would trip over).
+        // Zero lengths omit units when formatted, so `0em` round-trips as `0px` (semantically equal).
         let zero_em = StyleOverflowClipMargin {
             clip_edge: VisualBox::ContentBox,
             inner: PixelValue::const_em(0),
@@ -1548,9 +1506,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
     // parse_clip_edge (private)
-    // ---------------------------------------------------------------------
 
     #[test]
     fn parse_clip_edge_auto_is_ascii_case_insensitive_and_trimmed() {
@@ -1569,9 +1525,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_clip_edge_silently_discards_the_unit() {
-        // BUG (characterised): the edge keeps only `PixelValue::number`, so the
-        // metric is thrown away — `rect(5em, ...)` is treated as 5 *pixels*, and
-        // percentages (invalid for `clip`) are accepted as raw numbers.
+        // Pinned behavior: edges retain only `PixelValue::number`, discarding units (`5em` -> `5px`).
         for input in [
             "5px", "5em", "5rem", "5pt", "5in", "5cm", "5mm", "5vw", "5vh", "5%",
         ] {
@@ -1589,8 +1543,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_clip_edge_quantises_to_thousandths_and_normalises_negative_zero() {
-        // FloatValue is a fixed-point isize in milli-units, rounded to the
-        // nearest (A2-cpu-24: it was cut off, and 1.9999px read 1.999).
+        // `FloatValue` stores milli-units in `isize`, rounded to the nearest thousandth.
         assert_eq!(parse_clip_edge("0.001px").unwrap(), OptionF32::Some(0.001));
         assert_eq!(parse_clip_edge("0.0001px").unwrap(), OptionF32::Some(0.0));
         assert_eq!(parse_clip_edge("-0.0004px").unwrap(), OptionF32::Some(0.0));
@@ -1655,9 +1608,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
     // parse_clip_rect
-    // ---------------------------------------------------------------------
 
     #[test]
     fn clip_rect_round_trips_through_print_as_css_value() {
@@ -1845,9 +1796,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
     // StyleClipRect::resolve
-    // ---------------------------------------------------------------------
 
     #[test]
     fn clip_rect_default_is_all_auto() {
@@ -1972,9 +1921,7 @@ mod autotest_generated {
         assert!(bottom.is_nan());
     }
 
-    // ---------------------------------------------------------------------
     // Error types: to_contained / to_shared
-    // ---------------------------------------------------------------------
 
     /// Payloads that an error may have to carry: empty, whitespace, multibyte,
     /// combining marks, an embedded NUL, and a large string.

@@ -1,59 +1,14 @@
-//! The shell half of `<webview>`: the backend trait every platform's native
-//! web view implements, and the pump that connects it to the engine.
+//! Shell integration layer for `<webview>`: the [`WebViewBackend`] trait and [`pump`]/[`sync`].
 //!
-//! The engine (`azul_layout::managers::webview`) decides WHICH views exist,
-//! WHERE they are each frame and WHAT the app is told; a backend only turns
-//! its ops into native calls and reports what the page did. The pump, run by
-//! a shell once per loop turn ([`pump`]) and after every frame ([`sync`]):
+//! `azul_layout::managers::webview` owns logical view state, placements, and events;
+//! platform backends (`HeadlessWebViews`, `WKWebView` on Apple, WPE `WebKit` on Linux,
+//! `WebView2` on Windows, `android.webkit.WebView` via JNI) execute queued ops and emit
+//! reports. Native backends draw over the window clipped to visible bounds; composited Linux
+//! views stream frames back via `poll_frames` and receive input through `WebViewInput`.
 //!
-//! 1. syncs the placements from this frame's display lists and hands every
-//!    queued op (create, navigate, place, destroy, ...) to the backend;
-//! 2. takes the backend's reports - and the debug server's simulated ones -
-//!    and dispatches each as a component event at its view's node, so the
-//!    app's `WebViewNavigationRequested` / `LoadFinished` / `TitleChanged` /
-//!    `LoadFailed` callbacks run;
-//! 3. answers a navigation request with what they decided: allowed, unless a
-//!    callback called `prevent_default` (how a sign-in flow catches the
-//!    redirect that carries its code) or the page is `file://`.
-//!
-//! A backend that cannot create views at all (`create` fails: its library
-//! did not load) turns the window into one WITHOUT web views
-//! (`WebViewManager::set_absent`): every view's app hears
-//! `WebViewLoadFailed` with the reason, and the DOM is rebuilt so each view
-//! shows it.
-//!
-//! # Backends
-//!
-//! | platform | backend | how |
-//! |---|---|---|
-//! | headless | [`HeadlessWebViews`] | the shared recorder, no browser |
-//! | macOS | `macos::webview` | `WKWebView` subviews, `WebKit.framework` dlopen'd |
-//! | iOS | `ios::webview` | the macOS shape with `UIKit` |
-//! | Linux (X11, Wayland) | `linux::webview` | WPE `WebKit` composited, on its own thread |
-//! | Windows | `windows::webview` | a `WebView2` controller on a clip child window |
-//! | Android | `android::webview` | `android.webkit.WebView` in a `PopupWindow`, via JNI |
-//!
-//! A native view (macOS, iOS, Windows, Android) draws itself over the
-//! window: its placement is the visible part of its box (a clip view / clip
-//! window holding the page at its whole box), `transform` keeps a scaled
-//! page at its own size (Android also turns it). A composited one (Linux)
-//! is drawn by the window: its frames come back through [`pump`]
-//! (`poll_frames` -> `LayoutWindow::set_webview_frame`) and its input goes
-//! to it (`PlatformWindow::route_webview_pointer` / `route_webview_key`).
-//!
-//! A navigation request is answered after the app's callbacks ran: macOS
-//! and iOS hold `WebKit`'s decision handler, Linux holds the policy
-//! decision, Windows decides inside `NavigationStarting` itself
-//! ([`deliver_now`]), Android loads an allowed page only after the answer.
-//!
-//! A window without a backend says so through `WebViewPlatform` (the
-//! default `Absent`), and the engine alone fails the views - the view shows
-//! the reason and the app hears `WebViewLoadFailed`.
-//!
-//! An OAuth provider that refuses embedded views (Google, Facebook, Sign in
-//! with Apple on iOS) goes through the system's auth session
-//! (`ASWebAuthenticationSession`, Custom Tabs, the system browser with a
-//! loopback redirect) instead - a different API, not this node.
+//! Navigation requests wait for app callbacks (`prevent_default` blocks navigation; `file://`
+//! is blocked). If backend creation fails, `WebViewManager::set_absent` fails pending views
+//! and triggers a DOM rebuild showing the error. OAuth flows use `AuthSession` instead.
 
 use alloc::{string::String, vec::Vec};
 
@@ -79,21 +34,15 @@ const MAX_ROUNDS: usize = 64;
 /// One platform's native web views. Every method is for one view, named by
 /// the engine's [`WebViewId`]; an id the backend does not know is ignored.
 pub trait WebViewBackend {
-    /// Create view `id` - hidden until it is placed - with `config`'s store
-    /// (an ephemeral one: in memory, the app's alone; a persistent one: the
-    /// app's own on disk; never the system browser's), no script bridge and
-    /// no `file://` access, and start loading `src` (nothing when empty).
-    /// Every top-level navigation must be reported as a `NavigationRequested`
-    /// and wait for [`Self::decide_navigation`]. `Err(reason)`: this backend
-    /// cannot show web views at all (its library did not load).
+    /// Creates hidden view `id` using `config`'s isolated storage (no script bridge or `file://`
+    /// access) and starts loading `src` if non-empty. Top-level navigations must emit
+    /// `NavigationRequested` and await [`Self::decide_navigation`]; `Err(reason)` marks web
+    /// views unavailable for this window.
     fn create(&mut self, id: WebViewId, config: WebViewConfig, src: &str) -> Result<(), String>;
     /// Move, resize, clip, show or hide view `id` (window logical px).
     fn place(&mut self, id: WebViewId, placement: &WebViewPlacement);
-    /// How view `id`'s page maps into its placement changed (a CSS
-    /// transform above it): show the page at its own `size`, zoomed - or
-    /// turned, where the native view can turn. Not called for a view that
-    /// was never transformed. The default shows it untransformed at its
-    /// placement (a native view that cannot zoom).
+    /// Updates the CSS transform mapping for view `id` (`size` and scale/rotation relative to
+    /// its placement); default implementation is a no-op.
     fn transform(&mut self, id: WebViewId, transform: &WebViewTransform) {
         let _ = (id, transform);
     }
@@ -209,11 +158,9 @@ impl WebViewBackend for HeadlessWebViews {
     }
 }
 
-/// Placements and ops only: where the views are this frame, and every
-/// queued op handed to the backend. No callback runs, so a shell may call
-/// it inside its frame (after the frame's layout and scroll). Returns
-/// whether the window lost its web views (the backend could not create
-/// one): the DOM rebuild that shows why is already requested.
+/// Syncs frame placements and applies queued [`WebViewOp`]s without running callbacks.
+///
+/// Returns `true` if backend initialization failed and triggered an error DOM rebuild.
 pub fn sync<W: PlatformWindow + ?Sized>(window: &mut W) -> bool {
     let ops = match window.get_layout_window_mut() {
         Some(lw) => {
@@ -249,11 +196,8 @@ pub fn sync<W: PlatformWindow + ?Sized>(window: &mut W) -> bool {
     true
 }
 
-/// One turn of the web views: [`sync`], then every report - the backend's
-/// and the debug server's simulated ones - dispatched at its view's node and
-/// a navigation request answered. Rounds, because a callback's command makes
-/// ops that make reports. Returns what the callbacks asked for; a DOM
-/// rebuild is already requested.
+/// Runs one webview pump cycle: [`sync`], dispatches backend and simulated reports to node
+/// callbacks (up to `MAX_ROUNDS`), polls composited frames, and queues any requested rebuilds.
 pub fn pump<W: PlatformWindow + ?Sized>(window: &mut W) -> ProcessEventResult {
     let mut result = ProcessEventResult::DoNothing;
     for _ in 0..MAX_ROUNDS {
@@ -294,10 +238,8 @@ pub fn pump<W: PlatformWindow + ?Sized>(window: &mut W) -> ProcessEventResult {
     result
 }
 
-/// Dispatch `report` NOW - for a backend that must answer inside its own
-/// callback (`WebView2`'s `NavigationStarting`, whose arguments are valid
-/// only there) - and hand the answer to the backend's `decide_navigation`
-/// before returning. A DOM rebuild the callbacks asked for is requested.
+/// Immediately dispatches `report` (used when a platform callback such as `WebView2`'s
+/// `NavigationStarting` must decide synchronously) and requests any resulting DOM rebuild.
 pub fn deliver_now<W: PlatformWindow + ?Sized>(
     window: &mut W,
     report: &WebViewReport,
@@ -307,11 +249,8 @@ pub fn deliver_now<W: PlatformWindow + ?Sized>(
     result
 }
 
-/// The rebuilds the web views' callbacks asked for: this window's, and every other window's
-/// when a callback answered `RefreshDomAllWindows` or this window is a popup. A popup lays out
-/// the subtree its owner's layout put in its mailbox (`common::transient`), so rebuilding it
-/// alone lays out the old content again - the rule the event pass applies to a popup's clicks
-/// and keys.
+/// Queues DOM/layout rebuilds requested by webview callbacks, propagating across windows on
+/// `ShouldRegenerateDomAllWindows` or when this window is a popup whose owner owns its subtree.
 fn request_rebuilds<W: PlatformWindow + ?Sized>(window: &mut W, result: ProcessEventResult) {
     if !matches!(
         result,

@@ -1,9 +1,5 @@
-//! A functional value such as `rgba(16, 24, 40, 0.1)` is ONE component of a
-//! space-separated CSS value, whatever whitespace sits inside its parentheses.
-//!
-//! Every parser here used to cut its input with `str::split_whitespace`, which
-//! tore `rgba(16, 24, 40, 0.1)` into four tokens, so the component count came
-//! out wrong and the whole declaration was dropped. One test per parser.
+//! Tests that whitespace inside functional values (such as `rgba(16, 24, 40, 0.1)`) does not
+//! split a single component across space-separated property parsers.
 
 use azul_css::{
     css::{Css, CssDeclaration},

@@ -94,6 +94,16 @@ const SYSTEM_UI_FAMILY: StyleFontFamilyVec =
 
 /// Callback invoked when a section header is clicked. The `usize` is the
 /// zero-based index of the toggled section.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Zero-based index of the toggled accordion section (for example `0`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type AccordionOnToggleCallbackType = extern "C" fn(RefAny, CallbackInfo, usize) -> Update;
 impl_widget_callback!(
     AccordionOnToggle,
@@ -157,6 +167,15 @@ pub struct AccordionSection {
 
 impl AccordionSection {
     /// Creates a new collapsed section with the given title and content.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `content` - Content parameter (`Dom`, for example `Dom::create_div()`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `AccordionSection` instance ready for configuration or use.
     pub fn new<S: Into<AzString>>(title: S, content: Dom) -> Self {
         Self {
             title: title.into(),
@@ -179,7 +198,7 @@ impl AccordionSection {
         self.count = OptionUsize::Some(count);
     }
 
-    /// [`Self::set_count`] for the builder chain.
+    /// Builder method for `set_count`.
     #[must_use]
     pub const fn with_count(mut self, count: usize) -> Self {
         self.set_count(count);
@@ -197,7 +216,7 @@ impl AccordionSection {
     }
 }
 
-/// How an [`Accordion`] draws its sections.
+/// How an `Accordion` draws its sections.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum AccordionVariant {
@@ -205,10 +224,7 @@ pub enum AccordionVariant {
     /// Windows 11 expander, the Bootstrap accordion).
     #[default]
     Panel,
-    /// Borderless GROUPS on the page: each header is its title and count, a
-    /// hairline rule to the end of the row and the disclosure indicator - the
-    /// groups of a file manager ("Hard Disk Drives (2)", "Network Locations
-    /// (3)"), whose bodies hold tiles or rows.
+    /// Borderless grouped sections whose headers show a title, item count, hairline rule, and disclosure indicator (similar to file manager groups such as `"Hard Disk Drives (2)"`).
     Groups,
 }
 
@@ -243,14 +259,9 @@ pub struct Accordion {
     pub sections: AccordionSectionVec,
     /// Optional callback fired when any section header is toggled.
     pub on_toggle: OptionAccordionOnToggle,
-    /// How the sections are drawn: one bordered panel (the default) or
-    /// borderless groups with a rule after each title. Before `theme` (a
-    /// one-byte option): a `repr(C)` enum is int-sized, so this order pads
-    /// nothing.
+    /// Visual style for the sections: a single bordered panel (default) or borderless titled groups (placed before the 1-byte `theme` option to avoid struct padding).
     pub variant: AccordionVariant,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme override pinned via `with_theme`, or `None` to follow the application theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`; defaults to `flat`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
@@ -603,6 +614,14 @@ fn body_style(open: bool) -> CssPropertyWithConditionsVec {
 
 impl Accordion {
     /// Creates a new accordion from the given sections, with no toggle callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `sections` - Sections parameter (`AccordionSectionVec`, passed as `AccordionSectionVec`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Accordion` instance initialized via `create_with_sections` (for example `Accordion::create_with_sections(...)`).
     #[must_use]
     pub fn new(sections: AccordionSectionVec) -> Self {
         Self {
@@ -614,25 +633,24 @@ impl Accordion {
     }
 
     /// How the sections are drawn: one bordered panel or borderless groups
-    /// (see [`AccordionVariant`]).
+    /// (see `AccordionVariant`).
     pub const fn set_variant(&mut self, variant: AccordionVariant) {
         self.variant = variant;
     }
 
-    /// [`Self::set_variant`] for the builder chain.
+    /// Builder method for `set_variant`.
     #[must_use]
     pub const fn with_variant(mut self, variant: AccordionVariant) -> Self {
         self.set_variant(variant);
         self
     }
 
-    /// Pin the widget theme: the accordion keeps this look whatever the app
-    /// theme is. Unset (`None`), it follows the app theme.
+    /// Sets the widget theme (uses the default UI theme when unset).
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -640,12 +658,21 @@ impl Accordion {
     }
 
     /// Creates an empty accordion.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Accordion` instance ready for configuration or use.
     #[must_use]
     pub fn create() -> Self {
         Self::new(AccordionSectionVec::from_const_slice(&[]))
     }
 
     /// Sets the callback invoked when any section header is toggled.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `AccordionOnToggleCallback` invoked by `Accordion::set_on_toggle` (`AccordionOnToggleCallback` callback wrapper).
     pub fn set_on_toggle<C: Into<AccordionOnToggleCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_toggle = Some(AccordionOnToggle {
             callback: callback.into(),
@@ -655,6 +682,15 @@ impl Accordion {
     }
 
     /// Builder method: sets the toggle callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `AccordionOnToggleCallback` invoked by `Accordion::with_on_toggle` (`AccordionOnToggleCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Accordion` with `on toggle` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_toggle<C: Into<AccordionOnToggleCallback>>(
         mut self,
@@ -673,10 +709,11 @@ impl Accordion {
         s
     }
 
-    /// Renders the accordion into a [`Dom`] subtree. The look comes from the
-    /// theme module (`themes::flat::accordion` / `themes::flora::accordion`);
-    /// `None` carries both
-    /// looks, each in its `@theme(<name>)` block, and the app theme picks.
+    /// Renders the accordion into a `Dom` subtree.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Accordion::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

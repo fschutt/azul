@@ -1,8 +1,7 @@
-//! Linux: speech-dispatcher, the speech service of the Linux desktops, through its client
-//! library `libspeechd.so.2`, dlopen'd: a system without it answers `Unavailable`. It says what
-//! it is given in its own order of priorities; whether it is still talking is not something the
-//! library tells, so it is estimated from the text's length. Hearing has no native service on
-//! Linux yet.
+//! Linux speech synthesis via `libspeechd.so.2` (`speech-dispatcher`, loaded at runtime).
+//!
+//! Speaking state is estimated from text length because `libspeechd` does not report completion.
+//! Speech recognition is unavailable on Linux.
 
 use std::{
     ffi::{c_char, c_int, c_void, CString},

@@ -1,17 +1,14 @@
-//! Windows: `GetSystemPowerStatus` (kernel32, loaded once by the power state's reading, which
-//! shares it), read on the monitor thread - [`readings::of_windows_status`]:
+//! Windows battery polling via `GetSystemPowerStatus` (`kernel32`).
 //!
-//! - present: `BatteryFlag` is neither "no system battery" (128) nor unknown (255);
-//! - on its charger: the flag says charging, or `ACLineStatus` is online;
-//! - the level: `BatteryLifePercent` (255 unknown);
-//! - Low Power Mode: `SystemStatusFlag` 1, Battery Saver is on (Windows 10 and later; 0 before);
-//! - the thermal state: unknown. Windows offers no cheap, unprivileged thermal reading (WMI's
-//!   `MSAcpi_ThermalZoneTemperature` needs administrator rights, and is a COM query).
+//! - Present: `BatteryFlag` is neither `128` (no battery) nor `255` (unknown).
+//! - Charging / level: `ACLineStatus` or charging flag; `BatteryLifePercent` (`255` = unknown).
+//! - Low Power Mode: `SystemStatusFlag == 1` (Battery Saver on Windows 10+).
+//! - Thermal state: always unknown (no unprivileged non-COM query exists on Windows).
 
 use super::{readings, seen};
 use crate::desktop::extra::sensors::power::platform::system_power_status;
 
-/// A reading now, kept for the next query; nothing when the call fails.
+/// Polls the current battery status and records it if the system call succeeds.
 pub(super) fn refresh() {
     if let Some(status) = system_power_status() {
         seen(readings::of_windows_status(

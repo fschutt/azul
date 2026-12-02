@@ -1,7 +1,7 @@
 //! cpal audio playback (CoreAudio on macOS, WASAPI on Windows) for `AudioSink`.
-//! The app pushes interleaved-f32 frames via `play`; cpal's output callback
-//! pulls them from a shared queue. macOS/Windows only - linux uses the dlopen
-//! ALSA backend (cpal's ALSA backend would build-time-link libasound).
+//!
+//! Pushes interleaved `f32` frames via `play` while cpal's output callback pulls from a shared
+//! queue. macOS/Windows only; Linux uses the dlopen ALSA backend to avoid linking `libasound`.
 
 use std::{
     collections::VecDeque,
@@ -17,16 +17,14 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 pub struct CpalSink {
     _stream: cpal::Stream,
     queue: Arc<Mutex<VecDeque<f32>>>,
-    /// Held: the output callback plays silence and takes nothing from the
-    /// queue (`OutputDevice::set_paused`).
+    /// When paused via `OutputDevice::set_paused`, the callback outputs silence without draining the queue.
     paused: Arc<AtomicBool>,
     channels: usize,
 }
 
-// The cpal Stream is `!Send`, but `AudioSink` follows the FFI handle convention
-// (may live in app State). `play` only touches the Send+Sync queue; the stream
-// is kept alive + dropped. Single-threaded use is assumed (as for the ALSA
-// backend, which makes the same assertion).
+// `cpal::Stream` is `!Send`, while `AudioSink` may live in app state.
+// `play` accesses only the `Send + Sync` queue and the stream is kept alive until drop;
+// single-threaded stream ownership is assumed (matching the ALSA backend).
 unsafe impl Send for CpalSink {}
 unsafe impl Sync for CpalSink {}
 

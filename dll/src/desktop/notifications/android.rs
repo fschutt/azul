@@ -1,39 +1,15 @@
-//! Android native notifications  -  `NotificationManager`, through
-//! `scripts/android/AzulNotifications.java`.
+//! Android native notifications via `NotificationManager` and `scripts/android/AzulNotifications.java`.
 //!
-//! The split follows `AzulMediaSession` / `AzulSensors`: Rust decides what to
-//! show and calls ONE static Java method per operation; the Java helper owns
-//! what only Java does well - the framework `Notification.Builder`, the
-//! channel (required from API 26, or nothing is shown), the `PendingIntent`s
-//! back into the app, and the manifest `BroadcastReceiver` for dismissals.
+//! Rust passes notification payloads across JNI; Java owns `Notification.Builder`, the API 26+
+//! notification channel, `PendingIntent`s (keyed by `wire::android_request_code` so extras differ),
+//! and the manifest `BroadcastReceiver` for swipe dismissals (persisted via `SharedPreferences` if
+//! the library is unloaded).
 //!
-//! # How a tap comes back
-//!
-//! * **Running app:** the tap's `PendingIntent.getActivity` reaches the `singleTop`
-//!   `AzulActivity.onNewIntent`, which hands the extras to `AzulNotifications.onIntent`,
-//!   which calls [`Java_com_azul_notify_AzulNotifications_nativeOnNotificationEvent`].
-//! * **Cold start:** the same intent starts the activity; `onCreate` forwards it with
-//!   `launchedApp = true`. The event is queued before `android_main` even runs, and routed -
-//!   to the app-level handler, since this process posted nothing - by the loop's first pump.
-//! * **Swipe-away:** the delete intent reaches the manifest receiver, which may run in a process
-//!   without the native library; the Java side then keeps the event in `SharedPreferences` and
-//!   forwards it at the next start.
-//!
-//! Every intent carries the app's notification id, the action and the payload
-//! (`wire::android_event` turns them into the event), and every notification
-//! gets its own `PendingIntent` request codes (`wire::android_request_code`):
-//! intents that differ only in extras would otherwise be the same one.
-//!
-//! # Permission
-//!
-//! Android 13+ gates posting behind the runtime permission `POST_NOTIFICATIONS`
-//! (declared by the manifest template, OFF for a fresh install); posting
-//! without it is dropped by the system WITHOUT an error. So a post first asks
-//! the helper for the state: never asked -> the dialog is requested (the
-//! existing permission backend, whose answer arrives through
-//! `AzulActivity.onRequestPermissionsResult`) and this post reports `Failed`
-//! with that reason; denied or switched off -> `Failed`.
-//! `CallbackInfo::request_notification_permission` asks up front instead.
+//! - **Tap / cold start**: `AzulActivity.onNewIntent` / `onCreate` forwards to
+//!   [`Java_com_azul_notify_AzulNotifications_nativeOnNotificationEvent`] (`launchedApp` routes
+//!   cold-start events to the app handler).
+//! - **Permission**: Android 13+ requires `POST_NOTIFICATIONS`; ungranted posts are silently dropped
+//!   by Android, so `post` checks permission state first and requests the OS dialog if unasked.
 
 use azul_core::notification::{Notification, NotificationSound};
 use azul_layout::managers::{
@@ -54,9 +30,8 @@ const STATE_NOT_ASKED: i32 = 0;
 const STATE_DENIED: i32 = 1;
 const STATE_GRANTED: i32 = 2;
 
-/// Attach to the VM, resolve the helper class through the ACTIVITY's loader
-/// (this runs on a Rust thread with no Java frame, where a bare `find_class`
-/// never sees an APK class) and run `f`. `Err` says why not.
+/// Attaches to the JVM, resolves `AzulNotifications` via the activity's classloader (required on
+/// native threads), and invokes `f`.
 fn with_helper<R, F>(f: F) -> Result<R, String>
 where
     F: for<'a> FnOnce(
@@ -137,9 +112,8 @@ pub(super) fn probe() -> (bool, String) {
     }
 }
 
-/// `CallbackInfo::request_notification_permission`. The answer reaches the
-/// permission manager: at once when there is nothing to ask, from
-/// `onRequestPermissionsResult` when the dialog was shown.
+/// Handles `CallbackInfo::request_notification_permission`, delivering an immediate result if
+/// already decided or requesting the OS dialog via `onRequestPermissionsResult`.
 pub(super) fn request_permission() {
     match permission_code() {
         Ok(STATE_GRANTED) => push_async_result(
@@ -288,10 +262,8 @@ impl PlatformNotifier {
     }
 }
 
-/// A tap, a button or a dismissal, forwarded by `AzulNotifications.java`
-/// (from `AzulActivity.onCreate` / `onNewIntent`, the dismiss receiver, or
-/// the queue a receiver kept while the library was not loaded). Runs on the
-/// Java UI thread: it only queues and wakes the loop.
+/// JNI callback from `AzulNotifications.java` (UI thread) on tap, action button, or dismissal;
+/// queues the event and wakes the event loop.
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_notify_AzulNotifications_nativeOnNotificationEvent(
     raw_env: *mut jni::sys::JNIEnv,

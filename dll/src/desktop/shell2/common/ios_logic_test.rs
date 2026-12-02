@@ -10,9 +10,7 @@ fn px(v: f32) -> OptionPixelValue {
     OptionPixelValue::Some(PixelValue::px(v))
 }
 
-/// What `layout_subviews` did before: it rebuilt the whole struct and wrote `None` into the
-/// keyboard field, because "a titlebar/desktop surface never has an on-screen keyboard over it".
-/// Kept here so the test says in numbers what was wrong.
+/// Reproduces prior `layout_subviews` behavior that cleared `keyboard` on every pass.
 fn the_shell_before_the_fix(top: f64, left: f64, bottom: f64, right: f64) -> SafeAreaInsets {
     SafeAreaInsets {
         top: edge_inset(top),
@@ -67,8 +65,7 @@ fn turning_a_phone_from_one_landscape_to_the_other_changes_the_insets_and_nothin
     );
 }
 
-/// UIKit answers 0.0 (and sub-point fractions on scaled displays) where there is nothing to keep
-/// out of, and a number that is not one must not become an inset.
+/// Sub-half-point UIKit insets (including 0.0 and non-finite values) normalize to `None`.
 #[test]
 fn an_inset_of_half_a_point_or_less_is_no_inset() {
     assert_eq!(edge_inset(0.0), OptionPixelValue::None);
@@ -102,9 +99,7 @@ fn the_keyboard_covers_the_part_of_the_view_below_its_top_edge() {
     );
 }
 
-/// A garbage frame (a notification without a value, an uninitialised rect) must read as "no
-/// keyboard", never as NaN or a negative inset that lays the whole page out wrong - and
-/// `f64::clamp` panics on a NaN bound, which the old arithmetic could reach.
+/// Invalid or NaN keyboard frames normalize to zero overlap so `f64::clamp` never panics or yields negative insets.
 #[test]
 fn a_keyboard_frame_that_is_not_a_number_covers_nothing() {
     assert_eq!(keyboard_cover(f64::NAN, 100.0, 852.0), 0.0);
@@ -113,8 +108,7 @@ fn a_keyboard_frame_that_is_not_a_number_covers_nothing() {
     assert_eq!(keyboard_cover(852.0, 100.0, -5.0), 0.0);
 }
 
-/// `None`, not `Some(0)`: the field's docs distinguish "no keyboard" from "a keyboard covering
-/// nothing".
+/// Zero-height keyboard overlap maps to `None` rather than `Some(0)` to indicate no visible keyboard.
 #[test]
 fn a_keyboard_that_covers_nothing_is_no_inset() {
     assert_eq!(keyboard_inset(0.0), OptionPixelValue::None);
@@ -137,9 +131,7 @@ fn a_class_name_that_is_taken_gives_way_to_the_next_free_one() {
     assert_eq!(free.as_deref(), Some("AppDelegate_2"));
 }
 
-/// The unified log cuts a message at about 1 KiB; a panic's backtrace has to arrive whole, so it
-/// is handed over in pieces that fit, cut on character boundaries (a multi-byte character cut in
-/// the middle would be a panic inside the panic hook).
+/// Splits long messages on UTF-8 char boundaries within the ~1 KiB unified-log limit so panic backtraces arrive intact.
 #[test]
 fn a_long_message_reaches_the_system_log_in_pieces_that_fit_and_lose_nothing() {
     let text = "first line\n\nsecond line is a little longer\nthird";
@@ -247,10 +239,7 @@ fn a_heavier_result_never_asks_for_less_than_a_lighter_one() {
     }
 }
 
-/// The picker asked `UTType` for `png`, `pdf` and `data` with `performSelector:`: those are
-/// global constants in Objective-C, not class methods (checked against the runtime: `UTType`
-/// answers `typeWithIdentifier:`, `typeWithFilenameExtension:` and `typeWithMIMEType:`, and
-/// nothing named `png`). The descriptors map onto the documented identifiers instead.
+/// Maps extension/MIME descriptors to UTI queries instead of `performSelector:` lookups (since Objective-C `UTType` constants are globals, not class methods).
 #[test]
 fn a_file_filter_descriptor_becomes_a_uti_query_the_runtime_answers() {
     use UtiQuery::{Extension, Identifier, MimeType};
@@ -277,8 +266,7 @@ fn a_file_filter_descriptor_becomes_a_uti_query_the_runtime_answers() {
     assert_eq!(UTI_FOLDER, "public.folder");
 }
 
-/// No identifier of the table may be one a selector could be built from: the old code registered
-/// `"png\0"` as a selector (a NUL inside the name, which `CString` refuses: a panic).
+/// Ensures UTI identifiers contain no NUL bytes or spaces (preventing `CString` panics).
 #[test]
 fn no_uti_identifier_carries_a_nul_or_a_space() {
     for ext in [
@@ -292,8 +280,7 @@ fn no_uti_identifier_carries_a_nul_or_a_space() {
     }
 }
 
-/// iPad multitasking tells EVERY visible app when any app's keyboard comes or goes; only the app
-/// that raised it has a keyboard over its layout.
+/// In iPad multitasking all visible apps receive keyboard notifications; only the active app applies the inset.
 #[test]
 fn another_apps_keyboard_does_not_inset_this_apps_layout() {
     assert!(keyboard_event_is_ours(Some(true)));
@@ -304,7 +291,7 @@ fn another_apps_keyboard_does_not_inset_this_apps_layout() {
     );
 }
 
-/// What the old arithmetic did: `text[..base.min(len)]` with whatever offset UIKit sent.
+/// Reproduces prior byte-offset slicing on UTF-8 strings.
 fn the_slice_before_the_fix(text: &str, base: usize) -> std::thread::Result<(usize, usize)> {
     std::panic::catch_unwind(|| {
         let start = text[..base.min(text.len())]
@@ -351,9 +338,7 @@ fn extending_a_position_that_sits_inside_a_character_does_not_panic_and_never_in
 /// six UTF-16 units, boundaries at 0 1 2 3 5 6.
 const MIXED: &str = "a\u{fc}\u{20ac}\u{1f600}b";
 
-/// What the shell did before: positions in BYTES, a step of one "character" being one byte, the
-/// result snapped back to a character boundary. Past the umlaut and the euro sign the byte steps
-/// (1 -> 2, 3 -> 4, 4 -> 5) land inside a character and snap back.
+/// Reproduces prior byte-based cursor stepping that stalled inside multi-byte UTF-8 characters.
 fn the_byte_step_before_the_fix(text: &str, base_byte: usize) -> usize {
     let target = base_byte + 1;
     let mut offset = target.min(text.len());
@@ -453,19 +438,17 @@ fn a_finger_landing_while_another_is_still_down_is_never_primary() {
     assert_eq!(primary_after_began(None, 0, &[B, C]), Some(B));
     // Once every finger has lifted, the next one starts a new group.
     assert_eq!(primary_after_began(None, 0, &[C]), Some(C));
-    // Nothing landed: nothing to decide.
+    // No fingers landed.
     assert_eq!(primary_after_began(None, 0, &[]), None);
 }
 
-// ---- what a touch phase does to the mouse the engine mirrors it with (the touch slop and the cancelled gesture) ----
+// Touch phase to mirrored mouse plan (slop and cancellation)
 
 use crate::desktop::shell2::android_core::slop::{Lift, Move};
 
 const LANDED: (f32, f32) = (40.0, 120.0);
 
-/// A finger that went down is a TAP CANDIDATE: until it has moved more than the slop it scrolls nothing and the pointer
-/// stays where it landed. The shell moved the pointer and the page by ANY move above a hundredth of a point, so a real
-/// finger's jitter scrolled the page and the click was lost whenever the node under the finger changed.
+/// Keeps the cursor anchored at the touchdown point inside touch slop to prevent finger jitter from scrolling or dropping taps.
 #[test]
 fn a_move_inside_the_slop_leaves_the_pointer_where_the_finger_landed() {
     let plan = mouse_plan(TouchPhase::Moved, true, Some(Move::Hold), None);
@@ -499,8 +482,7 @@ fn a_contact_the_slop_does_not_apply_to_lifts_where_it_is() {
     assert_eq!(plan.hit, HitPlan::AtCursor);
 }
 
-/// The end of a pan clicks nothing: the button comes up over NOTHING (the pointer leaves), as the end of an aborted
-/// gesture does.
+/// Lifting after a pan releases the mouse off-target (`HitTest::Nowhere`) without triggering a click.
 #[test]
 fn the_lift_of_a_pan_is_no_click() {
     let plan = mouse_plan(TouchPhase::Ended, true, None, Some(Lift::Pan));
@@ -509,9 +491,7 @@ fn the_lift_of_a_pan_is_no_click() {
     assert_eq!(plan.hit, HitPlan::Nowhere);
 }
 
-/// `touchesCancelled:` ("an event that the system cancelled, e.g. a system alert, the notification center, an incoming
-/// call"; UIResponder: "clean up any state") was an ENDED touch: the button came up over the node under the finger, which
-/// is a click - a finger the system took over, on a Delete button, deleted.
+/// `touchesCancelled:` releases the button off-target (`HitPlan::Nowhere`) so system-aborted gestures never click.
 #[test]
 fn a_cancelled_gesture_releases_the_button_over_nothing() {
     let plan = mouse_plan(TouchPhase::Cancelled, true, None, None);
@@ -535,11 +515,9 @@ fn the_first_finger_presses_and_a_second_finger_is_nothing_to_the_mouse() {
 }
 
 
-// ---- the system UI font (San Francisco): where its file is, and what the registry calls it ----
+// System UI font family and candidate paths
 
-/// The family the iOS `system-ui` chain starts with. The font scan of an iOS app (CoreText's AvailableFonts) does not
-/// list the system UI font (its faces are the hidden `.SFUI-*` names), so the family was in no scan and every launch
-/// warned `the system UI font "System Font" was NOT found`; the shell registers the font under this name.
+/// Family name for iOS `system-ui`; CoreText's `AvailableFonts` omits hidden `.SFUI-*` faces, so the shell registers it explicitly.
 #[test]
 fn the_family_the_system_ui_chain_asks_for_is_system_font() {
     assert_eq!(SYSTEM_FONT_FAMILY, "System Font");
@@ -573,10 +551,9 @@ fn a_path_is_what_comes_before_the_nul_of_the_buffer() {
     assert_eq!(path_from_c_buffer(&[0xff, 0xfe, 0]), None, "not UTF-8: no path (the file cannot be named to the registry)");
 }
 
-// ---- the numbers of UIKit's gesture recognizers, in one place ----------------------------------------------------------
+// UIKit gesture recognizer thresholds
 
-/// The touch slop of the shell, the engine's drag threshold and its long-press numbers come from ONE table: there was a
-/// lone `TOUCH_SLOP_POINTS = 10.0` in this file and the engine's own defaults (5 px drag, 10 px long press) beside it.
+/// Shares one UIKit gesture-threshold table across shell touch slop, engine drag threshold, and long-press timeouts.
 #[test]
 fn the_gesture_numbers_are_those_uikit_uses_and_live_in_one_table() {
     assert_eq!(UIKIT_GESTURES.pan_threshold_points, 10.0);

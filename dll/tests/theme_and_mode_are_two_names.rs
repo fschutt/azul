@@ -1,19 +1,6 @@
-//! "Theme" and "mode" are two names for two things (user ruling 2026-09-29).
+//! Contract tests separating app `theme` (DOM rebuild on change) from light/dark `mode` (repaint/conditional relayout).
 //!
-//! - The THEME is the app theme: `"flat"`, `"flora"`, later `"native"` and user themes.
-//!   `AppConfig::with_theme`, `CallbackInfo::set_theme` / `get_theme`, and in `layout()`
-//!   `LayoutCallbackInfo::get_theme`. A switch recreates every window's DOM
-//!   (`RelayoutReason::ThemeChange`).
-//! - The MODE is light / dark / system: `AppConfig::with_mode`, `CallbackInfo::set_mode` /
-//!   `get_mode` / `get_resolved_mode`, and in `layout()` `LayoutCallbackInfo::get_mode`. A switch
-//!   repaints, and re-runs only a `layout()` that read it (`RelayoutReason::ModeChange`).
-//!
-//! Before the rename the same call meant both: `LayoutCallbackInfo::get_theme` was light / dark
-//! while `CallbackInfo::get_theme` was the app theme, the layout-side app-theme getter had to be
-//! called `get_theme_name`, and the light / dark API was `*_color_scheme`. This file pins the
-//! shape: it does not compile against the old names.
-//!
-//! The desktop here is the macOS light preset whatever the host runs.
+//! Uses the macOS light preset hermetically regardless of host appearance.
 
 use std::{
     cell::RefCell,
@@ -46,9 +33,7 @@ use rust_fontconfig::FcFontCache;
 const PIN_DARK: OptionDarkLightMode = OptionDarkLightMode::Some(DarkLightMode::Dark);
 const FOLLOW: OptionDarkLightMode = OptionDarkLightMode::None;
 
-/// The mode is the app's own (every window built here is an app of its own, from a config that
-/// follows the desktop), but the app THEME is still a process global of azul-core, so the tests
-/// of this binary take turns and each starts from the default theme.
+/// Serializes tests because the app theme is currently a process-global in `azul-core`.
 static SERIAL: Mutex<()> = Mutex::new(());
 
 fn fresh_app() -> MutexGuard<'static, ()> {
@@ -59,7 +44,7 @@ fn fresh_app() -> MutexGuard<'static, ()> {
     guard
 }
 
-/// `AZ_THEME` pins light / dark over the app's mode; under it there is nothing to test.
+/// Returns true when `AZ_THEME` overrides light/dark mode.
 fn env_pinned() -> bool {
     azul_css::dynamic_selector::mode_pinned_by_env().is_some()
 }
@@ -68,8 +53,7 @@ fn env_pinned() -> bool {
 struct Model {
     /// `layout()` calls so far; frame 0 builds an empty body, later frames mount the probe.
     frame: Arc<AtomicU32>,
-    /// What the last `layout()` read through `LayoutCallbackInfo::get_mode`: 0 nothing,
-    /// 1 light, 2 dark.
+    /// Last mode observed by `layout()` via `LayoutCallbackInfo::get_mode` (`0` unset, `1` light, `2` dark).
     mode_seen: Arc<AtomicU32>,
     /// What the last `layout()` read through `LayoutCallbackInfo::get_theme`.
     theme_seen: Arc<Mutex<String>>,
@@ -129,7 +113,7 @@ extern "C" fn mode_and_theme_layout(mut data: RefAny, info: LayoutCallbackInfo) 
     );
     *model.theme_seen.lock().expect("theme_seen") = theme.as_str().to_string();
 
-    // Frame 0 is empty, so frame 1 MOUNTS the probe and its `AfterMount` callback runs.
+    // Frame 0 renders empty; frame 1 mounts the probe so `AfterMount` fires.
     if model.frame.fetch_add(1, Ordering::SeqCst) == 0 {
         return Dom::create_body();
     }
@@ -211,9 +195,7 @@ fn app_config_with_mode_sets_the_mode_and_leaves_the_theme_alone() {
     assert_eq!(config.mode, PIN_DARK);
 }
 
-/// A binding sees the variants as numbers: the renames keep every value. `ModeChange` is the
-/// old light / dark `ThemeChange` (3); `ThemeChange` is the old `AppThemeChange` (6), still
-/// appended after `Other`.
+/// Verifies `RelayoutReason` discriminant values remain ABI-stable (`ModeChange = 3`, `ThemeChange = 6`).
 #[test]
 fn the_relayout_reasons_keep_their_values_across_the_rename() {
     assert_eq!(RelayoutReason::Initial as u32, 0);

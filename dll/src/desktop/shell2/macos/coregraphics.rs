@@ -1,7 +1,4 @@
-//! Core Graphics display-related FFI bindings
-//!
-//! This module provides access to CGDirectDisplayID and related
-//! display enumeration functions for monitor identification.
+//! Core Graphics display FFI bindings for `CGDirectDisplayID` monitor identification.
 
 use std::sync::Arc;
 
@@ -15,9 +12,9 @@ pub(super) const CG_MAIN_DISPLAY_ID: CGDirectDisplayID = 0;
 
 /// Core Graphics function pointers loaded via dlopen
 pub(super) struct CoreGraphicsFunctions {
-    /// Function pointer to `CGMainDisplayID()` — returns the display ID of the main display
+    /// Function pointer to `CGMainDisplayID()` -- returns the display ID of the main display
     cg_main_display_id: unsafe extern "C" fn() -> CGDirectDisplayID,
-    /// Loaded library handle — kept alive to prevent unloading the function pointers
+    /// Loaded library handle -- kept alive to prevent unloading the function pointers
     #[allow(dead_code)]
     lib: libloading::Library,
 }
@@ -50,10 +47,7 @@ impl CoreGraphicsFunctions {
     }
 }
 
-/// Extract CGDirectDisplayID from NSScreen's deviceDescription
-///
-/// The deviceDescription dictionary contains a "NSScreenNumber" key
-/// which maps to the CGDirectDisplayID for that screen.
+/// Extracts `CGDirectDisplayID` from `NSScreen`'s `deviceDescription["NSScreenNumber"]`.
 pub(crate) fn get_display_id_from_screen(screen: &objc2_app_kit::NSScreen) -> Option<CGDirectDisplayID> {
     unsafe {
         use objc2::msg_send;
@@ -82,10 +76,7 @@ pub(crate) fn get_display_id_from_screen(screen: &objc2_app_kit::NSScreen) -> Op
     }
 }
 
-/// Compute a stable hash for a monitor based on its properties
-///
-/// This hash can be used to identify the same physical monitor across sessions,
-/// even if the index changes (e.g., monitors were plugged/unplugged).
+/// Computes a stable monitor hash so physical displays keep identity across index changes.
 pub(super) fn compute_monitor_hash(
     display_id: CGDirectDisplayID,
     bounds: objc2_foundation::NSRect,

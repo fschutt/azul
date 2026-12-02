@@ -1,17 +1,10 @@
-//! macOS and iOS:
+//! Apple (macOS and iOS) battery, Low Power Mode, and thermal state backend.
 //!
-//! - Low Power Mode and the thermal state, on both: `NSProcessInfo`'s `isLowPowerModeEnabled`
-//!   (iOS 9, macOS 12; asked only where the process info answers it) and `thermalState` (iOS
-//!   11, macOS 10.10.3) - [`readings::thermal_of_apple`]. Both are thread-safe, read on the
-//!   monitor thread on macOS.
-//! - The battery, on macOS: IOKit's power sources (the internal battery's capacity, `Is
-//!   Charging`, its power source state), through the power state's reading, which loads them
-//!   (`power::platform::internal_battery`). A Mac without an internal battery has none.
-//! - The battery, on iOS: `UIDevice`'s battery monitoring (`batteryLevel` -
-//!   [`readings::level_of_fraction`] - and `batteryState`: unplugged, charging, full). UIKit's,
-//!   so the monitor thread hands each reading to the main queue (`dispatch_async_f`), which
-//!   reads the device there and keeps the reading; the monitor thread never waits for it. The
-//!   first reading turns the battery monitoring on, so its level may be unknown until the next.
+//! - Low Power Mode and thermal state: read via `NSProcessInfo` (`isLowPowerModeEnabled`
+//!   and `thermalState`), safe from the monitor thread.
+//! - macOS battery: read via IOKit power sources (`power::platform::internal_battery`).
+//! - iOS battery: `UIDevice` battery monitoring dispatched asynchronously to the main queue
+//!   (`dispatch_async_f`); the first call enables monitoring so initial level may be unknown.
 
 use objc2::runtime::AnyObject;
 

@@ -88,8 +88,7 @@ pub const DEFAULT_DEBOUNCE_MS: u32 = 150;
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ReferencePickerItem {
-    /// What the record is called ("ACME `GmbH`") - the field shows it once
-    /// picked.
+    /// Display name of the record (for example `"Acme GmbH"`), shown in the input once selected.
     pub label: AzString,
     /// A quieter second line ("Customer 1042, Berlin"); empty for none.
     pub detail: AzString,
@@ -99,6 +98,15 @@ pub struct ReferencePickerItem {
 
 impl ReferencePickerItem {
     /// The record `id` called `label`.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id value as `u64` (for example `0` or `1`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ReferencePickerItem` instance ready for configuration or use.
     #[must_use]
     pub const fn create(id: u64, label: AzString) -> Self {
         Self {
@@ -148,7 +156,7 @@ pub enum ReferencePickerFilter {
     /// whose label or detail holds the query (case-insensitive).
     #[default]
     Local,
-    /// The app: the records handed in ARE the results of its search for the
+    /// The app: the records handed in are the results of its search for the
     /// query, listed as they are.
     App,
 }
@@ -182,6 +190,16 @@ pub struct ReferencePickerEvent {
 }
 
 /// Callback invoked on every action of the picker.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `ReferencePickerEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ReferencePickerOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, ReferencePickerEvent) -> Update;
 impl_widget_callback!(
@@ -220,10 +238,9 @@ pub struct ReferencePicker {
     pub create_label: OptionString,
     /// The hook every action reports to.
     pub on_event: OptionReferencePickerOnEvent,
-    /// What this control is CALLED, for assistive technology.
+    /// Accessible name of this control for assistive technology.
     pub accessibility_name: OptionString,
-    /// The id of the record picked, if any: the field shows its label while
-    /// nothing is typed.
+    /// ID of the selected record, if any; its label is displayed while the query input is empty.
     pub selected: OptionU64,
     /// The records listed at most (0: all).
     pub max_rows: usize,
@@ -244,7 +261,15 @@ impl Default for ReferencePicker {
 }
 
 impl ReferencePicker {
-    /// A picker over `items`, filtering them itself, nothing typed.
+    /// Creates a picker that filters `items` locally with an empty initial query.
+    ///
+    /// # Arguments
+    ///
+    /// * `items` - Items parameter (`ReferencePickerItemVec`, passed as `ReferencePickerItemVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ReferencePicker` instance ready for configuration or use.
     #[must_use]
     pub const fn create(items: ReferencePickerItemVec) -> Self {
         Self {
@@ -275,7 +300,7 @@ impl ReferencePicker {
         self.items = items;
     }
 
-    /// [`Self::set_items`] for the builder chain.
+    /// Builder method for `set_items`.
     #[must_use]
     pub fn with_items(mut self, items: ReferencePickerItemVec) -> Self {
         self.set_items(items);
@@ -287,7 +312,7 @@ impl ReferencePicker {
         self.query = query;
     }
 
-    /// [`Self::set_query`] for the builder chain.
+    /// Builder method for `set_query`.
     #[must_use]
     pub fn with_query(mut self, query: AzString) -> Self {
         self.set_query(query);
@@ -299,7 +324,7 @@ impl ReferencePicker {
         self.placeholder = placeholder;
     }
 
-    /// [`Self::set_placeholder`] for the builder chain.
+    /// Builder method for `set_placeholder`.
     #[must_use]
     pub fn with_placeholder(mut self, placeholder: AzString) -> Self {
         self.set_placeholder(placeholder);
@@ -311,19 +336,19 @@ impl ReferencePicker {
         self.create_label = OptionString::Some(label);
     }
 
-    /// [`Self::set_create_label`] for the builder chain.
+    /// Builder method for `set_create_label`.
     #[must_use]
     pub fn with_create_label(mut self, label: AzString) -> Self {
         self.set_create_label(label);
         self
     }
 
-    /// The record picked (its label shows while nothing is typed).
+    /// Sets the selected record ID (its label displays while the query input is empty).
     pub const fn set_selected(&mut self, id: u64) {
         self.selected = OptionU64::Some(id);
     }
 
-    /// [`Self::set_selected`] for the builder chain.
+    /// Builder method for `set_selected`.
     #[must_use]
     pub const fn with_selected(mut self, id: u64) -> Self {
         self.set_selected(id);
@@ -335,7 +360,7 @@ impl ReferencePicker {
         self.max_rows = max_rows;
     }
 
-    /// [`Self::set_max_rows`] for the builder chain.
+    /// Builder method for `set_max_rows`.
     #[must_use]
     pub const fn with_max_rows(mut self, max_rows: usize) -> Self {
         self.set_max_rows(max_rows);
@@ -347,7 +372,7 @@ impl ReferencePicker {
         self.debounce_ms = debounce_ms;
     }
 
-    /// [`Self::set_debounce_ms`] for the builder chain.
+    /// Builder method for `set_debounce_ms`.
     #[must_use]
     pub const fn with_debounce_ms(mut self, debounce_ms: u32) -> Self {
         self.set_debounce_ms(debounce_ms);
@@ -359,7 +384,7 @@ impl ReferencePicker {
         self.filter = filter;
     }
 
-    /// [`Self::set_filter`] for the builder chain.
+    /// Builder method for `set_filter`.
     #[must_use]
     pub const fn with_filter(mut self, filter: ReferencePickerFilter) -> Self {
         self.set_filter(filter);
@@ -371,7 +396,7 @@ impl ReferencePicker {
         self.loading = loading;
     }
 
-    /// [`Self::set_loading`] for the builder chain.
+    /// Builder method for `set_loading`.
     #[must_use]
     pub const fn with_loading(mut self, loading: bool) -> Self {
         self.set_loading(loading);
@@ -379,6 +404,11 @@ impl ReferencePicker {
     }
 
     /// The hook every action reports to.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ReferencePickerOnEventCallback` invoked by `ReferencePicker::set_on_event` (`ReferencePickerOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<ReferencePickerOnEventCallback>>(
         &mut self,
         data: RefAny,
@@ -387,7 +417,16 @@ impl ReferencePicker {
         self.on_event = Some(ReferencePickerOnEvent::create(data, callback)).into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ReferencePickerOnEventCallback` invoked by `ReferencePicker::with_on_event` (`ReferencePickerOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ReferencePicker` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<ReferencePickerOnEventCallback>>(
         mut self,
@@ -403,7 +442,7 @@ impl ReferencePicker {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -526,10 +565,11 @@ pub(crate) struct ReferenceShared {
 }
 
 impl ReferencePicker {
-    /// Renders the picker: a combobox listing the records found (each with
-    /// its detail line), the "create" row, the status line; the field holds
-    /// the query or the picked record's label. Its look is the combobox's
-    /// (flat / flora, following the app theme unless pinned).
+    /// Builds the reference-picker combobox DOM styled for the active theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `ReferencePicker::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let items = self.items.as_slice();

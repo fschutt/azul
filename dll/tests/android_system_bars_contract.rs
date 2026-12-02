@@ -1,5 +1,4 @@
-//! The Java half of `WindowFlags::system_bars` (the status and navigation bar modes, the icon colour, drawing into the cutout area)
-//! and the shell's call into it, pinned in source (ledger: the TABS agent's contract, item 5).
+//! Source-contract tests for Android `WindowFlags::system_bars` Java glue and shell sync.
 //!
 //!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_system_bars_contract.rs -o /tmp/t && /tmp/t
 
@@ -44,11 +43,10 @@ fn body<'a>(src: &'a str, signature: &str) -> &'a str {
     panic!("unbalanced braces after `{signature}`");
 }
 
-/// A hidden bar is shown again for a moment by a swipe (transient) or until the app hides it (sticky), the window draws into the cutout
-/// area with `ALWAYS` from Android 11 and `SHORT_EDGES` before, edge to edge, only when asked; fixed icon colours stand the shell's own
-/// pick down.
+/// Verifies bar behavior (transient swipe vs. sticky), edge-to-edge layout, gated display-cutout
+/// modes (`ALWAYS` on API 30+, `SHORT_EDGES` earlier), and leaving icon colors to the shell on `Auto`.
 ///
-/// Mutation: `layoutInDisplayCutoutMode` set whatever `drawIntoCutout` says (the status of `extend_into_safe_area` alone changed the cutout).
+/// Mutation: setting `layoutInDisplayCutoutMode` unconditionally regardless of `drawIntoCutout`.
 #[test]
 fn the_activity_applies_the_bars_and_the_cutout_the_window_asks_for() {
     let java = java_code("scripts/android/AzulActivity.java");
@@ -62,8 +60,7 @@ fn the_activity_applies_the_bars_and_the_cutout_the_window_asks_for() {
     assert!(apply.contains("runOnUiThread"));
 }
 
-/// The shell applies the window's options when they are new or changed (the Android `sync_window_state` did nothing), not on every pass,
-/// and a fixed icon colour stops the shell's own pick.
+/// Verifies that the Android shell applies `system_bars` options only on change and preserves fixed icon colors.
 #[test]
 fn the_shell_applies_the_options_on_change_and_lets_fixed_icons_stand() {
     let shell = rust_code("dll/src/desktop/shell2/android/mod.rs");
