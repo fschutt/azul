@@ -187,7 +187,7 @@ fn a_url_opens_on_android_and_the_app_can_open_its_settings() {
 
     let api = read("api.json");
     let doc = api
-        .find("\"Opens this URL in the system's default browser.\"")
+        .find("\"Opens this URL in the system's default browser")
         .expect("api.json: Url.open");
     let body_at = doc + api[doc..].find("\"fn_body\"").expect("its body");
     let line = &api[body_at..body_at + api[body_at..].find('\n').unwrap()];
