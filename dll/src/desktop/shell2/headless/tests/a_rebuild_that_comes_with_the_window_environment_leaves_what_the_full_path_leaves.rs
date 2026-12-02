@@ -24,7 +24,7 @@ struct Environment {
     height: f32,
 }
 
-const BARS_ABSENT: Environment = Environment { top: 0.0, bottom: 0.0, height: 600.0 };
+static BARS_ABSENT: Environment = Environment { top: 0.0, bottom: 0.0, height: 600.0 };
 
 /// Puts `window` in `environment`: the insets the shell reports and the size the window system reports (a state change the
 /// way `simulate_resize` makes it, without the pass that call runs).
@@ -64,9 +64,9 @@ fn put(window: &mut HeadlessWindow, environment: Environment) {
 /// environment changing at about every third step. Answers the number of rebuilds that came with a change of the environment
 /// and were reconciled before they were styled, with the rows of the cascade kept.
 fn walk(steps: &[DiffFirstStep]) -> usize {
-    const TOPS: [f32; 4] = [0.0, 24.0, 48.0, 128.0];
-    const BOTTOMS: [f32; 4] = [0.0, 21.0, 42.0, 126.0];
-    const HEIGHTS: [f32; 4] = [600.0, 603.0, 560.0, 640.0];
+    static TOPS: [f32; 4] = [0.0, 24.0, 48.0, 128.0];
+    static BOTTOMS: [f32; 4] = [0.0, 21.0, 42.0, 126.0];
+    static HEIGHTS: [f32; 4] = [600.0, 603.0, 560.0, 640.0];
 
     let mut moved_and_kept = 0;
     for seed in [1u64, 7, 20261121] {
