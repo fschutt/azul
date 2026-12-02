@@ -841,7 +841,7 @@ pub struct SafeAreaInsets {
 
 /// Metrics for titlebar layout and window chrome.
 /// Provides information needed to correctly position custom titlebar
-/// content when using WindowDecorations::NoTitle (expanded title mode).
+/// content when using `WindowDecorations::NoTitle` (expanded title mode).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct TitlebarMetrics {
@@ -1537,7 +1537,9 @@ impl Default for AnimationMetrics {
 
 // ── Audio metrics ────────────────────────────────────────────────────────
 
-/// OS audio-feedback preferences controlling whether system event sounds (notifications, error alerts) and input-feedback sounds (clicks, key presses) play, read by `azul_core::sound::route` for `SystemSound`.
+/// OS audio-feedback preferences controlling whether system event sounds (notifications, error alerts) and input-feedback sounds (clicks, key presses) play.
+///
+/// Read by `azul_core::sound::route` for `SystemSound`.
 ///
 /// # Platform APIs
 /// - **Android:** `input_feedback_sounds_enabled` reads `Settings.System.SOUND_EFFECTS_ENABLED` at startup and resume; events respect ringer mode and Do Not Disturb automatically.

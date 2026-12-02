@@ -26,7 +26,7 @@ const fn channel_to_u8(v: f32) -> u8 {
     v as u8
 }
 
-/// u8-based color, range 0 to 255 (similar to webrenders ColorU)
+/// u8-based color, range 0 to 255 (similar to webrenders `ColorU`)
 #[derive(Debug, Copy, Clone, PartialEq, Ord, PartialOrd, Eq, Hash)]
 #[repr(C)]
 pub struct ColorU {
@@ -1635,9 +1635,10 @@ pub enum SystemColorRef {
     SuccessText,
 }
 
-/// Returns readable ink for `system:accent-text` on `accent`: keeps `ink` if it meets
-/// WCAG 2.1 AA contrast (`4.5:1` for neutral accents with chroma < 0.25, `3:1` for colored
-/// accents), otherwise chooses black or white if that improves contrast.
+/// Returns readable ink for `system:accent-text` on `accent`.
+///
+/// Keeps `ink` if it meets WCAG 2.1 AA contrast (`4.5:1` for neutral accents with chroma < 0.25,
+/// `3:1` for colored accents), otherwise chooses black or white if that improves contrast.
 #[must_use]
 pub fn readable_accent_ink(accent: ColorU, ink: ColorU) -> ColorU {
     let max = accent.r.max(accent.g).max(accent.b);
@@ -2205,8 +2206,9 @@ pub fn parse_color_or_system(input: &str) -> Result<ColorOrSystem, CssColorParse
 }
 
 /// [`parse_color_or_system`] for properties holding a bare [`ColorU`] (`color`,
-/// `border-*-color`, `caret-color`, shadows, etc.), encoding `system:` keywords via
-/// [`SystemColorRef::to_color_token`] for theme resolution.
+/// `border-*-color`, `caret-color`, shadows, etc.).
+///
+/// Encodes `system:` keywords via [`SystemColorRef::to_color_token`] for theme resolution.
 #[cfg(feature = "parser")]
 /// # Errors
 ///

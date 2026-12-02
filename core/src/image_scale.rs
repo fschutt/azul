@@ -645,8 +645,9 @@ pub fn thumbnail(image: &RawImage, max_w: u32, max_h: u32) -> Option<RawImage> {
 }
 
 /// Returns an RGBA8 copy resampled to `width x height` via [`resample_rgba`] without preserving
-/// aspect ratio ([`thumbnail`] keeps it), or `None` for zero sizes, empty images, truncated
-/// buffers, or unsupported formats.
+/// aspect ratio ([`thumbnail`] keeps it).
+///
+/// Returns `None` for zero sizes, empty images, truncated buffers, or unsupported formats.
 #[must_use]
 pub fn resized(image: &RawImage, width: u32, height: u32) -> Option<RawImage> {
     let bytes: &[u8] = match &image.pixels {
