@@ -42,6 +42,10 @@ use azul_core::{
 use azul_css::{
     impl_option, impl_vec, impl_vec_clone, impl_vec_debug, impl_vec_mut,
     impl_vec_partialeq,
+    props::{
+        layout::{LayoutFlexDirection, LayoutWidth},
+        property::CssProperty,
+    },
     AzString, StringVec,
 };
 
@@ -53,6 +57,7 @@ use super::{
 use crate::{
     callbacks::CallbackInfo,
     widgets::{
+        dialog_kit::in_a_phone_window,
         roving,
         text_input::{
             OnTextInputReturn, TextInput, TextInputOnTextInputCallbackType, TextInputState,
@@ -653,9 +658,13 @@ pub(crate) fn build(layout: ShellSettingsLayout, look: &ShellLook) -> Dom {
             )
         })
         .collect();
+    // In a window of a phone's width the categories stand OVER the sections (see `body`): the rail takes the width of the layout, not
+    // the theme's 200 px.
+    let mut rail_skin = look.settings_categories.clone();
+    rail_skin.push(in_a_phone_window(CssProperty::const_width(LayoutWidth::Auto)));
     let nav = Dom::create_node(NodeType::Nav)
         .with_class(AzString::from_const_str(CATEGORIES_CLASS))
-        .with_css_props(part(RAIL_BASE, &look.settings_categories))
+        .with_css_props(part(RAIL_BASE, &rail_skin))
         .with_accessibility_info(AccessibilityInfo::named(
             "Settings categories",
             AccessibilityRole::PageTabList,
@@ -689,9 +698,14 @@ pub(crate) fn build(layout: ShellSettingsLayout, look: &ShellLook) -> Dom {
         .with_css_props(part(SCROLL_COLUMN_BASE, &look.settings_sections))
         .with_children(DomVec::from_vec(shown));
 
+    // Beside the categories (200 px) a dialog of 327 dp was left a column of about 70 px, in which every word of a setting's label stood
+    // on a line of its own (the Android frames of 2026-12-02): in a window of a phone's width the sections stand under the categories.
     let body = Dom::create_div()
         .with_class(AzString::from_const_str(BODY_CLASS))
-        .with_css_props(part(GROW_ROW_BASE, &[]))
+        .with_css_props(part(
+            GROW_ROW_BASE,
+            &[in_a_phone_window(CssProperty::const_flex_direction(LayoutFlexDirection::Column))],
+        ))
         .with_children(DomVec::from_vec(alloc::vec![nav, main]));
 
     let mut rows = alloc::vec![search_row, body];

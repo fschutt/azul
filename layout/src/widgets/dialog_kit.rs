@@ -42,6 +42,15 @@ use crate::widgets::themes::{decl::simple, OptionUiTheme, UiTheme};
 /// A window at most this wide (a phone is 360 to 430 dp) is narrower than a dialog body's minimum width and the room around it.
 pub(crate) const PHONE_WINDOW_MAX_PX: f32 = 480.0;
 
+/// `property` in a window of a phone's width only (at most [`PHONE_WINDOW_MAX_PX`] wide); put it after the declarations it overrides.
+#[must_use]
+pub(crate) fn in_a_phone_window(property: CssProperty) -> CssPropertyWithConditions {
+    CssPropertyWithConditions::with_condition(
+        property,
+        DynamicSelector::ViewportWidth(MinMaxRange::with_max(PHONE_WINDOW_MAX_PX)),
+    )
+}
+
 /// The `min-width: 0` that a dialog body takes in a window of a phone's width, after the theme's own minimum.
 ///
 /// The themes give the body a minimum of 360 px (and 20 px of padding on each side): a dialog of the `AzWidgets` page, in a column
@@ -49,10 +58,7 @@ pub(crate) const PHONE_WINDOW_MAX_PX: f32 = 480.0;
 /// body takes the width it has.
 #[must_use]
 pub(crate) fn phone_window_drops_the_minimum_width() -> CssPropertyWithConditions {
-    CssPropertyWithConditions::with_condition(
-        CssProperty::const_min_width(LayoutMinWidth::const_px(0)),
-        DynamicSelector::ViewportWidth(MinMaxRange::with_max(PHONE_WINDOW_MAX_PX)),
-    )
+    in_a_phone_window(CssProperty::const_min_width(LayoutMinWidth::const_px(0)))
 }
 
 /// What a theme decides about the dialog widgets: the SKIN of every part,
