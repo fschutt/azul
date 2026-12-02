@@ -36,3 +36,34 @@ fn a_context_names_every_field_that_moved() {
     );
     assert!(before != after, "the names are exactly what `==` is false for");
 }
+
+/// The environment is what `env()` and the `system:` lengths read; a context with another environment is the same context
+/// for any cascade that reads none of it.
+#[test]
+fn a_context_takes_the_environment_of_another_and_nothing_else() {
+    let before = DynamicSelectorContext::default();
+    let mut after = before.clone();
+    after.safe_area_top = 128.0;
+    after.safe_area_bottom = 126.0;
+    after.keyboard_inset_height = 300.0;
+    after.titlebar_area_height = 32.0;
+    // Not the environment: the mode, the viewport, the focus.
+    after.mode = DarkLightMode::Dark;
+    after.viewport_height = 700.0;
+    after.window_focused = false;
+
+    let seen = after.with_environment_of(&before);
+    assert_eq!(
+        seen.differs_in(&before),
+        vec!["mode", "viewport_height", "window_focused"],
+        "the environment of `before` is back, the rest is `after`'s"
+    );
+    assert!(seen.safe_area_top.is_nan() && seen.keyboard_inset_height.is_nan());
+
+    // The environment alone: nothing is left to tell the two apart.
+    let mut moved = before.clone();
+    moved.safe_area_top = 48.0;
+    moved.keyboard_inset_height = 280.0;
+    assert!(moved != before);
+    assert!(moved.with_environment_of(&before) == before);
+}

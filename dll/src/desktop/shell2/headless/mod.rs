@@ -12085,6 +12085,12 @@ mod tests {
     // (`tests/the_cost_of_one_changed_node_by_what_it_changed.rs`).
     mod the_cost_of_one_changed_node_by_what_it_changed;
 
+    // A rebuild that comes with a change of the window's environment (the bars of a phone, the
+    // keyboard, a few pixels of height) leaves what the full path leaves, and is reconciled before
+    // it is styled where no node reads the environment
+    // (`tests/a_rebuild_that_comes_with_the_window_environment_leaves_what_the_full_path_leaves.rs`, E78).
+    mod a_rebuild_that_comes_with_the_window_environment_leaves_what_the_full_path_leaves;
+
     // A file drop is one event, a drag move one hover, however many passes they cost
     // (`tests/file_drop.rs`).
     mod file_drop;

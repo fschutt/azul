@@ -20798,7 +20798,7 @@ impl LayoutWindow {
                 &inherited,
                 None,
             );
-            let same_context = old_cache.dynamic_context == new_cache.dynamic_context;
+            let same_context = inherited.contexts_alike;
             for m in &diff.node_moves {
                 let (Some(old_nd), Some(new_nd)) = (
                     old_node_data.get(m.old_node_id.index()),
@@ -21247,8 +21247,10 @@ impl LayoutWindow {
         let span_reconcile_dom = crate::probe::Probe::span("reconcile_dom");
         let (diff, mounted, unmounted, unmatched_new, mut old_node_data, copied) = {
             let old = &self.layout_results.get(&dom_id)?.styled_dom;
-            if old.css_property_cache.ptr.dynamic_context
-                != styled_dom.css_property_cache.ptr.dynamic_context
+            if !old
+                .css_property_cache
+                .ptr
+                .context_is_alike_to(&styled_dom.css_property_cache.ptr)
                 || styled_dom_declares_a_move(old)
             {
                 return None;
@@ -21472,7 +21474,11 @@ impl LayoutWindow {
             old.css_property_cache.ptr.dynamic_context.as_deref(),
             styled_dom.css_property_cache.ptr.dynamic_context.as_deref(),
         );
-        if before != now {
+        if !old
+            .css_property_cache
+            .ptr
+            .context_is_alike_to(&styled_dom.css_property_cache.ptr)
+        {
             return match (before, now) {
                 (Some(before), Some(now)) => format!(
                     "the tree before was cascaded under another selector context (moved: {})",
@@ -21550,9 +21556,21 @@ impl LayoutWindow {
         let context = self.dynamic_selector_context(&self.current_window_state);
         let same_context =
             styled_dom.get_css_property_cache().dynamic_context.as_deref() == Some(&context);
-        styled_dom.set_dynamic_selector_context(context);
+        // A tree flattened under a context that no node of the old tree can tell from the old
+        // one (the bars of a phone arrived, the keyboard opened: nothing reads them) keeps its
+        // own, the newer: the offer below would put the last pass's back, and the layout funnel
+        // offers the window's again before it lays out.
+        let alike_to_the_old_tree = self.layout_results.get(&dom_id).is_some_and(|old| {
+            old.styled_dom
+                .css_property_cache
+                .ptr
+                .context_is_alike_to(&styled_dom.css_property_cache.ptr)
+        });
+        if same_context || !alike_to_the_old_tree {
+            styled_dom.set_dynamic_selector_context(context);
+        }
         // Under another context the offer above ran the cascade again: no node "kept" a row.
-        let kept = if same_context { kept } else { None };
+        let kept = if same_context || alike_to_the_old_tree { kept } else { None };
 
         let span_css_diff = crate::probe::Probe::span("reconcile_css_diff");
         let restyled = self
@@ -39956,9 +39974,7 @@ fn unchanged_cascades(
     let (old_data, old_hierarchy, old_states) = old;
     let (new_data, new_hierarchy, new_states) = new;
     let mut unchanged = vec![false; new_data.len()];
-    if old_cache.dynamic_context != new_cache.dynamic_context
-        || old_cache.global_css_props != new_cache.global_css_props
-    {
+    if !inherited.contexts_alike || old_cache.global_css_props != new_cache.global_css_props {
         return unchanged;
     }
     let mut old_of_new: Vec<Option<NodeId>> = vec![None; new_data.len()];
@@ -40117,6 +40133,10 @@ struct InheritedIds<'c> {
     old_nodes: usize,
     new_nodes: usize,
     tables: core::cell::OnceCell<InheritedIdTables>,
+    /// Whether the two cascades were made under contexts that no node of the old DOM can tell
+    /// apart ([`azul_core::prop_cache::CssPropertyCache::context_is_alike_to`]), decided once per
+    /// diff: only then may a comparison skip a node whose inputs read alike.
+    contexts_alike: bool,
     /// Where the diff counts its steps (`WindowWork::css_diff_work`): the counters of whoever
     /// asked for the diff.
     work: &'c WindowWork,
@@ -40238,7 +40258,7 @@ impl InheritedIdTables {
 
 impl<'c> InheritedIds<'c> {
     /// For the cascade of `old_nodes` nodes and the one of `new_nodes`; nothing is read yet.
-    const fn between(
+    fn between(
         old_cache: &'c azul_core::prop_cache::CssPropertyCache,
         new_cache: &'c azul_core::prop_cache::CssPropertyCache,
         old_nodes: usize,
@@ -40251,6 +40271,7 @@ impl<'c> InheritedIds<'c> {
             old_nodes,
             new_nodes,
             tables: core::cell::OnceCell::new(),
+            contexts_alike: old_cache.context_is_alike_to(new_cache),
             work,
         }
     }
@@ -40342,7 +40363,7 @@ fn types_to_compare(
     inherited: &InheritedIds<'_>,
 ) -> Vec<azul_css::props::property::CssPropertyType> {
     use azul_css::props::property::{CssProperty, CssPropertyType};
-    if old_cache.dynamic_context != new_cache.dynamic_context
+    if !inherited.contexts_alike
         || core::mem::discriminant(old_nd.get_node_type())
             != core::mem::discriminant(new_nd.get_node_type())
     {
@@ -40512,7 +40533,7 @@ pub(crate) fn css_diff_between_knowing(
 ) -> Option<Vec<(NodeId, azul_css::props::property::RelayoutScope)>> {
     let old_cache = &old.css_property_cache.ptr;
     let new_cache = &new.css_property_cache.ptr;
-    if old_cache.dynamic_context != new_cache.dynamic_context {
+    if !old_cache.context_is_alike_to(new_cache) {
         return None;
     }
     let (old_data, new_data) = (old.node_data.as_ref(), new.node_data.as_ref());
@@ -40664,7 +40685,7 @@ pub(crate) fn css_diff_of_kept_dom(
     let new_cache = &new.css_property_cache.ptr;
     let new_data = new.node_data.as_ref();
     let inherited = InheritedIds::between(old_cache, new_cache, new_data.len(), new_data.len(), work);
-    let same_context = old_cache.dynamic_context == new_cache.dynamic_context;
+    let same_context = inherited.contexts_alike;
     let mut out = Vec::new();
     for index in candidates {
         let (Some(new_nd), Some(state)) = (new_data.get(index), states.get(index)) else {

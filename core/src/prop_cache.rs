@@ -1573,6 +1573,12 @@ impl EnvReaders {
         self.beyond_nodes |= other.beyond_nodes;
         self.follows_viewport |= other.follows_viewport;
     }
+
+    /// Whether no declaration takes its value from the environment.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty() && !self.beyond_nodes && !self.follows_viewport
+    }
 }
 
 /// Capacity-based heap-size breakdown (in bytes) of a `CssPropertyCache`, produced by
@@ -1587,6 +1593,118 @@ pub struct CssPropertyCacheBreakdown {
     pub global_css_props_bytes: usize,
     pub compact_cache_bytes: usize,
     pub resolved_font_sizes_bytes: usize,
+}
+
+impl CssPropertyCache {
+    /// Whether any declaration of this cascade takes its value from the window's environment.
+    ///
+    /// The environment is what `env()` and the `system:` lengths read: the safe area, the keyboard's
+    /// inset, the title bar area and the desktop's metrics. A custom property defined under a
+    /// condition counts as a reader (its conditions are not harvested).
+    #[must_use]
+    pub fn reads_the_environment(&self) -> bool {
+        self.variables_depend_on_context || !self.env_readers.is_empty()
+    }
+
+    /// Returns `true` if applying `context` could alter cascade selection.
+    ///
+    /// That is any change of the mode, the theme, the language and the like; a resize that crosses a
+    /// viewport breakpoint or affects viewport-shape conditions; and a change of the environment
+    /// where a declaration reads it. A change of the environment alone (the bars of a phone arrive,
+    /// the keyboard opens) is no change for a cascade that reads none of it.
+    #[must_use]
+    pub fn context_moves_the_cascade(
+        &self,
+        context: &azul_css::dynamic_selector::DynamicSelectorContext,
+    ) -> bool {
+        self.dynamic_context.as_deref().is_none_or(|old| {
+            if old == context {
+                return false;
+            }
+            let unread_environment;
+            let context = if self.reads_the_environment() {
+                context
+            } else {
+                unread_environment = context.with_environment_of(old);
+                &unread_environment
+            };
+            old != context
+                && (!old.differs_only_in_viewport(context)
+                    || self.resize_flips_a_condition(old, context))
+        })
+    }
+
+    /// Whether the cascade made under this cache's context stands under `other`'s as far as any node can tell.
+    ///
+    /// Equal contexts, or contexts [`Self::context_moves_the_cascade`] says change nothing here.
+    /// Two caches without a context are alike; one without and one with are not.
+    #[must_use]
+    pub fn context_is_alike_to(&self, other: &Self) -> bool {
+        match (self.dynamic_context.as_deref(), other.dynamic_context.as_deref()) {
+            (None, None) => true,
+            (Some(_), Some(other)) => !self.context_moves_the_cascade(other),
+            _ => false,
+        }
+    }
+
+    /// Whether a resize from `old` to `new` can change a condition's answer in this cascade.
+    ///
+    /// It crosses one of the viewport thresholds ([`Self::viewport_breakpoints`]), or a condition on
+    /// the viewport's shape exists and the shape changed. A custom property defined under a
+    /// condition counts as flipped.
+    #[must_use]
+    pub fn resize_flips_a_condition(
+        &self,
+        old: &azul_css::dynamic_selector::DynamicSelectorContext,
+        new: &azul_css::dynamic_selector::DynamicSelectorContext,
+    ) -> bool {
+        use azul_css::dynamic_selector::viewport_threshold_crossed;
+        if self.variables_depend_on_context {
+            return true;
+        }
+        // `env(titlebar-area-width)` follows the window's width.
+        if self.env_readers.follows_viewport
+            && old.titlebar_area_width.to_bits() != new.titlebar_area_width.to_bits()
+        {
+            return true;
+        }
+        let Some((widths, heights)) = self.viewport_breakpoints() else {
+            return true;
+        };
+        if viewport_threshold_crossed(&widths, old.viewport_width, new.viewport_width)
+            || viewport_threshold_crossed(&heights, old.viewport_height, new.viewport_height)
+        {
+            return true;
+        }
+        let shape_conditions = self.retained_author_css.depends_on_viewport_shape()
+            || self
+                .compact_cache
+                .as_ref()
+                .is_some_and(|cc| cc.inline_viewport_shape);
+        shape_conditions
+            && (old.viewport_width.to_bits() != new.viewport_width.to_bits()
+                || old.viewport_height.to_bits() != new.viewport_height.to_bits()
+                || old.orientation != new.orientation
+                || old.container_width.to_bits() != new.container_width.to_bits()
+                || old.container_height.to_bits() != new.container_height.to_bits())
+    }
+
+    /// Returns sorted, deduplicated viewport width and height breakpoints (logical px).
+    ///
+    /// They come from `@media` rules and inline `ViewportWidth` / `ViewportHeight` conditions;
+    /// `None` if no compact cache has been built yet.
+    #[must_use]
+    pub fn viewport_breakpoints(&self) -> Option<(Vec<f32>, Vec<f32>)> {
+        let cc = self.compact_cache.as_ref()?;
+        let (mut w, mut h) = self.retained_author_css.viewport_breakpoints();
+        w.extend(cc.inline_viewport_w.iter().copied().map(f32::from_bits));
+        h.extend(cc.inline_viewport_h.iter().copied().map(f32::from_bits));
+        w.sort_by_key(|v| v.to_bits());
+        w.dedup_by_key(|v| v.to_bits());
+        h.sort_by_key(|v| v.to_bits());
+        h.dedup_by_key(|v| v.to_bits());
+        Some((w, h))
+    }
 }
 
 impl CssPropertyCacheBreakdown {

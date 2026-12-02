@@ -1758,6 +1758,27 @@ impl DynamicSelectorContext {
         ctx
     }
 
+    /// This context with the window's environment taken from `other`.
+    ///
+    /// The environment is what `env()` and the `system:` lengths read: the safe area, the keyboard's
+    /// inset, the title bar area and the desktop's metrics. A cascade in which no declaration reads
+    /// them cannot tell a context from the same one with another environment.
+    #[must_use]
+    pub fn with_environment_of(&self, other: &Self) -> Self {
+        let mut ctx = self.clone();
+        ctx.safe_area_top = other.safe_area_top;
+        ctx.safe_area_right = other.safe_area_right;
+        ctx.safe_area_bottom = other.safe_area_bottom;
+        ctx.safe_area_left = other.safe_area_left;
+        ctx.keyboard_inset_height = other.keyboard_inset_height;
+        ctx.titlebar_area_x = other.titlebar_area_x;
+        ctx.titlebar_area_y = other.titlebar_area_y;
+        ctx.titlebar_area_width = other.titlebar_area_width;
+        ctx.titlebar_area_height = other.titlebar_area_height;
+        ctx.system_metrics = other.system_metrics.clone();
+        ctx
+    }
+
     /// Whether `other` differs from this context only in what a resize
     /// changes: the viewport's size and the orientation, root container size
     /// and title bar area width that follow it.
