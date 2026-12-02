@@ -279,6 +279,20 @@ def phone_files():
     return out
 
 
+# ---- a dropped pin ----
+
+def pin_steps():
+    """A tap on the map drops a pin and opens its card (Route, Save, Share, delete); delete takes the pin and its card away."""
+    s = [op("set_mode", mode="light")] + tiles()
+    s += click("#__azmaps_map") + [op("assert_exists", selector="#__azmaps_place"), op("assert_exists", selector="#__azmaps_place-remove"),
+                                    op("assert_exists", selector="#__azmaps_place-route"), op("assert_exists", selector="#__azmaps_place-share")]
+    s += shot()                                                                                      # 1 the dropped pin's card
+    s += click("#__azmaps_place-save") + [op("assert_exists", selector="#__azmaps_place")]
+    s += click("#__azmaps_place-remove") + [op("assert_not_exists", selector="#__azmaps_place"), op("assert_exists", selector="#__azmaps_chips")]
+    s += shot()                                                                                      # 2 the pin is gone: the search again
+    return s
+
+
 # ---- the system's text size ----
 
 def grown(base, scale):
@@ -351,6 +365,20 @@ def files():
                        "away, 8 the settings page.",
         "only_on": DESKTOPS,
         "steps": window("tablet", 834, 1194, "off") + desktop_steps(),
+    }]
+    out["maps_pin_desktop.json"] = [{
+        "name": "azul_maps_pin_dropped_saved_and_removed_desktop",
+        "description": "A click on the map drops a pin and opens its card in the panel (Route, Save, Share, delete); Save keeps it, delete takes the "
+                       "pin and its card away. Pictures, in order: 1 the dropped pin's card, 2 the search again.",
+        "only_on": DESKTOPS,
+        "steps": window("desktop", 1280, 800, "off") + pin_steps(),
+    }]
+    out["maps_pin_phone.json"] = [{
+        "name": "azul_maps_pin_dropped_saved_and_removed_phone_host",
+        "description": "A tap on the map of a Pixel 8 sized window drops a pin and opens its card in the sheet at its peek; Save keeps it, delete takes "
+                       "the pin and its card away. Pictures, in order: 1 the dropped pin's card, 2 the search again.",
+        "only_on": DESKTOPS,
+        "steps": window("pixel8", 411, 914, "pixel8") + pin_steps(),
     }]
     out.update(text_files())
     out["maps_search_limit.json"] = [{

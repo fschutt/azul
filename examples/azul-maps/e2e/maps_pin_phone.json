@@ -1,0 +1,134 @@
+[
+  {
+    "name": "azul_maps_pin_dropped_saved_and_removed_phone_host",
+    "description": "A tap on the map of a Pixel 8 sized window drops a pin and opens its card in the sheet at its peek; Save keeps it, delete takes the pin and its card away. Pictures, in order: 1 the dropped pin's card, 2 the search again.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 411.0,
+        "height": 914.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "wait",
+        "ms": 3000,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azmaps_map"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmaps_place"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmaps_place-remove"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmaps_place-route"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmaps_place-share"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azmaps_place-save"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmaps_place"
+      },
+      {
+        "op": "click",
+        "selector": "#__azmaps_place-remove"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azmaps_place"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmaps_chips"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]
