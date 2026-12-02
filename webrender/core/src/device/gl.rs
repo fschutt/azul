@@ -1183,6 +1183,8 @@ pub struct Experiments {
     pub txt_tid_identity: bool,
     /// ... and a transform id of 0 is fetched as id 1 instead.
     pub txt_tid_one: bool,
+    /// The vertex stage never tests `QF_IGNORE_DEVICE_SCALE` (`if (false)`): the task's own scale, which is 1.0 on the page, is used.
+    pub txt_no_ignore_scale: bool,
     /// `dbg_N`: the textured quad's pixels show, as colour (red, green, blue = three values scaled to 0..1), what its vertex stage computed (a flat varying): see `apply_to_text`.
     pub dbg: u8,
 }
@@ -1229,6 +1231,7 @@ impl Experiments {
                 "scissor_off" => e.scissor_off = true,
                 "txt_tid_identity" => e.txt_tid_identity = true,
                 "txt_tid_one" => e.txt_tid_one = true,
+                "txt_no_ignore_scale" => e.txt_no_ignore_scale = true,
                 w if w.starts_with("dbg_") => e.dbg = w[4..].parse().unwrap_or(0),
                 _ => {}
             }
@@ -1259,6 +1262,7 @@ impl Experiments {
             || self.tf_quad
             || self.txt_tid_identity
             || self.txt_tid_one
+            || self.txt_no_ignore_scale
             || self.dbg != 0
     }
 
@@ -1366,6 +1370,9 @@ impl Experiments {
             }
             if textured_quad_vertex && self.txt_tid_one && trimmed.starts_with("Transform transform = fetch_transform(qh.transform_id);") {
                 text = "    Transform transform = fetch_transform(qh.transform_id == 0 ? 1 : qh.transform_id);".to_owned();
+            }
+            if textured_quad_vertex && self.txt_no_ignore_scale && trimmed.starts_with("if ((qi.quad_flags & QF_IGNORE_DEVICE_SCALE) != 0) {") {
+                text = "    if (false) {".to_owned();
             }
             if textured_quad_fragment && self.dbg != 0 {
                 // `ps_quad.glsl`'s `main` comes before `pattern_fragment` (and before the declaration of `v_dbg`): the colour is set where the pattern returns it.
