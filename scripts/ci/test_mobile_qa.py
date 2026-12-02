@@ -1632,6 +1632,25 @@ class LiveLanguageTests(unittest.TestCase):
         self.assertLess(body.index("if lb[\"changed\"] == 0:\n            return"), body.index("a cold start back in English"))
 
 
+class FoldedTabContentAuditTests(unittest.TestCase):
+    """TABS, 2 Dec 2026: a compact-height window starts with the tab content folded; the landscape audit is taken folded (the start) and, when it was folded, unfolded too"""
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+
+    def test_the_landscape_audit_is_taken_folded_and_again_after_the_unfold(self):
+        body = self.TEXT[self.TEXT.index("def s_audit_landscape(s):"):self.TEXT.index('if args.platform == "android":\n        run.step("e03-layout-audit-portrait"')]
+        self.assertLess(body.index('audit_moment(s, "landscape")'), body.index('srv.op("get_tab_content"'))
+        self.assertLess(body.index('srv.op("get_tab_content"'), body.index('srv.op("toggle_tab_content", hidden=False'))
+        self.assertLess(body.index('srv.op("toggle_tab_content", hidden=False'), body.index('audit_moment(s, "landscape-unfolded")'))
+        self.assertLess(body.index('audit_moment(s, "landscape-unfolded")'), body.index("dev.rotate(0)"))                 # the rotation back comes last
+        self.assertIn('find_key(srv.op("get_tab_content", timeout=30), "hidden") is True', body)                          # only a folded window gets the second audit
+
+    def test_the_offline_reader_knows_the_unfolded_dumps(self):
+        import tempfile
+        import layout_audit as la
+        with tempfile.TemporaryDirectory() as td:
+            self.assertIsNone(la.load_dir(td, "landscape-unfolded"))                                                      # no dump: no audit, no error
+
+
 class CodePanTests(unittest.TestCase):
     """AzCode, 2 Dec 2026: one finger pans rows AND columns; the app's marker gets the first column from its next commit on"""
     TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")

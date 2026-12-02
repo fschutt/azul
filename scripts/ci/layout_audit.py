@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """layout_audit.py: what the debug server's layout and accessibility dumps say about how an app fits a phone (standard library only).
 
-    layout_audit.py DIR [--orientation portrait|landscape ...]     re-reads the dumps mobile_e2e.py kept in DIR/logs and prints the report
+    layout_audit.py DIR [portrait|landscape|landscape-unfolded ...]     re-reads the dumps mobile_e2e.py kept in DIR/logs and prints the report
 
 The inputs are the dumps of ONE moment of ONE orientation (mobile_e2e.py writes them as logs/<name>-<orientation>.*):
     nodes-layout-<o>.json     `get_all_nodes_layout`: every DOM node's box in logical pixels (dp on Android)
@@ -692,7 +692,7 @@ def main(argv):
         return 2
     logs = Path(argv[0])
     logs = logs / "logs" if (logs / "logs").is_dir() else logs
-    orients = [a for a in argv[1:] if a in ("portrait", "landscape")] or ["portrait", "landscape"]
+    orients = [a for a in argv[1:] if a in ("portrait", "landscape", "landscape-unfolded")] or ["portrait", "landscape", "landscape-unfolded"]     # the last one only when the run unfolded the tab content
     audits = [x for x in (load_dir(logs, o) for o in orients) if x]
     if not audits:
         print(f"no nodes-layout-<orientation>.json in {logs}")

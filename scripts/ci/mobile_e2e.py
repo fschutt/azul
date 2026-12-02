@@ -468,6 +468,23 @@ def e2e_session(args):
         audits.append(audit_moment(s, "landscape"))
         write_audit_report()
         band_probe(s, "landscape")
+        # TABS (2 Dec 2026): a window under 480 dp high STARTS with the tab content folded (WindowFlags::tab_content_hidden, set by the engine before the first layout and again on a rotation into
+        # compact height): what the audit above measured is the folded start. The person's unfold shows the ribbons' bands and the touch panel: audited as `landscape-unfolded`. `get_tab_content`
+        # answers {"hidden": true} while folded; a build without the op, or a window that is not folded, gives no second audit. The unfold holds through the rotation back.
+        try:
+            folded = find_key(srv.op("get_tab_content", timeout=30), "hidden") is True
+        except Exception as e:  # noqa: BLE001
+            folded = False
+            s.note(f"get_tab_content: {str(e)[:100]} (a build without the op: no unfolded audit)")
+        if folded:
+            try:
+                srv.op("toggle_tab_content", hidden=False, timeout=30)
+                srv.op("wait_frame", timeout=15)
+                dev.settle(1.5)
+                audits.append(audit_moment(s, "landscape-unfolded"))
+                write_audit_report()
+            except Exception as e:  # noqa: BLE001
+                s.note(f"the unfolded landscape audit: {str(e)[:160]}")
         dev.rotate(0)
         dev.settle(3.0)
 
