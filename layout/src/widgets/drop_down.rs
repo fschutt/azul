@@ -288,7 +288,7 @@ impl DropDown {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks, UiTheme};
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flat) => flat::drop_down(self),
             Some(UiTheme::Flora) => flora::drop_down(self),
             // No theme: follow the app theme - both looks in one DOM, each
@@ -296,7 +296,7 @@ impl DropDown {
             None => {
                 theme_blocks::follow_app_theme(self, flat::drop_down, flora::drop_down)
             }
-        }
+        })
     }
 }
 

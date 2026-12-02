@@ -661,10 +661,10 @@ impl TimePicker {
     /// Resulting `Dom` value from `TimePicker::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
-        match crate::widgets::themes::theme_blocks::live_theme(self.theme) {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match crate::widgets::themes::theme_blocks::live_theme(self.theme) {
             UiTheme::Flora => crate::widgets::themes::flora::time_picker(self),
             UiTheme::Flat => crate::widgets::themes::flat::time_picker(self),
-        }
+        })
     }
 
     /// Renders the picker with `skin` styling its parts - what
