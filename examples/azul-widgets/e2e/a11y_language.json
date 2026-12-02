@@ -1,7 +1,7 @@
 [
   {
     "name": "azul_widgets_system_language",
-    "description": "The 'Words: the system's language' block of the Display settings section under a change of the system's language, said by set_system_language (a window's own override: the same file runs on a desktop, the emulator and the Simulator, without a restart of the app): English, German, English again. The two Fluent keys of the block are translated again in place, the readout of the language is built again (its layout() reads the locale). The picture of each is the section at the language.",
+    "description": "The window follows the system's language while it runs, said by set_system_language (a window's own override: the same file runs on a desktop, the emulator and the Simulator, without a restart of the app): English, German, English again. The top of the page is reached by the page's own heading (the selector h1: the title bar says the same words, and a text target finds it first, outside the scroller). Two pictures per language: the TOP of the page (the title, the toolbar's Mode and Theme with their buttons, the headings and captions of the first cards: the chrome of the page, said by the layout pass in the language of the window) and the 'Words: the system's language' block of the Display settings section (two Fluent keys of the DOM, translated again in place). The layout() of the page reads the locale, so a change builds the page again; every found word is asserted, and the English words are asserted gone in German and the German ones gone in English again.",
     "steps": [
       {
         "op": "wait_frame"
@@ -21,9 +21,104 @@
       },
       {
         "op": "scroll_into_view",
-        "text": "Words: the system's language",
+        "block": "start",
+        "behavior": "instant",
+        "selector": "h1"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Azul Widget Showcase"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Mode"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Theme"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Inputs"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "TextInput"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "NumberInput"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Selection"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Eingaben"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":false"
+      },
+      {
+        "op": "get_system_language"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"active\":\"en-US\""
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "Hello from the language block",
         "block": "center",
         "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_settled"
@@ -33,11 +128,8 @@
         "text": "Hello from the language block"
       },
       {
-        "op": "get_system_language"
-      },
-      {
         "op": "assert_response",
-        "contains": "\"active\":\"en-US\""
+        "contains": "\"found\":true"
       },
       {
         "op": "take_screenshot"
@@ -57,16 +149,90 @@
       },
       {
         "op": "scroll_into_view",
-        "text": "Hallo aus dem Sprachblock",
-        "block": "center",
-        "behavior": "instant"
+        "block": "start",
+        "behavior": "instant",
+        "selector": "h1"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_settled"
       },
       {
         "op": "find_node_by_text",
-        "text": "Hallo aus dem Sprachblock"
+        "text": "Azul Widget-Galerie"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Modus"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Design"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Eingaben"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Texteingabe"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Zahleneingabe"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Auswahl"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Jedes eingebaute Widget"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Inputs"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":false"
       },
       {
         "op": "get_system_language"
@@ -78,6 +244,32 @@
       {
         "op": "assert_response",
         "contains": "\"active\":\"de-DE\""
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "Hallo aus dem Sprachblock",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Hallo aus dem Sprachblock"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
       },
       {
         "op": "take_screenshot"
@@ -97,9 +289,73 @@
       },
       {
         "op": "scroll_into_view",
+        "block": "start",
+        "behavior": "instant",
+        "selector": "h1"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Azul Widget Showcase"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Mode"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Inputs"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "TextInput"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Eingaben"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":false"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
         "text": "Hello from the language block",
         "block": "center",
         "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_settled"
@@ -107,6 +363,10 @@
       {
         "op": "find_node_by_text",
         "text": "Hello from the language block"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
       },
       {
         "op": "take_screenshot"

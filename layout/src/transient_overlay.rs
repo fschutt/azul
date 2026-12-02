@@ -137,7 +137,7 @@ fn append_style(node: &mut azul_core::dom::NodeData, style: &CssPropertyWithCond
 /// dynamic declaration the cascade resolves against the window's live insets. The rules go on after
 /// the node's own, in the order they are written (so a `@media` block that follows a base
 /// declaration still wins when it applies).
-fn append_sheet(node: &mut azul_core::dom::NodeData, style: &str) {
+pub(crate) fn append_sheet(node: &mut azul_core::dom::NodeData, style: &str) {
     let sheet = azul_css::css::Css::parse_inline(style);
     let mut rules = core::mem::take(&mut node.style.rules).into_library_owned_vec();
     rules.extend(sheet.rules.into_library_owned_vec());

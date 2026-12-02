@@ -109,6 +109,21 @@ mod pointer_capture_ops_tests;
 #[cfg(test)]
 mod bottom_sheet_ops_tests;
 
+// The sidebar family under a pointer and a finger: the press in the rail's hit slop, the swipe inward that opens the drawer, the tap
+// on what is left of a pushed view, the Preview's border and grip dragged by the mouse and by a finger, through the real dispatcher.
+#[cfg(test)]
+mod sidebar_family_ops_tests;
+
+// The size of a flex item with a `flex-basis` beside its width and height: the basis is the main size, in a row the width and in a
+// column the height; the width of an item of a column stays.
+#[cfg(test)]
+mod flex_item_ops_tests;
+
+// Widgets in the column of a card on a phone (411 dp): the pagination wraps, a dialog's minimum width gives way, no node crosses the
+// right edge of its column.
+#[cfg(test)]
+mod phone_width_ops_tests;
+
 // A vertical swipe on a tab panel (`TabContent::with_flip_of`): the touch ops, the flip told to the app as a tap
 // on a pill is, the tab-change sound once per tab crossed, a fling's momentum (timers), through the real dispatcher.
 #[cfg(test)]
@@ -126,6 +141,10 @@ mod tab_content_toggle_ops_tests;
 // `list_popups`: the open popups, dialogs and popovers of the window, the same question on every host.
 #[cfg(test)]
 mod popup_ops_tests;
+
+// A callback selects all the text of a field (`CallbackInfo::select_all_text`): typing then replaces it, through the real dispatcher.
+#[cfg(test)]
+mod select_all_ops_tests;
 
 // A callback that writes a layout property on the override channel is laid out by the pass the write asks for, on every
 // write: the touch ops (no hover to ride on) and the mouse, through the real dispatcher.
@@ -209,6 +228,11 @@ mod damage_which_tests;
 // rest (a scrollbar still to fade out is not), or fails at its deadline naming what moves.
 #[cfg(test)]
 mod wait_settled_tests;
+
+// The user's text size and the boxes that hold text: a ribbon group's caption under the labels of its buttons, a tab
+// pill and its row growing with their text.
+#[cfg(test)]
+mod text_scale_chrome_tests;
 
 // A mounted virtual view: the rows it materializes follow the scroll offset, the document stays
 // whole for the scroll bar, and a view that cannot land is refused at the `mount` (E2E-M1).

@@ -2335,7 +2335,11 @@ use azul_css::{
     system::SystemFontType,
 };
 
-use crate::widgets::{cell_grid::cursor_in, data_table::ScrollBar, themes::decl};
+use crate::widgets::{
+    cell_grid::{cursor_in, PinTextScale},
+    data_table::ScrollBar,
+    themes::decl,
+};
 
 /// The view's class (the outer node also carries the app's id).
 pub(crate) const TERMINAL_CLASS_NAME: &str = "__azul-terminal-view";
@@ -2370,6 +2374,16 @@ pub(crate) enum Drag {
         button: TerminalMouseButton,
         last: TerminalPoint,
     },
+    /// A finger has landed and not lifted yet: no selection follows it (its pan scrolls the history through the
+    /// wheel's path, the shell cancels it as a click) and its lift is a tap, which brings the soft keyboard up.
+    Tap,
+}
+
+/// Whether the lift that ends `drag` is a finger's tap: the soft keyboard comes up for it (the engine raises it
+/// by itself only for an editable node, and the terminal's text is not one).
+#[must_use]
+pub(crate) const fn lift_raises_keyboard(drag: Drag) -> bool {
+    matches!(drag, Drag::Tap)
 }
 
 /// What the outer node's handlers and the `VirtualView`'s render share:
@@ -2534,7 +2548,9 @@ fn boxed_text(props: Vec<CssPropertyWithConditions>, text: AzString) -> Dom {
 /// The face's advance, measured on [`PROBE_TEXT`] (`None` where the
 /// render cannot measure).
 fn measured_advance(info: &VirtualViewCallbackInfo, m: &Metrics) -> Option<f32> {
-    let probe = boxed_text(text_props(m), AzString::from_const_str(PROBE_TEXT));
+    // measured under the same cap as the rows it stands for: a cell is as wide as the text that is drawn in it
+    let probe = boxed_text(text_props(m), AzString::from_const_str(PROBE_TEXT))
+        .pin_text_scale();
     let size = info.measure_dom_shrink_to_fit(probe, LogicalSize::new(100_000.0, 1_000.0));
     #[allow(clippy::cast_precision_loss)] // 40
     let advance = size.width / PROBE_TEXT.len() as f32;
@@ -2788,6 +2804,8 @@ pub(crate) fn build_screen(
             AzString::from_const_str(SCREEN_CLASS_NAME)
         )]))
         .with_css_props(CssPropertyWithConditionsVec::from_vec(root))
+        // the screen is a DOM of its own (the `VirtualView`'s): the cap is declared where it is built
+        .pin_text_scale()
         .with_children(kids.into())
 }
 
@@ -2983,7 +3001,9 @@ impl TerminalView {
         Dom::create_div()
             .with_ids_and_classes(IdOrClassVec::from_vec(classes))
             .with_css("position: absolute; top: 0; left: 0; right: 0; bottom: 0; overflow: hidden;")
+            // after the ground: `with_css_props` REPLACES the node's inline rules, the cap would go with them
             .with_css_props(CssPropertyWithConditionsVec::from_vec(ground))
+            .pin_text_scale()
             .with_tab_index(TabIndex::Auto)
             .with_accessibility_info(AccessibilityInfo::named(name, AccessibilityRole::Document))
             .with_dataset(OptionRefAny::Some(shared.clone()))
@@ -3200,6 +3220,12 @@ const fn select_event(
 /// of the scrollback, or bytes for the program - which keeps the key from
 /// everything else (no spatial navigation, no shortcut of the window).
 extern "C" fn on_terminal_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    // The system's BACK reaches the app as an Escape (`CallbackInfo::is_system_back`), and what it means is the app's - a drawer, a
+    // sheet or a popup closes, a pushed view pops - not the shell's ESC byte: the view leaves it alone, no byte for the program and
+    // the key neither consumed nor stopped, so the window's own BACK handling sees it. A keyboard's Escape is still the program's.
+    if info.is_system_back() {
+        return Update::DoNothing;
+    }
     let Some(s) = snap(&mut data) else {
         return Update::DoNothing;
     };
@@ -3325,6 +3351,13 @@ extern "C" fn on_terminal_mouse_down(mut data: RefAny, mut info: CallbackInfo) -
         let to = scroll_for_thumb(&bar, y - grab - bar.track.1, s.screen.history);
         return scroll_to(&mut data, &s, info, whole(to), None);
     }
+    // A finger (touch points at the press: the shells map the first finger to the mouse's left button): it
+    // selects nothing and reports nothing, its lift is the tap.
+    if info.get_current_window_state().touch_state.num_touches > 0 {
+        set_word_click(&mut data, None);
+        set_drag(&mut data, Drag::Tap);
+        return Update::DoNothing;
+    }
     let (point, right_half) = s.cell(x, y);
     if s.screen.modes.mouse != TerminalMouseMode::Off && !modifiers.shift {
         set_word_click(&mut data, None);
@@ -3388,7 +3421,7 @@ extern "C" fn on_terminal_mouse_move(mut data: RefAny, info: CallbackInfo) -> Up
         return Update::DoNothing;
     };
     match s.drag {
-        Drag::None => Update::DoNothing,
+        Drag::None | Drag::Tap => Update::DoNothing,
         Drag::Thumb { grab } => {
             let Some(bar) = s.bar else {
                 return Update::DoNothing;
@@ -3438,13 +3471,16 @@ extern "C" fn on_terminal_mouse_move(mut data: RefAny, info: CallbackInfo) -> Up
 
 /// A release: a selection gesture ends (a press without a move clears the
 /// selection), a held button is reported released.
-extern "C" fn on_terminal_mouse_up(mut data: RefAny, info: CallbackInfo) -> Update {
+extern "C" fn on_terminal_mouse_up(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some(s) = snap(&mut data) else {
         return Update::DoNothing;
     };
     set_drag(&mut data, Drag::None);
+    if lift_raises_keyboard(s.drag) {
+        info.request_soft_keyboard(true);
+    }
     match s.drag {
-        Drag::None | Drag::Thumb { .. } => Update::DoNothing,
+        Drag::None | Drag::Thumb { .. } | Drag::Tap => Update::DoNothing,
         Drag::Select { last, moved } => {
             let kind = if moved {
                 TerminalViewEventKind::SelectEnd
@@ -3667,6 +3703,21 @@ mod build_tests {
     }
 
     #[test]
+    fn only_a_fingers_lift_brings_the_keyboard_up() {
+        // A mouse's gestures end as they always did; a finger's tap is the one lift that asks for the keyboard.
+        let point = TerminalPoint::default();
+        for drag in [
+            Drag::None,
+            Drag::Select { last: point, moved: true },
+            Drag::Thumb { grab: 3.0 },
+            Drag::Report { button: TerminalMouseButton::Left, last: point },
+        ] {
+            assert!(!lift_raises_keyboard(drag), "{drag:?}");
+        }
+        assert!(lift_raises_keyboard(Drag::Tap));
+    }
+
+    #[test]
     fn the_view_is_one_tab_stop_hosting_a_virtual_view() {
         let dom = fixtures::sample().dom();
         assert_eq!(dom.root.get_tab_index(), Some(TabIndex::Auto));
@@ -3734,6 +3785,143 @@ mod build_tests {
         assert_eq!(a, b);
         assert_ne!(a_texts, b_texts);
         assert_eq!(b_texts[2], "3 directories, 12 files");
+    }
+
+    /// The cells are boxes of a fixed px size and the rows a fixed px tall: text the user's text size made twice as tall would overlap
+    /// the rows around it and leave the grid the cursor, the selection and the pointer are computed on. The cap
+    /// (`--azul-text-scale-max: 1`) is on the host node and on the screen's root (the `VirtualView`'s DOM is one of its own).
+    #[test]
+    fn the_view_pins_the_system_text_size_because_its_cells_are_px_boxes() {
+        use azul_css::css::CssDeclaration;
+        let pins = |style: &azul_css::css::Css| {
+            style.rules.as_ref().iter().any(|rule| {
+                rule.declarations.as_ref().iter().any(|d| {
+                    matches!(d, CssDeclaration::CustomProperty(c)
+                        if c.name.as_str() == "azul-text-scale-max" && c.value.as_str() == "1")
+                })
+            })
+        };
+        assert!(pins(&fixtures::sample().dom().root.style), "the host node");
+        assert!(pins(&screen_dom().root.style), "the root of the screen");
+    }
+
+    /// A BACK reaches the view as an Escape: the program's ESC byte is not what it means (the app's drawer, sheet or popup closes on
+    /// it), so the view's key handler leaves it alone - no byte, the key neither consumed (`prevent_default`) nor stopped - while a
+    /// keyboard's Escape is still the program's ESC. The handler is the one the view registers, driven with a real `CallbackInfo`.
+    #[test]
+    fn the_system_back_is_left_to_the_app_and_a_keyboards_escape_is_the_programs() {
+        use std::{
+            collections::BTreeMap,
+            sync::{Arc, Mutex},
+        };
+
+        use azul_core::{
+            dom::{DomId, DomNodeId, EventFilter, FocusEventFilter},
+            geom::OptionLogicalPosition,
+            gl::OptionGlContextPtr,
+            hit_test::ScrollPosition,
+            refany::OptionRefAny,
+            resources::RendererResources,
+            styled_dom::NodeHierarchyItemId,
+            window::{MonitorVec, RawWindowHandle, VirtualKeyCode},
+        };
+        use rust_fontconfig::FcFontCache;
+
+        #[cfg(feature = "icu")]
+        use crate::icu::IcuLocalizerHandle;
+        use crate::{
+            callbacks::{CallbackChange, CallbackInfoRefData, ExternalSystemCallbacks},
+            window::LayoutWindow,
+            window_state::FullWindowState,
+        };
+
+        /// The bytes the app was handed for the program, one entry per input.
+        struct Heard(Vec<Vec<u8>>);
+
+        #[allow(clippy::needless_pass_by_value)] // the callback's own signature
+        extern "C" fn heard(mut data: RefAny, _info: CallbackInfo, event: TerminalViewEvent) -> Update {
+            if event.kind == TerminalViewEventKind::Input {
+                if let Some(mut log) = data.downcast_mut::<Heard>() {
+                    log.0.push(event.bytes.as_slice().to_vec());
+                }
+            }
+            Update::DoNothing
+        }
+
+        // One Escape through the view's own key handler; `back`: the key pass of the system's BACK. Returns what the app heard for the
+        // program and what the handler pushed onto the transaction log.
+        let press = |back: bool| -> (Vec<Vec<u8>>, Vec<CallbackChange>) {
+            let log = RefAny::new(Heard(Vec::new()));
+            let dom = fixtures::sample()
+                .with_on_event(log.clone(), heard as TerminalViewOnEventCallbackType)
+                .dom();
+            let state = dom
+                .root
+                .callbacks
+                .as_ref()
+                .iter()
+                .find(|c| c.event == EventFilter::Focus(FocusEventFilter::VirtualKeyDown))
+                .expect("the host node registers the key handler")
+                .refany
+                .clone();
+
+            let mut layout_window = LayoutWindow::new(FcFontCache::default()).expect("LayoutWindow::new failed");
+            layout_window.set_back_key_pass(back);
+            let layout_window = layout_window;
+            let renderer_resources = RendererResources::default();
+            let previous_window_state: Option<FullWindowState> = None;
+            let mut current_window_state = FullWindowState::default();
+            current_window_state.keyboard_state.current_virtual_keycode = Some(VirtualKeyCode::Escape).into();
+            let gl_context = OptionGlContextPtr::None;
+            let scroll_states: BTreeMap<DomId, BTreeMap<NodeHierarchyItemId, ScrollPosition>> = BTreeMap::new();
+            let window_handle = RawWindowHandle::Unsupported;
+            let system_callbacks = ExternalSystemCallbacks::rust_internal();
+            let ref_data = CallbackInfoRefData {
+                layout_window: &layout_window,
+                renderer_resources: &renderer_resources,
+                previous_window_state: &previous_window_state,
+                current_window_state: &current_window_state,
+                gl_context: &gl_context,
+                current_scroll_manager: &scroll_states,
+                current_window_handle: &window_handle,
+                system_callbacks: &system_callbacks,
+                system_style: Arc::new(azul_css::system::SystemStyle::default()),
+                monitors: Arc::new(Mutex::new(MonitorVec::from_const_slice(&[]))),
+                #[cfg(feature = "icu")]
+                icu_localizer: IcuLocalizerHandle::default(),
+                ctx: core::cell::RefCell::new(OptionRefAny::None),
+            };
+            let changes: Arc<Mutex<Vec<CallbackChange>>> = Arc::new(Mutex::new(Vec::new()));
+            let info = CallbackInfo::new(
+                &ref_data,
+                &changes,
+                DomNodeId { dom: DomId::ROOT_ID, node: NodeHierarchyItemId::NONE },
+                OptionLogicalPosition::None,
+                OptionLogicalPosition::None,
+            );
+            let _ = on_terminal_key(state, info);
+            let pushed = info.take_changes();
+            let mut log = log;
+            let heard = log.downcast_ref::<Heard>().expect("the app's log").0.clone();
+            (heard, pushed)
+        };
+        let consumed = |changes: &[CallbackChange]| {
+            changes.iter().any(|c| matches!(c, CallbackChange::PreventDefault))
+                && changes.iter().any(|c| matches!(c, CallbackChange::StopPropagation))
+        };
+        let touched = |changes: &[CallbackChange]| {
+            changes
+                .iter()
+                .any(|c| matches!(c, CallbackChange::PreventDefault | CallbackChange::StopPropagation))
+        };
+
+        let (heard, changes) = press(false);
+        assert_eq!(heard, vec![vec![0x1b]], "a keyboard's Escape is the program's ESC byte");
+        assert!(consumed(&changes), "and the view takes the key: it is neither the page's nor the window's");
+
+        let (heard, changes) = press(true);
+        assert!(heard.is_empty(), "the system's BACK sends the program nothing: {heard:?}");
+        assert!(!touched(&changes), "and leaves the key unconsumed and unstopped, so the app's handlers and the window's BACK see it");
     }
 
     #[test]

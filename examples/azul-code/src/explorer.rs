@@ -24,15 +24,39 @@ use azul_appkit::l10n::{self, t_args, Arg};
 
 use crate::{
     app::AppState,
-    commands, ids,
-    ui::{self, column, label, side_title},
+    commands, ids, phone,
+    ui::{self, column, label, side_title_sized},
     workspace::{parent_folder, Row},
 };
 
-/// A row's height, px (VSCode's).
+/// A row's height on a desktop, px (VSCode's).
 pub const ROW_HEIGHT: f32 = 22.0;
+
+/// A row's height: the desktop's, or a finger's on a phone.
+#[must_use]
+pub const fn row_height(compact: bool) -> f32 {
+    if compact {
+        phone::TOUCH
+    } else {
+        ROW_HEIGHT
+    }
+}
+
+/// The side bar's title row's height: the desktop's, or a finger's on a phone.
+#[must_use]
+pub const fn title_height(compact: bool) -> f32 {
+    if compact {
+        phone::TOUCH
+    } else {
+        35.0
+    }
+}
 /// The indent of one level, px.
 const INDENT: f32 = 8.0;
+/// A tree of at most this many rows is built whole, in a plain scroll container: a screen reader and a test see every
+/// row (the rows of a `VirtualView` are a document of their own, and only the rows in view exist). A longer tree
+/// builds the rows in view and a screen either side.
+pub const INLINE_ROWS: usize = 400;
 
 /// What the explorer's view hands its callback: the app.
 struct ExplorerRef {
@@ -53,12 +77,15 @@ fn explorer_title() -> String {
 }
 
 pub fn explorer(app: &RefAny, st: &AppState) -> Dom {
+    let compact = st.compact;
+    let button = if compact { phone::TOUCH } else { 22.0 };
+    let title = title_height(compact);
     let Some(w) = st.workspace.as_ref() else {
-        return column(vec![side_title(&explorer_title(), Vec::new()), no_folder(app, st)]);
+        return column(vec![side_title_sized(&explorer_title(), Vec::new(), title), no_folder(app, st)]);
     };
     let actions = vec![
-        ui::icon_button(ids::REFRESH, "refresh", "azcode-action-refresh-explorer", app.clone(), on_refresh),
-        ui::icon_button(ids::COLLAPSE, "unfold_less", "azcode-action-collapse-folders", app.clone(), on_collapse),
+        ui::icon_button_sized(ids::REFRESH, "refresh", "azcode-action-refresh-explorer", app.clone(), on_refresh, button),
+        ui::icon_button_sized(ids::COLLAPSE, "unfold_less", "azcode-action-collapse-folders", app.clone(), on_collapse, button),
     ];
     let folder = Dom::create_div()
         .with_id(ids::EXPLORER_FOLDER)
@@ -71,9 +98,22 @@ pub fn explorer(app: &RefAny, st: &AppState) -> Dom {
                 .with_css(format!("font-size: 16px; padding-right: 2px; {}", ui::FLORA_GLYPH)),
         )
         .with_child(Dom::create_span_with_text(w.root.name.to_uppercase()));
-    let tree = Dom::create_virtual_view(RefAny::new(ExplorerRef { app: app.clone() }), render_rows)
+    let rows = w.rows();
+    let base = if rows.len() <= INLINE_ROWS {
+        let row_h = row_height(compact);
+        let mut list = Dom::create_div()
+            .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; width: 100%; overflow-y: auto;");
+        for row in rows {
+            let selected = w.selected.as_deref() == Some(row.key.as_str());
+            list.add_child(row_dom(app, row, selected, row_h));
+        }
+        list
+    } else {
+        Dom::create_virtual_view(RefAny::new(ExplorerRef { app: app.clone() }), render_rows)
+            .with_css("flex-grow: 1; min-height: 0px; width: 100%;")
+    };
+    let tree = base
         .with_id(ids::EXPLORER)
-        .with_css("flex-grow: 1; min-height: 0px; width: 100%;")
         .with_tab_index(TabIndex::Auto)
         .with_accessibility_info(AccessibilityInfo::named(
             t_args("azcode-files-of", &[("folder", Arg::from(w.root.name.as_str()))]),
@@ -84,7 +124,7 @@ pub fn explorer(app: &RefAny, st: &AppState) -> Dom {
             app.clone(),
             on_tree_key,
         );
-    column(vec![side_title("EXPLORER", actions), folder, tree])
+    column(vec![side_title_sized(&explorer_title(), actions, title), folder, tree])
 }
 
 /// A rect of the view, px.
@@ -93,11 +133,17 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> LogicalRect {
 }
 
 /// The rows `first..end` of `count` that a view `height` px tall scrolled to
-/// `y` builds: the rows in view and a screen either side.
+/// `y` builds: the rows in view and a screen either side (rows of a desktop's height).
 #[must_use]
 pub fn window_of(count: usize, y: f32, height: f32) -> (usize, usize) {
+    window_of_rows(count, y, height, ROW_HEIGHT)
+}
+
+/// [`window_of`] for rows `row_height` px tall.
+#[must_use]
+pub fn window_of_rows(count: usize, y: f32, height: f32, row_height: f32) -> (usize, usize) {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let row = |px: f32| (px.max(0.0) / ROW_HEIGHT) as usize;
+    let row = |px: f32| (px.max(0.0) / row_height.max(1.0)) as usize;
     let first = row(y - height).min(count);
     let end = (row(y + 2.0 * height) + 1).min(count);
     (first, end.max(first))
@@ -119,26 +165,27 @@ extern "C" fn render_rows(mut data: RefAny, info: VirtualViewCallbackInfo) -> Vi
     let size = info.bounds.get_logical_size();
     let width = size.width.max(1.0);
     let height = size.height.max(1.0);
+    let row_h = row_height(guard.compact);
     #[allow(clippy::cast_precision_loss)]
-    let total = (rows.len() as f32 * ROW_HEIGHT).max(1.0);
-    let (first, end) = window_of(rows.len(), info.scroll_offset.y, height);
+    let total = (rows.len() as f32 * row_h).max(1.0);
+    let (first, end) = window_of_rows(rows.len(), info.scroll_offset.y, height, row_h);
     let mut root = Dom::create_div().with_css(format!(
         "display: flex; flex-direction: column; width: {width}px;"
     ));
     for row in &rows[first..end] {
         let selected = w.selected.as_deref() == Some(row.key.as_str());
-        root.add_child(row_dom(&handle, row, selected));
+        root.add_child(row_dom(&handle, row, selected, row_h));
     }
     #[allow(clippy::cast_precision_loss)]
-    let top = first as f32 * ROW_HEIGHT;
+    let top = first as f32 * row_h;
     #[allow(clippy::cast_precision_loss)]
-    let built = ((end - first) as f32 * ROW_HEIGHT).max(1.0);
+    let built = ((end - first) as f32 * row_h).max(1.0);
     VirtualViewReturn::with_dom(root, rect(0.0, top, width, built), rect(0.0, 0.0, width, total))
 }
 
 /// One row: its indent, a folder's chevron, its icon and name; a click opens
 /// the file, or opens / closes the folder.
-fn row_dom(app: &RefAny, row: &Row, selected: bool) -> Dom {
+fn row_dom(app: &RefAny, row: &Row, selected: bool, height: f32) -> Dom {
     #[allow(clippy::cast_precision_loss)]
     let indent = 8.0 + row.depth as f32 * INDENT;
     let look = if selected {
@@ -169,7 +216,7 @@ fn row_dom(app: &RefAny, row: &Row, selected: bool) -> Dom {
         .with_id(ids::tree_row(&row.key))
         .with_class(ids::TREE_ROW_CLASS)
         .with_css(format!(
-            "display: flex; flex-direction: row; align-items: center; height: {ROW_HEIGHT}px; \
+            "display: flex; flex-direction: row; align-items: center; height: {height}px; \
              flex-shrink: 0; padding-left: {indent}px; padding-right: 8px; cursor: pointer; \
              white-space: nowrap; overflow: hidden; font-size: 13px; {look}"
         ))
@@ -197,6 +244,7 @@ fn row_dom(app: &RefAny, row: &Row, selected: bool) -> Dom {
 /// No folder yet: VSCode's empty explorer - what to do, Open Folder, the
 /// recent folders.
 fn no_folder(app: &RefAny, st: &AppState) -> Dom {
+    let compact = st.compact;
     let mut out = Dom::create_div()
         .with_id(ids::NO_FOLDER)
         .with_css(
@@ -218,20 +266,25 @@ fn no_folder(app: &RefAny, st: &AppState) -> Dom {
                         .with_id(ids::OPEN_FOLDER),
                 ),
         )
-        .with_child(label(
-            &t_args(
-                "azcode-no-folder-what",
-                &[
-                    ("open", Arg::from(commands::keys("Mod+K Mod+O"))),
-                    ("quick", Arg::from(commands::keys("Mod+P"))),
-                ],
-            ),
-            "font-size: 12px; opacity: 0.7; padding-top: 10px;",
-        ));
+        .with_child(if compact {
+            // A phone has no keys to name; what it can do is the sample.
+            ui::link(app, ids::DRAWER_SAMPLE, "science", "azcode-welcome-sample", "", ui::on_open_sample, true)
+        } else {
+            label(
+                &t_args(
+                    "azcode-no-folder-what",
+                    &[
+                        ("open", Arg::from(commands::keys("Mod+K Mod+O"))),
+                        ("quick", Arg::from(commands::keys("Mod+P"))),
+                    ],
+                ),
+                "font-size: 12px; opacity: 0.7; padding-top: 10px;",
+            )
+        });
     if !st.recent.is_empty() {
         out.add_child(label(&l10n::t("azcode-welcome-recent").to_uppercase(), "font-size: 11px; opacity: 0.8; padding: 20px 0px 6px 0px;"));
         for (i, folder) in st.recent.iter().enumerate() {
-            out.add_child(ui::recent_row(app, ids::recent(i), i, folder));
+            out.add_child(ui::recent_row(app, ids::recent(i), i, folder, compact));
         }
     }
     out
@@ -350,13 +403,14 @@ extern "C" fn on_tree_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     if let Some(w) = st.workspace.as_mut() {
         w.selected = Some(key_now);
     }
-    reveal_row(&mut info, i);
+    let row_h = row_height(st.compact);
+    reveal_row(&mut info, i, row_h);
     Update::RefreshDom
 }
 
 /// Scrolls the tree so row `index` is in view (the tree is the node the key
 /// went to).
-fn reveal_row(info: &mut CallbackInfo, index: usize) {
+fn reveal_row(info: &mut CallbackInfo, index: usize, row_h: f32) {
     let hit = info.get_hit_node();
     let raw = hit.node.into_raw();
     if raw == 0 {
@@ -372,11 +426,11 @@ fn reveal_row(info: &mut CallbackInfo, index: usize) {
         .into_option()
         .map_or(0.0, |p| p.y);
     #[allow(clippy::cast_precision_loss)]
-    let top = index as f32 * ROW_HEIGHT;
+    let top = index as f32 * row_h;
     let to = if top < y {
         top
-    } else if top + ROW_HEIGHT > y + size.height {
-        top + ROW_HEIGHT - size.height
+    } else if top + row_h > y + size.height {
+        top + row_h - size.height
     } else {
         return;
     };
@@ -384,20 +438,5 @@ fn reveal_row(info: &mut CallbackInfo, index: usize) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_tree_builds_the_rows_in_view_and_a_screen_either_side() {
-        // 10,000 rows, a 440 px view (20 rows) at the top: 41 rows built.
-        assert_eq!(window_of(10_000, 0.0, 440.0), (0, 41));
-        // Scrolled to row 5,000: from a screen above to a screen below.
-        let y = 5_000.0 * ROW_HEIGHT;
-        let (first, end) = window_of(10_000, y, 440.0);
-        assert_eq!((first, end), (4_980, 5_041));
-        assert!(end - first <= 61, "never more than three screens");
-        assert_eq!(window_of(3, 0.0, 440.0), (0, 3), "a short tree: all of it");
-        assert_eq!(window_of(0, 0.0, 440.0), (0, 0));
-        assert_eq!(window_of(10, 9_999.0, 440.0), (10, 10), "scrolled past the end: nothing");
-    }
-}
+#[path = "explorer_test.rs"]
+mod tests;

@@ -12,23 +12,9 @@
 //! The same file runs on a desktop, an emulator and a Simulator (the system's settings change under
 //! it; `set_system_accessibility` of the E2E ops says them without touching the system).
 
-use azul::{
-    prelude::*,
-    str::{String as AzString, StringPair},
-    vec::StringPairVec,
-    widgets::*,
-};
+use azul::{prelude::*, str::String as AzString, widgets::*};
 
 use crate::{captioned, keep, section};
-
-/// The words of the "Language" block, one Fluent resource per language the page speaks
-/// (`AppConfig::fluent_locales`): English first, the engine's fallback.
-pub(crate) fn language_resources() -> StringPairVec {
-    StringPairVec::from_vec(vec![
-        StringPair::create("en", include_str!("../resources/en.ftl")),
-        StringPair::create("de", include_str!("../resources/de.ftl")),
-    ])
-}
 
 /// The language the window speaks: two Fluent keys of the DOM (translated into the system's language by
 /// the layout pass, and again in place when the system's language changes), and the tag the page was built
