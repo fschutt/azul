@@ -132,8 +132,8 @@ fn the_rows_of_the_picker_and_of_the_group_list_are_48_px_tall() {
         assert!(
             part.as_ref()
                 .iter()
-                .any(|c| c.property == P::const_height(LayoutHeight::const_px(48))),
-            "{what} is 48 px tall"
+                .any(|c| c.property == P::const_min_height(LayoutMinHeight::const_px(48))),
+            "{what} is 48 px tall at the least (the touch floor; it grows with its text)"
         );
     }
 }

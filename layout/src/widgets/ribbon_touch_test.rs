@@ -341,3 +341,25 @@ fn a_ribbon_leaves_room_at_the_left_of_its_content_band_for_a_rail() {
     assert_eq!(margin_left(0.0), None, "no inset, no margin");
     assert_eq!(margin_left(18.0), Some(18.0), "the rail's width");
 }
+
+/// The row of buttons is chrome: it takes at most 1.3 of the user's text size (`--azul-text-scale-max`, which inherits to the
+/// buttons and their icons), as the tab header's rows do. The ribbon's own row did not carry it: AzMail's icon pills (a ribbon
+/// with touch pills) had their glyphs cropped at a text size of 2.0 while the tab header's pills were fine.
+#[test]
+fn the_ribbons_rows_of_buttons_carry_the_chromes_text_size_cap() {
+    use azul_css::css::CssDeclaration;
+
+    let carries = |dom: &Dom| {
+        dom.root.style.rules.as_ref().iter().any(|rule| {
+            rule.declarations.as_ref().iter().any(|declaration| {
+                matches!(declaration, CssDeclaration::CustomProperty(property)
+                    if property.name.as_str() == "azul-text-scale-max" && property.value.as_str() == "1.3")
+            })
+        })
+    };
+    for (style, capped) in [(TabStyle::Pills, true), (TabStyle::TouchPills, true), (TabStyle::Rectangular, false)] {
+        let dom = Ribbon::new(tabs(3)).with_tab_style(style).with_theme(UiTheme::Flat).dom_desktop();
+        assert_eq!(carries(child_with(&dom, TAB_BAR)), capped, "{style:?}");
+    }
+}
+

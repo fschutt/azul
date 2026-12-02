@@ -1,7 +1,7 @@
 [
   {
     "name": "azul_maps_phone_insets_arriving_leave_no_stale_pixels_host",
-    "description": "The system's insets arrive after the first frame (a display preset stands for them): everything that moved is repainted where it was and where it is, and nothing is left of the first layout (no pictures).",
+    "description": "The system's insets arrive after the first frame (a display preset stands for them): the layout MOVES with them (the sheet's box lies on the lower edge of the root before and after, 24 px higher once the navigation bar is there, and the search bar stands 48 px lower under the status bar: a pass by absence, no layout between the snapshot and the assert, fails the second boxes), and everything that moved is repainted where it was and where it is, nothing is left of the first layout (no pictures).",
     "only_on": [
       "linux",
       "macos",
@@ -27,6 +27,27 @@
         "op": "wait_settled"
       },
       {
+        "op": "assert_layout",
+        "selector": "#__azmaps_sheet",
+        "property": "y",
+        "expected": 746.0,
+        "tolerance": 1.5
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azmaps_sheet",
+        "property": "height",
+        "expected": 168.0,
+        "tolerance": 1.5
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azmaps_search-bar",
+        "property": "y",
+        "expected": 26.0,
+        "tolerance": 19.0
+      },
+      {
         "op": "snapshot_frame",
         "as": "first_layout"
       },
@@ -42,6 +63,27 @@
       },
       {
         "op": "wait_settled"
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azmaps_sheet",
+        "property": "y",
+        "expected": 722.0,
+        "tolerance": 1.5
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azmaps_sheet",
+        "property": "height",
+        "expected": 168.0,
+        "tolerance": 1.5
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azmaps_search-bar",
+        "property": "y",
+        "expected": 74.0,
+        "tolerance": 19.0
       },
       {
         "op": "assert_damage_covers_changes",

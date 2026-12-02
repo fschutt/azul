@@ -214,6 +214,11 @@ mod damage_which_tests;
 #[cfg(test)]
 mod wait_settled_tests;
 
+// The user's text size and the boxes that hold text: a ribbon group's caption under the labels of its buttons, a tab
+// pill and its row growing with their text.
+#[cfg(test)]
+mod text_scale_chrome_tests;
+
 // A mounted virtual view: the rows it materializes follow the scroll offset, the document stays
 // whole for the scroll bar, and a view that cannot land is refused at the `mount` (E2E-M1).
 #[cfg(test)]

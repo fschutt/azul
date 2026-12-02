@@ -998,12 +998,13 @@ impl AccessibilityCondition {
             bool::from(condition) == state.is_on()
         };
         match self {
+            // `libm`, not `f32::mul_add` / `f32::round`: the methods are std's, and this crate builds for targets without it
             Self::TextScaleAtLeast(thousandths) => {
-                preferences.effective_text_scale().mul_add(1000.0, 0.5)
+                libm::fmaf(preferences.effective_text_scale(), 1000.0, 0.5)
                     >= f32_of_thousandths(*thousandths)
             }
             Self::TextScaleAtMost(thousandths) => {
-                preferences.effective_text_scale().mul_add(1000.0, -0.5)
+                libm::fmaf(preferences.effective_text_scale(), 1000.0, -0.5)
                     <= f32_of_thousandths(*thousandths)
             }
             Self::BoldText(condition) => wanted(*condition, preferences.bold_text),
@@ -1105,7 +1106,7 @@ impl AccessibilityCondition {
 
 /// A text scale in thousandths, rounded; the table the conditions keep it in.
 fn thousandths_of_f32(factor: f32) -> u32 {
-    let scaled = (factor * 1000.0).round();
+    let scaled = libm::roundf(factor * 1000.0);
     if scaled >= 1_000_000.0 {
         1_000_000
     } else {

@@ -75,6 +75,32 @@ const DITHERING_FEATURE: &str = "DITHERING";
 const DUAL_SOURCE_FEATURE: &str = "DUAL_SOURCE_BLENDING";
 const FAST_PATH_FEATURE: &str = "FAST_PATH";
 
+/// The programs the first frame of a typical page needs, by name as the logs and the shader list spell them (the shader's name, then its sorted features,
+/// joined by `_`), in the order the frame's draws reach them: `Renderer::warm_up_shaders` compiles them one after the other, in slices of a display tick,
+/// instead of all of them inside the first frame (a GL that compiles slowly, a software renderer, makes that frame seconds long, with the window empty).
+/// What a page needs beyond them is compiled when it is first used, as before. The list is what the first frame of the AzWidgets page used (19 programs
+/// with `gpu_cache_update`, which the renderer compiles when it is made).
+pub static WARM_UP_FIRST: [&str; 18] = [
+    "ps_clear",
+    "cs_clip_rectangle",
+    "cs_clip_rectangle_FAST_PATH",
+    "cs_blur_ALPHA_TARGET",
+    "ps_quad_textured",
+    "ps_quad_mask_FAST_PATH",
+    "cs_linear_gradient",
+    "cs_border_solid",
+    "cs_clip_box_shadow_TEXTURE_2D",
+    "ps_quad_radial_gradient",
+    "brush_image_TEXTURE_2D",
+    "brush_image_ALPHA_PASS_TEXTURE_2D",
+    "brush_image_ALPHA_PASS_ANTIALIASING_REPETITION_TEXTURE_2D",
+    "brush_solid_ALPHA_PASS",
+    "brush_opacity_ALPHA_PASS",
+    "ps_text_run_ALPHA_PASS_TEXTURE_2D",
+    "composite_FAST_PATH_TEXTURE_2D",
+    "composite_TEXTURE_2D",
+];
+
 pub enum ShaderKind {
     Primitive,
     Cache(VertexArrayKind),
@@ -101,6 +127,30 @@ pub struct LazilyCompiledShader {
 }
 
 impl LazilyCompiledShader {
+    /// The program's name as the logs and the shader list spell it: the shader's name, then its (sorted) features, joined by `_`.
+    pub fn program_name(&self) -> String {
+        if self.features.is_empty() {
+            self.name.to_owned()
+        } else {
+            format!("{}_{}", self.name, self.features.join("_"))
+        }
+    }
+
+    /// Whether the program has been compiled and linked.
+    pub fn is_compiled(&self) -> bool {
+        self.program.as_ref().is_some_and(Program::is_initialized)
+    }
+
+    /// Compiles and links the program now: the work `bind` does the first time the program is used.
+    pub fn warm_up(
+        &mut self,
+        device: &mut Device,
+        profile: &mut TransactionProfile,
+    ) -> Result<(), ShaderError> {
+        self.get_internal(device, ShaderPrecacheFlags::FULL_COMPILE, profile)
+            .map(|_| ())
+    }
+
     pub fn new(
         kind: ShaderKind,
         name: &'static str,
@@ -445,6 +495,18 @@ impl BrushShader {
         }
     }
 
+    fn for_each_program(&mut self, f: &mut dyn FnMut(&mut LazilyCompiledShader)) {
+        f(&mut self.opaque);
+        f(&mut self.alpha);
+        if let Some(shader) = self.advanced_blend.as_mut() {
+            f(shader);
+        }
+        if let Some(shader) = self.dual_source.as_mut() {
+            f(shader);
+        }
+        f(&mut self.debug_overdraw);
+    }
+
     fn deinit(self, device: &mut Device) {
         self.opaque.deinit(device);
         self.alpha.deinit(device);
@@ -538,6 +600,12 @@ impl TextShader {
                 &mut self.glyph_transform
             }
         }
+    }
+
+    fn for_each_program(&mut self, f: &mut dyn FnMut(&mut LazilyCompiledShader)) {
+        f(&mut self.simple);
+        f(&mut self.glyph_transform);
+        f(&mut self.debug_overdraw);
     }
 
     fn deinit(self, device: &mut Device) {
@@ -1265,6 +1333,76 @@ impl Shaders {
         }
     }
 
+    /// Calls `f` with every program of the set, once.
+    fn for_each_program(&mut self, f: &mut dyn FnMut(&mut LazilyCompiledShader)) {
+        for shader in self.cs_scale.iter_mut().flatten() {
+            f(shader);
+        }
+        f(&mut self.cs_blur_a8);
+        f(&mut self.cs_blur_rgba8);
+        f(&mut self.cs_svg_filter);
+        f(&mut self.cs_svg_filter_node);
+        self.brush_solid.for_each_program(f);
+        self.brush_blend.for_each_program(f);
+        self.brush_mix_blend.for_each_program(f);
+        self.brush_linear_gradient.for_each_program(f);
+        self.brush_opacity.for_each_program(f);
+        self.brush_opacity_aa.for_each_program(f);
+        f(&mut self.cs_clip_rectangle_slow);
+        f(&mut self.cs_clip_rectangle_fast);
+        f(&mut self.cs_clip_box_shadow);
+        self.ps_text_run.for_each_program(f);
+        if let Some(shader) = self.ps_text_run_dual_source.as_mut() {
+            shader.for_each_program(f);
+        }
+        for shader in self.brush_image.iter_mut().flatten() {
+            shader.for_each_program(f);
+        }
+        for shader in self.brush_fast_image.iter_mut().flatten() {
+            shader.for_each_program(f);
+        }
+        for shader in self.brush_yuv_image.iter_mut().flatten() {
+            shader.for_each_program(f);
+        }
+        f(&mut self.cs_border_solid);
+        f(&mut self.cs_fast_linear_gradient);
+        f(&mut self.cs_linear_gradient);
+        f(&mut self.cs_radial_gradient);
+        f(&mut self.cs_conic_gradient);
+        f(&mut self.cs_line_decoration);
+        f(&mut self.cs_border_segment);
+        f(&mut self.ps_split_composite);
+        f(&mut self.ps_quad_textured);
+        f(&mut self.ps_quad_radial_gradient);
+        f(&mut self.ps_quad_conic_gradient);
+        f(&mut self.ps_mask);
+        f(&mut self.ps_mask_fast);
+        f(&mut self.ps_clear);
+        f(&mut self.ps_copy);
+        self.composite.for_each_program(f);
+    }
+
+    /// Compiles and links the program `name` (as `LazilyCompiledShader::program_name` spells it) when the set has it and it is not compiled yet.
+    /// `Ok(true)` when it was compiled by this call, `Ok(false)` when there is no such program or it was compiled before.
+    pub fn warm_up_one(
+        &mut self,
+        name: &str,
+        device: &mut Device,
+        profile: &mut TransactionProfile,
+    ) -> Result<bool, ShaderError> {
+        let mut outcome: Result<bool, ShaderError> = Ok(false);
+        let mut found = false;
+        self.for_each_program(&mut |shader: &mut LazilyCompiledShader| {
+            if !found && shader.program_name() == name {
+                found = true;
+                if !shader.is_compiled() {
+                    outcome = shader.warm_up(device, profile).map(|()| true);
+                }
+            }
+        });
+        outcome
+    }
+
     pub fn deinit(mut self, device: &mut Device) {
         for shader in self.cs_scale {
             if let Some(shader) = shader {
@@ -1474,6 +1612,18 @@ impl CompositorShaders {
         buffer_kind as usize
     }
 
+    fn for_each_program(&mut self, f: &mut dyn FnMut(&mut LazilyCompiledShader)) {
+        for shader in self.rgba.iter_mut().flatten() {
+            f(shader);
+        }
+        for shader in self.rgba_fast_path.iter_mut().flatten() {
+            f(shader);
+        }
+        for shader in self.yuv.iter_mut().flatten() {
+            f(shader);
+        }
+    }
+
     pub fn deinit(&mut self, device: &mut Device) {
         for shader in self.rgba.drain(..) {
             if let Some(shader) = shader {
@@ -1513,3 +1663,7 @@ fn get_shader_feature_flags(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "shade_test.rs"]
+mod tests;
