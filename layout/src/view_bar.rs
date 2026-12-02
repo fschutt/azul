@@ -66,8 +66,6 @@ impl LayoutWindow {
 
 #[cfg(feature = "widgets")]
 mod dom {
-    use alloc::vec;
-
     use azul_core::{
         a11y::{AccessibilityInfo, AccessibilityRole},
         callbacks::Update,
@@ -134,7 +132,7 @@ mod dom {
         if back {
             row = row.with_child(
                 crate::widgets::widget_p_with_text(AzString::from_const_str("\u{2190}"))
-                    .with_ids_and_classes(vec![class(VIEW_BAR_BACK_CLASS)].into())
+                    .with_ids_and_classes(alloc::vec![class(VIEW_BAR_BACK_CLASS)].into())
                     .with_css(BACK_STYLE)
                     .with_tab_index(TabIndex::Auto)
                     .with_accessibility_info(AccessibilityInfo {
@@ -160,7 +158,7 @@ mod dom {
                 crate::widgets::widget_p_with_text(AzString::from(alloc::string::String::from(
                     title,
                 )))
-                .with_ids_and_classes(vec![class(VIEW_BAR_TITLE_CLASS)].into())
+                .with_ids_and_classes(alloc::vec![class(VIEW_BAR_TITLE_CLASS)].into())
                 .with_css(&style),
             );
         }
@@ -168,7 +166,7 @@ mod dom {
         let name: Option<AzString> =
             (!title.is_empty()).then(|| AzString::from(alloc::string::String::from(title)));
         let mut bar = Dom::create_div()
-            .with_ids_and_classes(vec![class(VIEW_BAR_CLASS)].into())
+            .with_ids_and_classes(alloc::vec![class(VIEW_BAR_CLASS)].into())
             .with_accessibility_info(AccessibilityInfo {
                 role: AccessibilityRole::Toolbar,
                 accessibility_name: name.into(),
