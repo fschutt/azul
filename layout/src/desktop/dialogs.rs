@@ -463,6 +463,119 @@ impl FileOpenMultiResult {
     }
 }
 
+/// Result of `FileDialog::open_folder`. `locator` is the folder the person chose, as `CallbackInfo::documents` takes it.
+///
+/// It is a path on a desktop and on iOS, and a `content://` tree URI of a folder the person granted on Android (the grant is kept,
+/// so the folder can be listed again after a restart). `locator` is `None` when the person cancelled or the dialog failed; `error`
+/// says which (it is `None` after a pick and after a cancel).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[repr(C)]
+pub struct FolderPickResult {
+    pub locator: OptionString,
+    /// Why there is no `locator` although the person did not cancel; `None` after a pick and after a cancel.
+    pub error: OptionString,
+}
+
+impl_option!(
+    FolderPickResult,
+    OptionFolderPickResult,
+    copy = false,
+    [Debug, Clone, PartialEq, Eq]
+);
+
+impl FolderPickResult {
+    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
+    #[must_use]
+    pub fn downcast(mut result: RefAny) -> OptionFolderPickResult {
+        result.downcast_ref::<Self>().map(|r| r.clone()).into()
+    }
+
+    /// A pick (`Some`) or a cancel (`None`): no error.
+    pub(crate) const fn new(locator: OptionString) -> Self {
+        Self {
+            locator,
+            error: OptionString::None,
+        }
+    }
+
+    /// The dialog failed: no folder, and the reason (not a cancel).
+    pub(crate) const fn failed(reason: AzString) -> Self {
+        Self {
+            locator: OptionString::None,
+            error: OptionString::Some(reason),
+        }
+    }
+}
+
+/// Result of `FileDialog::export_bytes`. `saved_as` is the name the file was saved under.
+///
+/// The person may have changed the name the app suggested; the place is theirs and is not reported. `saved_as` is `None` when the
+/// person cancelled or the export failed; `error` says which (it is `None` after a save and after a cancel). `saved_as` is `Some`
+/// only after the bytes were written where the person chose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[repr(C)]
+pub struct ExportResult {
+    pub saved_as: OptionString,
+    /// Why nothing was saved although the person did not cancel; `None` after a save and after a cancel.
+    pub error: OptionString,
+}
+
+impl_option!(
+    ExportResult,
+    OptionExportResult,
+    copy = false,
+    [Debug, Clone, PartialEq, Eq]
+);
+
+impl ExportResult {
+    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
+    #[must_use]
+    pub fn downcast(mut result: RefAny) -> OptionExportResult {
+        result.downcast_ref::<Self>().map(|r| r.clone()).into()
+    }
+
+    /// A save (`Some(name)`) or a cancel (`None`): no error.
+    pub(crate) const fn new(saved_as: OptionString) -> Self {
+        Self {
+            saved_as,
+            error: OptionString::None,
+        }
+    }
+
+    /// The export failed: nothing was saved, and the reason (not a cancel).
+    pub(crate) const fn failed(reason: AzString) -> Self {
+        Self {
+            saved_as: OptionString::None,
+            error: OptionString::Some(reason),
+        }
+    }
+}
+
+/// The desktop's "save as": the dialog and the write; the name the file was saved under, `None` for a cancel or a failed write.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn desktop_export(suggested_name: &str, bytes: &[u8]) -> Option<String> {
+    let mut dialog = tfd::FileDialog::new("Save");
+    if !suggested_name.is_empty() {
+        dialog = dialog.with_path(suggested_name);
+    }
+    let path = dialog.save_file()?;
+    crate::file::file_write(&path, bytes).ok()?;
+    Some(
+        std::path::Path::new(&path)
+            .file_name()
+            .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned()),
+    )
+}
+
+/// The folder a desktop dialog answered, as a [`FolderPickResult`] (on a desktop a path is the locator).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn folder_of(opened: FileOpenResult) -> FolderPickResult {
+    FolderPickResult {
+        locator: opened.path.into_option().map(|p| AzString::from(p.as_str())).into(),
+        error: opened.error,
+    }
+}
+
 /// Result of `ColorPickerDialog::open`. `color` is `None` if cancelled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
@@ -642,6 +755,30 @@ pub(crate) fn multi_result_from_status(status: FilePickerStatus) -> Option<FileO
         FilePickerStatus::Error(reason) => return Some(FileOpenMultiResult::failed(reason)),
     };
     Some(FileOpenMultiResult::new(FilePathVec::from_vec(paths)))
+}
+
+/// [`open_result_from_status`] for a folder: the locator the picker answered (a granted tree on Android, a security-scoped path on iOS).
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) fn folder_result_from_status(status: FilePickerStatus) -> Option<FolderPickResult> {
+    Some(match status {
+        FilePickerStatus::Pending => return None,
+        FilePickerStatus::Selected(locator) => FolderPickResult::new(OptionString::Some(locator)),
+        FilePickerStatus::SelectedMultiple(v) => FolderPickResult::new(v.as_ref().first().cloned().into()),
+        FilePickerStatus::Cancelled => FolderPickResult::new(OptionString::None),
+        FilePickerStatus::Error(reason) => FolderPickResult::failed(reason),
+    })
+}
+
+/// [`open_result_from_status`] for an export: the name the file was saved under (the picker's answer after the bytes were written).
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) fn export_result_from_status(status: FilePickerStatus) -> Option<ExportResult> {
+    Some(match status {
+        FilePickerStatus::Pending => return None,
+        FilePickerStatus::Selected(name) => ExportResult::new(OptionString::Some(name)),
+        FilePickerStatus::SelectedMultiple(v) => ExportResult::new(v.as_ref().first().cloned().into()),
+        FilePickerStatus::Cancelled => ExportResult::new(OptionString::None),
+        FilePickerStatus::Error(reason) => ExportResult::failed(reason),
+    })
 }
 
 /// [`open_result_from_status`] for where to save: the target is the path the picker answered.
@@ -1077,6 +1214,138 @@ impl FileDialog {
         }
     }
 
+    /// Lets the person choose a folder the app may use again later and resumes `on_result` with a `FolderPickResult`.
+    ///
+    /// The result's `locator` is what `CallbackInfo::documents` takes (`None` if cancelled or failed; `error` says which). On Android
+    /// a folder is a permission grant, not a path: the system's tree picker is shown and the grant is kept, so the folder is in
+    /// `Documents::places()` after a restart until the person takes it back or the app forgets it. On iOS and on a desktop the
+    /// locator is the folder's path. Same contract as `open_file`.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Title of the dialog (for example `"Choose a folder"`).
+    /// * `default_path` - Optional `OptionString` naming the folder the picker opens in (pass `None` for the system's choice).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked with the `FolderPickResult` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `FileDialog::open_folder`.
+    // owned C-ABI dialog types passed by value per the azul FFI / api.json convention.
+    #[allow(clippy::needless_pass_by_value)]
+    #[must_use]
+    pub fn open_folder(
+        title: AzString,
+        default_path: OptionString,
+        data: RefAny,
+        on_result: ResumeCallback,
+    ) -> RequestId {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let pick = pick_request(PickOp::OpenDirectory, &title, &default_path, &OptionFileTypeList::None);
+            match file_picker::ask_preferred(&pick) {
+                Some(pending) => request::defer(
+                    data,
+                    on_result,
+                    Box::new(move || {
+                        let answer = pending.poll()?;
+                        Some(RefAny::new(folder_of(provider_answer(
+                            answer,
+                            |paths| FileOpenResult::new(paths.into_iter().next().map(file_path).into()),
+                            FileOpenResult::new(OptionFilePath::None),
+                            || desktop_open_directory(&pick),
+                        ))))
+                    }),
+                ),
+                None => request::complete(data, on_result, folder_of(desktop_open_directory(&pick))),
+            }
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            match request::mock::take_file_open("FileDialog::open_folder") {
+                request::mock::Answer::NotArmed => {}
+                request::mock::Answer::Mocked(path) => {
+                    return request::complete(
+                        data,
+                        on_result,
+                        FolderPickResult::new(path.map(AzString::from).into()),
+                    );
+                }
+                request::mock::Answer::Unmocked => {
+                    return request::complete(data, on_result, FolderPickResult::new(OptionString::None));
+                }
+            }
+            match FILE_PICKER_BACKEND.get() {
+                Some(backend) => {
+                    let handle = (backend.open_folder)(title, default_path);
+                    request::defer(
+                        data,
+                        on_result,
+                        Box::new(move || folder_result_from_status(handle.poll()).map(RefAny::new)),
+                    )
+                }
+                None => request::complete(data, on_result, folder_without_backend()),
+            }
+        }
+    }
+
+    /// Lets the person choose where to save `bytes` and resumes `on_result` with an `ExportResult`.
+    ///
+    /// This is the portable "Export" / "Save as" of an app that has the bytes in memory (a rendered PDF, an image, a document). The
+    /// result's `saved_as` is the name the bytes were saved under, given only after they were written where the person chose; a
+    /// cancel and a failure are different answers (`error`). Unlike `save_bytes`, which answers a bool at once and does nothing on a
+    /// phone, this works on a phone: Android shows the system's "save as" and writes through the document it created, iOS shows the
+    /// export picker.
+    ///
+    /// # Arguments
+    ///
+    /// * `suggested_name` - File name proposed in the dialog (a name, not a path, for example `"report.pdf"`).
+    /// * `mime` - MIME type of `bytes`; an empty string means the type of the name's extension.
+    /// * `bytes` - The content to write (`U8Vec`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked with the `ExportResult` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `FileDialog::export_bytes`.
+    // owned C-ABI dialog types passed by value per the azul FFI / api.json convention.
+    #[allow(clippy::needless_pass_by_value)]
+    #[must_use]
+    pub fn export_bytes(
+        suggested_name: AzString,
+        mime: AzString,
+        bytes: U8Vec,
+        data: RefAny,
+        on_result: ResumeCallback,
+    ) -> RequestId {
+        // An e2e run records the export instead of showing a dialog; the scenario reads it back with `assert_saved_file`.
+        if let Some(accepted) = request::mock::record_saved_file(&suggested_name, &mime, bytes.as_ref()) {
+            let saved = accepted.then(|| suggested_name.clone());
+            return request::complete(data, on_result, ExportResult::new(saved.into()));
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            drop(mime);
+            // the desktop's dialog is modal and answers here, like the other desktop requests
+            let saved = desktop_export(suggested_name.as_str(), bytes.as_ref());
+            request::complete(data, on_result, ExportResult::new(saved.map(AzString::from).into()))
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            match FILE_PICKER_BACKEND.get() {
+                Some(backend) => {
+                    let handle = (backend.export_bytes)(suggested_name, mime, bytes);
+                    request::defer(
+                        data,
+                        on_result,
+                        Box::new(move || export_result_from_status(handle.poll()).map(RefAny::new)),
+                    )
+                }
+                None => request::complete(data, on_result, export_without_backend()),
+            }
+        }
+    }
+
     /// Open multiple files and resume `on_result` with a `FileOpenMultiResult` (`paths`
     /// is empty if the user cancelled). Same contract as `open_file`.
     ///
@@ -1265,6 +1534,9 @@ impl FileDialog {
 
     /// Prompts the user to save `bytes` under `suggested_name` with MIME type `mime` (triggers a browser download on web). Returns `false` if cancelled or failed.
     ///
+    /// On a phone it returns `false` and logs why: the system's "save as" is asynchronous, so a phone app calls `export_bytes`, which
+    /// answers once the bytes are written.
+    ///
     /// # Arguments
     ///
     /// * `suggested_name` - Suggested name string (for example `"Hello"`).
@@ -1311,14 +1583,27 @@ impl FileDialog {
     }
 }
 
+/// The answer of a folder request on a phone where no picker backend is installed: a failure that says so, never a cancel (a cancel is
+/// what a person does; a build without the backend did not ask anyone).
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) fn folder_without_backend() -> FolderPickResult {
+    FolderPickResult::failed(AzString::from("this build has no folder dialog (no file picker backend is installed)"))
+}
+
+/// The answer of an export request on a phone where no picker backend is installed: a failure that says so, never a cancel.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) fn export_without_backend() -> ExportResult {
+    ExportResult::failed(AzString::from("this build has no export dialog (no file picker backend is installed)"))
+}
+
 /// Why [`FileDialog::save_bytes`] answers `false` on a phone: nothing was written, because there is no dialog yet that
 /// lets the user choose where.
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 pub(crate) fn export_unavailable(suggested_name: &str) -> String {
     let name = if suggested_name.is_empty() { "the file" } else { suggested_name };
     format!(
-        "save_bytes: {name} was NOT saved: this phone build has no dialog yet that lets the user choose where to \
-         save, and the app's private folder is not a place the user can reach"
+        "save_bytes: {name} was NOT saved: save_bytes has no dialog on a phone (the app's private folder is not a place \
+         the user can reach): export with FileDialog::export_bytes, which asks the user where to save and answers when it is done"
     )
 }
 
@@ -1514,6 +1799,11 @@ pub struct FilePickerBackend {
     pub save_file: fn(AzString, OptionString) -> FilePickerHandle,
     /// `(title, default_path)`.
     pub open_directory: fn(AzString, OptionString) -> FilePickerHandle,
+    /// `(title, default_path)`: a folder the person grants, answered as the locator `Documents` takes (Android: a persisted tree grant).
+    pub open_folder: fn(AzString, OptionString) -> FilePickerHandle,
+    /// `(suggested name, MIME type, bytes)`: the system's export dialog; the backend writes the bytes where the person chose and
+    /// answers `Selected(name it was saved under)` only after they were written.
+    pub export_bytes: fn(AzString, AzString, U8Vec) -> FilePickerHandle,
 }
 
 static FILE_PICKER_BACKEND: OnceLock<FilePickerBackend> = OnceLock::new();
