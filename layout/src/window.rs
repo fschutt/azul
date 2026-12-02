@@ -20945,7 +20945,7 @@ impl LayoutWindow {
                 &inherited,
                 None,
             );
-            let same_context = old_cache.dynamic_context == new_cache.dynamic_context;
+            let same_context = inherited.contexts_alike;
             for m in &diff.node_moves {
                 let (Some(old_nd), Some(new_nd)) = (
                     old_node_data.get(m.old_node_id.index()),
@@ -21394,8 +21394,10 @@ impl LayoutWindow {
         let span_reconcile_dom = crate::probe::Probe::span("reconcile_dom");
         let (diff, mounted, unmounted, unmatched_new, mut old_node_data, copied) = {
             let old = &self.layout_results.get(&dom_id)?.styled_dom;
-            if old.css_property_cache.ptr.dynamic_context
-                != styled_dom.css_property_cache.ptr.dynamic_context
+            if !old
+                .css_property_cache
+                .ptr
+                .context_is_alike_to(&styled_dom.css_property_cache.ptr)
                 || styled_dom_declares_a_move(old)
             {
                 return None;
@@ -21603,6 +21605,41 @@ impl LayoutWindow {
         })
     }
 
+    /// Why [`Self::begin_reconciliation_before_styling`] answers `None` for `styled_dom`, in words.
+    ///
+    /// The startup timeline prints it for a pass that had to style the tree in full and reconcile it after, which is the
+    /// pass that costs.
+    ///
+    /// Reads the guards the function opens with, in its order; the one it cannot read without the diff (a departing node
+    /// that declares an exit animation) is what is left.
+    #[must_use]
+    pub fn why_not_reconciled_before_styling(&self, dom_id: DomId, styled_dom: &StyledDom) -> String {
+        let Some(old) = self.layout_results.get(&dom_id).map(|result| &result.styled_dom) else {
+            return "there is no layout before this one".to_string();
+        };
+        let (before, now) = (
+            old.css_property_cache.ptr.dynamic_context.as_deref(),
+            styled_dom.css_property_cache.ptr.dynamic_context.as_deref(),
+        );
+        if !old
+            .css_property_cache
+            .ptr
+            .context_is_alike_to(&styled_dom.css_property_cache.ptr)
+        {
+            return match (before, now) {
+                (Some(before), Some(now)) => format!(
+                    "the tree before was cascaded under another selector context (moved: {})",
+                    before.differs_in(now).join(", ")
+                ),
+                _ => "the tree before or this one has no selector context".to_string(),
+            };
+        }
+        if styled_dom_declares_a_move(old) {
+            return "a node of the tree before declares `animation: move`".to_string();
+        }
+        "a departing node declares an exit animation".to_string()
+    }
+
     /// The cascade of a tree [`Self::begin_reconciliation_before_styling`] reconciled, and
     /// the rest of the reconciliation, which reads both cascades. `styled_dom` is still
     /// unstyled and its nodes are in the runtime states the caller raised on it.
@@ -21666,9 +21703,21 @@ impl LayoutWindow {
         let context = self.dynamic_selector_context(&self.current_window_state);
         let same_context =
             styled_dom.get_css_property_cache().dynamic_context.as_deref() == Some(&context);
-        styled_dom.set_dynamic_selector_context(context);
+        // A tree flattened under a context that no node of the old tree can tell from the old
+        // one (the bars of a phone arrived, the keyboard opened: nothing reads them) keeps its
+        // own, the newer: the offer below would put the last pass's back, and the layout funnel
+        // offers the window's again before it lays out.
+        let alike_to_the_old_tree = self.layout_results.get(&dom_id).is_some_and(|old| {
+            old.styled_dom
+                .css_property_cache
+                .ptr
+                .context_is_alike_to(&styled_dom.css_property_cache.ptr)
+        });
+        if same_context || !alike_to_the_old_tree {
+            styled_dom.set_dynamic_selector_context(context);
+        }
         // Under another context the offer above ran the cascade again: no node "kept" a row.
-        let kept = if same_context { kept } else { None };
+        let kept = if same_context || alike_to_the_old_tree { kept } else { None };
 
         let span_css_diff = crate::probe::Probe::span("reconcile_css_diff");
         let restyled = self
@@ -30784,6 +30833,13 @@ impl LayoutWindow {
     /// through `get_text_before_textinput` — which prefers the overlay — see
     /// clean+preedit, so committing a composition inserted the composed text a
     /// second time and cancelling one left the fragment behind.
+    ///
+    /// Returns whether it made the display list of the document: it does when
+    /// it re-shaped (the list is built from the layout tree it just wrote), and
+    /// does not when it found nothing to re-shape and changed nothing. A caller
+    /// that owes the list after it builds it on `false` only
+    /// (`reshape_text_node_and_list`): the list of the whole page built twice
+    /// from the same tree is the wholesale emission twice.
     #[allow(clippy::needless_pass_by_value)]
     #[allow(clippy::too_many_lines, clippy::cognitive_complexity)] // large but cohesive:
                                                                    // single-purpose
@@ -30794,7 +30850,7 @@ impl LayoutWindow {
         dom_id: DomId,
         node_id: NodeId,
         new_inline_content: Vec<InlineContent>,
-    ) {
+    ) -> bool {
         use crate::solver3::layout_tree::CachedInlineLayout;
 
         // B4: record the topmost changed document Y for the embedder's paged
@@ -30808,7 +30864,7 @@ impl LayoutWindow {
         // contenteditable) — caret-owning block first, then document order.
         let (mut constraints, ifc_layout_index) = {
             let Some(ifc_idx) = self.ifc_layout_index_for_edit(dom_id, node_id) else {
-                return;
+                return false;
             };
             let Some(cached_layout) = self
                 .layout_results
@@ -30816,13 +30872,13 @@ impl LayoutWindow {
                 .and_then(|lr| lr.layout_tree.warm(LayoutNodeId::new(ifc_idx)))
                 .and_then(|w| w.inline_layout_result.as_deref())
             else {
-                return;
+                return false;
             };
 
             match &cached_layout.constraints {
                 Some(c) => (c.clone(), ifc_idx),
                 None => {
-                    return;
+                    return false;
                 }
             }
         };
@@ -30919,7 +30975,7 @@ impl LayoutWindow {
         // its atomic inline children, by where the edited content holds them.
         let Some(edited_ifc) = self.edited_ifc(dom_id, ifc_layout_index, &mut new_inline_content)
         else {
-            return;
+            return false;
         };
 
         // An SVG `<text>` is laid out at its `<svg>`'s scale: the edit model,
@@ -30951,7 +31007,7 @@ impl LayoutWindow {
         let Some((new_layout, finished)) =
             self.relayout_text_node_internal(&edited_ifc, &new_inline_content, &constraints)
         else {
-            return;
+            return false;
         };
 
         // 4. Update the layout cache with the new layout
@@ -31337,6 +31393,21 @@ impl LayoutWindow {
         // Without this, the old display list (with old text glyphs) is sent to WebRender,
         // so the screen still shows the old text even though the layout tree is updated.
         self.regenerate_display_list_for_dom(dom_id);
+        true
+    }
+
+    /// [`Self::reshape_text_node`] and the display list of the document after it, built ONCE: by the re-shape when it
+    /// re-shaped, and here when it found nothing to re-shape (the list still paints the caret, the selection and the
+    /// composition the caller has just changed).
+    fn reshape_text_node_and_list(
+        &mut self,
+        dom_id: DomId,
+        node_id: NodeId,
+        new_inline_content: Vec<InlineContent>,
+    ) {
+        if !self.reshape_text_node(dom_id, node_id, new_inline_content) {
+            self.regenerate_display_list_for_dom(dom_id);
+        }
     }
 
     /// The node's committed text with EVERY live composition spliced in
@@ -31430,8 +31501,7 @@ impl LayoutWindow {
         }
         self.preedit_shaped_node = Some((dom_id, node_id));
         let content = self.spliced_text_with_preedits(dom_id, node_id);
-        self.reshape_text_node(dom_id, node_id, content);
-        self.regenerate_display_list_for_dom(dom_id);
+        self.reshape_text_node_and_list(dom_id, node_id, content);
     }
 
     /// A seat's composition shaped at ITS caret (9b-ii-a-i-d-ii-c) - together
@@ -31465,8 +31535,7 @@ impl LayoutWindow {
         }
         self.seat_preedit_shaped.insert(seat_id, (dom_id, node_id));
         let content = self.spliced_text_with_preedits(dom_id, node_id);
-        self.reshape_text_node(dom_id, node_id, content);
-        self.regenerate_display_list_for_dom(dom_id);
+        self.reshape_text_node_and_list(dom_id, node_id, content);
     }
 
     pub fn end_seat_preedit_shaping(&mut self, seat_id: u64) {
@@ -31475,8 +31544,7 @@ impl LayoutWindow {
         };
         // The OTHER compositions on the node stay shaped (9b-ii-a-i-d-ii-c-iii).
         let base = self.spliced_text_with_preedits(dom_id, node_id);
-        self.reshape_text_node(dom_id, node_id, base);
-        self.regenerate_display_list_for_dom(dom_id);
+        self.reshape_text_node_and_list(dom_id, node_id, base);
     }
 
     pub fn end_preedit_shaping(&mut self) {
@@ -31485,8 +31553,7 @@ impl LayoutWindow {
         };
         // The seats' compositions on the node stay shaped (9b-ii-a-i-d-ii-c-iii).
         let base = self.spliced_text_with_preedits(dom_id, node_id);
-        self.reshape_text_node(dom_id, node_id, base);
-        self.regenerate_display_list_for_dom(dom_id);
+        self.reshape_text_node_and_list(dom_id, node_id, base);
     }
 
     /// Re-apply a dirty text node's content to the layout cache after a full DOM rebuild.
@@ -31527,9 +31594,7 @@ impl LayoutWindow {
         if let Some(entry) = self.content_overlay.text_for_node_mut(dom_id, node_id) {
             entry.needs_ancestor_relayout = false;
         }
-        self.reshape_text_node(dom_id, node_id, content);
-        // Regenerate display list with updated text
-        self.regenerate_display_list_for_dom(dom_id);
+        self.reshape_text_node_and_list(dom_id, node_id, content);
 
         // The re-shape above ran on the CLEAN base, which is all the store
         // holds; a composition in flight lives only in the shaping, so put it
@@ -40125,9 +40190,7 @@ fn unchanged_cascades(
     let (old_data, old_hierarchy, old_states) = old;
     let (new_data, new_hierarchy, new_states) = new;
     let mut unchanged = vec![false; new_data.len()];
-    if old_cache.dynamic_context != new_cache.dynamic_context
-        || old_cache.global_css_props != new_cache.global_css_props
-    {
+    if !inherited.contexts_alike || old_cache.global_css_props != new_cache.global_css_props {
         return unchanged;
     }
     let mut old_of_new: Vec<Option<NodeId>> = vec![None; new_data.len()];
@@ -40286,6 +40349,10 @@ struct InheritedIds<'c> {
     old_nodes: usize,
     new_nodes: usize,
     tables: core::cell::OnceCell<InheritedIdTables>,
+    /// Whether the two cascades were made under contexts that no node of the old DOM can tell
+    /// apart ([`azul_core::prop_cache::CssPropertyCache::context_is_alike_to`]), decided once per
+    /// diff: only then may a comparison skip a node whose inputs read alike.
+    contexts_alike: bool,
     /// Where the diff counts its steps (`WindowWork::css_diff_work`): the counters of whoever
     /// asked for the diff.
     work: &'c WindowWork,
@@ -40407,7 +40474,7 @@ impl InheritedIdTables {
 
 impl<'c> InheritedIds<'c> {
     /// For the cascade of `old_nodes` nodes and the one of `new_nodes`; nothing is read yet.
-    const fn between(
+    fn between(
         old_cache: &'c azul_core::prop_cache::CssPropertyCache,
         new_cache: &'c azul_core::prop_cache::CssPropertyCache,
         old_nodes: usize,
@@ -40420,6 +40487,7 @@ impl<'c> InheritedIds<'c> {
             old_nodes,
             new_nodes,
             tables: core::cell::OnceCell::new(),
+            contexts_alike: old_cache.context_is_alike_to(new_cache),
             work,
         }
     }
@@ -40511,7 +40579,7 @@ fn types_to_compare(
     inherited: &InheritedIds<'_>,
 ) -> Vec<azul_css::props::property::CssPropertyType> {
     use azul_css::props::property::{CssProperty, CssPropertyType};
-    if old_cache.dynamic_context != new_cache.dynamic_context
+    if !inherited.contexts_alike
         || core::mem::discriminant(old_nd.get_node_type())
             != core::mem::discriminant(new_nd.get_node_type())
     {
@@ -40681,7 +40749,7 @@ pub(crate) fn css_diff_between_knowing(
 ) -> Option<Vec<(NodeId, azul_css::props::property::RelayoutScope)>> {
     let old_cache = &old.css_property_cache.ptr;
     let new_cache = &new.css_property_cache.ptr;
-    if old_cache.dynamic_context != new_cache.dynamic_context {
+    if !old_cache.context_is_alike_to(new_cache) {
         return None;
     }
     let (old_data, new_data) = (old.node_data.as_ref(), new.node_data.as_ref());
@@ -40833,7 +40901,7 @@ pub(crate) fn css_diff_of_kept_dom(
     let new_cache = &new.css_property_cache.ptr;
     let new_data = new.node_data.as_ref();
     let inherited = InheritedIds::between(old_cache, new_cache, new_data.len(), new_data.len(), work);
-    let same_context = old_cache.dynamic_context == new_cache.dynamic_context;
+    let same_context = inherited.contexts_alike;
     let mut out = Vec::new();
     for index in candidates {
         let (Some(new_nd), Some(state)) = (new_data.get(index), states.get(index)) else {

@@ -12541,6 +12541,21 @@ mod tests {
     // (`tests/a_start_lays_the_page_out_once_and_no_unasked_event_lays_it_out_again.rs`, E76).
     mod a_start_lays_the_page_out_once_and_no_unasked_event_lays_it_out_again;
 
+    // A layout pass names the exit it took and why it did not take the cheaper ones: the
+    // timeline's `layout_exit` line (`tests/a_pass_names_the_exit_it_took_and_why_not_the_others.rs`,
+    // E78).
+    mod a_pass_names_the_exit_it_took_and_why_not_the_others;
+
+    // What a rebuild that changed one node costs, by what it changed: the table of E78
+    // (`tests/the_cost_of_one_changed_node_by_what_it_changed.rs`).
+    mod the_cost_of_one_changed_node_by_what_it_changed;
+
+    // A rebuild that comes with a change of the window's environment (the bars of a phone, the
+    // keyboard, a few pixels of height) leaves what the full path leaves, and is reconciled before
+    // it is styled where no node reads the environment
+    // (`tests/a_rebuild_that_comes_with_the_window_environment_leaves_what_the_full_path_leaves.rs`, E78).
+    mod a_rebuild_that_comes_with_the_window_environment_leaves_what_the_full_path_leaves;
+
     // A file drop is one event, a drag move one hover, however many passes they cost
     // (`tests/file_drop.rs`).
     mod file_drop;

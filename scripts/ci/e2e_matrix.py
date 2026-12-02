@@ -81,6 +81,8 @@ def host_for(rel, self_mounted, repo=None):
     """The phone app that hosts a file, or None when it has none. `repo`: the checkout, to read the package of an app's own folder."""
     if rel.startswith("examples/azul-widgets/"):
         return "AzWidgets"
+    if rel.startswith("examples/azul-mail/"):
+        return "AzMail"
     stem = Path(rel).stem
     if stem in PHONE_HOST_BY_STEM:
         return PHONE_HOST_BY_STEM[stem]
