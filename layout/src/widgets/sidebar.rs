@@ -203,6 +203,9 @@ pub enum SidebarSurface {
 struct SurfaceLook {
     /// Root declarations (background, ink).
     root: &'static str,
+    /// The ink of `root` as a colour of its own: what a mark that is drawn in the ink (a grip) paints with. `background: currentColor` is
+    /// no value the CSS parser knows: the declaration was dropped and the mark was not there.
+    ink: &'static str,
     /// The wash of a row under the pointer.
     hover: &'static str,
     /// The selected row's fill.
@@ -214,12 +217,14 @@ struct SurfaceLook {
 /// The leather's tint is the tab strip's: pale grey nappa by day, mixed toward black at night.
 static LOOK_THEME: SurfaceLook = SurfaceLook {
     root: "background: system:sidebar-background; color: system:text;",
+    ink: "system:text",
     hover: "rgba(127, 127, 127, 0.16)",
     selected: "system:sidebar-selection",
     quiet: "system:secondary-text",
 };
 static LOOK_INHERIT: SurfaceLook = SurfaceLook {
     root: "color: system:text;",
+    ink: "system:text",
     hover: "rgba(127, 127, 127, 0.16)",
     selected: "rgba(127, 127, 127, 0.28)",
     quiet: "system:secondary-text",
@@ -227,24 +232,28 @@ static LOOK_INHERIT: SurfaceLook = SurfaceLook {
 static LOOK_LEATHER: SurfaceLook = SurfaceLook {
     root: "background: builtin(leather); color: system:text; --azul-material-tint: #e4e2dd; \
            @theme(dark) { --azul-material-tint: #373635; }",
+    ink: "system:text",
     hover: "rgba(127, 127, 127, 0.18)",
     selected: "rgba(127, 127, 127, 0.30)",
     quiet: "system:secondary-text",
 };
 static LOOK_JEANS: SurfaceLook = SurfaceLook {
     root: "background: builtin(bluejeans); color: #eef2fa;",
+    ink: "#eef2fa",
     hover: "rgba(255, 255, 255, 0.14)",
     selected: "rgba(255, 255, 255, 0.26)",
     quiet: "#c3cde3",
 };
 static LOOK_ALUMINIUM: SurfaceLook = SurfaceLook {
     root: "background: builtin(aluminium); color: #1d1f22;",
+    ink: "#1d1f22",
     hover: "rgba(0, 0, 0, 0.10)",
     selected: "rgba(0, 0, 0, 0.20)",
     quiet: "#4a4f57",
 };
 static LOOK_VELLUM: SurfaceLook = SurfaceLook {
     root: "background: builtin(vellum-leaf); color: #2b2a26;",
+    ink: "#2b2a26",
     hover: "rgba(60, 50, 30, 0.10)",
     selected: "rgba(60, 50, 30, 0.20)",
     quiet: "#6b6657",
@@ -255,6 +264,11 @@ impl SidebarSurface {
     /// Preview's pane wears too).
     pub(crate) fn root_css(self) -> &'static str {
         self.look().root
+    }
+
+    /// The ink of [`Self::root_css`] as a colour a declaration can take (`background: <ink>` for a grip that is drawn in it).
+    pub(crate) fn ink(self) -> &'static str {
+        self.look().ink
     }
 
     fn look(self) -> &'static SurfaceLook {
@@ -2650,7 +2664,7 @@ fn build(sb: Sidebar) -> Dom {
     if state == SidebarState::Handle {
         let grab = styled(
             Dom::create_div(),
-            "width: 4px; height: 44px; border-radius: 3px; background: currentColor; opacity: 0.5;",
+            &format!("width: 4px; height: 44px; border-radius: 3px; background: {}; opacity: 0.5;", look.ink),
         )
         .with_ids_and_classes(classes(SIDEBAR_GRAB_CLASS, &[]));
         let handle = styled(
