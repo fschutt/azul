@@ -1711,6 +1711,8 @@ pub struct WindowFlags {
     /// Whether the content of this window's tabs and ribbon bands is collapsed (default: `false`).
     ///
     /// Toggled per window by the tab-strip chevron (`TabHeader::with_content_toggle`, `Ribbon::with_content_toggle`), hiding `TabContent` and ribbon bands so space goes to content below. Can also be configured at startup via `WindowCreateOptions`.
+    ///
+    /// A window of compact height (a phone held sideways: a touch platform, or a window that simulates a phone, under 480 dp high) starts with it set by the engine, a ribbon draws the chevron there whether it asked for it or not, and the engine clears it again when the window is tall, but only while it is the one that set it: the value an app starts with and a person's choice with the chevron hold for the session.
     pub tab_content_hidden: bool,
     /// Whether the root layout ends above the on-screen keyboard instead of running under it (default: `false`).
     ///

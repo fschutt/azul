@@ -4,8 +4,7 @@
     "config": {
       "continue_on_failure": true
     },
-    "description": "On the phone itself a tap on the layers key opens the map styles' popover inside the window and a style row picks a style and closes it. Pictures, in order: 1 the popover over the map, 2 the map in the colourful style. KNOWN FAILING on a device (`expect`: fail, XFAIL until the engine is fixed, then XPASS says to remove the marker): the popover opens (popup_count 1, a real tap and the engine's click alike) but its content is never laid out, every node of it has no rect (QA's run 46970788738 on the Pixel 8 image); the same walk passes in a Pixel 8 sized host window (maps_layers_phone.json). The engine's, WP-P's inline popups.",
-    "expect": "fail",
+    "description": "On the phone itself a tap on the layers key opens the map styles' popover inside the window and a style row picks a style and closes it. Pictures, in order: 1 the popover over the map, 2 the map in the colourful style. It failed on a device until the engine's layout pass noticed a popup that had just opened (QA's run 46970788738: popup_count 1 but every node of the menu without a rect); it passes with that fix (run 46978704115, the Pixel 8 image).",
     "only_on": [
       "android",
       "ios"

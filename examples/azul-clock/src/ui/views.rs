@@ -608,8 +608,11 @@ fn stopwatch_page(s: &ClockApp, app: &RefAny) -> Dom {
                              @media (max-width: 400px) {{ font-size: 40px; }} {FIGURES_FLORA}"
                         ))
                         .with_child(
-                            Dom::create_text_do_not_use_without_block_level_wrapper(fmt::stopwatch(w.elapsed(now)))
-                                .with_marker(OptionString::Some(ids::STOPWATCH_TIME)),
+                            // a span holds the words (a div whose only child is text says nothing about it)
+                            Dom::create_span().with_child(
+                                Dom::create_text_do_not_use_without_block_level_wrapper(fmt::stopwatch(w.elapsed(now)))
+                                    .with_marker(OptionString::Some(ids::STOPWATCH_TIME)),
+                            ),
                         ),
                 )
                 .with_child(controls),

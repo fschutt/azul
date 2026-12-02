@@ -226,8 +226,8 @@ def layers_key_verdict(now, later, window):
     """WP-E2 / main, 2 Dec 2026: the layers key of AzMaps opens nothing on a phone with a REAL tap, and it opens on the host (a Pixel 8 sized host window: popup_count 1 after the tap, the popover drawn inside
     the window below the key). Three candidates: (A) the real tap never reaches the invoker's click, (B) the popup opens and closes in the same pass (an 'outside' dismiss or a focus move after the tap),
     (C) it opens but the real screen does not paint the inline popup. `now` / `later` = popup_state() right after the tap and 2 s later, `window` = (width, height) in dp.
-    -> (code, sentence): 'A/B' never seen open, 'B-late' open at first and closed within 2 s, 'C' open and staying open, 'offscreen' open with its box outside the window, 'late' opened after the first look,
-    '?' the op failed."""
+    -> (code, sentence): 'ok' open, staying open, its menu node laid out, 'A/B' never seen open, 'B-late' open at first and closed within 2 s, 'C' open and staying open but the menu node has no layout rect (not
+    laid out, not painted), 'offscreen' open with its box outside the window, 'late' opened after the first look, '?' the op failed."""
     if "error" in now or "error" in later:
         return "?", f"list_popups failed: {now.get('error') or later.get('error')}"
     n, l = int(now.get("popup_count") or 0), int(later.get("popup_count") or 0)
@@ -235,7 +235,11 @@ def layers_key_verdict(now, later, window):
     if n and l:
         if isinstance(box, dict) and window and (box.get("x", 0) + box.get("width", 0) <= 0 or box.get("y", 0) + box.get("height", 0) <= 0 or box.get("x", 0) >= window[0] or box.get("y", 0) >= window[1]):
             return "offscreen", f"the engine has the popup open (popup_count {n}, then {l}) but its box {box} lies outside the {window[0]:.0f} x {window[1]:.0f} dp window"
-        return "C", f"the engine has the popup open right after the tap and 2 s later (popup_count {n}, then {l}; box {box}): the real screen does not paint it when the device picture did not change"
+        if isinstance(now.get("menu_box"), dict):
+            # run 46978704115 (WP-P's ff44dcee30): the popover is open, its menu node has a box, and it is painted: the happy case
+            return "ok", f"the popup is open right after the tap and 2 s later (popup_count {n}, then {l}) and its menu has a box {now['menu_box']} inside the window (laid out)"
+        return "C", (f"the engine has the popup open right after the tap and 2 s later (popup_count {n}, then {l}; overlay box {box}) but the menu node has no layout rect: its content is never laid out, so the "
+                     "screen paints nothing (2 Dec 2026, run 46970788738: the layout exit that kept the old layout without noticing the popup, fixed by WP-P's ff44dcee30)")
     if n and not l:
         return "B-late", f"the popup was open right after the tap (popup_count {n}) and closed again within 2 s (popup_count {l}): a dismiss after the tap"
     if l:
@@ -432,6 +436,13 @@ def e2e_session(args):
         rk = result["raw_keys"]
         s.check(f"{orient}: no text is a localisation key (a missing translation)", rk["count"] == 0,
                 f"{rk['count']}: " + ", ".join(repr(e['text']) for e in rk["top"][:4] if e.get("text")), required=False)
+        # WP-A11Y's E16 (master 3d2c8beee4): the accessibility tree is published in DEVICE pixels at the density the layout was made with; the root group has the window's bounds (portrait
+        # [0, 128, 1080, 2274] on the Pixel 8 image for every app: an empty AzReader library was published at 1.0 before), a node's box lies inside its layout node's box
+        au = result.get("a11y_units") or {}
+        s.check(f"{orient}: the accessibility tree's root group has the window's bounds in device pixels", au.get("root_matches_app") is True,
+                f"root {au.get('root_bounds')} against the app bounds {au.get('app_bounds')}" + ("; published in dp" if au.get("published_in_dp") else ""), required=False)
+        s.check(f"{orient}: every accessibility box lies inside its layout node's box (no mixed units)", au.get("outside", 0) == 0,
+                f"{au.get('outside')} of {au.get('compared')} do not", required=False)
         sw = result["sideways_scroll"]
         pages = [e for e in sw["top"] if e.get("container_h", 0.0) > la.SIDEWAYS_ROW_MAX_SHARE * float(result["window_dp"][1])]
         s.check(f"{orient}: the page does not scroll sideways (no tall scroll container is wider than the window; {sw.get('rows', 0)} rows that scroll by design are not counted)", not pages,
@@ -843,9 +854,9 @@ def e2e_session(args):
             s.note(f"LAYERS KEY after a real tap: {code}: {sentence}; the device picture differs from the one before by {q.sig_diff(popover, before):.3f}")
             s.check("the engine has the layers popup open right after a real tap (list_popups popup_count 1)", int(now.get("popup_count") or 0) >= 1,
                     f"popup_count {now.get('popup_count')}, 2 s later {later.get('popup_count')}; {code}: {sentence}", required=False)
-            # the layers key opens nothing on the phone (the picture equals the one before) and WP-P's inline popups are on master since 964f022e73: an OPEN QUESTION FOR WP-E2 (asked 2 Dec 2026), so these two stay informational until it answers
-            s.check("the layers key opens something (the picture changes)", q.sig_diff(popover, before) > q.SAME_BELOW, f"the picture differs {q.sig_diff(popover, before):.3f}; "
-                    "an open question for WP-E2: WP-P's inline popups are on master", required=False)
+            # the popover covers about 5 % of the screen: the sampled signature of the picture differs by about 0.012 when it is painted (run 46978704115), so this check asks for more than 0.005, not SAME_BELOW;
+            # informational until WP-P's fix (ff44dcee30, run 46978704115) is on master
+            s.check("the layers key opens something (the picture changes)", q.sig_diff(popover, before) > 0.005, f"the picture differs {q.sig_diff(popover, before):.3f}; {code}", required=False)
             pick = tap_node(s, "#__azmaps_style-1")
             dev.settle(3.0)
             styled = device_shot(s, "maps-style-picked")
@@ -869,12 +880,20 @@ def e2e_session(args):
             if up:
                 # WP-E2 (via main, 2 Dec 2026): a REAL tap on the first suggestion; the keyboard should go away and the sheet settle at the bottom
                 # (the engine frames of a scenario that types are taken with the keyboard up and are not comparable with the host's: the sheet is lifted by the keyboard's inset)
-                row = tap_node(s, "#__azmaps_place-0")
-                dev.settle(2.5)
-                row_up = dev.ime_shown()
-                device_shot(s, "maps-first-suggestion-tapped")
-                s.check("a real tap on the first suggestion takes the keyboard down", bool(row) and not row_up,
-                        f"the row found {row}; the window system says {'shown' if row_up else 'hidden'}", required=False)
+                try:
+                    row_answer = srv.op("get_node_layout", selector="#__azmaps_place-0", timeout=30)
+                    has_row = isinstance(find_key(row_answer, "screen_rect") or find_key(row_answer, "rect"), dict)
+                except Exception:  # noqa: BLE001
+                    has_row = False
+                if has_row:
+                    row = tap_node(s, "#__azmaps_place-0")
+                    dev.settle(2.5)
+                    row_up = dev.ime_shown()
+                    device_shot(s, "maps-first-suggestion-tapped")
+                    s.check("a real tap on the first suggestion takes the keyboard down", bool(row) and not row_up,
+                            f"the row found {row}; the window system says {'shown' if row_up else 'hidden'}", required=False)
+                else:
+                    s.note("only the search field was tapped (nothing typed): no suggestion row #__azmaps_place-0 is in the tree, so the check of a tap on the first suggestion does not apply")
             if dev.ime_shown():
                 dev.hide_ime()
                 dev.settle(1.0)

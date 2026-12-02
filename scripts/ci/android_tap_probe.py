@@ -101,8 +101,16 @@ def tree_nodes(answer):
     out = []
     for n in (value or {}).get("nodes") or []:
         box = n.get("bounds")
-        if isinstance(box, list) and len(box) == 4:
-            out.append((str(n.get("name") or ""), bool(n.get("hidden")), tuple(float(v) for v in box)))
+        if not (isinstance(box, list) and len(box) == 4):
+            continue
+        # A control is named by its name; the text run inside it carries the same words as its value.
+        labels = []
+        for key in ("name", "value"):
+            label = str(n.get(key) or "")
+            if label and label not in labels:
+                labels.append(label)
+        for label in labels or [""]:
+            out.append((label, bool(n.get("hidden")), tuple(float(v) for v in box)))
     return out
 
 
@@ -147,6 +155,18 @@ def shown_after(was_there, is_there, diff):
 def gone_after(is_there, diff):
     """Does the screen show that a popup closed? Its text is gone, or (the text is there whether the popup is open or not) the picture changed."""
     return not is_there or picture_changed(diff)
+
+
+def diagnosis(nodes, xml, wanted):
+    """Why a control was not found, in a line: how many nodes the engine's tree has (named ones, hidden ones) and the labels of both witnesses that hold
+    a word (of four letters or more) of what was looked for; case does not matter."""
+    words = [w for w in wanted[0].lower().replace("…", " ").replace(".", " ").split() if len(w) >= 4] if wanted else []
+    close = lambda label: any(w in label.lower() for w in words)  # noqa: E731
+    named = [n for n in nodes if n[0]]
+    near_tree = sorted({n[0] for n in named if close(n[0])})[:6]
+    near_dump = sorted({label for label, _x, _y in q.parse_bounds(xml) if close(label)})[:6]
+    return (f"tree {len(nodes)} rows, {len(named)} named, {sum(1 for n in nodes if n[1])} hidden, close to {words}: {near_tree}; "
+            f"dump {len(xml)} bytes, {len(q.parse_bounds(xml))} labels, close to it: {near_dump}")
 
 
 def engine_lines(log, limit=160):
@@ -275,8 +295,18 @@ def main(argv):
         """Where `wanted` is (label, x, y in device px): the engine's tree first (always answers), uiautomator when the tree does not name it."""
         return find_in_tree(tree(), wanted) or find_label(dump(name), wanted)
 
+    def engine_scroll(wanted):
+        """The page is moved to the control by the engine itself (the debug server's `scroll_into_view`, what the overlays scenarios do): the tap is what the
+        probe tests, not how long a page takes to scroll under a finger. A phone that does not know the op is not a failure here: the swipes follow."""
+        try:
+            srv.op("scroll_into_view", text=wanted[0], block="center", behavior="instant", timeout=30)
+        except Exception:  # noqa: BLE001
+            return
+        time.sleep(2.0)
+
     def scroll_to(wanted, name):
-        """Real swipes until a node of `wanted` is in the band a finger can tap. -> (label, x, y) | None"""
+        """The engine's scroll first, then real swipes until a node of `wanted` is in the band a finger can tap. -> (label, x, y) | None"""
+        engine_scroll(wanted)
         for turn in range(24):
             hit = locate(wanted, f"{name}-{turn}")
             move = swipe_for(hit[2] if hit else None, screen["w"], screen["h"])
@@ -336,7 +366,9 @@ def main(argv):
         """Real swipes until `button` can be tapped, then a real tap on it. -> (node, look) or (None, None)"""
         hit = scroll_to(button, f"find-{what}")
         if not hit:
-            step(f"find-{what}", False, f"no {button[0]!r} named by the engine's tree or in the dump after 24 real swipes")
+            why = diagnosis(tree(f"find-{what}-failed"), dump(f"find-{what}-failed"), button)
+            shot(f"find-{what}-failed")
+            step(f"find-{what}", False, f"no {button[0]!r} named by the engine's tree or in the dump after the engine's scroll and 24 real swipes ({why})")
             return None, None
         step(f"find-{what}", True, f"{hit[0]!r} at {hit[1]},{hit[2]} (screen {screen['w']}x{screen['h']})")
         return hit, act_and_look(f"{what}-tapped", wanted, lambda: dev.tap(hit[1], hit[2]))

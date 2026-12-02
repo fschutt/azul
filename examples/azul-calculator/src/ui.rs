@@ -749,14 +749,14 @@ fn display(s: &CalcApp, view: View) -> Dom {
         }
         let fits = if view == View::Programmer { 64 } else { 40 };
         column.add_child(
-            Dom::create_div_with_text(AzString::from(tail(&expression, fits)))
+            look::text_div(AzString::from(tail(&expression, fits)))
                 .with_id(ids::EXPRESSION)
                 .with_css(look::EXPR_LINE),
         );
     }
     let px = result_px(&result, view);
     column.add_child(
-        Dom::create_div_with_text(AzString::from(result))
+        look::text_div(AzString::from(result))
             .with_id(ids::RESULT)
             .with_css(format!(
                 "{} font-size: {px}px; min-height: {}px; line-height: 1.2;",
@@ -771,7 +771,7 @@ fn display(s: &CalcApp, view: View) -> Dom {
     };
     if !note.is_empty() {
         column.add_child(
-            Dom::create_div_with_text(AzString::from(note))
+            look::text_div(AzString::from(note))
                 .with_id(ids::NOTICE)
                 .with_css(look::NOTICE),
         );
@@ -797,7 +797,7 @@ fn programmer_panel(s: &CalcApp, app: &RefAny) -> Dom {
     let words: Vec<&str> = WordSize::ALL.iter().map(|w| w.label()).collect();
     let title = Dom::create_div()
         .with_css(look::PANEL_TITLE)
-        .with_child(Dom::create_div_with_text(label("azcalculator-mode-programmer")).with_css("flex-grow: 1;"))
+        .with_child(look::text_div(label("azcalculator-mode-programmer")).with_css("flex-grow: 1;"))
         .with_child(
             DropDown::create(strs(&words))
                 .with_selected(s.calc.word.index())
@@ -825,9 +825,9 @@ fn programmer_panel(s: &CalcApp, app: &RefAny) -> Dom {
                     AccessibilityRole::PushButton,
                 ))
                 .with_tab_index(TabIndex::Auto)
-                .with_child(Dom::create_div_with_text(base.label()).with_css("min-width: 40px; flex-shrink: 0;"))
+                .with_child(look::text_div(base.label()).with_css("min-width: 40px; flex-shrink: 0;"))
                 .with_child(
-                    Dom::create_div_with_text(AzString::from(text))
+                    look::text_div(AzString::from(text))
                         .with_css("flex-grow: 1; min-width: 0px; overflow: hidden;"),
                 )
                 .with_callback(
@@ -877,12 +877,12 @@ fn bit_field(s: &CalcApp, app: &RefAny) -> Dom {
         let top = 63 - row * 16;
         let mut line = Dom::create_div()
             .with_css("display: flex; flex-direction: row; align-items: center; min-height: 17px;")
-            .with_child(Dom::create_div_with_text(AzString::from(top.to_string())).with_css(look::BIT_LABEL));
+            .with_child(look::text_div(AzString::from(top.to_string())).with_css(look::BIT_LABEL));
         for i in 0..16u32 {
             let bit = top - i;
             let set = programmer::bit(value, bit, word);
             let inside = bit < word.bits();
-            let mut cell = Dom::create_div_with_text(if set { "1" } else { "0" })
+            let mut cell = look::text_div(if set { "1" } else { "0" })
                 .with_id(ids::named(&format!("bit-{bit}")))
                 .with_css(format!(
                     "{} {} {} {}",
@@ -931,7 +931,7 @@ fn history_list(s: &CalcApp, app: &RefAny) -> Dom {
         .with_id(ids::HISTORY)
         .with_css("display: flex; flex-direction: column; flex-grow: 1; overflow-y: auto; min-height: 0px;");
     if s.calc.history.is_empty() {
-        list.add_child(Dom::create_div_with_text(label("azcalculator-no-history")).with_css(look::EMPTY_NOTE));
+        list.add_child(look::text_div(label("azcalculator-no-history")).with_css(look::EMPTY_NOTE));
     }
     for (index, e) in s.calc.history.iter().enumerate().rev() {
         list.add_child(
@@ -942,8 +942,8 @@ fn history_list(s: &CalcApp, app: &RefAny) -> Dom {
                     format!("{} = {}", e.expr, e.result),
                     AccessibilityRole::ListItem,
                 ))
-                .with_child(Dom::create_div_with_text(AzString::from(format!("{} =", e.expr))).with_css(look::TAPE_EXPR))
-                .with_child(Dom::create_div_with_text(AzString::from(e.result.as_str())).with_css(look::TAPE_RESULT))
+                .with_child(look::text_div(AzString::from(format!("{} =", e.expr))).with_css(look::TAPE_EXPR))
+                .with_child(look::text_div(AzString::from(e.result.as_str())).with_css(look::TAPE_RESULT))
                 .with_callback(
                     EventFilter::Hover(HoverEventFilter::Click),
                     RefAny::new(HistoryRef { app: app.clone(), index }),
@@ -975,7 +975,7 @@ fn memory_list(s: &CalcApp, app: &RefAny) -> Dom {
         .with_id(ids::MEMORY)
         .with_css("display: flex; flex-direction: column; flex-grow: 1; overflow-y: auto; min-height: 0px;");
     if s.calc.memory.items.is_empty() {
-        list.add_child(Dom::create_div_with_text(label("azcalculator-no-memory")).with_css(look::EMPTY_NOTE));
+        list.add_child(look::text_div(label("azcalculator-no-memory")).with_css(look::EMPTY_NOTE));
     }
     for (index, item) in s.calc.memory.items.iter().enumerate() {
         let shown = Num::parse(item)
@@ -985,7 +985,7 @@ fn memory_list(s: &CalcApp, app: &RefAny) -> Dom {
             Dom::create_div()
                 .with_class(ids::MEMORY_ENTRY)
                 .with_css(tape_entry_css(s.phone))
-                .with_child(Dom::create_div_with_text(AzString::from(shown)).with_css(look::TAPE_RESULT))
+                .with_child(look::text_div(AzString::from(shown)).with_css(look::TAPE_RESULT))
                 .with_callback(
                     EventFilter::Hover(HoverEventFilter::Click),
                     RefAny::new(HistoryRef { app: app.clone(), index }),

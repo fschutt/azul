@@ -2386,9 +2386,43 @@ mod build_window_tests {
     }
 
     #[test]
+    fn a_widget_built_for_a_window_asks_its_height_through_the_recorded_channel_too() {
+        let _ = take_recorded_size_queries();
+        let _window = WindowSizeScope::enter(LogicalSize::new(865.0, 411.0));
+        assert_eq!(build_window_height_less_than(480.0), Some(true), "a phone held sideways is of compact height");
+        assert_eq!(
+            build_window_height_less_than(411.0),
+            Some(false),
+            "strictly shorter, as `window_height_less_than` asks"
+        );
+        let (queries, overflowed) = take_recorded_size_queries();
+        assert!(!overflowed);
+        let height_query = |threshold_px: f32, answer: bool| SizeQuery {
+            axis: SizeQueryAxis::Height,
+            op: SizeQueryOp::LessThan,
+            threshold_px,
+            answer,
+        };
+        assert_eq!(
+            queries,
+            vec![height_query(480.0, true), height_query(411.0, false)],
+            "both questions are the build's, for a rotation to replay"
+        );
+        assert!(
+            queries[0].flips_at(LogicalSize::new(411.0, 915.0)),
+            "the rotation to portrait crosses 480 dp of height and builds the DOM again"
+        );
+        assert!(
+            !queries[0].flips_at(LogicalSize::new(1280.0, 400.0)),
+            "a wider window of the same compact height keeps the answer"
+        );
+    }
+
+    #[test]
     fn outside_a_dom_build_there_is_no_window_to_ask() {
         let _ = take_recorded_size_queries();
         assert_eq!(build_window_width_less_than(1000.0), None);
+        assert_eq!(build_window_height_less_than(480.0), None);
         assert!(
             take_recorded_size_queries().0.is_empty(),
             "and nothing is recorded: no layout() replays it"

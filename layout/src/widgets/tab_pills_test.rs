@@ -110,6 +110,48 @@ fn a_desktop_build_is_never_a_phone() {
     assert!(!phone_build());
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[test]
+fn a_build_is_of_compact_height_for_a_touch_window_under_480_dp_and_asks_it_through_the_recorded_queries() {
+    use azul_core::{
+        callbacks::{take_recorded_size_queries, SizeQueryAxis, SizeQueryOp, WindowSizeScope},
+        geom::LogicalSize,
+    };
+    // (width, height, the window simulates a phone, compact): a phone held sideways is (QA's audit: 865 x 411 on the emulator),
+    // and so is the same phone with a status bar and a notch more (915 x 411); one held upright and a desk-sized window are not.
+    for (width, height, phone, compact) in [
+        (865.0, 411.0, true, true),
+        (915.0, 411.0, true, true),
+        (852.0, 393.0, true, true),
+        (411.0, 914.0, true, false),
+        (1280.0, 800.0, true, false),
+        (865.0, 480.0, true, false),
+        (865.0, 479.5, true, true),
+        // A desktop window of any height has the desktop's chrome.
+        (1280.0, 400.0, false, false),
+        (865.0, 411.0, false, false),
+    ] {
+        let _ = take_recorded_size_queries();
+        let _scope = WindowSizeScope::enter_for_window(LogicalSize::new(width, height), false, phone);
+        assert_eq!(compact_height_build(), compact, "{width} x {height}, a phone's preset: {phone}");
+        let (queries, overflowed) = take_recorded_size_queries();
+        assert!(!overflowed);
+        if phone {
+            assert!(
+                queries.iter().any(|q| q.axis == SizeQueryAxis::Height
+                    && q.op == SizeQueryOp::LessThan
+                    && (q.threshold_px - crate::tab_fold::COMPACT_HEIGHT_MAX).abs() < f32::EPSILON
+                    && q.answer == compact),
+                "{width} x {height}: the build asked the height through the recorded channel, so a rotation builds it again: {queries:?}"
+            );
+        } else {
+            assert!(queries.is_empty(), "a desktop build asks nothing of the height: {queries:?}");
+        }
+    }
+    // Outside a window's build there is no window to be short.
+    assert!(!compact_height_build());
+}
+
 #[test]
 fn a_touch_pill_is_a_finger_tall_at_the_house_radius_and_a_target_of_the_whole_row() {
     assert_eq!(PILL_TOUCH.height, 32);
