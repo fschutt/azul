@@ -61,11 +61,14 @@ srcgate)
     guard srcgate
     ;;
 firstlayout)
-    # The pieces of the first layout's font wait: the rule in azul-layout (and the tests that run the resolver with a
-    # live registry), the shell's gate with a registry that never scans or scans late, the font cache's tests
+    # The pieces of the first layout's font wait and of the chain resolver: the rule in azul-layout, the tests that run the
+    # resolver (the integration tests of the mock fonts, the typed scripts, the variable faces, and the unit tests of the
+    # tiers of memory faces), the shell's gate with a registry that never scans or scans late, the font cache's tests
     # (compile errors and the new tests first, before the whole halves).
-    step layout-rule cargo test -p azul-layout --test all -- a_dom_drawn_by_faces_in_memory_needs_no_system_font mock_font_metrics typed_script_font_fallback a_variable_font_never_reaches_shaping
+    step layout-rule cargo test -p azul-layout --test all -- a_dom_drawn_by_faces_in_memory_needs_no_system_font mock_font_metrics typed_script_font_fallback a_variable_font_never_reaches_shaping the_instances_of_all_stacks text_beside_an_italic
     guard layout-rule
+    step layout-lib cargo test -p azul-layout --lib -- memory_font_tier_tests fontreg_test autotest_generated
+    guard layout-lib
     step dll-wait cargo test -p azul-dll --lib -- layout_font_wait app_font_cache font_cache_guard
     guard dll-wait
     ;;
