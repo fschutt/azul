@@ -213,6 +213,12 @@ def main(argv):
                     if inbox_again
                     else "the New E-mail command is not in the dump: the compose window is still on top, or the app left",
                 )
+                if not inbox_again:
+                    # An engine without pushed views leaves the app on BACK (the activity finishes, the process ends): the launcher is on the
+                    # screen. Start the app again (its mailbox is on disk), so the pictures that follow are the app's.
+                    dev.launch(cold=False)
+                    time.sleep(8.0)
+                    step("relaunch", dev.sh(f"pidof {pkg}").strip() != "", "the app was started again: BACK did not leave it on the inbox")
             if hit:
                 # File > Help > About AzMail: the About box is a Modal over the window - a sheet on a phone. Each step finds the next label in the dump
                 # and says what it did; the first label that is not there ends the walk (the pictures say where).
