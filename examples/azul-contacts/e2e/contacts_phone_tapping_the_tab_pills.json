@@ -61,7 +61,7 @@
       },
       {
         "op": "click",
-        "selector": ".__azul-native-tabs-icon-pill:first-child"
+        "selector": ".__azul-native-tabs-icon-pill"
       },
       {
         "op": "wait_frame"
@@ -97,7 +97,7 @@
       },
       {
         "op": "click",
-        "selector": ".__azul-native-tabs-icon-pill:nth-child(2)"
+        "selector": ".__azul-native-tabs-icon-pill:nth-child(3)"
       },
       {
         "op": "wait_frame"
@@ -129,7 +129,7 @@
       },
       {
         "op": "click",
-        "selector": ".__azul-native-tabs-icon-pill:nth-child(3)"
+        "selector": ".__azul-native-tabs-icon-pill:nth-child(4)"
       },
       {
         "op": "wait_frame"
@@ -161,7 +161,7 @@
       },
       {
         "op": "click",
-        "selector": ".__azul-native-tabs-icon-pill:nth-child(4)"
+        "selector": ".__azul-native-tabs-icon-pill:nth-child(5)"
       },
       {
         "op": "wait_frame"

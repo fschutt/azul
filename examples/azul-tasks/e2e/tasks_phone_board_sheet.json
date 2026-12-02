@@ -90,6 +90,11 @@
     "op": "wait_frame"
    },
    {
+    "op": "mouse_move",
+    "x": 200,
+    "y": 360
+   },
+   {
     "op": "long_press",
     "x": 200,
     "y": 360,

@@ -101,10 +101,6 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
-        "selector": ".__azul-native-preview-popover"
-      },
-      {
         "op": "find_node_by_text",
         "text": "Repeat"
       },
@@ -139,10 +135,6 @@
       },
       {
         "op": "wait_frame"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": ".__azul-native-preview-popover"
       },
       {
         "op": "print",

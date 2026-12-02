@@ -81,6 +81,23 @@
         "contains": "\"found\":true"
       },
       {
+        "op": "click",
+        "text": "File"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
         "op": "assert_exists",
         "selector": ".__azul-native-location"
       },

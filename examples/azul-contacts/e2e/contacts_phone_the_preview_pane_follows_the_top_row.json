@@ -95,7 +95,7 @@
         "x": 200,
         "y": 300,
         "delta_x": 0,
-        "delta_y": -900
+        "delta_y": 900
       },
       {
         "op": "tick_ms",
@@ -139,7 +139,7 @@
         "x": 200,
         "y": 300,
         "delta_x": 0,
-        "delta_y": -900
+        "delta_y": 900
       },
       {
         "op": "tick_ms",
@@ -215,7 +215,7 @@
         "x": 200,
         "y": 300,
         "delta_x": 0,
-        "delta_y": 5000
+        "delta_y": -5000
       },
       {
         "op": "tick_ms",

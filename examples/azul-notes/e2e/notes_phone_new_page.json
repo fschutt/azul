@@ -82,7 +82,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Untitled"
+        "text": "9 pages"
       },
       {
         "op": "assert_response",

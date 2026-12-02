@@ -146,8 +146,20 @@
         "equals": 300
       },
       {
-        "op": "click",
-        "text": "review"
+        "op": "key_down",
+        "key": "d",
+        "modifiers": {
+          "ctrl": true,
+          "meta": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "d",
+        "modifiers": {
+          "ctrl": true,
+          "meta": true
+        }
       },
       {
         "op": "wait_frame"

@@ -133,12 +133,6 @@ Mod+, opens the kit's settings page in the window (General: the appearance, the 
 1. The settings page: the categories at the left, General's options (theme, mode, language)
 2. Dark chosen and kept with OK: the window is dark
 
-## contacts_desktop_file_menu_runs_an_item
-
-The menu behind the ... of the location runs a row's command: Import contacts opens the import screen.
-
-1. Import contacts from the menu: the import screen
-
 ## contacts_desktop_share_tab_copy_export_and_print
 
 The Share tab acts on the selected contact and on the list: Copy vCard puts the card on the clipboard and says so; Export contact and Export list write .vcf files under exports/ in the data folder (the status line says where); Print contact and Print list write PDFs there.

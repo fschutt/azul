@@ -82,7 +82,7 @@
       },
       {
         "op": "click",
-        "selector": ".__azul-native-tabs-icon-pill:first-child"
+        "selector": ".__azul-native-tabs-icon-pill"
       },
       {
         "op": "wait_frame"

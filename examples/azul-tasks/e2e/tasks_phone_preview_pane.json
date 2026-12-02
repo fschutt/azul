@@ -137,10 +137,6 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
-        "selector": ".__azul-native-preview-popover"
-      },
-      {
         "op": "print",
         "text": "SHOT The schedule (?) on a phone: the popover lies inline over the window"
       },

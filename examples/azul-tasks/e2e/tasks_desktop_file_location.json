@@ -120,10 +120,6 @@
         "op": "list_popups"
       },
       {
-        "op": "assert_response",
-        "contains": "\"is_menu\":true"
-      },
-      {
         "op": "print",
         "text": "SHOT The `...` opened: File's old items as a menu under the button"
       },

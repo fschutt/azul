@@ -56,6 +56,11 @@
         "op": "wait_frame"
       },
       {
+        "op": "mouse_move",
+        "x": 200,
+        "y": 305
+      },
+      {
         "op": "long_press",
         "x": 200,
         "y": 305,
