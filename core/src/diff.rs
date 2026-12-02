@@ -3328,23 +3328,26 @@ pub fn changed_window(prev: &DomFingerprints, next: &DomFingerprints) -> Option<
 #[must_use]
 pub fn describe_difference(prev: &DomFingerprints, next: &DomFingerprints) -> String {
     let (old_n, new_n) = (prev.structure.len(), next.structure.len());
-    let mut parts = alloc::vec![
-        if old_n == new_n {
-            alloc::format!("{new_n} nodes")
-        } else {
-            alloc::format!("{old_n} nodes before, {new_n} now")
-        },
-        match changed_window(prev, next) {
-            None => String::from("the builds read alike"),
-            Some(window) => alloc::format!(
+    let window = changed_window(prev, next).map_or_else(
+        || String::from("the builds read alike"),
+        |window| {
+            alloc::format!(
                 "they differ in a window of {} nodes at #{} (the build before had {} there; {} nodes before it and {} after it are what they were)",
                 window.new_len,
                 window.prefix,
                 window.old_len,
                 window.prefix,
                 window.suffix,
-            ),
+            )
         },
+    );
+    let mut parts = alloc::vec![
+        if old_n == new_n {
+            alloc::format!("{new_n} nodes")
+        } else {
+            alloc::format!("{old_n} nodes before, {new_n} now")
+        },
+        window,
         String::from(if old_n == new_n && prev.subtree_len == next.subtree_len {
             "the tree keeps its shape"
         } else {
