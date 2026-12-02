@@ -283,6 +283,9 @@ pub fn pages(app: &RefAny, st: &AppState) -> Dom {
     if st.phone {
         area.add_child(tap_zones(app));
     }
+    if !st.notice.is_empty() {
+        area.add_child(notice_line(&st.notice));
+    }
     area.add_callback(
         EventFilter::Hover(HoverEventFilter::Scroll),
         app.clone(),
@@ -299,6 +302,19 @@ pub fn pages(app: &RefAny, st: &AppState) -> Dom {
         on_command,
     );
     area
+}
+
+/// What the app last said (a copy saved, a book left out, a copy that could not be made) as a line over the foot of the page, where the folio is (the
+/// library's screen has a line of its own under the shelves). It lies OVER the page, not under it: the area keeps its size, so the pages are not laid
+/// out again for a line that comes and goes. It comes after the tap zones of a phone, which it is over. The next move through the book takes it away.
+fn notice_line(notice: &str) -> Dom {
+    Dom::create_div()
+        .with_id(ids::NOTICE)
+        .with_css(
+            "position: absolute; left: 0px; right: 0px; bottom: 0px; padding: 8px 16px; font-size: 13px; overflow-wrap: anywhere; \
+             background: system:background; border-top: 1px solid system:separator; color: system:secondary-text;",
+        )
+        .with_child(Dom::create_span_with_text(notice))
 }
 
 /// The three zones over a phone's page: the left third turns back, the right third forward, the

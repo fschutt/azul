@@ -50,6 +50,14 @@ pub const fn too_large(len: u64) -> bool {
     len > MAX_BOOK_BYTES
 }
 
+/// Whether a copy goes to the share sheet (a window of a phone, where the system can show one) or to the save dialog (every other window: a desktop
+/// asks where the copy goes, whatever else it can show). `can_share` alone is no answer: a scripted run records every share, so a desktop host under
+/// a scenario can "share" too, and a desktop that has a share service would send "Download" there instead of asking for a place.
+#[must_use]
+pub const fn by_share_sheet(phone: bool, can_share: bool) -> bool {
+    phone && can_share
+}
+
 /// Writes `bytes` as the file `name` under `root`/[`FOLDER`] (the folder is made) and removes the oldest copies beyond [`KEPT`]; the path of the copy.
 ///
 /// # Errors
