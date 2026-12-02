@@ -2338,8 +2338,10 @@ impl StyledDom {
     /// A node `n` reuses rows from `o = old_of_new[n]` when its node fields (`NodeField::reads_alike`),
     /// attached sheet hash (`new_sheets` vs. `old_sheets`), and pseudo-state match `o`, its parent
     /// (and, if sibling/child-index selectors exist, previous sibling and `CascadeInfo`) also reuse
-    /// matching predecessors, and `o` carries no runtime user overrides or drag state under identical
-    /// window context, host inheritance, and non-`var()` rules.
+    /// matching predecessors, and `o` carries no runtime user overrides or drag state under an alike
+    /// window context (equal, or different only in what no node of `old` reads: the safe area and
+    /// the keyboard where no `env()` reads them, a resize across no breakpoint), the same host
+    /// inheritance, and non-`var()` rules.
     // large but cohesive: one pass over one structure
     #[allow(clippy::too_many_lines)]
     pub fn cascade_reusing(
@@ -2373,7 +2375,7 @@ impl StyledDom {
                 || old.styled_nodes.as_ref().len() != old_cache.node_count
                 || old.cascade_info.as_ref().len() != old_cache.node_count
                 || old.node_hierarchy.as_ref().len() != old_cache.node_count
-                || cache.dynamic_context != old_cache.dynamic_context
+                || !old_cache.context_is_alike_to(cache)
                 || cache.inherited_from_host != old_cache.inherited_from_host
                 || cache
                     .dynamic_context
@@ -3685,16 +3687,14 @@ impl StyledDom {
         // declarations are evaluated against the new window context.
         let theme_changed;
         let activation_changed;
-        // A resize that flips no condition: every condition answers as it
-        // did, so the cascade would select what it selected (`vw` / `%`
-        // lengths are layout's, resolved against the new size there).
-        let unflipped_resize = self
-            .get_css_property_cache()
-            .dynamic_context
-            .as_deref()
-            .is_some_and(|old| {
-                old.differs_only_in_viewport(&context) && !self.resize_flips_a_condition(old, &context)
-            });
+        // A resize that flips no condition, or a change of the environment that no declaration
+        // reads: every condition answers as it did, so the cascade would select what it selected
+        // (`vw` / `%` lengths are layout's, resolved against the new size there; `env()` values
+        // are read by the nodes the cascade noted, which are none here).
+        let unflipped_resize = {
+            let cache = self.get_css_property_cache();
+            cache.dynamic_context.is_some() && !cache.context_moves_the_cascade(&context)
+        };
         {
             let cache = self.get_css_property_cache_mut();
             let same = cache.dynamic_context.as_deref() == Some(&context);
@@ -3763,78 +3763,23 @@ impl StyledDom {
         self.sync_backdrop_state();
     }
 
-    /// Returns `true` if applying `context` could alter cascade selection (any non-viewport change,
-    /// or a resize crossing a viewport breakpoint or affecting viewport-shape conditions).
+    /// Returns `true` if applying `context` could alter cascade selection.
     ///
-    /// Note: `set_dynamic_selector_context` still advances the cascade generation on resizes for
-    /// display-list cache keying.
+    /// See [`CssPropertyCache::context_moves_the_cascade`]. `set_dynamic_selector_context` still
+    /// advances the cascade generation on a resize that moves nothing, for display-list cache keying.
     #[must_use]
     pub fn context_moves_the_cascade(
         &self,
         context: &azul_css::dynamic_selector::DynamicSelectorContext,
     ) -> bool {
-        self.get_css_property_cache()
-            .dynamic_context
-            .as_deref()
-            .is_none_or(|old| {
-                old != context
-                    && (!old.differs_only_in_viewport(context)
-                        || self.resize_flips_a_condition(old, context))
-            })
+        self.get_css_property_cache().context_moves_the_cascade(context)
     }
 
-    fn resize_flips_a_condition(
-        &self,
-        old: &azul_css::dynamic_selector::DynamicSelectorContext,
-        new: &azul_css::dynamic_selector::DynamicSelectorContext,
-    ) -> bool {
-        use azul_css::dynamic_selector::viewport_threshold_crossed;
-        let cache = self.get_css_property_cache();
-        if cache.variables_depend_on_context {
-            return true;
-        }
-        // `env(titlebar-area-width)` follows the window's width.
-        if cache.env_readers.follows_viewport
-            && old.titlebar_area_width.to_bits() != new.titlebar_area_width.to_bits()
-        {
-            return true;
-        }
-        let Some((widths, heights)) = self.viewport_breakpoints() else {
-            return true;
-        };
-        if viewport_threshold_crossed(&widths, old.viewport_width, new.viewport_width)
-            || viewport_threshold_crossed(&heights, old.viewport_height, new.viewport_height)
-        {
-            return true;
-        }
-        let shape_conditions = cache.retained_author_css.depends_on_viewport_shape()
-            || cache
-                .compact_cache
-                .as_ref()
-                .is_some_and(|cc| cc.inline_viewport_shape);
-        shape_conditions
-            && (old.viewport_width.to_bits() != new.viewport_width.to_bits()
-                || old.viewport_height.to_bits() != new.viewport_height.to_bits()
-                || old.orientation != new.orientation
-                || old.container_width.to_bits() != new.container_width.to_bits()
-                || old.container_height.to_bits() != new.container_height.to_bits())
-    }
-
-    /// Returns sorted, deduplicated viewport width and height breakpoints (logical px) from
-    /// `@media` rules and inline `ViewportWidth`/`ViewportHeight` conditions, or `None` if no
-    /// compact cache has been built yet.
+    /// Returns sorted, deduplicated viewport width and height breakpoints (logical px), or `None`
+    /// if no compact cache has been built yet ([`CssPropertyCache::viewport_breakpoints`]).
     #[must_use]
     pub fn viewport_breakpoints(&self) -> Option<(Vec<f32>, Vec<f32>)> {
-        let cache = self.get_css_property_cache();
-        let cc = cache.compact_cache.as_ref()?;
-        let (mut w, mut h) = cache.retained_author_css.viewport_breakpoints();
-        w.extend(cc.inline_viewport_w.iter().copied().map(f32::from_bits));
-        h.extend(cc.inline_viewport_h.iter().copied().map(f32::from_bits));
-        w.sort_by_key(|v| v.to_bits());
-        w.dedup_by_key(|v| v.to_bits());
-        h.sort_by_key(|v| v.to_bits());
-        h.dedup_by_key(|v| v.to_bits());
-        Some((w, h))
+        self.get_css_property_cache().viewport_breakpoints()
     }
 
     /// Migrates runtime CSS overrides (`user_overridden_properties`) from `old_cache` onto this
