@@ -272,7 +272,7 @@ fn the_hint_shows_from_a_sixth_of_the_threshold_on_and_names_the_tab() {
             progress,
             ..
         } => {
-            assert_eq!(hint.as_deref(), Some("Next: Share"));
+            assert_eq!(hint.as_deref(), Some("\u{2191} Share"));
             assert_eq!(target, Some(1));
             assert!(progress > HINT_MIN_PROGRESS && progress < 1.0);
         }
@@ -295,7 +295,7 @@ fn the_hint_shows_from_a_sixth_of_the_threshold_on_and_names_the_tab() {
     );
     match back.moved(100.0, 450.0, 50, &names) {
         FlipOutcome::Pulling { hint, .. } => {
-            assert_eq!(hint.as_deref(), Some("Previous: Share"));
+            assert_eq!(hint.as_deref(), Some("\u{2193} Share"));
         }
         other => panic!("{other:?}"),
     }
@@ -357,8 +357,34 @@ fn a_position_that_is_not_a_number_ends_the_gesture_without_a_flip() {
 
 #[test]
 fn the_hint_text_says_which_way_and_where() {
-    assert_eq!(hint_text(FlipDirection::Next, "Share"), "Next: Share");
-    assert_eq!(hint_text(FlipDirection::Previous, "Home"), "Previous: Home");
+    // The finger's way (up for the next tab, down for the previous one) and the name: an arrow
+    // and the app's own text.
+    assert_eq!(hint_text(FlipDirection::Next, "Share"), "\u{2191} Share");
+    assert_eq!(hint_text(FlipDirection::Previous, "Home"), "\u{2193} Home");
+    assert_eq!(FlipDirection::Next.arrow(), "\u{2191}");
+    assert_eq!(FlipDirection::Previous.arrow(), "\u{2193}");
+}
+
+#[test]
+fn the_hint_holds_no_word_of_a_language() {
+    // "Next: " and "Previous: " were English in a German window: whatever the name is, the rest
+    // of the hint is a sign, with no letter of any alphabet in it.
+    for direction in [FlipDirection::Next, FlipDirection::Previous] {
+        for name in ["Share", "Teilen", "", "\u{5171}\u{6709}"] {
+            let text = hint_text(direction, name);
+            let sign: String = text.chars().take(1).collect();
+            assert!(
+                sign.chars().all(|c| !c.is_alphanumeric()),
+                "the sign of {direction:?} is no letter: {sign:?}"
+            );
+            assert_eq!(text, format!("{} {name}", direction.arrow()));
+        }
+    }
+    // Two directions, two arrows, and a sign that is one character (a glyph of every system font).
+    assert_ne!(FlipDirection::Next.arrow(), FlipDirection::Previous.arrow());
+    for direction in [FlipDirection::Next, FlipDirection::Previous] {
+        assert_eq!(direction.arrow().chars().count(), 1);
+    }
 }
 
 #[test]

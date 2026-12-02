@@ -157105,7 +157105,7 @@
                                 "flip_tabs": {
                                     "type": "StringVec",
                                     "doc": [
-                                        "The names of the bar's tabs, for the hint (\"Next: Share\"), set with `flip`."
+                                        "The names of the bar's tabs, for the hint chip (an arrow and the name of the tab a release goes to), set with `flip`."
                                     ]
                                 },
                                 "reveal": {

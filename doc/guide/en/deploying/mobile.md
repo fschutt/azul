@@ -643,7 +643,9 @@ below. Every other app keeps the default (the root inset below the bars).
 previous or next tab, told to the bar's `on_click` exactly as a tap on a pill is. The rules: (1) content that can scroll
 scrolls first, and a pull that starts with the panel already at the end it pulls past flips (lift, put the finger down
 again, pull); (2) content that does not scroll flips on a swipe either way; (3) a pull moves the content with
-resistance, shows a chip naming the tab a release goes to ("Next: Share"), and flips the moment it crosses 56 px of
+resistance, shows a chip naming the tab a release goes to (an arrow for the way of the finger, up for the next tab and
+down for the previous one, and the tab's name: "↑ Share"; the chip holds no word of a language, so nothing in it waits
+for a translation, and a name that is a Fluent key is translated like the pill's label), and flips the moment it crosses 56 px of
 pull: a finger that carries on flips one tab per 56 px of travel on content that does not scroll, a page that scrolls
 flips once per gesture; a lift that is fast flips on and carries over up to four more tabs in a slowing rhythm; (4)
 the first tab has no previous and the last no next: a stretch, no wrap; (5) never while the finger went down on a nested

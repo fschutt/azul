@@ -2875,7 +2875,9 @@ pub(crate) enum FlipTell {
 pub(crate) struct FlipPanelData {
     flip: crate::widgets::tab_flip::TabFlip,
     tab: usize,
-    names: Vec<String>,
+    /// The names of the bar's tabs as the app gave them: a name that is a translation key
+    /// (`AzString::tr`) is still one, and the chip of it is translated like the pill's label.
+    names: Vec<AzString>,
     on_flip: FlipTell,
     gesture: Option<crate::widgets::tab_flip::FlipGesture>,
     wheel: crate::widgets::tab_flip::WheelPush,
@@ -2895,7 +2897,7 @@ fn flip_panel_data(content: &TabContent) -> Option<FlipPanelData> {
     Some(FlipPanelData {
         flip: content.flip,
         tab: content.flip_tab,
-        names: tabs.iter().map(|name| name.as_str().to_string()).collect(),
+        names: tabs.to_vec(),
         on_flip: FlipTell::Tab(content.on_flip.clone()),
         gesture: None,
         wheel: crate::widgets::tab_flip::WheelPush::default(),
@@ -2917,14 +2919,20 @@ fn attach_flip(panel: Dom, data: FlipPanelData) -> Dom {
 /// [`attach_flip`] with the panel's own `css`: a ribbon's content band keeps its overflow and is
 /// only positioned for the chips.
 pub(crate) fn attach_flip_with(mut panel: Dom, data: FlipPanelData, css: &str) -> Dom {
+    use crate::widgets::tab_flip::FlipDirection;
     let tab = data.tab;
     let count = data.names.len();
-    let name = |i: usize| data.names.get(i).cloned().unwrap_or_default();
+    let name = |i: usize| {
+        data.names
+            .get(i)
+            .cloned()
+            .unwrap_or_else(|| AzString::from_const_str(""))
+    };
     if tab + 1 < count {
-        panel.add_child(flip_chip(FLIP_NEXT_CLASSES, &hint_for(true, &name(tab + 1)), false));
+        panel.add_child(flip_chip(FLIP_NEXT_CLASSES, FlipDirection::Next, name(tab + 1)));
     }
     if tab > 0 && tab <= count {
-        panel.add_child(flip_chip(FLIP_PREVIOUS_CLASSES, &hint_for(false, &name(tab - 1)), true));
+        panel.add_child(flip_chip(FLIP_PREVIOUS_CLASSES, FlipDirection::Previous, name(tab - 1)));
     }
     let dataset = RefAny::new(data);
     let mut callbacks = panel.root.get_callbacks().as_ref().to_vec();
@@ -2970,7 +2978,7 @@ pub(crate) fn attach_flip_band(
     let data = FlipPanelData {
         flip,
         tab: active,
-        names: tabs.iter().map(|name| name.as_str().to_string()).collect(),
+        names: tabs.to_vec(),
         on_flip: FlipTell::Ribbon(tell),
         gesture: None,
         wheel: crate::widgets::tab_flip::WheelPush::default(),
@@ -3011,32 +3019,39 @@ pub(crate) fn touch_header(
         .with_children(DomVec::from_vec(children))
 }
 
-/// "Next: Share" / "Previous: Home".
-fn hint_for(next: bool, name: &str) -> String {
-    crate::widgets::tab_flip::hint_text(
-        if next {
-            crate::widgets::tab_flip::FlipDirection::Next
-        } else {
-            crate::widgets::tab_flip::FlipDirection::Previous
-        },
-        name,
-    )
-}
-
-/// A hint chip: a full-width row at the bottom (`top`: at the top) of the panel with one rounded
-/// label in it, not shown until a pull shows it.
-fn flip_chip(classes: &'static [IdOrClass], text: &str, top: bool) -> Dom {
-    let edge = if top { "top" } else { "bottom" };
+/// A hint chip: a full-width row at the bottom (`Next`) or at the top (`Previous`) of the panel
+/// with one rounded label in it, not shown until a pull shows it. The label is the arrow of the
+/// finger's way ([`crate::widgets::tab_flip::FlipDirection::arrow`]) and the tab's name, each in
+/// a paragraph of its own: no word of a language sits in it (the English "Next: " and
+/// "Previous: " it had were in every window), and the name stays the app's `AzString`, so one that
+/// is a translation key is translated like the label of the pill. A paragraph, not a `div` that
+/// holds nothing but a text: the engine's own lint (`div-as-text`) said so on every phone run.
+fn flip_chip(
+    classes: &'static [IdOrClass],
+    direction: crate::widgets::tab_flip::FlipDirection,
+    name: AzString,
+) -> Dom {
+    let edge = if direction == crate::widgets::tab_flip::FlipDirection::Previous {
+        "top"
+    } else {
+        "bottom"
+    };
     Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_const_slice(classes))
         .with_css(&format!(
             "position: absolute; left: 0px; right: 0px; {edge}: 8px; display: none; \
              justify-content: center;"
         ))
-        .with_child(Dom::create_div_with_text(text.to_string()).with_css(
-            "padding: 4px 14px; border-radius: 16px; background: system:accent; \
-             color: system:accent-text; font-size: 12px; box-sizing: border-box;",
-        ))
+        .with_child(
+            Dom::create_div()
+                .with_css(
+                    "display: flex; flex-direction: row; align-items: center; column-gap: 6px; \
+                     padding: 4px 14px; border-radius: 16px; background: system:accent; \
+                     color: system:accent-text; font-size: 12px; box-sizing: border-box;",
+                )
+                .with_child(crate::widgets::widget_p_with_text(direction.arrow()))
+                .with_child(crate::widgets::widget_p_with_text(name)),
+        )
 }
 
 /// The dataset merge of the panel: the old allocation stays (the gesture, the wheel, the clock, the
@@ -3166,7 +3181,9 @@ extern "C" fn on_flip_touch_move(mut data: RefAny, mut info: CallbackInfo) -> Up
         let Some(gesture) = d.gesture.as_mut() else {
             return Update::DoNothing;
         };
-        gesture.moved(x, y, t, &|i| names.get(i).cloned().unwrap_or_default())
+        gesture.moved(x, y, t, &|i| {
+            names.get(i).map(|name| name.as_str().to_string()).unwrap_or_default()
+        })
     };
     apply_flip_outcome(&mut data, &mut info, panel, outcome)
 }
@@ -3875,7 +3892,7 @@ pub struct TabContent {
     pub content: Dom,
     /// Told of a flip as the bar's `on_click` is told of a tap, set with `flip`.
     pub on_flip: OptionTabOnClick,
-    /// The names of the bar's tabs, for the hint ("Next: Share"), set with `flip`.
+    /// The names of the bar's tabs, for the hint chip (an arrow and the name of the tab a release goes to), set with `flip`.
     pub flip_tabs: StringVec,
     /// The reveal its `TabHeader` was built with (`with_reveal`): the panel
     /// is the other half of its hover area, and it closes to no height.
