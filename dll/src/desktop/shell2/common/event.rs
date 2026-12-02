@@ -4908,6 +4908,19 @@ pub trait PlatformWindow {
                     let mouse_pos = queued_state.mouse_state.cursor_position.get_position();
                     if let (Some(pos), false) = (mouse_pos, pointer_to_scrollbar) {
                         self.update_hit_test_at(pos);
+                    } else if matches!(
+                        queued_state.mouse_state.cursor_position,
+                        azul_core::window::CursorPosition::OutOfWindow(_)
+                    ) && !pointer_to_scrollbar
+                    {
+                        // The pointer left the window (a scripted tap ends so): nothing is under it, as the shells' leave
+                        // handlers clear the hover chain.
+                        if let Some(lw) = self.get_layout_window_mut() {
+                            lw.hover_manager.push_hit_test(
+                                azul_layout::managers::hover::InputPointId::Mouse,
+                                azul_core::hit_test::FullHitTest::empty(None),
+                            );
+                        }
                     }
                     // As in `ModifyWindowState`: an input session's press /
                     // move / release, as a device's is.
