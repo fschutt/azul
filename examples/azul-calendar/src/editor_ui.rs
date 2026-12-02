@@ -247,13 +247,34 @@ extern "C" fn editor_layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
 
 /// The editor on a phone: its name over the form, one column, the form's buttons at the foot.
 fn phone_editor(s: &CalState, form: &EditorForm, app: &RefAny) -> Dom {
+    // The header: the name (it gives way with an ellipsis), Cancel and Save & Close: a long form must
+    // not hide them at its foot.
+    let header = Dom::create_div()
+        .with_css("display: flex; flex-direction: row; align-items: center; padding: 12px 16px 0 16px; min-width: 0px;")
+        .with_child(
+            Dom::create_span_with_text(form.window_title().as_str()).with_css(
+                "font-size: 1.125rem; font-weight: bold; flex-grow: 1; flex-shrink: 1; min-width: 0px; \
+                 overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-right: 8px;",
+            ),
+        )
+        .with_child(
+            Button::create(label("kit-button-cancel"))
+                .with_on_click(app.clone(), on_cancel)
+                .dom()
+                .with_id(ids::EDITOR_CANCEL)
+                .with_css("flex-shrink: 0; margin-right: 8px;"),
+        )
+        .with_child(
+            Button::with_type(label("azcalendar-save-close"), ButtonType::Primary)
+                .with_on_click(app.clone(), on_save)
+                .dom()
+                .with_id(ids::EDITOR_SAVE)
+                .with_css("flex-shrink: 0;"),
+        );
     Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0;")
         .with_id(ids::EDITOR_FORM)
-        .with_child(
-            Dom::create_span_with_text(form.window_title().as_str())
-                .with_css("font-size: 1.125rem; font-weight: bold; padding: 16px 16px 0 16px;"),
-        )
+        .with_child(header)
         .with_child(form_dom(s, form, app, true))
 }
 
@@ -632,20 +653,22 @@ fn form_dom(s: &CalState, form: &EditorForm, app: &RefAny, phone: bool) -> Dom {
             );
         }
     }
-    buttons.add_child(Dom::create_div().with_css("flex-grow: 1;"));
-    buttons.add_child(
-        Button::create(label("kit-button-cancel"))
-            .with_on_click(app.clone(), on_cancel)
-            .dom()
-            .with_id(ids::EDITOR_CANCEL)
-            .with_css("margin-right: 8px;"),
-    );
-    buttons.add_child(
-        Button::with_type(label("azcalendar-save-close"), ButtonType::Primary)
-            .with_on_click(app.clone(), on_save)
-            .dom()
-            .with_id(ids::EDITOR_SAVE),
-    );
+    if !phone {
+        buttons.add_child(Dom::create_div().with_css("flex-grow: 1;"));
+        buttons.add_child(
+            Button::create(label("kit-button-cancel"))
+                .with_on_click(app.clone(), on_cancel)
+                .dom()
+                .with_id(ids::EDITOR_CANCEL)
+                .with_css("margin-right: 8px;"),
+        );
+        buttons.add_child(
+            Button::with_type(label("azcalendar-save-close"), ButtonType::Primary)
+                .with_on_click(app.clone(), on_save)
+                .dom()
+                .with_id(ids::EDITOR_SAVE),
+        );
+    }
     page.with_child(buttons)
 }
 
