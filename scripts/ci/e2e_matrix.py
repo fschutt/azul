@@ -340,6 +340,21 @@ def run_android(scns, apks, out, serial="", timeout=240, shots=""):
     return records
 
 
+# How long a start is waited for, counted from when `simctl launch` has RETURNED, and how many starts are made. A Simulator that has just booted
+# refuses or loses the first starts after an install (the first two files of the calculator in run 46966620251 left no console at all, "the app never
+# started", while the third file's start of the same install ran): the start is asked for again before the file is given up.
+IOS_START_SECONDS = 25
+IOS_START_TRIES = 3
+
+
+def ios_start_step(seen, waited, tries):
+    """What the iOS run does while a file's app has not been seen: `wait` (seen, or not yet long enough), `again` (long enough and starts are left:
+    launch it once more) or `give up` (the last start was waited for in vain)."""
+    if seen or waited <= IOS_START_SECONDS:
+        return "wait"
+    return "again" if tries < IOS_START_TRIES else "give up"
+
+
 def run_ios(scns, app_zips, udid, out, timeout=240, shots=""):
     """The iOS run: per host app the Simulator app is installed once; per file SIMCTL_CHILD_AZ_E2E names it (the Simulator shares the host's
     files), the app is launched cold and the report is read from its console when the process has exited."""
@@ -380,7 +395,9 @@ def run_ios(scns, app_zips, udid, out, timeout=240, shots=""):
         started = time.time()
         # /tmp: the Simulator's host folder; with `shots` one folder per file in it, the engine's frames of that file
         shot_dir = str(Path(shots).resolve() / Path(scn["rel"]).stem) if shots else "/tmp"
-        dev.launch(extra_env={"AZ_E2E": str(Path(scn["file"]).resolve()), "AZ_E2E_SHOT_DIR": shot_dir}, cold=True)
+        env = {"AZ_E2E": str(Path(scn["file"]).resolve()), "AZ_E2E_SHOT_DIR": shot_dir}
+        launched = dev.launch(extra_env=env, cold=True)
+        tries, waited_from = 1, time.time()    # `simctl launch` can take its 25 s itself: the app is waited for from when it has returned
         seen, ended = False, False
         while time.time() - started < timeout:
             alive = dev.alive()
@@ -388,13 +405,19 @@ def run_ios(scns, app_zips, udid, out, timeout=240, shots=""):
             if seen and not alive:
                 ended = True
                 break
-            if not seen and time.time() - started > 25:
+            step = ios_start_step(seen, time.time() - waited_from, tries)
+            if step == "give up":
                 break
+            if step == "again":
+                tries += 1
+                launched = dev.launch(extra_env=env, cold=True)
+                waited_from = time.time()
             time.sleep(1.0)
         text = dev.console_text()
         (raw_dir / (Path(scn["rel"]).stem + ".txt")).write_text(text, encoding="utf-8")
         why = ("the app was still running after the timeout" if not ended and seen else
-               "the app never started" if not seen else "the app exited without a verdict")
+               f"the app never started ({tries} starts; simctl said: {str(launched.get('err') or launched.get('out') or '').strip()[:160]})" if not seen
+               else "the app exited without a verdict")
         records += records_for(scn, "ios", text, started, why)
     return records
 

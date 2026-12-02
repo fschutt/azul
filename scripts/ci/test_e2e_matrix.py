@@ -190,6 +190,22 @@ class PermissionTests(unittest.TestCase):
             self.assertTrue(words[3].startswith("android.permission."), command)
 
 
+class IosStartTests(unittest.TestCase):
+    def test_an_app_that_is_up_is_waited_for_whatever_the_time(self):
+        self.assertEqual(m.ios_start_step(True, 1000, 1), "wait")
+        self.assertEqual(m.ios_start_step(True, 0, m.IOS_START_TRIES), "wait")
+
+    def test_a_start_is_given_its_seconds_before_it_is_asked_for_again(self):
+        self.assertEqual(m.ios_start_step(False, 0, 1), "wait")
+        self.assertEqual(m.ios_start_step(False, m.IOS_START_SECONDS, 1), "wait")
+        self.assertEqual(m.ios_start_step(False, m.IOS_START_SECONDS + 1, 1), "again")
+
+    def test_the_last_start_that_was_waited_for_in_vain_gives_the_file_up(self):
+        # the first two files of the calculator never started on a Simulator that had just booted (run 46966620251): three starts, then no verdict
+        self.assertEqual(m.ios_start_step(False, m.IOS_START_SECONDS + 1, m.IOS_START_TRIES - 1), "again")
+        self.assertEqual(m.ios_start_step(False, m.IOS_START_SECONDS + 1, m.IOS_START_TRIES), "give up")
+
+
 class DesktopEnvTests(unittest.TestCase):
     @staticmethod
     def scn(stem):
