@@ -236,12 +236,32 @@ impl View {
     }
 }
 
+/// How many times the room the design has the text needs: the system's text size, never under 1
+/// (a smaller text needs no less than the design's) and at most the engine's own 4; a size the
+/// system does not report (or a number that is none) is 1.
+#[must_use]
+pub fn room_scale(text_scale: Option<f32>) -> f32 {
+    match text_scale {
+        Some(s) if s.is_finite() => s.clamp(1.0, 4.0),
+        _ => 1.0,
+    }
+}
+
 /// The view a window of `width` x `height` shows by itself.
 #[must_use]
 pub fn view_for_size(width: f32, height: f32) -> View {
-    if width >= GRAPH_MIN_WIDTH && height >= GRAPH_MIN_HEIGHT {
+    view_for_size_at(width, height, 1.0)
+}
+
+/// [`view_for_size`] at the system text size `scale` ([`room_scale`]): the programmer's bits and the
+/// graph are drawn for the design's text size, so a window holds them only when it holds them at
+/// `scale` times the design's room (1280 x 800 shows the graph at 1.0 and the standard calculator
+/// at 2.0).
+#[must_use]
+pub fn view_for_size_at(width: f32, height: f32, scale: f32) -> View {
+    if width >= GRAPH_MIN_WIDTH * scale && height >= GRAPH_MIN_HEIGHT * scale {
         View::Graph
-    } else if width >= PROGRAMMER_MIN_WIDTH && height >= PROGRAMMER_MIN_HEIGHT {
+    } else if width >= PROGRAMMER_MIN_WIDTH * scale && height >= PROGRAMMER_MIN_HEIGHT * scale {
         View::Programmer
     } else {
         View::Micro
@@ -301,14 +321,21 @@ pub fn view_of_pin(pin: Pin, width: f32, height: f32) -> View {
     pinned_view(pin, view_for_size(width, height))
 }
 
+/// [`room_scale`] of the system's text size, read in the layout callback (which declares that the
+/// window depends on it: a change builds the window again).
+fn window_room_scale(info: &LayoutCallbackInfo) -> f32 {
+    room_scale(info.get_accessibility_preferences().text_scale.into_option())
+}
+
 /// [`view_for_size`] through the layout callback's RECORDED size queries:
 /// a resize that flips one of them rebuilds the window (all three are
 /// asked every time, so all three are recorded).
 fn view_of_window(info: &LayoutCallbackInfo) -> View {
-    let narrow = info.window_width_less_than(PROGRAMMER_MIN_WIDTH);
-    let low = info.window_height_less_than(PROGRAMMER_MIN_HEIGHT);
-    let below_graph = info.window_width_less_than(GRAPH_MIN_WIDTH);
-    let short = info.window_height_less_than(GRAPH_MIN_HEIGHT);
+    let scale = window_room_scale(info);
+    let narrow = info.window_width_less_than(PROGRAMMER_MIN_WIDTH * scale);
+    let low = info.window_height_less_than(PROGRAMMER_MIN_HEIGHT * scale);
+    let below_graph = info.window_width_less_than(GRAPH_MIN_WIDTH * scale);
+    let short = info.window_height_less_than(GRAPH_MIN_HEIGHT * scale);
     if !below_graph && !short {
         View::Graph
     } else if !narrow && !low {
@@ -1544,7 +1571,8 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The window's size reaches this callback only through its recorded queries (a resize that
     // flips one builds the window again).
     let by_size = view_of_window(&info);
-    let narrow = info.window_width_less_than(STACK_MODES_BELOW);
+    // The mode tabs need room for their words: a larger text stacks them in a wider window too.
+    let narrow = info.window_width_less_than(STACK_MODES_BELOW * window_room_scale(&info));
     let phone = azul_appkit::phone::phone_window(&info);
     // A narrow window (the default desktop window, whose controls take the traffic lights' room,
     // and a phone) gives the tabs a row of their own under the buttons.

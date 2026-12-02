@@ -88,3 +88,25 @@ fn a_phone_is_on_its_side_when_it_is_wide_and_short() {
 
 /// The wide-and-short window (a phone on its side) is narrower than the programmer's: it is the standard one.
 const _: () = assert!(LANDSCAPE_MIN_WIDTH < PROGRAMMER_MIN_WIDTH);
+
+#[test]
+fn a_window_holds_the_programmer_and_the_graph_only_at_the_room_the_text_size_needs() {
+    // 1280 x 800: the graph at the design's text size, the standard calculator at twice it
+    assert_eq!(view_for_size_at(1280.0, 800.0, 1.0), View::Graph);
+    assert_eq!(view_for_size_at(1280.0, 800.0, 1.3), View::Programmer, "900 x 1.3 = 1170 wide, 700 x 1.3 = 910 high");
+    assert_eq!(view_for_size_at(1280.0, 800.0, 2.0), View::Micro);
+    // the plain function is the design's text size
+    for (w, h) in [(340.0, 560.0), (700.0, 600.0), (1280.0, 800.0), (899.0, 700.0)] {
+        assert_eq!(view_for_size(w, h), view_for_size_at(w, h, 1.0), "{w} x {h}");
+    }
+}
+
+#[test]
+fn the_room_a_text_size_needs_is_never_under_one_and_never_over_four() {
+    assert_eq!(room_scale(None), 1.0);
+    assert_eq!(room_scale(Some(0.7)), 1.0, "a smaller text needs no less room than the design's");
+    assert_eq!(room_scale(Some(1.3)), 1.3);
+    assert_eq!(room_scale(Some(9.0)), 4.0);
+    assert_eq!(room_scale(Some(f32::NAN)), 1.0);
+    assert_eq!(room_scale(Some(f32::INFINITY)), 1.0);
+}
