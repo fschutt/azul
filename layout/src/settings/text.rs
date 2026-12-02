@@ -23,8 +23,6 @@ pub struct TextSettings {
     pub trace_paginate: bool,
     /// Trace the font resolution and the text flow to stderr (`TEXTDBG`).
     pub trace_text: bool,
-    /// Trace the fast font-chain resolver to stderr (`AZ_FAST_RESOLVE_DEBUG`).
-    pub trace_font_resolve: bool,
     /// Trace the garbage collection of fonts to stderr (`AZ_FONT_GC_TRACE`).
     pub trace_font_gc: bool,
     /// Trace the font-fallback segmentation of shaped text to stderr
@@ -62,7 +60,6 @@ impl Default for TextSettings {
         Self {
             trace_paginate: false,
             trace_text: false,
-            trace_font_resolve: false,
             trace_font_gc: false,
             trace_font_fallback: false,
             skip_restamp: false,
@@ -81,7 +78,6 @@ impl TextSettings {
         Self {
             trace_paginate: env.is_set("AZ_PAGINATE_TRACE"),
             trace_text: env.is_set("TEXTDBG"),
-            trace_font_resolve: env.is_set("AZ_FAST_RESOLVE_DEBUG"),
             trace_font_gc: env.is_set("AZ_FONT_GC_TRACE"),
             trace_font_fallback: env.is_set("AZ_FONT_FALLBACK_DEBUG"),
             skip_restamp: env.is_set("AZ_T2_SKIP_RESTAMP"),

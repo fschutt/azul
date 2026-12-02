@@ -288,23 +288,13 @@ pub struct FontContext {
     /// Accumulated across DOMs for persistence. Copied to `FontManager` on `LayoutWindow`
     /// creation.
     pub font_hash_to_families: HashMap<u64, azul_css::props::basic::font::StyleFontFamilyVec>,
-    /// Optional link back to the live `FcFontRegistry`. Present iff the
-    /// caller wants the scout-on-demand path
-    /// ([`rust_fontconfig::registry::FcFontRegistry::request_and_resolve_with_scripts`]),
-    /// which priority-bumps the builder for not-yet-parsed families
-    /// rather than falling back to the empty-snapshot response.
-    pub registry: Option<Arc<rust_fontconfig::registry::FcFontRegistry>>,
 }
 
 impl FontContext {
     /// Create from an `FcFontCache`. Parsed fonts, font chains, and
     /// embedded fonts start empty.
     ///
-    /// The resulting `FontContext` has `registry = None`, so font
-    /// chain resolution only sees what's already in the cache. For
-    /// the scout-on-demand path, use [`FontContext::from_registry`]
-    /// instead, which keeps a handle to the registry so that chain
-    /// resolution can lazy-parse families the DOM needs.
+    /// Font chain resolution sees what is already in the cache.
     #[must_use]
     pub fn from_fc_cache(fc_cache: FcFontCache) -> Self {
         crate::font::loading::use_browser_generic_families(&fc_cache);
@@ -314,33 +304,6 @@ impl FontContext {
             font_chain_cache: HashMap::new(),
             embedded_fonts: HashMap::new(),
             font_hash_to_families: HashMap::new(),
-            registry: None,
-        }
-    }
-
-    /// Create from a live `FcFontRegistry`. The `fc_cache` field gets
-    /// a *shared* handle to the registry's cache (cheap `Arc::clone`
-    /// on the v4.1 shared-state cache) — writes by builder threads
-    /// show up immediately in every reader. Chain resolution goes
-    /// through
-    /// [`rust_fontconfig::registry::FcFontRegistry::request_and_resolve_with_scripts`]
-    /// which priority-bumps the builder for unparsed families and
-    /// waits for them. This is the "scout-on-demand" path: a
-    /// headless renderer can skip the eager common-stack parse and
-    /// pay only the per-family cost on first use, dropping peak RSS
-    /// by the common-stack metadata size (~15 MiB on macOS).
-    pub fn from_registry(registry: Arc<rust_fontconfig::registry::FcFontRegistry>) -> Self {
-        let fc_cache = registry.shared_cache();
-        // The registry resolves with its cache's config: the shared handle
-        // carries the browser generic families into it.
-        crate::font::loading::use_browser_generic_families(&fc_cache);
-        Self {
-            fc_cache,
-            parsed_fonts: Arc::new(Mutex::new(HashMap::new())),
-            font_chain_cache: HashMap::new(),
-            embedded_fonts: HashMap::new(),
-            font_hash_to_families: HashMap::new(),
-            registry: Some(registry),
         }
     }
 
@@ -412,8 +375,6 @@ impl FontContext {
     }
 
     /// Convert into a `FontManager` with all data populated.
-    /// Carries the `registry` forward so the resulting manager also
-    /// has the scout-on-demand path available.
     #[must_use]
     pub fn to_font_manager(&self) -> FontManager<azul_css::props::basic::FontRef> {
         let mut fm = FontManager {
@@ -424,7 +385,6 @@ impl FontContext {
             embedded_fonts: Arc::new(Mutex::new(self.embedded_fonts.clone())),
             condemned_embedded_fonts: Arc::default(),
             font_hash_to_families: self.font_hash_to_families.clone(),
-            registry: self.registry.clone(),
             system_fonts_gate: None,
             last_resolved_font_stacks_sig: None,
             memory_families: HashMap::new(),

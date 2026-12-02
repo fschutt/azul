@@ -26,7 +26,7 @@
 //! display list has no text item for them at all; the measurement then
 //! sees the boxes glued together. That points at the font chains resolved
 //! for the document (`solver3::getters::collect_font_stacks_from_styled_dom`
-//! / `resolve_font_chains_fast`) or the shaping lookup of the run's chain
+//! / `resolve_font_chains_with_memory_faces`) or the shaping lookup of the run's chain
 //! (`text3::cache`), not at layout.
 //!
 //! ROOT CAUSE (MAILENG6, wave 6): `collect_font_stacks_from_styled_dom` read
