@@ -10,6 +10,9 @@
 #   scripts/remote.sh run <sha> ubuntu-22.04 'bash scripts/ci/font_engine_profile.sh' --codegen --artifacts 'out/engine-*.txt'
 #   HEAVY=1 scripts/...: the same on a machine with the Noto, FreeFont, DejaVu and Liberation fonts (about 1900 files)
 #   box.py run <sha> 'bash scripts/ci/font_engine_profile.sh' --codegen --artifacts 'out/engine-*'
+#   RFC_REF=pr/f-macos-font-assets scripts/...: the same with the rust-fontconfig of that branch, tag or commit instead of the
+#   released one (this job's checkout only: a [patch.crates-io] entry beside the workspace's own, never committed): what an app gains
+#   from the font scan work before the release that carries it. Run it after a plain one, the files of each into their own prefix.
 set +e
 apps="$(echo "${1:-AzDrive,AzWidgets}" | tr ',' ' ')"
 runs="${AB_RUNS:-5}"
@@ -19,6 +22,15 @@ cabi="${RUNNER_TEMP:-/tmp}/cabi"
 if [ "${HEAVY:-}" = 1 ] && sudo -n true 2>/dev/null; then
   sudo apt-get install -y -qq fonts-noto-core fonts-noto-extra fonts-noto-cjk fonts-noto-color-emoji fonts-noto-ui-core \
     fonts-freefont-ttf fonts-dejavu-core fonts-liberation > /dev/null 2>&1
+fi
+# RFC_REF: the rust-fontconfig of a branch of its repository in place of the crates.io release, for this build only
+if [ -n "${RFC_REF:-}" ]; then
+  rev="$(git ls-remote https://github.com/fschutt/rust-fontconfig "$RFC_REF" "refs/heads/$RFC_REF" | head -1 | cut -c1-40)"
+  [ -n "$rev" ] || rev="$RFC_REF"
+  sed -i "s|^azul-layout = { path = \"layout\" }\$|&\nrust-fontconfig = { git = \"https://github.com/fschutt/rust-fontconfig\", rev = \"$rev\" }|" Cargo.toml
+  grep -q "^rust-fontconfig = { git" Cargo.toml || { echo "the [patch.crates-io] entry was not added"; exit 3; }
+  cargo update -p rust-fontconfig 2>&1 | tail -3
+  echo "=== rust-fontconfig patched to $RFC_REF ($rev)"
 fi
 echo "=== machine: $(uname -a), cores $(nproc), $(grep -m1 'model name' /proc/cpuinfo)"
 echo "=== font files: $(find /usr/share/fonts /usr/local/share/fonts ~/.fonts ~/.local/share/fonts -type f 2>/dev/null | wc -l)"
