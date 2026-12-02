@@ -333,6 +333,11 @@ does not know the feature: a rule for the `active` side never fires on a guess.
 `prefers-contrast: custom` is the same as `forced-colors: active` (the user chose
 the palette).
 
+Every feature is written with its value (`prefers-reduced-motion: reduce`,
+`screen-reader: active`): the engine has no condition for a bare
+`(prefers-reduced-motion)`, and an `@media` block without a condition applies
+always, so the rule would hold on every setting.
+
 ### Reading them in code, and hearing about a change
 
 `LayoutCallbackInfo::get_accessibility_preferences` (in `layout()`) and
