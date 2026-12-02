@@ -36,6 +36,8 @@ const NOT_WALKED: &[(&str, &str, &str)] = &[
         "a test harness's own layout window and renderer: no shell merges a rebuilt DOM into it",
     ),
     ("dll/src/web/", "*", APP),
+    // the app's open handler and its data, held by the App's services for the whole run (a window's DOM never holds them)
+    ("layout/src/managers/open_files.rs", "*", APP),
     ("dll/src/desktop/app.rs", "AppInternal", APP),
     ("dll/src/desktop/app_events.rs", "AppEvents", APP),
     ("dll/src/desktop/shell2/linux/resources.rs", "AppResources", APP),

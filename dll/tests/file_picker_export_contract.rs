@@ -115,5 +115,10 @@ fn the_export_is_registered_and_a_build_without_it_says_so() {
     assert!(apply.contains("android::dispatch_export(") && apply.contains("ios::dispatch_export("));
     let dialogs = code("layout/src/desktop/dialogs.rs");
     let export = body(&dialogs, "pub fn export_bytes(");
-    assert!(export.contains("ExportResult::failed("), "no backend is an error, not a save:\n{export}");
+    assert!(export.contains("on_result, export_without_backend()"), "no backend is an error, not a save:\n{export}");
+    // and that answer is a failure that names the missing backend
+    let answer = body(&dialogs, "pub(crate) fn export_without_backend(");
+    assert!(answer.contains("ExportResult::failed("), "{answer}");
+    let reason = body(&dialogs, "fn no_picker_backend(");
+    assert!(reason.contains("no file picker backend is installed"), "{reason}");
 }
