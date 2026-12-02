@@ -96,12 +96,19 @@ mod test_switch_tests;
 mod marks_tests;
 #[cfg(test)]
 mod sync_drive_tests;
+mod nav;
 mod ui_account;
 mod ui_backstage;
 mod ui_bridge;
 mod ui_compose;
+mod ui_frame;
+mod ui_location;
 mod ui_main;
 mod ui_options;
+mod ui_preview;
+mod ui_sheet;
+mod ui_share;
+mod ui_sidebar;
 
 // The tests' helpers (a temporary folder, the SMTP sink) are azul-mail-core's `testing` ones.
 #[cfg(test)]
@@ -199,9 +206,36 @@ pub(crate) struct MailApp {
     /// Which mailbox trees are open in the navigation pane: slot 0 (Favorites' once) unused,
     /// then one per account, then Local Folders'.
     pub(crate) groups_open: Vec<bool>,
+    /// The sidebar was left collapsed to its rail on a desktop (the View tab's Navigation Pane
+    /// and the sidebar's own toggle remember it across restarts).
     pub(crate) nav_collapsed: bool,
     /// Mail, Calendar, Contacts, Tasks.
     pub(crate) module: usize,
+    /// Folders whose children the sidebar hides: (mailbox, folder key). All open by default.
+    pub(crate) closed_folders: std::collections::BTreeSet<(usize, String)>,
+
+    // -- the frame (azul's sidebar family) --
+    /// Desktop or phone: `AZMAIL_FORM`, else asked of the window.
+    pub(crate) form: azul::widgets::FormFactor,
+    /// The sidebar's state: the 18 px rail, the expanded sidebar (a phone's drawer), or the 16 px
+    /// handle.
+    pub(crate) sidebar: azul::widgets::SidebarState,
+    /// The window's width at the last layout: what an event handler asks whether the window is
+    /// a phone's (`ui_frame::phone_now`).
+    pub(crate) window_width: f32,
+    /// The Preview's size as a drag left it (0: the widget's default).
+    pub(crate) preview_size: f32,
+    /// The list's scroll: the rows in view as the list last reported them, the choice that holds
+    /// the selection, whether the next scroll report is the selection's own (`nav::ListScroll`).
+    /// The selection and the Preview follow the message at the top edge while the list is
+    /// scrolled; a click, a tap or a key holds them until it is scrolled on.
+    pub(crate) scroll: nav::ListScroll,
+    /// The message a phone's action sheet is open for (its uid); `None`: the sheet is closed.
+    pub(crate) sheet: Option<u32>,
+    /// Whether the platform has a share sheet to offer (WP-F; asked of the engine whenever the
+    /// list reports): the phone's sheet shows its Share row and the attachments their buttons
+    /// only where it does.
+    pub(crate) can_share: bool,
 
     // -- the message list --
     /// The shown folder's index, as it is on disk.
@@ -233,6 +267,7 @@ pub(crate) struct MailApp {
     pub(crate) about_open: bool,
 
     // -- the ribbon and the backstage --
+    /// The ribbon's tab: 0 File (the location), 1 Home, 2 Send / Receive, 3 Folder, 4 View.
     pub(crate) ribbon_tab: usize,
     /// The backstage page shown (`ui_backstage::PAGE_*`); `None` is the mail view.
     pub(crate) backstage: Option<usize>,
@@ -300,7 +335,6 @@ pub(crate) enum SyncState {
     Idle,
     Running {
         thread: ThreadId,
-        account: String,
         status: String,
         percent: f32,
     },
@@ -450,6 +484,14 @@ impl MailApp {
             groups_open: vec![true; n + 2],
             nav_collapsed: false,
             module: 0,
+            closed_folders: std::collections::BTreeSet::new(),
+            form: ui_frame::form_of(std::env::var(ui_frame::FORM_VAR).ok().as_deref()),
+            sidebar: azul::widgets::SidebarState::Rail,
+            window_width: 0.0,
+            preview_size: 0.0,
+            scroll: nav::ListScroll::new(),
+            sheet: None,
+            can_share: false,
             entries: Vec::new(),
             flags: LocalFlags::create(),
             view: Vec::new(),
@@ -466,7 +508,8 @@ impl MailApp {
             about_open: false,
             plain_text: false,
             zoom: 100.0,
-            ribbon_tab: 0,
+            // Home: the commands are the mail view's first need (tab 0 is File, the location)
+            ribbon_tab: 1,
             backstage: None,
             print: None,
             editor: None,
@@ -486,6 +529,15 @@ impl MailApp {
         // The view as it was left: the View tab's switches and the zoom, in the kit's
         // settings.json (File > Options' Cancel reads them again the same way).
         ui_main::read_view_settings(&mut app, &settings);
+        // a phone starts with the drawer shut (the rail); a desktop as it was left
+        app.sidebar = ui_frame::initial_sidebar(app.form, ui_frame::touch_platform(), app.nav_collapsed);
+        if n > nav::MAX_MAILBOXES {
+            eprintln!(
+                "[azmail] the sidebar lists {} mailboxes: {} more are left out",
+                nav::MAX_MAILBOXES,
+                n - nav::MAX_MAILBOXES
+            );
+        }
         app
     }
 
@@ -585,6 +637,13 @@ impl MailApp {
             }
             if waiting > 0 || i == local {
                 list.push(listing::outbox_folder(waiting));
+            }
+            let dropped = nav::cap_folders(&mut list);
+            if dropped > 0 {
+                eprintln!(
+                    "[azmail] the sidebar lists {} folders of a mailbox: {dropped} more are left out",
+                    nav::MAX_FOLDERS
+                );
             }
             folders.push(list);
         }
@@ -709,6 +768,18 @@ impl MailApp {
     /// Opens message `uid` of the shown folder in the reading pane, and marks it read here.
     /// Returns the flags to save when the mark changed them.
     pub(crate) fn open_message(&mut self, uid: u32) -> Option<LocalFlags> {
+        self.open_message_as(uid, true)
+    }
+
+    /// Shows message `uid` of the shown folder in the reading pane WITHOUT marking it read: what
+    /// the phone's Preview does while the list scrolls under it (a message is read by a tap).
+    pub(crate) fn peek_message(&mut self, uid: u32) {
+        let _ = self.open_message_as(uid, false);
+    }
+
+    /// [`Self::open_message`] / [`Self::peek_message`]: `mark_read` says whether the message is
+    /// marked read.
+    fn open_message_as(&mut self, uid: u32, mark_read: bool) -> Option<LocalFlags> {
         let folder = self.folder.clone()?;
         let entry = self.entries.iter().find(|e| e.uid == uid).cloned()?;
         let store = self.message_store(&folder);
@@ -776,7 +847,7 @@ impl MailApp {
             sheets: Vec::new(),
             fonts_asked: Vec::new(),
         });
-        if was_read {
+        if was_read || !mark_read {
             return None;
         }
         self.flags.read.insert(uid, true);
@@ -1105,7 +1176,7 @@ fn keyring_reading(s: &MailApp, account: &str, dkim: bool) -> bool {
         KeyringOp::GetDkim { account: a } => dkim && a == account,
         _ => false,
     };
-    s.keyring.as_ref().is_some_and(|op| reads(op)) || s.keyring_queue.iter().any(|c| reads(&c.op))
+    s.keyring.as_ref().is_some_and(&reads) || s.keyring_queue.iter().any(|c| reads(&c.op))
 }
 
 /// Puts `secret` for `account` into the OS keyring (an IMAP account's password or token) and
@@ -1213,7 +1284,6 @@ pub(crate) fn start_sync(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) 
     let thread = ThreadId::unique();
     s.sync = SyncState::Running {
         thread,
-        account: account.id.clone(),
         status: if account.is_azlin() {
             t("azmail-connecting-azlin")
         } else {
@@ -1881,7 +1951,6 @@ pub(crate) fn send_local_outbox(s: &mut MailApp, info: &mut CallbackInfo, app: R
     let thread = ThreadId::unique();
     s.sync = SyncState::Running {
         thread,
-        account: String::from(account::LOCAL_ID),
         status: t("azmail-sending-outbox"),
         percent: 0.0,
     };
@@ -2528,7 +2597,7 @@ pub fn start() {
     let azmail_var = std::env::var(account::DATA_VAR).ok();
     let data_root = kit_data_root(&kit_ref);
     let root_path = account::data_root(azmail_var.as_deref(), &data_root);
-    if azmail_var.as_deref().map_or(true, |v| v.trim().is_empty()) {
+    if azmail_var.as_deref().is_none_or(|v| v.trim().is_empty()) {
         // Once: the folder an older AzMail kept in the user's data folder.
         if let Some(legacy) = account::legacy_root(user_data_dir().as_deref()) {
             match account::migrate_legacy_root(&legacy, &root_path) {
@@ -2589,11 +2658,18 @@ pub fn start() {
     // AzMail's words and azcloud-kit's error table, in English and German (the engine's
     // locale decides).
     l10n::register(&mut config);
+    // The phone's layout asked for on a desktop (`AZMAIL_FORM=phone`: the scenarios and the pictures)
+    // is a phone's window: a phone's size, and no desktop minimum in its way.
+    let (size, minimum) = if state.form == azul::widgets::FormFactor::Phone {
+        ((411.0, 760.0), (320.0, 480.0))
+    } else {
+        ((1280.0, 860.0), (800.0, 520.0))
+    };
     let mut window = kit::window_options(
         &kit_ref,
         ui_main::layout_main,
-        (1280.0, 860.0),
-        (800.0, 520.0),
+        size,
+        minimum,
         ui_main::on_main_window_created,
     );
     window.window_state.window_id = AzString::from(MAIN_WINDOW_ID);
