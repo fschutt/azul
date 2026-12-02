@@ -129,12 +129,7 @@ pub(crate) fn panel(s: &AppState, app: &RefAny) -> Dom {
     let mut p = Dom::create_div()
         .with_id(ids::SIDE_PANEL)
         .with_css(
-            "display: flex; flex-direction: column; flex-grow: 0; width: 280px; padding: 8px; \
-             border-left: 1px solid rgba(128, 128, 128, 0.35); overflow-y: auto;",
-        )
-        .with_child(
-            Dom::create_p_with_text(l10n::label("azsheets-conditional-formatting"))
-                .with_css("font-weight: 600; margin: 4px 0px 8px 0px;"),
+            "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; padding: 8px; overflow-y: auto;",
         )
         .with_child(line(&t_args("azsheets-cond-format-cells", &[("area", Arg::from(a1_area(s.current_area())))])))
         .with_child(label("azsheets-cond-rule"))

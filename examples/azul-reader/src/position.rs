@@ -119,6 +119,19 @@ impl PageMap {
         self.total
     }
 
+    /// Where each page starts and how tall it is, as `top:height` in px with one decimal, the pages joined by `;`: the line a run prints
+    /// (`AZREADER_SPANS`) so that the pagination's idea of a page can be set beside what the screen drew.
+    #[must_use]
+    pub fn spans_text(&self) -> String {
+        (0..self.page_count())
+            .map(|page| {
+                let (top, height) = self.span(page);
+                format!("{top:.1}:{height:.1}")
+            })
+            .collect::<Vec<_>>()
+            .join(";")
+    }
+
     /// Page `page`'s clip window: its top in the column and its height (the last page runs to
     /// the column's end). A page past the end is the last page.
     #[must_use]
@@ -133,7 +146,7 @@ impl PageMap {
     /// The page the column's `y` is on.
     #[must_use]
     pub fn page_of_y(&self, y: f32) -> usize {
-        if !(y > 0.0) {
+        if y.is_nan() || y <= 0.0 {
             return 0;
         }
         self.starts.iter().rposition(|s| *s <= y).unwrap_or(0)
@@ -562,3 +575,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Position>(&json).expect("back"), p);
     }
 }
+
+#[cfg(test)]
+#[path = "position_spans_test.rs"]
+mod position_spans_test;

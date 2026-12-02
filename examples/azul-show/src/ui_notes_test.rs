@@ -1,0 +1,103 @@
+//! The pane on demand: closed by default, the notes of the shown slide in it, a Find in it.
+
+use std::{collections::HashMap, path::PathBuf};
+
+use azul::dom::Dom;
+use azul::widgets::PreviewDock;
+
+use super::*;
+use crate::{
+    app::{OpenDeck, View},
+    args::Args,
+    model::{Deck, SlideSize, Theme},
+};
+
+fn has_id(dom: &Dom, id: &str) -> bool {
+    dom.root.has_id(id) || dom.children.as_ref().iter().any(|c| has_id(c, id))
+}
+
+fn state() -> AppState {
+    crate::l10n::in_english();
+    let mut st = AppState::new(Args::default(), PathBuf::from("data"));
+    st.open.push(OpenDeck::new(Deck::new("a", "Alpha", Theme::office(), SlideSize::Wide), HashMap::new(), true));
+    st
+}
+
+#[test]
+fn the_pane_is_closed_by_default_so_the_frame_gets_none_and_the_slide_has_all_the_room() {
+    let st = state();
+    assert!(pane(&RefAny::new(()), &st).is_none());
+}
+
+#[test]
+fn asked_for_the_pane_comes_with_the_notes_of_the_shown_slide() {
+    let mut st = state();
+    st.notes_open = true;
+    st.open[0].editor.set_notes("Say hello");
+    let preview = pane(&RefAny::new(()), &st).expect("the pane");
+    assert!(preview.open, "it is open: the app decides, the widget never closes itself");
+    assert_eq!(preview.title.as_str(), "Notes");
+    assert!(has_id(&preview.pane, ids::NOTES.as_str()), "the notes field");
+    assert!(preview.header_end.is_some(), "the close button stands at the end of the header");
+    assert_eq!(preview.dom_id.as_str(), ids::PANE.as_str());
+}
+
+#[test]
+fn the_close_button_stands_at_the_end_of_the_header_with_the_id_scripts_find_it_by() {
+    let mut st = state();
+    st.notes_open = true;
+    let preview = pane(&RefAny::new(()), &st).expect("the pane");
+    let close = preview.header_end.into_option().expect("a close button");
+    assert!(has_id(&close, ids::PANE_CLOSE.as_str()));
+}
+
+#[test]
+fn the_pane_keeps_the_size_the_person_dragged_it_to_and_docks_by_the_form_of_the_window() {
+    let mut st = state();
+    st.notes_open = true;
+    st.notes_size = 410.0;
+    let preview = pane(&RefAny::new(()), &st).expect("the pane");
+    assert_eq!(preview.size, 410.0);
+    assert_eq!(preview.dock, PreviewDock::Auto, "the frame's form chooses: right on a desktop, bottom on a phone");
+}
+
+#[test]
+fn on_the_notes_page_the_notes_toggle_opens_no_pane() {
+    let mut st = state();
+    st.notes_open = true;
+    st.view = View::NotesPage;
+    assert!(pane(&RefAny::new(()), &st).is_none(), "the page holds the notes itself");
+}
+
+#[test]
+fn a_find_opens_the_pane_without_the_notes() {
+    let mut st = state();
+    st.find = Some(crate::find::FindState::default());
+    let preview = pane(&RefAny::new(()), &st).expect("the pane");
+    assert_eq!(preview.title.as_str(), "Find and replace");
+    assert!(!has_id(&preview.pane, ids::NOTES.as_str()), "the notes were not asked for");
+}
+
+#[test]
+fn both_in_one_pane_the_find_over_the_notes() {
+    let mut st = state();
+    st.notes_open = true;
+    st.find = Some(crate::find::FindState::default());
+    let preview = pane(&RefAny::new(()), &st).expect("the pane");
+    assert_eq!(preview.title.as_str(), "Notes");
+    assert!(has_id(&preview.pane, ids::NOTES.as_str()));
+}
+
+#[test]
+fn with_no_deck_there_is_no_pane() {
+    crate::l10n::in_english();
+    let mut st = AppState::new(Args::default(), PathBuf::from("data"));
+    st.notes_open = true;
+    assert!(pane(&RefAny::new(()), &st).is_none());
+}
+
+#[test]
+fn the_pane_says_what_it_holds() {
+    assert_eq!(title_key(true), "azshow-pane-notes");
+    assert_eq!(title_key(false), "azshow-pane-find");
+}

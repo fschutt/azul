@@ -26,7 +26,9 @@ Everything lands in DIR like scripts/ci/mobile_qa.py's output (qa.json, qa.md, s
                           navigation bars, touch targets under 48 dp, text boxes crossing an edge) in portrait AND landscape with
                           the engine's frame and the device's frame of each, the system dark mode asked of the engine (get_mode:
                           did the window's mode change, and did the picture), and the app's own script when --script names one.
-    --script paint|writer|maps|meet   a scripted check of one app: paint draws a stroke with a real swipe and undoes it (the app prints
+    --script paint|writer|maps|meet|clock|calculator|reader   a scripted check of one app (clock, calculator, reader: real touches on the
+                          floating + and the label field with the keyboard, on 7 x 6 = and the converter's field, on the reader's
+                          page, slider and sheet; see their functions): paint draws a stroke with a real swipe and undoes it (the app prints
                           AZPAINT_STROKES), writer taps into the page and types (the text in the accessibility tree, the keyboard,
                           whether the window shrinks above it, the ribbon against the width), maps taps the sidebar toggle at the
                           place the server names and double-taps the map (AZMAPS_SIDEBAR, AZMAPS_VIEW), meet looks at the lobby for
@@ -220,6 +222,31 @@ def scrolled_column(values):
     return None
 
 
+def layers_key_verdict(now, later, window):
+    """WP-E2 / main, 2 Dec 2026: the layers key of AzMaps opens nothing on a phone with a REAL tap, and it opens on the host (a Pixel 8 sized host window: popup_count 1 after the tap, the popover drawn inside
+    the window below the key). Three candidates: (A) the real tap never reaches the invoker's click, (B) the popup opens and closes in the same pass (an 'outside' dismiss or a focus move after the tap),
+    (C) it opens but the real screen does not paint the inline popup. `now` / `later` = popup_state() right after the tap and 2 s later, `window` = (width, height) in dp.
+    -> (code, sentence): 'ok' open, staying open, its menu node laid out, 'A/B' never seen open, 'B-late' open at first and closed within 2 s, 'C' open and staying open but the menu node has no layout rect (not
+    laid out, not painted), 'offscreen' open with its box outside the window, 'late' opened after the first look, '?' the op failed."""
+    if "error" in now or "error" in later:
+        return "?", f"list_popups failed: {now.get('error') or later.get('error')}"
+    n, l = int(now.get("popup_count") or 0), int(later.get("popup_count") or 0)
+    box = now.get("menu_box") or ((now.get("popups") or [{}])[0].get("rect") if n else None)
+    if n and l:
+        if isinstance(box, dict) and window and (box.get("x", 0) + box.get("width", 0) <= 0 or box.get("y", 0) + box.get("height", 0) <= 0 or box.get("x", 0) >= window[0] or box.get("y", 0) >= window[1]):
+            return "offscreen", f"the engine has the popup open (popup_count {n}, then {l}) but its box {box} lies outside the {window[0]:.0f} x {window[1]:.0f} dp window"
+        if isinstance(now.get("menu_box"), dict):
+            # run 46978704115 (WP-P's ff44dcee30): the popover is open, its menu node has a box, and it is painted: the happy case
+            return "ok", f"the popup is open right after the tap and 2 s later (popup_count {n}, then {l}) and its menu has a box {now['menu_box']} inside the window (laid out)"
+        return "C", (f"the engine has the popup open right after the tap and 2 s later (popup_count {n}, then {l}; overlay box {box}) but the menu node has no layout rect: its content is never laid out, so the "
+                     "screen paints nothing (2 Dec 2026, run 46970788738: the layout exit that kept the old layout without noticing the popup, fixed by WP-P's ff44dcee30)")
+    if n and not l:
+        return "B-late", f"the popup was open right after the tap (popup_count {n}) and closed again within 2 s (popup_count {l}): a dismiss after the tap"
+    if l:
+        return "late", f"the popup was not open right after the tap but 2 s later (popup_count {l}): slower than the first look"
+    return "A/B", "no popup was open right after the tap or 2 s later: the real tap did not reach the key's click (A), or the popup opened and closed within the same pass (B); the logcat of the tap tells which"
+
+
 def e2e_session(args):
     run = q.Run(args.out, args.platform, {"label": args.label, "port": args.port, "kind": "e2e"})
     if args.platform == "android":
@@ -409,6 +436,13 @@ def e2e_session(args):
         rk = result["raw_keys"]
         s.check(f"{orient}: no text is a localisation key (a missing translation)", rk["count"] == 0,
                 f"{rk['count']}: " + ", ".join(repr(e['text']) for e in rk["top"][:4] if e.get("text")), required=False)
+        # WP-A11Y's E16 (master 3d2c8beee4): the accessibility tree is published in DEVICE pixels at the density the layout was made with; the root group has the window's bounds (portrait
+        # [0, 128, 1080, 2274] on the Pixel 8 image for every app: an empty AzReader library was published at 1.0 before), a node's box lies inside its layout node's box
+        au = result.get("a11y_units") or {}
+        s.check(f"{orient}: the accessibility tree's root group has the window's bounds in device pixels", au.get("root_matches_app") is True,
+                f"root {au.get('root_bounds')} against the app bounds {au.get('app_bounds')}" + ("; published in dp" if au.get("published_in_dp") else ""), required=False)
+        s.check(f"{orient}: every accessibility box lies inside its layout node's box (no mixed units)", au.get("outside", 0) == 0,
+                f"{au.get('outside')} of {au.get('compared')} do not", required=False)
         sw = result["sideways_scroll"]
         pages = [e for e in sw["top"] if e.get("container_h", 0.0) > la.SIDEWAYS_ROW_MAX_SHARE * float(result["window_dp"][1])]
         s.check(f"{orient}: the page does not scroll sideways (no tall scroll container is wider than the window; {sw.get('rows', 0)} rows that scroll by design are not counted)", not pages,
@@ -468,6 +502,23 @@ def e2e_session(args):
         audits.append(audit_moment(s, "landscape"))
         write_audit_report()
         band_probe(s, "landscape")
+        # TABS (2 Dec 2026): a window under 480 dp high STARTS with the tab content folded (WindowFlags::tab_content_hidden, set by the engine before the first layout and again on a rotation into
+        # compact height): what the audit above measured is the folded start. The person's unfold shows the ribbons' bands and the touch panel: audited as `landscape-unfolded`. `get_tab_content`
+        # answers {"hidden": true} while folded; a build without the op, or a window that is not folded, gives no second audit. The unfold holds through the rotation back.
+        try:
+            folded = find_key(srv.op("get_tab_content", timeout=30), "hidden") is True
+        except Exception as e:  # noqa: BLE001
+            folded = False
+            s.note(f"get_tab_content: {str(e)[:100]} (a build without the op: no unfolded audit)")
+        if folded:
+            try:
+                srv.op("toggle_tab_content", hidden=False, timeout=30)
+                srv.op("wait_frame", timeout=15)
+                dev.settle(1.5)
+                audits.append(audit_moment(s, "landscape-unfolded"))
+                write_audit_report()
+            except Exception as e:  # noqa: BLE001
+                s.note(f"the unfolded landscape audit: {str(e)[:160]}")
         dev.rotate(0)
         dev.settle(3.0)
 
@@ -544,6 +595,14 @@ def e2e_session(args):
                 "this build has no get_system_accessibility" if not has_op else f"effective_text_scale {scale}", required=hard)
         s.check("the page changes with the system text size", diff > q.SAME_BELOW, f"the picture differs {diff:.3f}" + ("" if diff > q.SAME_BELOW else "; " + q.TEXT_SIZE_IGNORED.format(what="font scale 2.0", diff=diff)),
                 required=hard)
+        # the whole page at the largest ordinary text size, audited like e03 (boxes across an edge, text across an edge, touch targets, with the section of every finding), labelled `portrait-text-2.0`:
+        # the widgets' sweeps for large text sizes (InfoBar, Avatar, DatePicker, the ribbon, the sidebar: 2 Dec 2026) show in the page's lower sections, which one frame of its top does not
+        if scale is not None and scale >= TEXT_SCALE_AT_FONT_SCALE_2:
+            try:
+                audits.append(audit_moment(s, "portrait-text-2.0"))
+                write_audit_report()
+            except Exception as ex:  # noqa: BLE001
+                s.note(f"the layout audit at font scale 2.0: {str(ex)[:160]}")
         dev.sh("settings put system font_scale 1.0")
         dev.settle(3.0)
 
@@ -634,6 +693,29 @@ def e2e_session(args):
         x, y = int((box["x"] + box["width"] / 2) * scale), int((box["y"] + box["height"] / 2) * scale)
         dev.tap(x, y)
         return x, y
+
+    def popup_state(label, menu_selector="#__azmaps_layers-menu"):
+        """What the ENGINE says about open popups right now (`list_popups`: popup_count and each popup's selector, box, anchor, dismiss) and the box of the menu node when it has one (an open
+        popover's node has a rect; a closed one has none). -> a small dict kept in logs/maps-layers-popups.json."""
+        state = {"label": label}
+        try:
+            answer = srv.op("list_popups", timeout=30)
+            state["popup_count"] = find_key(answer, "popup_count")
+            state["popups"] = [{k: p.get(k) for k in ("selector", "rect", "anchor", "dismiss", "shown", "covers_window")} for p in (find_key(answer, "popups") or [])[:4]]
+        except Exception as e:  # noqa: BLE001
+            state["error"] = str(e)[:120]
+            return state
+        try:
+            menu = srv.op("get_node_layout", selector=menu_selector, timeout=30)
+            state["menu_box"] = find_key(menu, "screen_rect") or find_key(menu, "rect")
+        except Exception as e:  # noqa: BLE001
+            state["menu_box"] = None
+            state["menu_note"] = str(e)[:80]
+        try:
+            state["focus"] = find_key(srv.op("get_focus_state", timeout=30), "selector")        # which node holds the focus: the key got the press (A excluded) or not
+        except Exception as e:  # noqa: BLE001
+            state["focus_note"] = str(e)[:80]
+        return state
 
     def find_named(name, role=None):
         """The centre (device pixels) of the first node the ENGINE's accessibility tree names `name` (role optional), or None. Not uiautomator: it
@@ -735,14 +817,46 @@ def e2e_session(args):
         before = device_shot(s, "maps-15s")
         mark = dev.now_mark()
         last = before
+        state_before = popup_state("before the tap")
         layers = tap_node(s, "#__azmaps_layers")
         if layers:
             s.note("the layers key is #__azmaps_layers: the refactored AzMaps (no sidebar)")
+            # WP-E2 / main (2 Dec 2026): what does the ENGINE say right after the REAL tap (before the first settle: a popup that opens and closes again is seen open here) and 2 s later; the engine's own frame
+            # and the device's picture are kept so that (C) 'open in the engine, not on the screen' is read from the two
+            now = popup_state("right after the real tap")
             dev.settle(2.0)
+            later = popup_state("2 s after the real tap")
             popover = device_shot(s, "maps-layers-popover")
-            # the layers key opens nothing on the phone (the picture equals the one before) and WP-P's inline popups are on master since 964f022e73: an OPEN QUESTION FOR WP-E2 (asked 2 Dec 2026), so these two stay informational until it answers
-            s.check("the layers key opens something (the picture changes)", q.sig_diff(popover, before) > q.SAME_BELOW, f"the picture differs {q.sig_diff(popover, before):.3f}; "
-                    "an open question for WP-E2: WP-P's inline popups are on master", required=False)
+            engine_frame(s, "maps-layers-engine-frame")
+            try:
+                dev.save_log("maps-layers-nodes-layout.json", json.dumps(srv.op("get_all_nodes_layout", timeout=90)))
+            except Exception as e:  # noqa: BLE001
+                s.note(f"get_all_nodes_layout after the tap: {str(e)[:100]}")
+            window_dp = (float(find_key(srv.op("get_state"), "logical_width") or 0), float(find_key(srv.op("get_state"), "logical_height") or 0))
+            code, sentence = layers_key_verdict(now, later, window_dp)
+            # the experiment for the popup's owner (run 46970788738: the popup is open, none of its nodes has a layout rect, the engine log says `hit the lifecycle cap: 3 FULL relayouts without
+            # converging` right after the open): does ONE forced relayout (op `relayout`) lay the overlay out and paint it? yes = the open never got its layout pass; no = layout runs and the list lacks it
+            try:
+                srv.op("relayout", timeout=30)
+                srv.op("wait_frame", timeout=15)
+                srv.op("wait_frame", timeout=15)
+            except Exception as e:  # noqa: BLE001
+                s.note(f"relayout: {str(e)[:100]}")
+            dev.settle(1.5)
+            relaid = popup_state("after one forced relayout")
+            relaid_picture = device_shot(s, "maps-layers-after-relayout")
+            engine_frame(s, "maps-layers-engine-frame-after-relayout")
+            dev.save_log("maps-layers-popups.json", json.dumps({"before": state_before, "now": now, "later": later, "after_relayout": relaid, "window_dp": window_dp, "verdict": code, "sentence": sentence,
+                                                                "device_picture_differs_from_before": q.sig_diff(popover, before),
+                                                                "device_picture_after_relayout_differs_from_before": q.sig_diff(relaid_picture, before)}, indent=2))
+            s.note(f"AFTER ONE FORCED RELAYOUT: popup_count {relaid.get('popup_count')}, the menu node's box {relaid.get('menu_box')}, the device picture differs from the one before the tap by {q.sig_diff(relaid_picture, before):.3f}")
+            s.check("one forced relayout lays the open popup out (the menu node has a box)", isinstance(relaid.get("menu_box"), dict), f"menu_box {relaid.get('menu_box')}, popup_count {relaid.get('popup_count')}", required=False)
+            s.note(f"LAYERS KEY after a real tap: {code}: {sentence}; the device picture differs from the one before by {q.sig_diff(popover, before):.3f}")
+            s.check("the engine has the layers popup open right after a real tap (list_popups popup_count 1)", int(now.get("popup_count") or 0) >= 1,
+                    f"popup_count {now.get('popup_count')}, 2 s later {later.get('popup_count')}; {code}: {sentence}", required=False)
+            # the popover covers about 5 % of the screen: the sampled signature of the picture differs by about 0.012 when it is painted (run 46978704115), so this check asks for more than 0.005, not SAME_BELOW;
+            # informational until WP-P's fix (ff44dcee30, run 46978704115) is on master
+            s.check("the layers key opens something (the picture changes)", q.sig_diff(popover, before) > 0.005, f"the picture differs {q.sig_diff(popover, before):.3f}; {code}", required=False)
             pick = tap_node(s, "#__azmaps_style-1")
             dev.settle(3.0)
             styled = device_shot(s, "maps-style-picked")
@@ -766,12 +880,20 @@ def e2e_session(args):
             if up:
                 # WP-E2 (via main, 2 Dec 2026): a REAL tap on the first suggestion; the keyboard should go away and the sheet settle at the bottom
                 # (the engine frames of a scenario that types are taken with the keyboard up and are not comparable with the host's: the sheet is lifted by the keyboard's inset)
-                row = tap_node(s, "#__azmaps_place-0")
-                dev.settle(2.5)
-                row_up = dev.ime_shown()
-                device_shot(s, "maps-first-suggestion-tapped")
-                s.check("a real tap on the first suggestion takes the keyboard down", bool(row) and not row_up,
-                        f"the row found {row}; the window system says {'shown' if row_up else 'hidden'}", required=False)
+                try:
+                    row_answer = srv.op("get_node_layout", selector="#__azmaps_place-0", timeout=30)
+                    has_row = isinstance(find_key(row_answer, "screen_rect") or find_key(row_answer, "rect"), dict)
+                except Exception:  # noqa: BLE001
+                    has_row = False
+                if has_row:
+                    row = tap_node(s, "#__azmaps_place-0")
+                    dev.settle(2.5)
+                    row_up = dev.ime_shown()
+                    device_shot(s, "maps-first-suggestion-tapped")
+                    s.check("a real tap on the first suggestion takes the keyboard down", bool(row) and not row_up,
+                            f"the row found {row}; the window system says {'shown' if row_up else 'hidden'}", required=False)
+                else:
+                    s.note("only the search field was tapped (nothing typed): no suggestion row #__azmaps_place-0 is in the tree, so the check of a tap on the first suggestion does not apply")
             if dev.ime_shown():
                 dev.hide_ime()
                 dev.settle(1.0)
@@ -831,6 +953,223 @@ def e2e_session(args):
         s.check("the lobby no longer shows the 'loading this device's key' line (the create callback ran load_identity)", not showing,
                 f"still on the screen: {showing}" if showing else f"not in the {len(xml)} bytes of the accessibility tree")
 
+    def box_of(selector):
+        """The window-space box (logical px) of the node the server names, or None."""
+        answer = srv.op("get_node_layout", selector=selector, timeout=30)
+        box = find_key(answer, "screen_rect") or find_key(answer, "rect")
+        return box if isinstance(box, dict) else None
+
+    def keyboard_over_field(s, selector, what, text="hello"):
+        """A real tap into the text field `selector`: the soft keyboard comes up, the typed text reaches the field (the engine's tree), and the
+        field is above where the keyboard is (its bottom edge in the top 62 % of the window: a field under the keyboard cannot be seen typed into)."""
+        at = tap_node(s, selector)
+        s.check(f"the server names {what} with a box", bool(at), str(at))
+        if not at:
+            return
+        dev.settle(2.0)
+        up = dev.ime_shown()
+        s.check(f"a tap on {what} raises the soft keyboard", up, "the window system says " + ("shown" if up else "hidden"))
+        dev.sh(f"input text {text}")
+        dev.settle(1.5)
+        device_shot(s, "keyboard-typed-" + what.replace(" ", "-"))
+        s.check(f"the typed text reaches {what} (the engine's tree)", tree_says(text), "")
+        box = box_of(selector)
+        height = find_key(srv.op("get_state"), "logical_height") or 0
+        if box and height:
+            bottom = box["y"] + box["height"]
+            s.check(f"{what} is above the keyboard (bottom edge {bottom:.0f} of {height:.0f} dp)", bottom < height * 0.62, "", required=False)
+        if dev.ime_shown():
+            dev.back()
+            dev.settle(1.0)
+
+    def s_script_clock(s):
+        """AzClock with real touches: the floating + opens the alarm editor (a page, not a window), its label field takes the keyboard, the page's
+        own Back leaves it; the bottom bar's places change the page; the alarm switches are heard from beyond their track; the first start
+        shows no developer's line. The phone's own Back key comes LAST (it finishes the activity until the Android Back path lands)."""
+        # The notification right is asked for when the first alarm is armed (the sample's alarms arm at once) and its system dialog is a modal over the
+        # app: in the audit of run 46947688844 every touch of the hit-slop check landed on the dialog's scrim and the check failed for it. The script grants
+        # the right first, so what it checks is the app's; the dialog is the system's.
+        dev.sh(f"pm grant {dev.package} android.permission.POST_NOTIFICATIONS")
+        dev.settle(4.0)
+        before = device_shot(s, "clock-before")
+        engine_frame(s, "clock-engine-frame")
+        dev.sh("uiautomator dump /sdcard/qa-ui.xml", timeout=60)
+        xml = dev.sh("cat /sdcard/qa-ui.xml", timeout=60)
+        dev.save_log("clock-ui.xml", xml)
+        leaked = tree_says("AzulNotifications") or "AzulNotifications" in xml or "android_main" in xml
+        s.check("the first start shows no developer's line (the notification service's reason)", not leaked,
+                "the alarm list shows the platform's reason for not scheduling" if leaked else "")
+        at = tap_node(s, "#__azclock_new")
+        s.check("the server names the floating + with a box", bool(at), str(at))
+        dev.settle(2.0)
+        editor = device_shot(s, "clock-editor")
+        s.check("a tap on + opens the alarm editor (the picture changes)", q.sig_diff(editor, before) > q.SAME_BELOW, f"differs {q.sig_diff(editor, before):.3f}")
+        keyboard_over_field(s, "#__azclock_editor-label", "the alarm label field", "Gym")
+        # the page's own Back (the app bar of the shell), not the phone's key: that one is the Android shell's
+        left = tap_node(s, ".__azul-native-mobile-shell-back")
+        s.check("the editor's app bar names its Back with a box", bool(left), str(left))
+        dev.settle(1.5)
+        back = device_shot(s, "clock-after-back")
+        s.check("the editor's Back shows the list again (the floating + is there)", box_of("#__azclock_new") is not None,
+                f"differs from before {q.sig_diff(back, before):.3f}, from the editor {q.sig_diff(back, editor):.3f}")
+        for place, shot in (("Stopwatch", "clock-stopwatch"), ("Timer", "clock-timer"), ("Clock", "clock-world"), ("Alarm", "clock-alarms")):
+            found = find_named(place)
+            s.check(f"the bottom bar's '{place}' is named in the engine's tree with a position", bool(found), str(found))
+            if found:
+                dev.tap(*found)
+                dev.settle(1.5)
+                device_shot(s, shot)
+        hit_slop(s)
+        system_back_from_the_editor(s)
+
+    def system_back_from_the_editor(s):
+        """The phone's own Back key on the alarm editor (an app page) shows the list and keeps the app in front. Until the Android Back path is in
+        the build the key finishes the activity from any page: the check is informational, and it is the last of the script (the app is gone
+        after it)."""
+        if not tap_node(s, "#__azclock_new"):
+            return
+        dev.settle(1.5)
+        dev.back()
+        dev.settle(2.0)
+        shown = False
+        if dev.foreground():
+            try:
+                shown = box_of("#__azclock_new") is not None
+            except Exception:  # noqa: BLE001 - a server that went away with the activity
+                shown = False
+        s.check("the phone's Back key leaves the editor page and keeps the app in front", shown,
+                "the app is still in front" if shown else "the activity finished (the Android Back path is not in this build)", required=False)
+
+    def hit_slop(s):
+        """The engine's touch hit-slop with real touches: a finger that lands beside the 36 x 20 dp track of an alarm's switch (inside the 48 dp
+        square round it, outside the track) presses it (the app prints AZCLOCK_ALARM_SWITCH); one far from it presses nothing. The sample has
+        three alarms (the app's e2e op: a phone has no command line); the SECOND alarm's switch is the one touched (the first one lies at the list's top edge)."""
+        srv.op("azclock_load_sample", timeout=60)
+        dev.settle(2.0)
+        # the picture of the effective boxes (the switch drawn 36 x 20 dp, published and heard from at 48 x 48): the screen and the two dumps it is drawn from
+        device_shot(s, "clock-hit-slop-before")
+        dev.save_log("clock-hit-slop-a11y-tree.json", json.dumps(srv.op("get_accessibility_tree", timeout=90)))
+        layout = srv.op("get_all_nodes_layout", timeout=60)
+        dev.save_log("clock-hit-slop-nodes-layout.json", json.dumps(layout))
+
+        def switches_of(o):
+            """The boxes (dp) of every alarm switch in the server's layout answer, in document order."""
+            if isinstance(o, dict):
+                found = [o["rect"]] if isinstance(o.get("rect"), dict) and "__azclock_alarm-switch" in (o.get("classes") or []) else []
+                for v in o.values():
+                    found += switches_of(v)
+                return found
+            if isinstance(o, list):
+                return [r for v in o for r in switches_of(v)]
+            return []
+
+        boxes = switches_of(layout)
+        # the SECOND alarm's switch: the first one's top edge lies within 10 dp of the list's own top edge, and a scroller's edge cuts the touch hit-slop
+        # (a touch above the list is not the list's), so a touch 10 dp above that switch is above the list, not above the switch
+        sw = boxes[1] if len(boxes) > 1 else (boxes[0] if boxes else box_of(".__azclock_alarm-switch"))
+        s.check("the server names an alarm's switch with a box", bool(sw), str(sw))
+        if not sw:
+            return
+        scale = state.get("scale") or 1.0
+        cx = int((sw["x"] + sw["width"] / 2) * scale)
+        top, bottom = sw["y"], sw["y"] + sw["height"]
+        for what, y, pressed in (("10 dp above the track", top - 10, True), ("10 dp under the track", bottom + 10, True),
+                                 ("30 dp above the track (outside the 48 dp square)", top - 30, False)):
+            mark = dev.now_mark()
+            dev.tap(cx, int(y * scale))
+            dev.settle(1.0)
+            switched = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZCLOCK_ALARM_SWITCH", since=mark)
+            s.check(f"a touch {what} {'presses the switch (the touch hit-slop)' if pressed else 'presses nothing'}", bool(switched) == pressed,
+                    f"printed {switched}", required=pressed)
+            if pressed and switched:
+                # put it back for the next touch
+                dev.tap(cx, int((top + sw["height"] / 2) * scale))
+                dev.settle(1.0)
+        device_shot(s, "clock-hit-slop")
+
+    def s_script_calculator(s):
+        """AzCalculator with real touches: 7 x 6 = on the keypad (the app prints AZCALC_DISPLAY), the Convert tab and its value field with
+        the soft keyboard."""
+        dev.settle(4.0)
+        before = device_shot(s, "calculator-before")
+        engine_frame(s, "calculator-engine-frame")
+        mark = dev.now_mark()
+        for key in ("7", "multiply", "6", "equals"):
+            at = tap_node(s, f"#__azcalc_key-{key}")
+            if not at:
+                s.check(f"the server names the key {key} with a box", False, "")
+                return
+            time.sleep(0.5)
+        dev.settle(1.0)
+        shown = device_shot(s, "calculator-7x6")
+        lines = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZCALC_DISPLAY", since=mark)
+        s.check("real taps on 7 x 6 = show 42 (the app prints AZCALC_DISPLAY)", any("42" in l for l in lines[-3:]), f"printed {lines[-3:]}")
+        # the display is a few glyphs on a large picture: the printed value above is the oracle, the picture only a second opinion
+        s.check("the picture shows it", q.sig_diff(shown, before) > q.SAME_BELOW, f"differs {q.sig_diff(shown, before):.3f}", required=False)
+        found = find_named("Convert")
+        s.check("the mode tab 'Convert' is named in the engine's tree with a position", bool(found), str(found))
+        if found:
+            dev.tap(*found)
+            dev.settle(2.0)
+            device_shot(s, "calculator-convert")
+            keyboard_over_field(s, "#__azcalc_conv-from-value", "the unit converter's value field", "5")
+        found = find_named("Standard")
+        if found:
+            dev.tap(*found)
+            dev.settle(1.5)
+            device_shot(s, "calculator-standard-again")
+
+    def s_script_reader(s):
+        """AzReader with real touches: the sample book opens (the app's e2e op: a phone has no command line), the page fills the screen, a tap in
+        the middle shows the toolbar and the slider, a tap on the right side turns the page, the slider's button opens the sheet of pages,
+        a tap beside the sheet closes it."""
+        dev.settle(3.0)
+        srv.op("azreader_open_sample", timeout=60)
+        srv.op("azreader_wait", timeout=90, **{"for": "chapter"})
+        dev.settle(2.0)
+        w, h = dev.dims
+        opened = device_shot(s, "reader-page")
+        engine_frame(s, "reader-engine-frame")
+        s.check("the page fills the screen: no toolbar before the tap", box_of("#__azreader_toolbar") is None, "")
+        mark = dev.now_mark()
+        dev.tap(int(w * 0.5), int(h * 0.5))
+        dev.settle(1.5)
+        chrome = device_shot(s, "reader-controls-shown")
+        s.check("a tap in the middle shows the toolbar and the slider", box_of("#__azreader_toolbar") is not None and box_of("#__azreader_slider") is not None, "")
+        s.check("the picture changed (the controls are on it)", q.sig_diff(chrome, opened) > q.SAME_BELOW, f"differs {q.sig_diff(chrome, opened):.3f}")
+        dev.tap(int(w * 0.86), int(h * 0.5))
+        dev.settle(2.5)
+        turned = device_shot(s, "reader-next-page")
+        pages = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZREADER_PAGE", since=mark)
+        s.check("a tap on the right side turns the page (the app prints AZREADER_PAGE)", len(pages) >= 1, f"printed {pages[-3:]}")
+        s.check("the page's picture changed", q.sig_diff(turned, chrome) > q.SAME_BELOW, f"differs {q.sig_diff(turned, chrome):.3f}")
+        track = box_of("#__azreader_slider")
+        if track:
+            scale = state.get("scale") or 1.0
+            y = int((track["y"] + track["height"] / 2) * scale)
+            dev.swipe(int((track["x"] + track["width"] * 0.1) * scale), y, int((track["x"] + track["width"] * 0.9) * scale), y, 400)
+            dev.settle(2.5)
+            sought = device_shot(s, "reader-slider-dragged")
+            moved = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZREADER_PAGE", since=mark)
+            s.check("dragging the slider goes to another place in the book (AZREADER_PAGE again)", len(moved) > len(pages), f"printed {moved[-3:]}", required=False)
+            # A finger 12 dp under the 16 dp track (inside the 48 dp square the engine's touch hit-slop grows it to) drags it too.
+            mark = dev.now_mark()
+            under = int((track["y"] + track["height"] + 12) * scale)
+            dev.swipe(int((track["x"] + track["width"] * 0.85) * scale), under, int((track["x"] + track["width"] * 0.15) * scale), under, 400)
+            dev.settle(2.0)
+            slid = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZREADER_PAGE", since=mark)
+            s.check("a drag that starts 12 dp under the slider's track moves it (the touch hit-slop)", len(slid) >= 1, f"printed {slid[-3:]}", required=False)
+        at = tap_node(s, "#__azreader_slider-contents")
+        s.check("the server names the button beside the slider with a box", bool(at), str(at))
+        dev.settle(2.0)
+        sheet = device_shot(s, "reader-sheet")
+        s.check("the button opens the sheet of pages and contents (and a scrim beside it)",
+                box_of("#__azreader_strip") is not None and box_of("#__azreader_strip-scrim") is not None, "")
+        tap_node(s, "#__azreader_strip-scrim")
+        dev.settle(1.5)
+        s.check("a tap beside the sheet closes it", box_of("#__azreader_strip") is None, "")
+
+
     def s_script_code(s):
         """AzCode on a phone: the first start opened the sample's main.rs; a REAL tap into the code raises the keyboard and places the caret on
         the lift, a REAL swipe scrolls and selects nothing, the input method types into the editor, the key row's keys press, the drawer opens
@@ -866,7 +1205,8 @@ def e2e_session(args):
         s.check("a swipe over the code scrolls it (AZCODE_SCROLLED)", bool(scrolled), f"printed {scrolled}")
         s.check("a swipe over the code selects nothing and leaves the caret (no AZCODE_CARET)", not moved, f"printed {moved}")
         # a one-finger pan LEFT pans the code sideways (AzCode: rows AND columns pan past a slop; the long lines are reached that way; the line-number gutter is part of the view's own row and stays);
-        # the app's marker carries the first column from its next commit on: until then the pictures say it (tools/qa/region_diff.py: the gutter equal, the code region changed)
+        # the app's marker carries the first column since master 48e1448dae (`AZCODE_SCROLLED <first line> <first column>`): the column check is REQUIRED; the pictures stay as the second witness
+        # (tools/qa/region_diff.py: the gutter equal, the code region changed)
         mark = dev.now_mark()
         before_pan = device_shot(s, "code-before-pan-left")
         dev.swipe(int(w * 0.85), int(h * 0.30), int(w * 0.25), int(h * 0.30), 300)
@@ -875,7 +1215,7 @@ def e2e_session(args):
         after_pan = device_shot(s, "code-after-pan-left")
         column = scrolled_column(panned)
         s.check("a swipe LEFT over the code pans it sideways (AZCODE_SCROLLED <line> <column>: the column is more than 0)", column is not None and column > 0,
-                f"printed {panned}" + ("" if column is not None else " (the app prints only the line so far)"), required=False)
+                f"printed {panned}" + ("" if column is not None else " (the app printed no column: a build before master 48e1448dae prints only the line)"))
         s.check("the picture of the code changed after the sideways pan", q.sig_diff(after_pan, before_pan) > q.SAME_BELOW, f"differs {q.sig_diff(after_pan, before_pan):.3f}", required=False)
         dev.swipe(int(w * 0.25), int(h * 0.30), int(w * 0.85), int(h * 0.30), 300)         # and back: the pictures after this step show the view the other steps expect
         dev.settle(1.0)
@@ -936,7 +1276,7 @@ def e2e_session(args):
         s.check("the system BACK closes the drawer: one press, its node is gone, the app is still in front", drawer_up and not node_present("#__azcode_drawer") and dev.alive(),
                 f"the drawer stood: {drawer_up}")
 
-    scripts = {"paint": s_script_paint, "writer": s_script_writer, "maps": s_script_maps, "meet": s_script_meet, "code": s_script_code}
+    scripts = {"paint": s_script_paint, "writer": s_script_writer, "maps": s_script_maps, "meet": s_script_meet, "code": s_script_code, "clock": s_script_clock, "calculator": s_script_calculator, "reader": s_script_reader}
     if args.script and args.platform == "android":
         run.step(f"e40-script-{args.script}", f"the scripted check of the {args.script} app", scripts[args.script])
 
@@ -995,15 +1335,18 @@ def e2e_session(args):
             # a real finger through the OS: up (the page scrolls down), then down again (it comes back)
             # the finger goes down in the page's MARGIN (x 4 % of the width: left of the cards), not at the middle of the screen: the page changed on 2 Dec 2026 and a swipe that starts at
             # (50 %, 70 %) lands on the Inputs card's SLIDER, which takes the touch (its thumb moved, the page did not: e05 failed in runs 46926669367 and 46948032295)
+            # AzCode (2 Dec 2026, its agent's note on run 46964421327): the sample is 23 lines, so a margin swipe moves it by a few lines (the picture differs 0.015 / 0.009, under SAME_BELOW); the app's own
+            # swipe check (AZCODE_SCROLLED, and the sideways pan with its column) is the REQUIRED one there: this generic picture check is informational for it
+            short_sample = args.script == "code" or str(getattr(args, "package", "") or "").endswith("AzCode")
             sx = w * 0.04
             dev.swipe(sx, h * 0.7, sx, h * 0.3, 350)
             dev.settle(1.5)
             down = device_shot(s, "after-adb-swipe-up")
-            s.check("an adb swipe up (a real touch through Android's input) scrolls the page", q.sig_diff(down, after) > q.SAME_BELOW, f"differs {q.sig_diff(down, after):.3f}")
+            s.check("an adb swipe up (a real touch through Android's input) scrolls the page", q.sig_diff(down, after) > q.SAME_BELOW, f"differs {q.sig_diff(down, after):.3f}", required=not short_sample)
             dev.swipe(sx, h * 0.3, sx, h * 0.7, 350)
             dev.settle(1.5)
             back = device_shot(s, "after-adb-swipe-back")
-            s.check("an adb swipe down scrolls it back", q.sig_diff(back, down) > q.SAME_BELOW, f"differs {q.sig_diff(back, down):.3f}")
+            s.check("an adb swipe down scrolls it back", q.sig_diff(back, down) > q.SAME_BELOW, f"differs {q.sig_diff(back, down):.3f}", required=not short_sample)
 
     full_step("e05-touch", "in-process touch events as a swipe (and on Android a real one through adb)", s_touch)
 
@@ -1364,7 +1707,7 @@ def main(argv):
     ap.add_argument("--server-timeout", type=int, default=60)
     ap.add_argument("--logical-scale", type=float, default=0.0, help="device pixels per logical pixel of the window (the touch ops take logical pixels)")
     ap.add_argument("--audit-only", action="store_true", help="the phone-fit session of any app: frames, the layout audit in both orientations, the dark mode, --script")
-    ap.add_argument("--script", choices=["", "paint", "writer", "maps", "meet", "code"], default="", help="the scripted check of one app (Android)")
+    ap.add_argument("--script", choices=["", "paint", "writer", "maps", "meet", "code", "clock", "calculator", "reader"], default="", help="the scripted check of one app (Android)")
     args = ap.parse_args(argv)
     run = e2e_session(args)
     failed = [s.name for s in run.steps if not s.ok]

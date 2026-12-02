@@ -1,22 +1,29 @@
 //! AzShow: a PowerPoint-style presentation editor on the public azul API.
 //!
-//! The window is the S1 `DocumentShell` (`WindowDecorations::NoTitle`: the
-//! ribbon, whose tabs are the title bar, or the backstage under an
-//! app-drawn `Titlebar`; the slide rail, the slide canvas over the notes,
-//! the format pane, the status bar)
-//! inside a `ShellThemeScope`; it follows the app theme (flat / flora) and
-//! the OS mode. The slide show runs full screen in the main window with the
-//! presenter view in a second one. Decks are files (`show/<id>/deck.json`,
-//! `show/<id>/media/`) written through azul-storage from a `Thread`.
+//! The window is azul's `AppFrame` (`WindowDecorations::NoTitle`): a full-height SIDEBAR that
+//! lists the open decks (each with its sync pie and its collaboration icon, UI only) and the
+//! slides of the shown one and, collapsed to the 18 px rail, carries the quick access (a new
+//! slide, the next layout, the next theme colour, the show, undo) at the bottom where the thumb
+//! is; the tab RIBBON whose tabs are the title bar (File shows the location of the deck, then
+//! Home, Insert, Design, Present); the slide on its desk with the thumbnails beside it; a notes
+//! pane that comes on demand (azul's `Preview`, closed by default: the speaker notes while you
+//! edit, the Find pane); the status bar. File's old pages are the backstage under the app-drawn
+//! `Titlebar`. All of it sits inside a `ShellThemeScope`, behind a `CloseGuard` that asks "Save
+//! changes?"; it follows the app theme (flat / flora) and the OS mode, on a desktop and on a
+//! phone from one model (a window under 600 dp is a phone's: the rail, the pushed drawer, icon
+//! tabs, the bottom pane). The slide show runs full screen in the main window with the presenter
+//! view in a second one. Decks are files (`show/<id>/deck.json`, `show/<id>/media/`) written
+//! through azul-storage from a `Thread`; a `.show` file from anywhere opens as a deck of its own.
 //!
 //! On stdout, for scripts (`scripts/azshow_e2e.py`): `AZSHOW_READY`,
-//! `AZSHOW_DECK <id>` (a deck is open), `AZSHOW_SLIDE <n>` (1-based, the
-//! slide on the canvas), `AZSHOW_SLIDES <count> <current>` (a new slide),
-//! `AZSHOW_ORDER <slide id,...>` (the rail / sorter moved slides),
+//! `AZSHOW_DECK <id>` (a deck is open), `AZSHOW_SWITCHED <id>` (another open deck is shown),
+//! `AZSHOW_SLIDE <n>` (1-based, the slide on the canvas), `AZSHOW_SLIDES <count> <current>` (a
+//! new slide), `AZSHOW_ORDER <slide id,...>` (the rail / sorter moved slides),
 //! `AZSHOW_FRAME <element id> x y w h rotation` (a drag or nudge committed),
 //! `AZSHOW_VIEW <name>`, `AZSHOW_SHOW <slide> <step>` (the show moved),
 //! `AZSHOW_SHOW_ENDED` (past the last slide), `AZSHOW_SHOW_CLOSED` (the show is over), `AZSHOW_SAVED <id>`,
-//! `AZSHOW_OPENED <id>`, `AZSHOW_LISTED <n>`, `AZSHOW_EXPORTED <kind> <bytes>`,
+//! `AZSHOW_OPENED <id>`, `AZSHOW_IMPORTED <id>` (a `.show` file became a deck), `AZSHOW_RENAMED <title>`,
+//! `AZSHOW_LISTED <n>`, `AZSHOW_EXPORTED <kind> <bytes>`,
 //! `AZSHOW_PREVIEW <transition <kind>|build <click>>` (a preview starts on the canvas),
 //! `AZSHOW_PLAYED <transition|build> <frames> <ms>` (a transition or build played out, in the
 //! show or as a preview, having drawn `<frames>` frames).
@@ -32,16 +39,25 @@ pub mod ids;
 mod l10n;
 #[cfg(test)]
 mod l10n_tests;
+pub mod limits;
 pub mod model;
+pub mod nav;
+pub mod pane;
+pub mod quick;
 pub mod render;
 mod ribbon;
 mod show;
 pub mod storage;
 pub mod text;
 pub mod themes;
+mod ui_frame;
+mod ui_location;
+mod ui_notes;
+mod ui_sheet;
+mod ui_sidebar;
 pub mod views;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use azul::{
     app::App,
@@ -51,10 +67,11 @@ use azul::{
         TimerCallbackReturn, Update,
     },
     css::EventFilter,
-    dom::{Dom, DomId, VirtualKeyCode},
+    dom::{Dom, DomId, LifecycleEvent, VirtualKeyCode},
     error::{ResultParsedSvgSvgParseError, ResultRawImageDecodeImageError},
     image::{ImageRef, RawImage},
-    shells::{DocumentShell, ShellEmptyState, ShellThemeAccent, ShellThemeScope},
+    option::OptionLifecycleEvent,
+    shells::{DocumentShell, ShellThemeAccent, ShellThemeScope},
     str::String as AzString,
     svg::{CssPath, CssPathSelector, ParsedSvg, SvgFitTo, SvgParseOptions, SvgRenderOptions},
     task::{
@@ -63,9 +80,7 @@ use azul::{
     },
     time::{Duration, SystemTimeDiff},
     vec::U8VecRef,
-    widgets::{
-        CloseGuardDocumentState, CloseGuardEvent, CloseGuardEventKind, ThumbnailStripLayout, Titlebar,
-    },
+    widgets::{CloseGuardDocumentState, CloseGuardEvent, CloseGuardEventKind, Titlebar},
     window::WindowEventFilter,
 };
 use azul_appkit::{
@@ -76,9 +91,7 @@ use azul_storage::Drive;
 
 pub use crate::args::{Args, StartScreen};
 use crate::{
-    app::{command, AppState, BackstagePage, Command, Screen, View, DOCUMENT_RATIO, NAVIGATION_RATIO},
-    commands::on_command,
-    model::LayoutKind,
+    app::{AppState, BackstagePage, Command, Screen, View, NEW_SLIDE_LAYOUT},
     storage::{Job, Outcome},
 };
 
@@ -90,100 +103,49 @@ fn s(text: &str) -> AzString {
 
 /// The shell accent that goes with the deck's theme.
 fn accent_of(st: &AppState) -> ShellThemeAccent {
-    themes::accent(st.editor.as_ref().map_or(1, |e| themes::index_of(&e.deck.theme)))
+    themes::accent(st.editor().map_or(1, |e| themes::index_of(&e.deck.theme)))
 }
 
 /// The window's title row: the deck's title, a star while unsaved.
 fn title_row(st: &AppState, suffix: &str) -> Dom {
-    let title = st.editor.as_ref().map_or_else(
+    let title = st.editor().map_or_else(
         || format!("AzShow{suffix}"),
         |e| format!("{}{} - AzShow{suffix}", e.deck.title, if e.dirty { " *" } else { "" }),
     );
     Titlebar::create(s(&title)).without_border_bottom().dom()
 }
 
-/// The editor window: the S1 shell with the ribbon (or the backstage), the
-/// rail, the view's document, the format pane and the status bar.
-fn editor_window(app: &RefAny, st: &AppState, w: f32, h: f32, monitors: &[(u32, String)]) -> Dom {
+/// The editor window: the family's frame (the sidebar, the ribbon, the deck's view, the status
+/// bar), or the settings page, or the backstage, the last two kept clear of the system bars.
+fn editor_window(app: &RefAny, st: &AppState, info: &LayoutCallbackInfo, phone: bool) -> Dom {
     let title = title_row(st, "");
     if let Some(kit_ref) = st.kit.as_ref().filter(|k| kit::settings_open(k)) {
         // File > Options: the kit's settings page, one for every Azlin app.
-        return DocumentShell::create(
-            Dom::create_div()
-                .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-                .with_child(kit::settings_page(kit_ref, Vec::new())),
-        )
-        .office_shell()
-        .with_title_row(title)
-        .dom();
-    }
-    if st.screen == Screen::Backstage {
-        return DocumentShell::create(Dom::create_div())
+        return azul_appkit::shell::clear_of_bars(
+            DocumentShell::create(
+                Dom::create_div()
+                    .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
+                    .with_child(kit::settings_page(kit_ref, Vec::new())),
+            )
             .office_shell()
             .with_title_row(title)
-            .with_backstage(backstage::backstage(app, st))
-            .dom();
+            .dom(),
+            info,
+        );
     }
-    let zoom = st.zoom_percent(w, h);
-    let status = views::status_bar(app, st, zoom);
-    let ribbon = ribbon::ribbon(app, st, monitors);
-    let Some(ed) = st.editor.as_ref() else {
-        let empty = ShellEmptyState::create(s("azshow-empty-title"))
-            .with_icon(s("slideshow"))
-            .with_detail(s("azshow-empty-detail"))
-            .with_action_label(s("azshow-new-presentation"))
-            .with_on_action(
-                command(app, Command::OpenBackstage(BackstagePage::New)),
-                on_command as azul::callbacks::ButtonOnClickCallbackType,
-            )
-            .dom();
-        // No title row: the ribbon's tabs are the title bar.
-        return DocumentShell::create(empty)
-            .office_shell()
-            .with_ribbon(ribbon)
-            .with_status_bar(status)
-            .dom();
-    };
-    let scale = st.canvas_scale(w, h);
-    let (navigation, document, side) = match st.view {
-        View::Normal => (
-            Some(views::strip(app, st, ed, ThumbnailStripLayout::Column)),
-            views::normal_document(app, st, ed, scale),
-            Some(views::format_pane(app, ed)),
-        ),
-        View::Sorter => (None, views::strip(app, st, ed, ThumbnailStripLayout::Grid), None),
-        View::Outline => (
-            Some(views::outline(app, ed)),
-            views::normal_document(app, st, ed, scale),
-            Some(views::format_pane(app, ed)),
-        ),
-        View::NotesPage => (
-            Some(views::strip(app, st, ed, ThumbnailStripLayout::Column)),
-            views::notes_page(app, st, ed),
-            None,
-        ),
-    };
-    let mut shell = DocumentShell::create(document)
-        .with_navigation_ratio(NAVIGATION_RATIO)
-        .with_document_ratio(DOCUMENT_RATIO);
-    if let Some(nav) = navigation {
-        shell = shell.with_navigation(nav);
+    if st.screen == Screen::Backstage {
+        return azul_appkit::shell::clear_of_bars(
+            DocumentShell::create(Dom::create_div())
+                .office_shell()
+                .with_title_row(title)
+                .with_backstage(backstage::backstage(app, st))
+                .dom(),
+            info,
+        );
     }
-    // The Find / Replace pane takes the side pane while it is open.
-    let side = match &st.find {
-        Some(f) => Some(find_ui::pane(app, f)),
-        None => side,
-    };
-    if let Some(side) = side {
-        shell = shell.with_side_pane(side);
-    }
-    // The chrome is the OfficeShell's, with no title row: the ribbon's tabs
-    // are the title bar.
-    shell
-        .office_shell()
-        .with_ribbon(ribbon)
-        .with_status_bar(status)
-        .dom()
+    // The frame: the sidebar, the ribbon (the tabs are the title bar; on a phone they stand in the
+    // status bar's band beside the camera), the deck's view, the status bar.
+    ui_frame::editor_frame(st, app, info, phone)
 }
 
 /// The main window's layout.
@@ -194,6 +156,17 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let _mode = info.get_mode();
     let _theme = info.get_theme();
     let (w, h) = (info.get_window_width(), info.get_window_height());
+    // The engine's one rule for a phone's layout, asked while the DOM is built (a resize across 600 dp builds it again).
+    let phone = azul_appkit::shell::is_phone();
+    if let Some(mut st) = data.downcast_mut::<AppState>() {
+        st.phone = phone;
+        // The sidebar is the rail on a phone and open on a desktop, from the first layout and whenever the window crosses between the two;
+        // the thumbnails stand beside the slide on a desktop and a phone shows the slide alone.
+        let st = &mut *st;
+        if azul_appkit::shell::follow_form_factor(&mut st.form_seen, &mut st.sidebar, phone) {
+            st.thumbs = !phone;
+        }
+    }
     let Some(guard) = data.downcast_ref::<AppState>() else {
         return Dom::create_body();
     };
@@ -201,46 +174,48 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let content = if st.screen == Screen::Show {
         show::show_screen(&app, st, w, h)
     } else {
-        // The connected screens, for Slide Show > Monitors.
-        let monitors = crate::app::PresenterMonitor::choices(&info.get_monitors());
-        editor_window(&app, st, w, h, &monitors)
+        editor_window(&app, st, &info, phone)
     };
     // "Save changes?" before the window closes with an unsaved deck: the
-    // close request is held while the deck is dirty, the standard question
-    // shows, the answer comes to on_close_guard. Whether the deck is dirty is
+    // close request is held while a deck is dirty, the standard question
+    // shows, the answer comes to on_close_guard. Whether a deck is dirty is
     // asked when the close arrives (deck_dirty_now): typing in the speaker
     // notes or a text box marks it without a rebuild, so the state this DOM
     // was built with can be stale.
-    let title = st.editor.as_ref().map_or_else(|| t("azshow-presentation"), |e| e.deck.title.clone());
-    let content = kit::close_guard(content, &title)
+    let title = st.editor().map_or_else(|| t("azshow-presentation"), |e| e.deck.title.clone());
+    let guarded = kit::close_guard(content, &title)
         .with_dirty_check(app.clone(), deck_dirty_now as CloseGuardDirtyCheckCallbackType)
         .with_asking(st.asking_close)
         .with_on_event(app.clone(), on_close_guard as CloseGuardOnEventCallbackType)
         .dom();
-    // The scope as the window's body (SMALL6's engine fix): no UA margin,
-    // the full window height.
-    ShellThemeScope::create(content).with_accent(accent_of(st)).body()
+    let root = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
+        .with_child(guarded);
+    // The scope as the window's body: no UA margin, the full window height.
+    Dom::create_body()
+        .with_css("display: flex; flex-direction: column; margin: 0px; padding: 0px; height: 100%;")
+        .with_child(ShellThemeScope::create(root).with_accent(accent_of(st)).dom())
         .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app, on_window_key)
 }
 
-/// The close guard asks this when a close request arrives: does the deck
-/// have unsaved work now? The text being typed is folded into the deck
-/// first, so typing not left yet counts.
+/// The close guard asks this when a close request arrives: does some open
+/// deck have unsaved work now? The text being typed is folded into the shown
+/// deck first, so typing not left yet counts.
 extern "C" fn deck_dirty_now(mut data: RefAny, mut info: CallbackInfo) -> CloseGuardDocumentState {
     let Some(mut guard) = data.downcast_mut::<AppState>() else {
         return CloseGuardDocumentState::Saved;
     };
     let st = &mut *guard;
     commands::sync_editing(st, &mut info);
-    if st.editor.as_ref().is_some_and(|e| e.dirty) {
+    if st.any_dirty() {
         CloseGuardDocumentState::Unsaved
     } else {
         CloseGuardDocumentState::Saved
     }
 }
 
-/// The close guard's answers: ask, save then close, close without saving,
-/// or stay.
+/// The close guard's answers: ask, save every deck with changes then close,
+/// close without saving, or stay.
 extern "C" fn on_close_guard(mut data: RefAny, mut info: CallbackInfo, event: CloseGuardEvent) -> Update {
     let handle = data.clone();
     let Some(mut guard) = data.downcast_mut::<AppState>() else {
@@ -252,14 +227,14 @@ extern "C" fn on_close_guard(mut data: RefAny, mut info: CallbackInfo, event: Cl
         CloseGuardEventKind::Save => {
             st.asking_close = false;
             st.close_after_save = true;
-            return commands::apply(&handle, st, Command::Save, &mut info);
+            // every deck with changes is written; the window goes once the last write answers
+            commands::finish_close(st, &mut info, &handle);
         }
         CloseGuardEventKind::Discard => {
             // The guard closes the window itself, judged by the DOM rebuilt
-            // from this state: the deck closes without writing, so no text
-            // being typed is left to count as unsaved.
-            st.asking_close = false;
-            st.editor = None;
+            // from this state: the decks with changes close without writing,
+            // so no text being typed is left to count as unsaved.
+            st.discard_dirty();
         }
         CloseGuardEventKind::Cancel => st.asking_close = false,
     }
@@ -294,7 +269,7 @@ pub extern "C" fn on_presenter_created(data: RefAny, mut info: CallbackInfo) -> 
 }
 
 extern "C" fn presenter_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
-    let over = data.downcast_ref::<AppState>().map_or(true, |st| st.show.is_none());
+    let over = data.downcast_ref::<AppState>().is_none_or(|st| st.show.is_none());
     if over {
         info.callback_info.close_window();
         return TimerCallbackReturn {
@@ -436,6 +411,7 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
     let Some(outcome) = msg.downcast_mut::<JobDone>().and_then(|mut d| d.outcome.take()) else {
         return Update::DoNothing;
     };
+    let handle = app.clone();
     let Some(mut guard) = app.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
@@ -443,38 +419,44 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
     st.busy = st.busy.saturating_sub(1);
     match outcome {
         Outcome::Saved(Ok(id)) => {
-            if let Some(ed) = st.editor.as_mut().filter(|e| e.deck.id == id) {
-                ed.dirty = false;
+            // the deck may have been closed while its write was on the way
+            if let Some(d) = st.open.iter_mut().find(|d| d.editor.deck.id == id) {
+                d.saving = false;
+                d.save_failed = false;
+                d.written = true;
             }
             st.message = t_args("azshow-saved", &[("path", Arg::from(format!("show/{id}/deck.json")))]);
             println!("AZSHOW_SAVED {id}");
-            if st.close_after_save {
-                // "Save" in the close question: written, now the window goes.
-                st.close_after_save = false;
-                info.close_window();
-            }
+            // "Save" in the close question: the window goes once the last write is answered.
+            commands::finish_close(st, &mut info, &handle);
         }
-        Outcome::Saved(Err(e)) => {
-            // A failed save keeps the window (and the work) open.
+        Outcome::Saved(Err((id, why))) => {
+            // A failed save keeps the window (and the work) open: the deck is changed still.
+            if let Some(d) = st.open.iter_mut().find(|d| d.editor.deck.id == id) {
+                d.saving = false;
+                d.save_failed = true;
+                d.editor.dirty = true;
+            }
             st.close_after_save = false;
-            st.message = t_args("azshow-not-saved", &[("why", Arg::from(e.to_string()))]);
+            st.message = t_args("azshow-not-saved", &[("why", Arg::from(why))]);
         }
         Outcome::Exported(Ok(key)) => {
-            let shown = st.drive.local_path(&key).map_or_else(|| key.clone(), |p| p.display().to_string());
-            st.message = t_args("azshow-exported-to", &[("path", Arg::from(shown))]);
+            let said = commands::share_out(st, &mut info, &key);
+            st.message = said;
             println!("AZSHOW_EXPORTED {key}");
         }
         Outcome::Exported(Err(e)) => st.message = t_args("azshow-not-exported", &[("why", Arg::from(e.to_string()))]),
         Outcome::Loaded(Ok((deck, media))) => {
-            st.media.clear();
+            let mut pictures = HashMap::new();
             for (key, bytes) in media {
                 if let Some(image) = decode_image(&bytes) {
-                    st.media.insert(key, image);
+                    pictures.insert(key, image);
                 }
             }
             let id = deck.id.clone();
-            commands::open_deck(st, *deck);
-            st.message = t("azshow-opened");
+            if commands::open_deck(st, *deck, pictures, true) {
+                st.message = t("azshow-opened");
+            }
             println!("AZSHOW_OPENED {id}");
         }
         Outcome::Loaded(Err(e)) => st.message = t_args("azshow-open-failed", &[("why", Arg::from(e.to_string()))]),
@@ -483,12 +465,13 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
             st.decks = decks;
         }
         Outcome::Listed(Err(e)) => st.message = t_args("azshow-list-failed", &[("why", Arg::from(e.to_string()))]),
-        Outcome::MediaStored(Ok((key, bytes))) => match decode_image(&bytes) {
+        Outcome::MediaStored(Ok((deck, key, bytes))) => match decode_image(&bytes) {
             Some(image) => {
                 let size = image.get_size();
-                st.media.insert(key.clone(), image);
-                if let Some(ed) = st.editor.as_mut() {
-                    ed.insert_image(&key, size.width, size.height);
+                // the picture goes to the deck it was picked for, shown or not
+                if let Some(d) = st.open.iter_mut().find(|d| d.editor.deck.id == deck) {
+                    d.media.insert(key.clone(), image);
+                    d.editor.insert_image(&key, size.width, size.height);
                 }
             }
             None => st.message = t("azshow-picture-unreadable"),
@@ -496,6 +479,19 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
         Outcome::MediaStored(Err(e)) => {
             st.message = t_args("azshow-picture-not-stored", &[("why", Arg::from(e.to_string()))]);
         }
+        Outcome::Imported(Ok(deck)) => {
+            let id = deck.id.clone();
+            let name = deck.title.clone();
+            // a deck of its own: written into the data tree at once
+            if commands::open_deck(st, *deck, HashMap::new(), false) {
+                if let Some(at) = st.index_of(&id) {
+                    commands::save_at(st, &mut info, &handle, at);
+                }
+                st.message = t_args("azshow-imported", &[("name", Arg::from(name))]);
+                println!("AZSHOW_IMPORTED {id}");
+            }
+        }
+        Outcome::Imported(Err(e)) => st.message = t_args("azshow-import-failed", &[("why", Arg::from(e))]),
     }
     Update::RefreshDom
 }
@@ -530,7 +526,8 @@ fn editor_shortcut(
         K::F5 if shift => Command::StartShow { from_current: true },
         K::F5 => Command::StartShow { from_current: false },
         K::S if primary => Command::Save,
-        K::M if primary => Command::NewSlide(LayoutKind::TitleAndContent),
+        K::M if primary => Command::NewSlide(NEW_SLIDE_LAYOUT),
+        K::N if primary && shift => Command::ToggleNotes,
         K::Z if primary && slide_keys => Command::Undo,
         K::Y if primary && slide_keys => Command::Redo,
         K::D if primary && slide_keys => Command::Duplicate,
@@ -556,7 +553,7 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
     // The kit's settings page covers the window: its keys (Escape = Cancel, F1), and no
     // editor key acts under it.
     let kit_ref = data.downcast_ref::<AppState>().and_then(|st| st.kit.clone());
-    if let Some(kit_ref) = kit_ref.filter(|k| kit::settings_open(k)) {
+    if let Some(kit_ref) = kit_ref.filter(kit::settings_open) {
         return kit::handle_key(&kit_ref, &mut info).unwrap_or(Update::DoNothing);
     }
     let ks = info.get_current_keyboard_state();
@@ -575,7 +572,7 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
                 None => None,
             }
         } else {
-            let editing = st.editor.as_ref().is_some_and(|e| e.editing.is_some());
+            let editing = st.editor().is_some_and(|e| e.editing.is_some());
             let slide_keys = !editing && canvas_has_focus(&info);
             let cmd = editor_shortcut(key, primary, mods.shift, slide_keys, editing, st.screen);
             // Ctrl+B / I / U in the text being edited are the shared
@@ -611,7 +608,7 @@ pub const ABOUT: AboutInfo = AboutInfo {
 /// The keys AzShow answers, as the settings page lists them (`Mod` = Cmd
 /// on macOS, Ctrl elsewhere). The window's and the canvas's handlers act;
 /// this table is what they do.
-pub const SHORTCUTS: [Shortcut; 16] = [
+pub const SHORTCUTS: [Shortcut; 17] = [
     Shortcut::new("azshow-shortcuts-file", "Mod+S", "azshow-shortcut-save"),
     Shortcut::new("azshow-shortcuts-slides", "Mod+M", "azshow-shortcut-new-slide"),
     Shortcut::new("azshow-shortcuts-slides", "Mod+D", "azshow-shortcut-duplicate"),
@@ -628,6 +625,7 @@ pub const SHORTCUTS: [Shortcut; 16] = [
     Shortcut::new("azshow-shortcuts-show", "Space / Right / Left", "azshow-shortcut-step"),
     Shortcut::new("azshow-shortcuts-show", "B / W", "azshow-shortcut-blank"),
     Shortcut::new("azshow-shortcuts-show", "Escape", "azshow-shortcut-end"),
+    Shortcut::new("azshow-shortcuts-view", "Mod+Shift+N", "azshow-shortcut-notes"),
 ];
 
 /// The data root the kit resolved (`--data-dir`, `AZLIN_DATA`, the user's
@@ -649,16 +647,68 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
         kit::on_window_created(&kit_ref, &mut info);
     }
     let mut update = Update::DoNothing;
-    if let Some(id) = st.args.open.clone() {
-        commands::spawn(&mut info, &handle, st, Job::Load { id });
+    // The bare argument: the id of a deck of the data folder, or a `.show` file from anywhere.
+    if let Some(open) = st.args.open.clone() {
+        match args::open_target(&open) {
+            args::OpenTarget::Deck(id) => commands::spawn(&mut info, &handle, st, Job::Load { id }),
+            args::OpenTarget::File(path) => commands::open_external(st, &mut info, &handle, &path),
+        }
     }
     match st.args.screen {
         StartScreen::BackstageOpen => commands::spawn(&mut info, &handle, st, Job::List),
-        StartScreen::Show if st.editor.is_some() => update = commands::start_show(st, &mut info, false),
+        StartScreen::Show if st.editor().is_some() => update = commands::start_show(st, &mut info, false),
         _ => {}
     }
+    // What the system hands to the app (a `.show` file shared to it, "Open with"): the files open like a file the person picked.
+    info.set_open_handler(handle.clone(), on_open);
+    // The app's life: a deck with changes is written when the app leaves the foreground.
+    info.set_lifecycle_handler(handle, on_lifecycle);
     println!("AZSHOW_READY");
     update
+}
+
+/// What the system hands to the app (`CallbackInfo::set_open_handler`): every file of the request opens like a file the person picked
+/// (`commands::open_external`: capped, read on a Thread, then a deck of its own); one that did not arrive says why.
+extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(request) = info.get_open_request().into_option() else {
+        return Update::DoNothing;
+    };
+    let arrived = azul_appkit::share::arrived_files(&request);
+    if arrived.is_empty() {
+        return Update::DoNothing;
+    }
+    let handle = data.clone();
+    let Some(mut guard) = data.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    let st = &mut *guard;
+    for file in arrived {
+        match file {
+            azul_appkit::share::Arrived::File { path, .. } => commands::open_external(st, &mut info, &handle, &path),
+            azul_appkit::share::Arrived::Failed { sentence } => st.message = sentence,
+        }
+    }
+    Update::RefreshDom
+}
+
+/// The app's life (`CallbackInfo::set_lifecycle_handler`): a phone ends a background process
+/// without another word, so every deck with changes is written when the app leaves the foreground,
+/// and once more when it is about to end (the file job `Save` runs on a Thread, as before).
+extern "C" fn on_lifecycle(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let leaving = matches!(
+        info.get_lifecycle_event(),
+        OptionLifecycleEvent::Some(LifecycleEvent::Paused | LifecycleEvent::WillTerminate)
+    );
+    if !leaving {
+        return Update::DoNothing;
+    }
+    let app = data.clone();
+    let Some(mut guard) = data.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    let st = &mut *guard;
+    commands::save_all(st, &mut info, &app);
+    Update::DoNothing
 }
 
 /// Starts AzShow on azul-appkit: the kit reads the settings file (the app
@@ -690,14 +740,14 @@ pub fn start(args: Args) {
     };
     if args.sample() {
         let deck = model::sample_deck(&commands::new_deck_id(), themes::theme(1, 0, 0));
-        commands::open_deck(&mut st, deck);
+        commands::open_deck(&mut st, deck, HashMap::new(), false);
     } else if args.starts_with_a_blank_deck() {
         // Nothing to open: a blank presentation, as File > New > Create makes it (one title
         // slide, the default theme), so there is always a deck to type into. It is written when
         // it is saved, not before - an untouched start leaves nothing in the data folder.
         let theme = themes::theme(st.new_theme, st.new_variant, st.new_fonts);
         let deck = model::Deck::new(&commands::new_deck_id(), &t("azshow-presentation"), theme, st.new_size);
-        commands::open_deck(&mut st, deck);
+        commands::open_deck(&mut st, deck, HashMap::new(), false);
     }
     match args.screen {
         StartScreen::Normal | StartScreen::Show => {}
@@ -716,9 +766,25 @@ pub fn start(args: Args) {
         StartScreen::Options => kit::open_settings(&kit_ref, None),
     }
     eprintln!("[azshow] data root {}", root.display());
-    let window = kit::window_options(&kit_ref, layout, (1280.0, 800.0), (800.0, 520.0), on_window_created);
+    // A phone's window draws under the system bars: the ribbon's strip takes the status bar's band.
+    let window = azul_appkit::shell::for_the_phone(kit::window_options(
+        &kit_ref,
+        layout,
+        (1280.0, 800.0),
+        (800.0, 520.0),
+        on_window_created,
+    ));
     App::create(RefAny::new(st), config).run(window);
+}
+
+#[cfg(target_os = "android")]
+#[ctor::ctor]
+fn azul_android_init() {
+    start(Args::default());
 }
 
 #[cfg(test)]
 mod ids_tests;
+#[cfg(test)]
+#[path = "lib_test.rs"]
+mod lib_test;

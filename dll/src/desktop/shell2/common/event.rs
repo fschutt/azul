@@ -2552,6 +2552,10 @@ pub struct CommonWindowState {
     /// The platform id of the window that owns this one (`WindowCreateOptions::owned`),
     /// 0 for a window nobody owns. The owner's close asks this window to close.
     pub owner_window_id: u64,
+    /// What the engine knows of the fold of this window's tab content (`WindowFlags::tab_content_hidden`): who decided it,
+    /// so that a window of compact height (a phone held sideways) starts folded and a decision of the app's or of a person's
+    /// holds for the session ([`Self::settle_tab_fold`], `azul_layout::tab_fold`).
+    pub tab_fold: azul_layout::tab_fold::TabFold,
 }
 
 impl CommonWindowState {
@@ -2717,7 +2721,9 @@ impl CommonWindowState {
         old_logical: azul_core::geom::LogicalSize,
         new_logical: azul_core::geom::LogicalSize,
     ) -> bool {
-        let full = self.resize_needs_full_regeneration(old_logical, new_logical);
+        // A resize across the compact height folds or unfolds the tab content: the DOM is built again for the new flag.
+        let folded_by_the_engine = self.settle_tab_fold(new_logical.height);
+        let full = self.resize_needs_full_regeneration(old_logical, new_logical) || folded_by_the_engine;
         if full {
             self.request_regeneration(azul_core::callbacks::RelayoutReason::Resize);
         } else {
@@ -2826,7 +2832,25 @@ impl CommonWindowState {
             menu_release_owed: false,
             menu_picks: crate::desktop::menu::MenuPicks::default(),
             owner_window_id: 0,
+            tab_fold: azul_layout::tab_fold::TabFold::new(),
         }
+    }
+
+    /// Settles the fold of the window's tab content for a window `height` dp high, before a layout: a window of compact height
+    /// (a touch platform or a simulated phone under 480 dp: a phone held sideways) starts with the content folded, the chevron
+    /// unfolds it, and what the app started with or a person chose holds for the session (`azul_layout::tab_fold`). The flag is
+    /// the app's own window flag, changed as a callback's `modify_window_state` changes it. Returns whether it changed: the
+    /// layout the caller is about to run (or schedules) builds the DOM for the new value.
+    pub fn settle_tab_fold(&mut self, height: f32) -> bool {
+        let mut flags = self.current_window_state.flags;
+        if !self.tab_fold.settle(&mut flags, height) {
+            return false;
+        }
+        let hidden = flags.tab_content_hidden;
+        self.update_window_state(WindowStateSource::App, |state| {
+            state.flags.tab_content_hidden = hidden;
+        });
+        true
     }
 
     /// Returns the last OS-reported desktop theme (the window's displayed theme is `current_window_state().theme`).
@@ -3362,6 +3386,34 @@ impl CommonWindowState {
             let cpu_ht = &*cpu_ht;
             let nodes =
                 cpu_ht.hit_test_scrolled_stamped(position, &resolve, &resolve_tf, &frame_stamps);
+            // A finger beside a small control still presses it: on a phone (a window whose
+            // platform has a touch floor) a touch that lands on no interactive box's own pixels
+            // is for the nearest one within the floor's reach (`azul_layout::hit_slop`). A mouse
+            // never gets here with a floor: a desktop window has none.
+            let meant = lw
+                .system_style
+                .as_ref()
+                .and_then(|style| azul_layout::hit_slop::touch_floor(&style.platform))
+                .and_then(|floor| {
+                    cpu_ht.touch_slop_hit(
+                        position,
+                        floor,
+                        &[],
+                        &resolve,
+                        &resolve_tf,
+                        Some(&frame_stamps),
+                    )
+                });
+            // The box the finger meant first, then what the point is in (its scrollers and the
+            // rest stay hit, as they are without the slop).
+            let nodes = match meant {
+                Some(hit) => {
+                    let mut hits = vec![hit];
+                    hits.extend(nodes);
+                    hits
+                }
+                None => nodes,
+            };
             return crate::desktop::wr_translate2::convert_cpu_hit_test_to_full(
                 cpu_ht,
                 &nodes,
@@ -4146,6 +4198,11 @@ pub trait PlatformWindow {
         };
 
         self.poll_transient_mailbox();
+        // The fold of the tab content for the window's height, as a window of compact height starts it: before the DOM is
+        // built, so that the build reads the flag the window has (the first layout of a phone held sideways included).
+        let common = self.get_common_mut();
+        let height = common.current_window_state().size.dimensions.height;
+        common.settle_tab_fold(height);
         // Every layout pass ends with the accessibility pass; the refill below
         // only runs when none did (`refill_a11y_tree_unless_refreshed`).
         let a11y_updates_before = self.a11y_tree_updates();
@@ -5965,11 +6022,18 @@ pub trait PlatformWindow {
             }
 
             CallbackChange::SettleScrollGesture => {
-                if let Some(lw) = self.get_layout_window_mut() {
+                // EventProvider drains `ScrollEnd` on a pass, and the physics timer that closes a wheel gesture runs
+                // none: the end waited for the next input (a pointer move), and a list that renders the rows in
+                // view once a scroll settles showed blank rows until then. A gesture that was not open owes nothing.
+                let owes_the_end = self.get_layout_window_mut().is_some_and(|lw| {
                     lw.scroll_manager.settle_scroll_gesture();
+                    !lw.scroll_manager.pending_scroll_phase.is_empty()
+                });
+                if owes_the_end {
+                    self.process_window_events(0)
+                } else {
+                    ProcessEventResult::DoNothing
                 }
-                // EventProvider drains `ScrollEnd` on the next pass; no repaint needed here alone.
-                ProcessEventResult::DoNothing
             }
 
             // Re-invoking a VirtualView only updates its child display list; repaint the host window without rebuilding the root list.
@@ -8647,7 +8711,7 @@ pub trait PlatformWindow {
                             let reached = azul_core::events::hover_callbacks_along_paths(
                                 event,
                                 *filter,
-                                layout_window.key_event_pointer_target(event),
+                                layout_window.event_pointer_target(event),
                                 &|dom| layout_results.get(&dom).map(|lr| &lr.styled_dom),
                                 &|dom| virtual_views.host_of_nested_dom(dom),
                             );

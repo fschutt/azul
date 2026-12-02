@@ -239,7 +239,7 @@ impl Book {
         self.toc
             .iter()
             .filter(|e| e.chapter.is_some_and(|c| c < chapter))
-            .last()
+            .next_back()
             .map(|e| e.label.clone())
             .unwrap_or_default()
     }
@@ -508,7 +508,7 @@ fn nav_toc(nav_text: &str, nav_path: &str) -> Vec<TocEntry> {
     let Some(nav) = navs
         .iter()
         .copied()
-        .find(|n| is_toc(*n))
+        .find(|n| is_toc(n))
         .or_else(|| navs.first().copied())
     else {
         return Vec::new();

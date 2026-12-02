@@ -10,6 +10,20 @@ pub const SLIDE: AzString = AzString::from_const_str("__azshow_slide");
 pub const CANVAS: AzString = AzString::from_const_str("__azshow_canvas");
 /// The notes field.
 pub const NOTES: AzString = AzString::from_const_str("__azshow_notes");
+/// The window's frame: the sidebar, the ribbon, the slide, the status bar.
+pub const FRAME: AzString = AzString::from_const_str("__azshow_frame");
+/// The ribbon (the tab row and the band of the tab).
+pub const RIBBON: AzString = AzString::from_const_str("__azshow_ribbon");
+/// The sidebar.
+pub const SIDEBAR: AzString = AzString::from_const_str("__azshow_sidebar");
+/// The column (or grid) of slide thumbnails beside or under the slide.
+pub const THUMBS: AzString = AzString::from_const_str("__azshow_thumbs");
+/// The pane that comes on demand: the notes, a Find.
+pub const PANE: AzString = AzString::from_const_str("__azshow_pane");
+/// The pane's close button.
+pub const PANE_CLOSE: AzString = AzString::from_const_str("__azshow_pane_close");
+/// The column of the notes pages on the notes page view.
+pub const NOTES_PAGE: AzString = AzString::from_const_str("__azshow_notes_page");
 
 /// The prefix of a text box's ids: `__azshow_tb<element>` is its host (the
 /// contenteditable root), `__azshow_tb<element>-<paragraph>` a paragraph.

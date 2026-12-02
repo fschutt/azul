@@ -1,6 +1,12 @@
-//! The ribbon: FILE (the backstage), HOME, INSERT, DESIGN, TRANSITIONS,
-//! ANIMATIONS, SLIDE SHOW, VIEW, and the contextual FORMAT tab while
-//! something is selected. Every button runs a [`Command`].
+//! The ribbon: FILE (the location of the deck), HOME (slides, clipboard, text, shapes, arrange,
+//! editing), INSERT, DESIGN (themes, the deck's look, transitions, animations) and PRESENT (the
+//! show, the views, the notes pane, the zoom), and the contextual FORMAT tab while something is
+//! selected. Every button runs a [`Command`].
+//!
+//! The tab row is the window's title bar (no title row): on a phone it is a strip of icon squares
+//! in the status bar's band beside the camera cutout (azul-appkit's `shell`), on a desktop the
+//! tabs' text. A button shows EITHER its words OR its icon: words on a desktop, icons on a phone
+//! (the words are its name and its tooltip there).
 
 use azul::{
     callbacks::{
@@ -9,34 +15,29 @@ use azul::{
     },
     dom::Dom,
     str::String as AzString,
-    widgets::{
-        DropDown, Ribbon, RibbonAppButton, RibbonGallery, RibbonGalleryCell, RibbonGroup, RibbonItem,
-        RibbonTab,
-    },
+    widgets::{DropDown, Ribbon, RibbonGallery, RibbonGalleryCell, RibbonGroup, RibbonItem, RibbonTab},
 };
-use azul_appkit::ribbon::{
-    button, column, group, icon_button, large, row, small, toggle, RibbonCommand,
+use azul_appkit::{
+    l10n::{t_args, Arg},
+    ribbon::{button, column, group, icon_button, large, row, small, toggle, RibbonCommand},
+    shell::{self, Strip},
 };
-
-use azul_appkit::l10n::{t_args, Arg};
 
 use crate::{
-    app::{command, AppState, BackstagePage, Command, PresenterMonitor, View},
-    l10n::word,
-    s,
+    app::{
+        command, AppState, BackstagePage, Command, PresenterMonitor, View, FORMAT_TAB, NEW_SLIDE_LAYOUT, TABS,
+        TAB_ICONS,
+    },
     commands::on_command,
     editor::Editor,
+    l10n::word,
     model::{
         Align, AnimationEffect, Background, ChartKind, Color, ElementKind, FontScheme, ImageFit, LayoutKind,
         ShapeKind, SlideSize, TransitionKind, ZOrder,
     },
     render::{css_color, css_font_family},
-    text, themes,
+    s, text, themes, ui_location, views,
 };
-
-/// The tabs, in order (the contextual FORMAT tab comes last when shown).
-pub const TABS: [&str; 7] = ["HOME", "INSERT", "DESIGN", "TRANSITIONS", "ANIMATIONS", "SLIDE SHOW", "VIEW"];
-
 
 /// Every ribbon button runs a [`Command`] through [`on_command`] (azul-appkit's ribbon
 /// builder).
@@ -210,22 +211,13 @@ fn home_tab(app: &RefAny, ed: Option<&Editor>) -> RibbonTab {
     let accent2 = ed.map_or(Color::rgb(0xc5, 0x5a, 0x11), |e| e.deck.theme.colors.accent2);
     let ink = ed.map_or(Color::rgb(0x26, 0x26, 0x26), |e| e.deck.theme.colors.text);
 
-    RibbonTab::create(s("azshow-tab-home"))
-        .with_group(group(
-            "azshow-clipboard",
-            vec![
-                large(app, "content_paste", "azshow-paste", Command::Paste),
-                column(vec![
-                    small(app, "content_cut", "azshow-cut", Command::Cut),
-                    small(app, "content_copy", "azshow-copy", Command::Copy),
-                    small(app, "control_point_duplicate", "azshow-duplicate", Command::Duplicate),
-                ]),
-            ],
-        ))
+    // the slides, the clipboard, the text, the shapes and how they stand on each other
+    RibbonTab::create(s(TABS[1]))
+        .with_icon(TAB_ICONS[1])
         .with_group(group(
             "azshow-slides",
             vec![
-                large(app, "add_box", "azshow-new-slide", Command::NewSlide(LayoutKind::TitleAndContent)),
+                large(app, "add_box", "azshow-new-slide", Command::NewSlide(NEW_SLIDE_LAYOUT)),
                 column(vec![
                     small(app, "restart_alt", "azshow-reset", Command::ResetSlide),
                     small(app, "segment", "azshow-section", Command::AddSection),
@@ -245,6 +237,17 @@ fn home_tab(app: &RefAny, ed: Option<&Editor>) -> RibbonTab {
             )
             .with_fills_space(false),
         )
+        .with_group(group(
+            "azshow-clipboard",
+            vec![
+                large(app, "content_paste", "azshow-paste", Command::Paste),
+                column(vec![
+                    small(app, "content_cut", "azshow-cut", Command::Cut),
+                    small(app, "content_copy", "azshow-copy", Command::Copy),
+                    small(app, "control_point_duplicate", "azshow-duplicate", Command::Duplicate),
+                ]),
+            ],
+        ))
         .with_group(group(
             "azshow-font",
             vec![column(vec![
@@ -285,19 +288,22 @@ fn home_tab(app: &RefAny, ed: Option<&Editor>) -> RibbonTab {
             ])],
         ))
         .with_group(group(
-            "azshow-drawing",
+            "azshow-shapes",
+            vec![column(
+                ShapeKind::ALL
+                    .chunks(3)
+                    .map(|three| {
+                        row(three
+                            .iter()
+                            .map(|k| icon_button(app, k.icon(), &word("shape", k.label()), Command::Shape(*k), false))
+                            .collect())
+                    })
+                    .collect(),
+            )],
+        ))
+        .with_group(group(
+            "azshow-arrange",
             vec![
-                column(
-                    ShapeKind::ALL
-                        .chunks(3)
-                        .map(|three| {
-                            row(three
-                                .iter()
-                                .map(|k| icon_button(app, k.icon(), &word("shape", k.label()), Command::Shape(*k), false))
-                                .collect())
-                        })
-                        .collect(),
-                ),
                 column(vec![
                     small(app, "flip_to_front", "azshow-bring-front", Command::Arrange(ZOrder::BringToFront)),
                     small(app, "flip_to_back", "azshow-send-back", Command::Arrange(ZOrder::SendToBack)),
@@ -327,7 +333,8 @@ fn home_tab(app: &RefAny, ed: Option<&Editor>) -> RibbonTab {
 }
 
 fn insert_tab(app: &RefAny) -> RibbonTab {
-    RibbonTab::create(s("azshow-tab-insert"))
+    RibbonTab::create(s(TABS[2]))
+        .with_icon(TAB_ICONS[2])
         .with_group(group(
             "azshow-slides",
             vec![gallery(
@@ -384,7 +391,8 @@ fn design_tab(app: &RefAny, ed: Option<&Editor>) -> RibbonTab {
         |e| (e.deck.theme.colors.accent, e.deck.theme.colors.accent3, e.deck.theme.colors.title),
     );
     let current_bg = ed.and_then(|e| e.slide().background);
-    RibbonTab::create(s("azshow-tab-design"))
+    let mut tab = RibbonTab::create(s(TABS[3]))
+        .with_icon(TAB_ICONS[3])
         .with_group(
             group(
                 "azshow-themes",
@@ -446,35 +454,38 @@ fn design_tab(app: &RefAny, ed: Option<&Editor>) -> RibbonTab {
                 ]),
                 large(app, "select_all", "azshow-apply-all", Command::Background(current_bg, true)),
             ],
-        ))
+        ));
+    // how the slides change and how their objects come: the deck's look in motion
+    for g in transition_groups(app, ed).into_iter().chain(animation_groups(app, ed)) {
+        tab = tab.with_group(g);
+    }
+    tab
 }
-
-fn transitions_tab(app: &RefAny, ed: Option<&Editor>) -> RibbonTab {
+/// The groups of the slide's transition: its preview, its kinds, its timing.
+fn transition_groups(app: &RefAny, ed: Option<&Editor>) -> Vec<RibbonGroup> {
     let t = ed.map(|e| e.slide().transition).unwrap_or_default();
     let selected = TransitionKind::ALL.iter().position(|k| *k == t.kind).unwrap_or(0);
     let colors = ["#9e9e9e", "#6d8cc0", "#7fa98c", "#b3837a", "#9c7fb8"];
-    RibbonTab::create(s("azshow-tab-transitions"))
-        .with_group(group(
-            "azshow-preview",
+    vec![
+        group(
+            "azshow-preview-transition",
             vec![large(app, "play_circle", "azshow-preview", Command::PreviewTransition)],
-        ))
-        .with_group(
-            group(
-                "azshow-transition-slide",
-                vec![gallery(
-                    app,
-                    GalleryKind::Transition,
-                    TransitionKind::ALL
-                        .iter()
-                        .zip(colors)
-                        .map(|(k, c)| swatch_cell(c, &word("transition", k.label())))
-                        .collect(),
-                    selected,
-                )],
-            )
-            .with_fills_space(true),
+        ),
+        group(
+            "azshow-transition-slide",
+            vec![gallery(
+                app,
+                GalleryKind::Transition,
+                TransitionKind::ALL
+                    .iter()
+                    .zip(colors)
+                    .map(|(k, c)| swatch_cell(c, &word("transition", k.label())))
+                    .collect(),
+                selected,
+            )],
         )
-        .with_group(group(
+        .with_fills_space(true),
+        group(
             "azshow-timing",
             vec![
                 RibbonItem::Custom(
@@ -482,7 +493,7 @@ fn transitions_tab(app: &RefAny, ed: Option<&Editor>) -> RibbonTab {
                         "azshow-duration",
                         &[("seconds", Arg::from(format!("{:.2}", t.duration_ms as f32 / 1000.0)))],
                     ))
-                        .with_css("margin: 4px 8px; font-size: 12px;"),
+                    .with_css("margin: 4px 8px; font-size: 0.75rem;"),
                 ),
                 column(vec![
                     small(app, "add", "azshow-longer", Command::TransitionDuration(100)),
@@ -490,10 +501,12 @@ fn transitions_tab(app: &RefAny, ed: Option<&Editor>) -> RibbonTab {
                     small(app, "select_all", "azshow-apply-to-all", Command::TransitionToAll),
                 ]),
             ],
-        ))
+        ),
+    ]
 }
 
-fn animations_tab(app: &RefAny, ed: Option<&Editor>) -> RibbonTab {
+/// The groups of the selected object's animation: its preview, its effects, its order.
+fn animation_groups(app: &RefAny, ed: Option<&Editor>) -> Vec<RibbonGroup> {
     let current = ed
         .and_then(|e| e.selection.keys.as_ref().first().and_then(|id| e.slide().element(*id)))
         .and_then(|el| el.animation);
@@ -513,24 +526,23 @@ fn animations_tab(app: &RefAny, ed: Option<&Editor>) -> RibbonTab {
         .and_then(|e| e.selection.keys.as_ref().first().and_then(|id| e.slide().build_step_of(*id)))
         .map_or_else(|| String::from("-"), |n| (n + 1).to_string());
     let order = t_args("azshow-order", &[("n", Arg::from(order))]);
-    RibbonTab::create(s("azshow-tab-animations"))
-        .with_group(group(
-            "azshow-preview",
+    vec![
+        group(
+            "azshow-preview-animation",
             vec![large(app, "play_circle", "azshow-preview", Command::PreviewBuild)],
-        ))
-        .with_group(
-            group("azshow-animation", vec![gallery(app, GalleryKind::Animation, cells, selected)]).with_fills_space(true),
-        )
-        .with_group(group(
-            "azshow-timing",
+        ),
+        group("azshow-animation", vec![gallery(app, GalleryKind::Animation, cells, selected)]).with_fills_space(true),
+        group(
+            "azshow-animation-order",
             vec![
-                RibbonItem::Custom(Dom::create_p_with_text(order).with_css("margin: 4px 8px; font-size: 12px;")),
+                RibbonItem::Custom(Dom::create_p_with_text(order).with_css("margin: 4px 8px; font-size: 0.75rem;")),
                 column(vec![
                     small(app, "arrow_upward", "azshow-move-earlier", Command::MoveAnimation(-1)),
                     small(app, "arrow_downward", "azshow-move-later", Command::MoveAnimation(1)),
                 ]),
             ],
-        ))
+        ),
+    ]
 }
 
 /// Slide Show > Monitors: a pick of where the presenter view opens.
@@ -568,9 +580,18 @@ fn monitors_group(app: &RefAny, chosen: PresenterMonitor, monitors: &[(u32, Stri
     )
 }
 
-fn show_tab(app: &RefAny, ed: Option<&Editor>, chosen: PresenterMonitor, monitors: &[(u32, String)]) -> RibbonTab {
-    let hidden = ed.is_some_and(|e| e.slide().hidden);
-    RibbonTab::create(s("azshow-tab-slide-show"))
+/// PRESENT: starting the show and where its presenter view opens, the views of the deck, what shows
+/// beside the slide (the notes pane, the thumbnails), the zoom, the settings.
+fn present_tab(app: &RefAny, st: &AppState, monitors: &[(u32, String)]) -> RibbonTab {
+    let hidden = st.editor().is_some_and(|e| e.slide().hidden);
+    let views = View::ALL
+        .iter()
+        .map(|v| {
+            RibbonItem::LargeButton(button(app, v.icon(), &word("view", v.label()), Command::View(*v)).with_toggled(st.view == *v))
+        })
+        .collect();
+    RibbonTab::create(s(TABS[4]))
+        .with_icon(TAB_ICONS[4])
         .with_group(group(
             "azshow-start-slide-show",
             vec![
@@ -582,21 +603,14 @@ fn show_tab(app: &RefAny, ed: Option<&Editor>, chosen: PresenterMonitor, monitor
             "azshow-set-up",
             vec![toggle(app, "visibility_off", "azshow-hide-slide", Command::ToggleHidden, hidden)],
         ))
-        .with_group(monitors_group(app, chosen, monitors))
-}
-
-fn view_tab(app: &RefAny, st: &AppState) -> RibbonTab {
-    let views = View::ALL
-        .iter()
-        .map(|v| {
-            RibbonItem::LargeButton(button(app, v.icon(), &word("view", v.label()), Command::View(*v)).with_toggled(st.view == *v))
-        })
-        .collect();
-    RibbonTab::create(s("azshow-tab-view"))
+        .with_group(monitors_group(app, st.presenter_monitor, monitors))
         .with_group(group("azshow-presentation-views", views))
         .with_group(group(
             "azshow-show",
-            vec![toggle(app, "notes", "azshow-notes", Command::ToggleNotes, st.show_notes)],
+            vec![column(vec![
+                toggle(app, "notes", "azshow-notes", Command::ToggleNotes, st.pane_holds_notes()),
+                toggle(app, "view_sidebar", "azshow-thumbnails", Command::ToggleThumbs, st.thumbs),
+            ])],
         ))
         .with_group(group(
             "azshow-zoom",
@@ -625,7 +639,7 @@ fn format_tab(app: &RefAny, ed: &Editor) -> RibbonTab {
         .iter()
         .filter_map(|id| ed.slide().element(*id))
         .any(|e| matches!(e.kind, ElementKind::Shape { .. }));
-    let mut tab = RibbonTab::create(s("azshow-tab-format")).with_group(group(
+    let mut tab = RibbonTab::create(s(FORMAT_TAB)).with_icon(TAB_ICONS[5]).with_group(group(
         "azshow-arrange",
         vec![
             column(vec![
@@ -679,38 +693,45 @@ fn format_tab(app: &RefAny, ed: &Editor) -> RibbonTab {
             ],
         ));
     }
+    // the fields the standing format pane had: where the object is and how big
+    if let Some(fields) = views::size_position(app, ed) {
+        tab = tab.with_group(group("azshow-size-position", vec![RibbonItem::Custom(fields)]));
+    }
     tab
 }
 
-/// The ribbon for the app's state.
-#[must_use]
-pub fn ribbon(app: &RefAny, st: &AppState, monitors: &[(u32, String)]) -> Dom {
-    let ed = st.editor.as_ref();
+/// The tabs for the app's state: File (the location of the deck), the four bands, and the
+/// contextual Format tab while something is selected.
+fn tabs(app: &RefAny, st: &AppState, monitors: &[(u32, String)]) -> Vec<RibbonTab> {
+    let ed = st.editor();
+    let file = RibbonTab::create(s(TABS[0]))
+        .with_icon(TAB_ICONS[0])
+        .with_location(ui_location::location(app, st));
     let mut tabs = vec![
+        file,
         home_tab(app, ed),
         insert_tab(app),
         design_tab(app, ed),
-        transitions_tab(app, ed),
-        animations_tab(app, ed),
-        show_tab(app, ed, st.presenter_monitor, monitors),
-        view_tab(app, st),
+        present_tab(app, st, monitors),
     ];
     if let Some(e) = ed.filter(|e| !e.selection.is_empty()) {
         tabs.push(format_tab(app, e));
     }
+    tabs
+}
+
+/// The ribbon for the app's state, laid out in the strip the shell made room for.
+#[must_use]
+pub fn ribbon(app: &RefAny, st: &AppState, strip: &Strip, monitors: &[(u32, String)]) -> Dom {
+    let tabs = tabs(app, st, monitors);
     let active = st.ribbon_tab.min(tabs.len() - 1);
-    Ribbon::create(tabs)
-        .with_app_button(
-            RibbonAppButton::create(s("azshow-tab-file")).with_on_click(
-                command(app, Command::OpenBackstage(BackstagePage::Info)),
-                on_command as ButtonOnClickCallbackType,
-            ),
-        )
-        .with_active_tab(active)
-        .with_on_tab_click(app.clone(), on_tab_click as RibbonOnTabClickCallbackType)
-        // No title row over the ribbon: its tabs are the title bar.
-        .with_tabs_in_titlebar(azul_appkit::ui::tabs_in_titlebar())
-        .dom_desktop()
+    let ribbon = shell::dress_ribbon(
+        Ribbon::create(tabs)
+            .with_active_tab(active)
+            .with_on_tab_click(app.clone(), on_tab_click as RibbonOnTabClickCallbackType),
+        strip,
+    );
+    ribbon.dom_desktop().with_id(crate::ids::RIBBON)
 }
 
 #[cfg(test)]
@@ -739,3 +760,7 @@ mod tests {
         assert_eq!(gallery_command(GalleryKind::Layout, 99), None);
     }
 }
+
+#[cfg(test)]
+#[path = "ribbon_test.rs"]
+mod ribbon_test;

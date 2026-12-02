@@ -294,6 +294,32 @@ fn target_of(data: &mut RefAny) -> Option<(RefAny, u64)> {
 /// in the reading pane) from the account shown - or, without an account, from this computer
 /// (Local Folders, the From line typed): writing never needs an account.
 pub(crate) fn open_compose(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, kind: ComposeKind) {
+    open_compose_from(s, info, app, kind, None);
+}
+
+/// Opens a new message window the way a `mailto:` link asked: its recipients, subject and body
+/// filled in (the link's own caps are in [`crate::mailto`]).
+pub(crate) fn open_mailto(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, link: &crate::mailto::Mailto) {
+    let start = StartFields {
+        to: link.to.join(", "),
+        cc: link.cc.join(", "),
+        bcc: link.bcc.join(", "),
+        subject: link.subject.clone(),
+        ..StartFields::default()
+    };
+    let body = RichTextDoc::create_from_plain_text(link.body.as_str(), 0);
+    open_compose_from(s, info, app, ComposeKind::New, Some((start, body)));
+}
+
+/// [`open_compose`], or with `given` header fields and body instead of what `kind` would start
+/// with (a `mailto:` link's).
+fn open_compose_from(
+    s: &mut MailApp,
+    info: &mut CallbackInfo,
+    app: RefAny,
+    kind: ComposeKind,
+    given: Option<(StartFields, RichTextDoc)>,
+) {
     let original = s.open.as_ref().and_then(|o| o.view.clone());
     let (account_id, from) = match sender_account(s, kind) {
         Some(account) => (account.id.clone(), account.sender()),
@@ -317,18 +343,19 @@ pub(crate) fn open_compose(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny
         .filter(|_| kind == ComposeKind::Draft)
         .map(|o| o.entry.uid);
     let header_date = |date: &str| compose::header_date_in(date, &chrono::Local);
-    let (start, body) = match (kind, original.as_ref()) {
-        (ComposeKind::Reply | ComposeKind::ReplyAll, Some(view)) => {
+    let (start, body) = match (given, kind, original.as_ref()) {
+        (Some(given), _, _) => given,
+        (None, ComposeKind::Reply | ComposeKind::ReplyAll, Some(view)) => {
             let fields = compose::reply_fields(view, &me, kind == ComposeKind::ReplyAll);
             let header = compose::quote_header(&header_date(&view.date), &view.from);
             (fields, compose::reply_quote(view, &header))
         }
-        (ComposeKind::Forward, Some(view)) => (
+        (None, ComposeKind::Forward, Some(view)) => (
             compose::forward_fields(view),
             compose::forward_quote(view, &header_date(&view.date)),
         ),
         // A draft opens with its HTML part: its formats and links come back with it.
-        (ComposeKind::Draft, Some(view)) => (compose::draft_fields(view), compose::draft_body(view)),
+        (None, ComposeKind::Draft, Some(view)) => (compose::draft_fields(view), compose::draft_body(view)),
         _ => (StartFields::default(), RichTextDoc::create()),
     };
     let id = s.next_compose;

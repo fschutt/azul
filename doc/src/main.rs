@@ -1969,13 +1969,24 @@ fn main() -> anyhow::Result<()> {
             // native notifications need. Takes no api.json either.
             return bundle::handle_bundle_command(&project_root, &settings, rest);
         }
-        ["codegen"] | ["codegen", "all"] => {
+        ["codegen", rest @ ..] => {
+            // `codegen [all] [--only rust] [--out <dir>]`: the arguments are checked before api.json is read
+            let options = match codegen::v2::CodegenOptions::parse(rest) {
+                Ok(options) => options,
+                Err(message) => anyhow::bail!("{message}"),
+            };
             let api_data = load_api_json(&api_path)?;
-            println!("[CODEGEN] Generating all language bindings using v2...\n");
+            if options.rust_only {
+                println!("[CODEGEN] Generating the Rust bindings using v2...\n");
+            } else {
+                println!("[CODEGEN] Generating all language bindings using v2...\n");
+            }
 
-            codegen::v2::generate_all_v2(&api_data, &project_root)?;
+            codegen::v2::generate_all_v2_with(&api_data, &project_root, &options)?;
 
-            println!("\nAll language bindings generated successfully.");
+            if !options.rust_only {
+                println!("\nAll language bindings generated successfully.");
+            }
             return Ok(());
         }
         ["deploy"]
@@ -2970,8 +2981,13 @@ fn print_cli_help() -> anyhow::Result<()> {
     println!("  CODE GENERATION:");
     println!("    codegen                       - Generate every binding + DLL API + memtest");
     println!("                                    into target/codegen (alias: codegen all)");
-    println!("                                    Per-language forms (codegen c, codegen rust, ..)");
-    println!("                                    were removed; there is only the full run.");
+    println!("    codegen --only rust           - Only the three Rust files (dll_api_internal.rs,");
+    println!("                                    dll_api_external.rs, reexports.rs: 38 MB, nothing");
+    println!("                                    else is written or replaced)");
+    println!("    codegen ... --out <dir>       - Write into <dir> instead of target/codegen; a full");
+    println!("                                    run takes only a missing or empty <dir>");
+    println!("                                    Other per-language forms (codegen c, ..) were");
+    println!("                                    removed.");
     println!();
     println!("  PACKAGING:");
     println!("    nfpm                          - Generate NFPM config (latest version)");

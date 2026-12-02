@@ -1610,7 +1610,7 @@ class TextSizeHardTests(unittest.TestCase):
         self.assertEqual(e.TEXT_SCALE_AT_FONT_SCALE_2, 1.5)        # the WP-A11Y branch reports 1.75 at font scale 2.0
         body = self.E2E[self.E2E.index("def s_text_size(s):"):self.E2E.index('run.step("e31-system-text-size"')]
         self.assertNotIn(">= 1.9", body)
-        self.assertEqual(body.count("TEXT_SCALE_AT_FONT_SCALE_2"), 3)
+        self.assertEqual(body.count("TEXT_SCALE_AT_FONT_SCALE_2"), 4)      # the wait loop, the two checks, and the audit at font scale 2.0 (only when the engine followed the size)
 
     def test_the_step_is_an_android_audit_step_like_the_dark_mode_one(self):
         self.assertIn('if args.platform == "android" and args.audit_only:\n        run.step("e31-system-text-size"', self.E2E)
@@ -1632,6 +1632,93 @@ class LiveLanguageTests(unittest.TestCase):
         self.assertLess(body.index("if lb[\"changed\"] == 0:\n            return"), body.index("a cold start back in English"))
 
 
+class LayersKeyVerdictTests(unittest.TestCase):
+    """WP-E2 / main, 2 Dec 2026: the layers key of AzMaps opens nothing with a REAL tap on a phone and opens on the host: A (the tap never reaches the click), B (opens and closes in the same pass),
+    C (open in the engine, not painted on the screen)"""
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+    WINDOW = (411.4, 914.3)
+
+    def test_an_open_popup_whose_menu_has_a_box_is_ok(self):
+        import mobile_e2e as e
+        # run 46978704115 (WP-P's ff44dcee30): the overlay's box and the menu node's box, both inside the 411 x 914 dp window
+        now = {"popup_count": 1, "popups": [{"rect": {"x": 213.4, "y": 412.3, "width": 198.0, "height": 222.0}}], "menu_box": {"x": 222.4, "y": 421.3, "width": 180.0, "height": 204.0}}
+        code, sentence = e.layers_key_verdict(now, dict(now), self.WINDOW)
+        self.assertEqual(code, "ok")
+        self.assertIn("laid out", sentence)
+
+    def test_an_open_popup_whose_menu_has_no_box_is_candidate_c_the_unlaid_content(self):
+        import mobile_e2e as e
+        # run 46970788738 (before the fix): popup_count 1, the overlay's box computed, every node of the menu without a rect
+        now = {"popup_count": 1, "popups": [{"rect": {"x": 213.4, "y": 412.3, "width": 198.0, "height": 222.0}}], "menu_box": None}
+        code, sentence = e.layers_key_verdict(now, dict(now), self.WINDOW)
+        self.assertEqual(code, "C")
+        self.assertIn("no layout rect", sentence)
+
+    def test_an_open_popup_whose_box_is_outside_the_window_is_a_placement_problem(self):
+        import mobile_e2e as e
+        now = {"popup_count": 1, "popups": [{"rect": {"x": 500.0, "y": 120.0, "width": 100.0, "height": 160.0}}], "menu_box": {"x": 500.0, "y": 120.0, "width": 100.0, "height": 160.0}}
+        self.assertEqual(e.layers_key_verdict(now, dict(now), self.WINDOW)[0], "offscreen")
+
+    def test_open_then_closed_is_b_late_and_never_open_is_a_or_b(self):
+        import mobile_e2e as e
+        opened, closed = {"popup_count": 1, "popups": [{}], "menu_box": None}, {"popup_count": 0, "popups": [], "menu_box": None}
+        self.assertEqual(e.layers_key_verdict(opened, closed, self.WINDOW)[0], "B-late")
+        self.assertEqual(e.layers_key_verdict(closed, dict(closed), self.WINDOW)[0], "A/B")
+        self.assertEqual(e.layers_key_verdict(closed, opened, self.WINDOW)[0], "late")
+        self.assertEqual(e.layers_key_verdict({"error": "timeout"}, closed, self.WINDOW)[0], "?")
+
+    def test_the_maps_script_asks_the_engine_right_after_the_real_tap_before_the_first_settle(self):
+        body = self.TEXT[self.TEXT.index("def s_script_maps(s):"):self.TEXT.index("# the app before the refactor: a double tap on the map")]
+        self.assertLess(body.index('layers = tap_node(s, "#__azmaps_layers")'), body.index('now = popup_state("right after the real tap")'))
+        self.assertLess(body.index('now = popup_state("right after the real tap")'), body.index("dev.settle(2.0)"))
+        self.assertLess(body.index("dev.settle(2.0)"), body.index('later = popup_state("2 s after the real tap")'))
+        self.assertIn('engine_frame(s, "maps-layers-engine-frame")', body)
+        self.assertIn("maps-layers-popups.json", body)
+        self.assertIn("maps-layers-nodes-layout.json", body)
+        self.assertIn('menu_selector="#__azmaps_layers-menu"', self.TEXT)
+        self.assertIn('"the engine has the layers popup open right after a real tap (list_popups popup_count 1)"', body)
+
+    def test_the_maps_script_records_the_focus_and_tries_one_forced_relayout(self):
+        body = self.TEXT[self.TEXT.index("def s_script_maps(s):"):self.TEXT.index("# the app before the refactor: a double tap on the map")]
+        self.assertLess(body.index('state_before = popup_state("before the tap")'), body.index('layers = tap_node(s, "#__azmaps_layers")'))
+        self.assertIn('get_focus_state', self.TEXT[self.TEXT.index("def popup_state("):self.TEXT.index("def find_named(")])
+        self.assertLess(body.index('later = popup_state("2 s after the real tap")'), body.index('srv.op("relayout", timeout=30)'))
+        self.assertLess(body.index('srv.op("relayout", timeout=30)'), body.index('relaid = popup_state("after one forced relayout")'))
+        self.assertIn('"after_relayout": relaid', body)
+        self.assertIn('"the engine has the layers popup open right after a real tap (list_popups popup_count 1)"', body)
+
+
+class FoldedTabContentAuditTests(unittest.TestCase):
+    """TABS, 2 Dec 2026: a compact-height window starts with the tab content folded; the landscape audit is taken folded (the start) and, when it was folded, unfolded too"""
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+
+    def test_the_landscape_audit_is_taken_folded_and_again_after_the_unfold(self):
+        body = self.TEXT[self.TEXT.index("def s_audit_landscape(s):"):self.TEXT.index('if args.platform == "android":\n        run.step("e03-layout-audit-portrait"')]
+        self.assertLess(body.index('audit_moment(s, "landscape")'), body.index('srv.op("get_tab_content"'))
+        self.assertLess(body.index('srv.op("get_tab_content"'), body.index('srv.op("toggle_tab_content", hidden=False'))
+        self.assertLess(body.index('srv.op("toggle_tab_content", hidden=False'), body.index('audit_moment(s, "landscape-unfolded")'))
+        self.assertLess(body.index('audit_moment(s, "landscape-unfolded")'), body.index("dev.rotate(0)"))                 # the rotation back comes last
+        self.assertIn('find_key(srv.op("get_tab_content", timeout=30), "hidden") is True', body)                          # only a folded window gets the second audit
+
+    def test_the_offline_reader_knows_the_unfolded_dumps(self):
+        import tempfile
+        import layout_audit as la
+        with tempfile.TemporaryDirectory() as td:
+            self.assertIsNone(la.load_dir(td, "landscape-unfolded"))                                                      # no dump: no audit, no error
+            self.assertIsNone(la.load_dir(td, "portrait-text-2.0"))
+
+
+class TextSizeAuditTests(unittest.TestCase):
+    """2 Dec 2026: the widgets' sweeps for large text sizes (InfoBar, Avatar, DatePicker, ribbon, sidebar) show in the lower sections of the AzWidgets page: e31 audits the whole page at font scale 2.0"""
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+
+    def test_the_page_is_audited_at_font_scale_2_before_the_scale_goes_back(self):
+        body = self.TEXT[self.TEXT.index("def s_text_size(s):"):self.TEXT.index('run.step("e31-system-text-size"')]
+        self.assertLess(body.index('settings put system font_scale 2.0'), body.index('audit_moment(s, "portrait-text-2.0")'))
+        self.assertLess(body.index('audit_moment(s, "portrait-text-2.0")'), body.index('settings put system font_scale 1.0'))
+        self.assertIn("scale is not None and scale >= TEXT_SCALE_AT_FONT_SCALE_2", body)                                  # only when the engine followed the size
+
+
 class CodePanTests(unittest.TestCase):
     """AzCode, 2 Dec 2026: one finger pans rows AND columns; the app's marker gets the first column from its next commit on"""
     TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
@@ -1645,14 +1732,23 @@ class CodePanTests(unittest.TestCase):
         self.assertEqual(e.scrolled_column(["4 0"]), 0)
         self.assertIsNone(e.scrolled_column(["4 x"]))
 
-    def test_the_sideways_pan_is_an_optional_check_with_two_pictures_and_a_pan_back(self):
+    def test_the_sideways_pan_column_is_required_and_its_picture_is_the_second_witness(self):
         body = self.TEXT[self.TEXT.index("def s_script_code(s):"):self.TEXT.index('scripts = {"paint"')]
         self.assertIn('"code-before-pan-left"', body)
         self.assertIn('"code-after-pan-left"', body)
         self.assertIn("scrolled_column(panned)", body)
         pan = body[body.index("a swipe LEFT over the code pans it sideways"):]
-        self.assertIn("required=False", pan[:400])
+        column_check = pan[:pan.index("s.check(\"the picture of the code changed after the sideways pan\"")]
+        self.assertNotIn("required=False", column_check)                                                   # master 48e1448dae prints the column: the check is required now
+        picture_check = pan[pan.index("s.check(\"the picture of the code changed after the sideways pan\""):]
+        self.assertIn("required=False", picture_check[:300])                                               # the picture stays informational
         self.assertLess(body.index("dev.swipe(int(w * 0.85)"), body.index("dev.swipe(int(w * 0.25)"))       # left, then back right
+
+    def test_the_generic_adb_swipe_checks_of_e05_are_informational_for_the_short_code_sample(self):
+        body = self.TEXT[self.TEXT.index("def s_touch(s):"):self.TEXT.index('full_step("e05-touch"')]
+        self.assertIn('short_sample = args.script == "code" or', body)
+        self.assertIn('endswith("AzCode")', body)
+        self.assertEqual(body.count("required=not short_sample"), 2)                                       # the swipe up and the swipe back; every other app keeps them required
 
 
 class HeldPullProbeTests(unittest.TestCase):
@@ -1749,8 +1845,11 @@ class CodeScriptTests(unittest.TestCase):
     SHELL = (Path(__file__).resolve().parent / "android_qa.sh").read_text(encoding="utf-8")
 
     def test_the_script_is_registered_and_selectable(self):
+        import re
         self.assertIn('"code": s_script_code', self.TEXT)
-        self.assertIn('choices=["", "paint", "writer", "maps", "meet", "code"]', self.TEXT)
+        # one of the choices, whoever else adds a script (the list is not a literal to compare: AzClock, AzCalculator and AzReader have theirs)
+        choices = re.search(r'choices=\[("", (?:"[a-z]+"(?:, )?)+)\]', self.TEXT).group(1)
+        self.assertIn('"code"', choices.split(", "))
 
     def test_the_audit_names_the_script_after_the_apk(self):
         self.assertIn("AzCode-*) ascript=code", self.SHELL)

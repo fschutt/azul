@@ -39,7 +39,8 @@ pub fn window(app: &RefAny, st: &AppState) -> Dom {
         .with_id(ids::PHONE_ROOT)
         .with_css(format!(
             "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px; position: relative; \
-             box-sizing: border-box; padding-bottom: {lift}px;"
+             box-sizing: border-box; padding-bottom: {lift}px; {}",
+            chrome_scale_css()
         ))
         .with_child(top_bar(app, st))
         .with_child(editor_area(app, st));

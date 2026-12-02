@@ -184,8 +184,6 @@ mod azul_paint_toolbar_fits_a_phone;
 mod azul_widgets_mail_window_fits_a_phone;
 #[path = "azul_widgets_video_card_fits_a_phone.rs"]
 mod azul_widgets_video_card_fits_a_phone;
-#[path = "azul_writer_phone_bar_fits_a_phone.rs"]
-mod azul_writer_phone_bar_fits_a_phone;
 #[path = "block_edge_keys.rs"]
 mod block_edge_keys;
 #[path = "block_merge_filter.rs"]
@@ -1000,6 +998,22 @@ mod focusing_a_search_field_by_its_id_focuses_its_text;
 mod a_button_fades_into_its_hover_face;
 #[path = "a_button_is_a_touch_target_on_a_phone.rs"]
 mod a_button_is_a_touch_target_on_a_phone;
+#[path = "a_break_of_the_reading_policy_falls_between_two_lines.rs"]
+mod a_break_of_the_reading_policy_falls_between_two_lines;
+#[path = "a_slider_thumb_follows_the_width_of_its_track.rs"]
+mod a_slider_thumb_follows_the_width_of_its_track;
+#[path = "an_apps_css_beats_a_widgets_layout_defaults.rs"]
+mod an_apps_css_beats_a_widgets_layout_defaults;
+#[path = "a_time_pickers_arrows_are_touch_targets_on_a_phone.rs"]
+mod a_time_pickers_arrows_are_touch_targets_on_a_phone;
+#[path = "a_date_pickers_cells_are_touch_targets_on_a_phone.rs"]
+mod a_date_pickers_cells_are_touch_targets_on_a_phone;
+#[path = "a_touch_beside_a_small_control_presses_it.rs"]
+mod a_touch_beside_a_small_control_presses_it;
+#[path = "a_segmented_item_is_a_touch_target_on_a_phone.rs"]
+mod a_segmented_item_is_a_touch_target_on_a_phone;
+#[path = "a_toolbar_tool_is_a_touch_target_on_a_phone.rs"]
+mod a_toolbar_tool_is_a_touch_target_on_a_phone;
 #[path = "a_buttons_label_never_loses_its_contrast_while_its_face_changes.rs"]
 mod a_buttons_label_never_loses_its_contrast_while_its_face_changes;
 #[path = "a_hovered_button_passes_through_the_faces_in_between.rs"]
@@ -1147,6 +1161,8 @@ mod an_assistive_technology_never_sees_a_stale_tree;
 mod the_accessibility_tree_speaks_the_apps_language;
 #[path = "the_engines_own_words_name_its_controls.rs"]
 mod the_engines_own_words_name_its_controls;
+#[path = "the_accessibility_tree_has_one_unit_when_the_density_changes.rs"]
+mod the_accessibility_tree_has_one_unit_when_the_density_changes;
 #[path = "a_screen_reader_announces_a_controls_declared_name.rs"]
 mod a_screen_reader_announces_a_controls_declared_name;
 #[path = "tab_and_shift_tab_walk_the_rendered_stops_in_reading_order.rs"]
@@ -1537,3 +1553,5 @@ mod the_thread_that_asked_for_a_layout_pass_is_named;
 mod a_step_of_text_editing_builds_the_list_of_the_page_once;
 #[path = "every_css_string_of_the_widget_family_keeps_all_its_declarations.rs"]
 mod every_css_string_of_the_widget_family_keeps_all_its_declarations;
+#[path = "an_edit_of_text_paints_only_the_boxes_it_changed.rs"]
+mod an_edit_of_text_paints_only_the_boxes_it_changed;

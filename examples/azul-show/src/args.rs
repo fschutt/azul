@@ -3,6 +3,8 @@
 //! (`system` too), `--shot`, `--sample`, `--data-dir`, a bare deck id to
 //! open - plus AzShow's own two: `--slide <n>` and `--no-presenter`.
 
+use std::path::PathBuf;
+
 use azul_appkit::{AppArgs, AppSpec};
 
 /// The names `--screen` takes; the first is the default.
@@ -139,6 +141,28 @@ impl Args {
     }
 }
 
+/// What the bare argument of the command line (or the file the system hands over) names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenTarget {
+    /// The id of a deck under `show/` in the data folder.
+    Deck(String),
+    /// A `.show` file anywhere: it is read as a deck of its own.
+    File(PathBuf),
+}
+
+/// The thing the bare argument `arg` names: a file when it ends in `.show` or has a path in it,
+/// else the id of a deck (an id is made of letters, digits and hyphens).
+#[must_use]
+pub fn open_target(arg: &str) -> OpenTarget {
+    let arg = arg.trim();
+    let is_file = arg.to_ascii_lowercase().ends_with(".show") || arg.contains('/') || arg.contains('\\');
+    if is_file {
+        OpenTarget::File(PathBuf::from(arg))
+    } else {
+        OpenTarget::Deck(arg.to_string())
+    }
+}
+
 /// A slide number from 1.
 fn slide_number(v: &str) -> Result<usize, String> {
     match v.trim().parse::<usize>() {
@@ -235,3 +259,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "args_test.rs"]
+mod args_test;
