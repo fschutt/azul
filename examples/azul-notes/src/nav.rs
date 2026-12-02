@@ -465,6 +465,8 @@ pub(crate) fn sheet_row_of(tag: usize) -> Option<&'static SheetRow> {
 pub(crate) enum MoreAction {
     NewPage,
     NewNotebook,
+    /// A Markdown or text file becomes a page (the file picker; `arrive.rs`).
+    OpenFile,
     ExportPdf,
     ExportMarkdown,
     History,
@@ -488,11 +490,12 @@ pub(crate) enum MoreRow {
     Separator,
 }
 
-/// The rows, in the order File had them: New, Export, History, the palette and the keys, Options,
-/// About and Close.
-pub(crate) static MORE: [MoreRow; 13] = [
+/// The rows, in the order File had them: New and Open, Export, History, the palette and the keys,
+/// Options, About and Close.
+pub(crate) static MORE: [MoreRow; 14] = [
     MoreRow::Item { label: "aznotes-new-page", icon: "note_add", action: MoreAction::NewPage },
     MoreRow::Item { label: "aznotes-new-notebook", icon: "create_new_folder", action: MoreAction::NewNotebook },
+    MoreRow::Item { label: "aznotes-open-file", icon: "file_open", action: MoreAction::OpenFile },
     MoreRow::Separator,
     MoreRow::Item { label: "aznotes-export-pdf", icon: "picture_as_pdf", action: MoreAction::ExportPdf },
     MoreRow::Item { label: "aznotes-export-markdown", icon: "file_download", action: MoreAction::ExportMarkdown },
@@ -512,13 +515,22 @@ pub(crate) fn needs_page(action: MoreAction) -> bool {
     matches!(action, MoreAction::ExportPdf | MoreAction::ExportMarkdown | MoreAction::History)
 }
 
-/// The rows of the phone's sheet: the same list without the lines.
+/// Whether the phone's sheet lists `action`. The file picker answers on a desktop; on a phone it
+/// is the engine's open path (the system's picker and "Open with", WP-F's `set_open_handler`) that
+/// brings a file in, and until that is on master a row that does nothing would be a dead control.
+#[must_use]
+pub(crate) fn on_phone(action: MoreAction) -> bool {
+    !matches!(action, MoreAction::OpenFile)
+}
+
+/// The rows of the phone's sheet: the same list without the lines and without what a phone cannot
+/// do yet ([`on_phone`]).
 #[must_use]
 pub(crate) fn more_sheet_rows() -> Vec<(&'static str, &'static str, MoreAction)> {
     MORE.iter()
         .filter_map(|row| match row {
-            MoreRow::Item { label, icon, action } => Some((*label, *icon, *action)),
-            MoreRow::Separator => None,
+            MoreRow::Item { label, icon, action } if on_phone(*action) => Some((*label, *icon, *action)),
+            MoreRow::Item { .. } | MoreRow::Separator => None,
         })
         .collect()
 }

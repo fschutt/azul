@@ -127,6 +127,32 @@ impl Note {
         Some(note)
     }
 
+    /// The note of a text file that arrived from outside (dropped on the window, opened with the app,
+    /// shared to it): `text` is Markdown with or without a front matter, as `from_file` reads it;
+    /// `file_modified` is the file's own date where it has one. The note is NOT in the drive yet
+    /// (`saved` is empty and it is dirty), so its first save writes it; it was modified `now`.
+    #[must_use]
+    pub fn arrived(id: &str, notebook: &str, text: &str, file_modified: Option<u64>, now: u64) -> Note {
+        let (meta, doc) = markdown::parse_note(text, file_modified.unwrap_or(now));
+        let mut note = Note {
+            id: id.to_string(),
+            notebook: notebook.to_string(),
+            meta,
+            doc,
+            saved: String::new(),
+            moved_from: None,
+            dirty: true,
+            generation: 1,
+            file_modified: 0,
+            haystack: String::new(),
+            preview: String::new(),
+        };
+        note.show_front_matter_in_text();
+        note.adopt_text();
+        note.meta.modified = now.max(note.meta.created);
+        note
+    }
+
     /// The file this note is written as.
     #[must_use]
     pub fn to_file(&self) -> String {
@@ -983,6 +1009,48 @@ mod tests {
         assert!(text.contains("#planning") && text.contains("#work"), "inline tags: {text:?}");
         assert_eq!(n.display_title(), "Offsite agenda");
         assert_eq!(n.meta.tags, vec!["planning".to_string(), "work".to_string()]);
+    }
+
+    #[test]
+    fn a_file_that_arrives_is_a_new_unsaved_page_modified_now() {
+        let n = Note::arrived("n1", "Inbox", "Ideas\n\nbuy a #boat\n", Some(NOW - 30 * DAY), NOW);
+        assert_eq!(n.id, "n1");
+        assert_eq!(n.notebook, "Inbox");
+        assert_eq!(n.display_title(), "Ideas");
+        assert_eq!(n.meta.tags, vec!["boat".to_string()]);
+        // the file's own date is when the page was made, now is when it was last modified
+        assert_eq!(n.meta.created, NOW - 30 * DAY);
+        assert_eq!(n.meta.modified, NOW);
+        // not in the drive yet: the first save writes it
+        assert!(n.dirty);
+        assert!(n.saved.is_empty());
+        assert!(n.moved_from.is_none());
+        assert_eq!(n.generation, 1);
+        assert_ne!(n.to_file(), n.saved, "a save must find something to write");
+    }
+
+    #[test]
+    fn a_file_without_a_date_arrives_made_and_modified_now() {
+        let n = Note::arrived("n2", "Inbox", "Plain\n", None, NOW);
+        assert_eq!((n.meta.created, n.meta.modified), (NOW, NOW));
+    }
+
+    #[test]
+    fn a_file_with_a_front_matter_keeps_what_it_says() {
+        let file = "---\ntitle: Offsite agenda\ntags: [planning]\npinned: true\n---\n\n# Goals\n";
+        let n = Note::arrived("n3", "Work", file, Some(NOW - DAY), NOW);
+        assert_eq!(n.display_title(), "Offsite agenda");
+        assert!(n.meta.pinned);
+        assert!(n.has_tag("planning"));
+        let text = n.doc.plain_text().as_str().to_string();
+        assert!(text.starts_with("Offsite agenda"), "the title is the first line: {text:?}");
+    }
+
+    #[test]
+    fn an_empty_file_arrives_as_an_empty_page_that_is_still_written() {
+        let n = Note::arrived("n4", "Inbox", "", None, NOW);
+        assert!(n.dirty && n.saved.is_empty());
+        assert!(!n.to_file().is_empty(), "the front matter is written");
     }
 
     fn library() -> Library {

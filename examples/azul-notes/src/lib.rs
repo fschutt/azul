@@ -53,6 +53,7 @@ pub mod model;
 pub mod sample;
 pub mod store;
 mod actions;
+mod arrive;
 mod nav;
 mod ui;
 mod ui_frame;

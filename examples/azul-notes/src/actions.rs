@@ -24,6 +24,8 @@ pub(crate) enum Action {
     NewPage,
     /// The sheet that names a new notebook.
     NewNotebook,
+    /// The file picker: a Markdown or text file becomes a page.
+    OpenFile,
     /// Pin or unpin the open page.
     Pin,
     /// The open page's versions.
@@ -129,6 +131,7 @@ pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ac
                 error: String::new(),
             };
         }
+        Action::OpenFile => ui::open_file_dialog(app),
         Action::Pin => return ui::toggle_pin(info, app, s),
         Action::History => ui::show_history(info, app, s),
         Action::Trash => {

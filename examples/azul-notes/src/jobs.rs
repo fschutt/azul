@@ -15,9 +15,11 @@ use azul::{
     time::{Duration, SystemTimeDiff},
     vec::U8VecRef,
 };
+use azul_appkit::l10n::{t_args, Arg};
 use azul_storage::Drive;
 
 use crate::{
+    arrive::{self, Refusal},
     editor,
     model::{self, Note, Scope},
     store::{self, Job, Outcome, SaveJob},
@@ -328,6 +330,78 @@ pub fn new_note(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState) {
     open_note(info, app, state, &id);
     state.last_edit = Some(std::time::Instant::now());
     focus_editor_soon(info);
+}
+
+/// The words for a file that did not become a page: its name and the reason.
+fn refusal_words(name: &str, refusal: &Refusal) -> String {
+    match refusal {
+        Refusal::TooLarge { bytes } => t_args(
+            "aznotes-open-too-large",
+            &[
+                ("name", Arg::from(name)),
+                ("size", Arg::from(arrive::mebibytes(*bytes))),
+                ("limit", Arg::from(arrive::mebibytes(arrive::MAX_FILE_BYTES))),
+            ],
+        ),
+        Refusal::NotText => t_args("aznotes-open-not-text", &[("name", Arg::from(name))]),
+        Refusal::Unreadable(why) => t_args(
+            "aznotes-open-unreadable",
+            &[("name", Arg::from(name)), ("why", Arg::from(why.as_str()))],
+        ),
+    }
+}
+
+/// Text files arrive - dropped on the window, picked in File's "Open a file" and, once the engine's
+/// open handler is wired, sent by the system ("Open with", "Share to"): each becomes a page of the
+/// shown notebook (`arrive.rs` decides which files, how large, how many), the last one opens and
+/// all are saved. What was refused is named in the notice with its reason; nothing is cut.
+pub fn open_text_files(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, paths: &[std::path::PathBuf]) {
+    let now = azul_storage::time::now_unix();
+    let notebook = notebook_for_new(state);
+    let mut made: Vec<String> = Vec::new();
+    let mut said: Vec<String> = Vec::new();
+    for path in paths.iter().take(arrive::MAX_FILES) {
+        let name = arrive::file_label(path);
+        match arrive::read_page(path) {
+            Ok(page) => {
+                let id = new_note_id();
+                state
+                    .library
+                    .upsert(Note::arrived(&id, &notebook, &page.markdown, page.modified, now));
+                println!("AZNOTES_ARRIVED {id} {name}");
+                made.push(id);
+            }
+            Err(refusal) => {
+                eprintln!("AzNotes: {name} was not opened: {refusal:?}");
+                said.push(refusal_words(&name, &refusal));
+            }
+        }
+    }
+    if paths.len() > arrive::MAX_FILES {
+        said.push(t_args(
+            "aznotes-open-left-out",
+            &[
+                ("count", Arg::from(paths.len() - arrive::MAX_FILES)),
+                ("limit", Arg::from(arrive::MAX_FILES)),
+            ],
+        ));
+    }
+    if let Some(last) = made.last().cloned() {
+        // The pages are in the shown notebook; a tag's list, the Pinned list or the Trash does not
+        // hold them, so the notebook is shown instead.
+        if !matches!(state.query.scope, Scope::All | Scope::Notebook(_)) {
+            state.query.scope = Scope::Notebook(notebook);
+        }
+        state.query.search.clear();
+        state.overlay = Overlay::None;
+        state.screen = Screen::Notes;
+        open_note(info, app, state, &last);
+        for id in &made {
+            save_note(info, app, state, id, false);
+        }
+        said.insert(0, t_args("aznotes-opened", &[("count", Arg::from(made.len()))]));
+    }
+    state.notice = said.join("; ");
 }
 
 /// The first page the sidebar lists for the current query.

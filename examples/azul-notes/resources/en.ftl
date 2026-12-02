@@ -219,3 +219,17 @@ aznotes-status-pages = { $count ->
  }
 aznotes-exported-to = Exported to { $path }
 aznotes-export-failed = The export could not be written: { $why }
+aznotes-open-file = Open a file
+aznotes-open-dialog = Open a Markdown or text file
+aznotes-open-failed = No file was opened: { $why }
+aznotes-opened = { $count ->
+    [one] 1 page opened
+   *[other] { $count } pages opened
+ }
+aznotes-open-too-large = { $name } is too large ({ $size } MiB; the limit is { $limit } MiB)
+aznotes-open-not-text = { $name } is not a text file
+aznotes-open-unreadable = { $name } could not be read: { $why }
+aznotes-open-left-out = { $count ->
+    [one] 1 more file was left out (at most { $limit } at once)
+   *[other] { $count } more files were left out (at most { $limit } at once)
+ }

@@ -16,8 +16,9 @@ use azul::{
         TextInputOnVirtualKeyDownCallbackType, Update,
     },
     css::{DarkLightMode, EventFilter},
+    dialog::{FileDialog, FileOpenResult},
     dom::{Dom, VirtualKeyCode},
-    option::OptionDarkLightMode,
+    option::{OptionDarkLightMode, OptionFileTypeList, OptionString},
     shells::{ShellCommandPalette, ShellEmptyState, ShellPaletteCommand, ShellThemeAccent, ShellThemeScope},
     str::String as AzString,
     vec::StringVec,
@@ -37,7 +38,7 @@ use azul_appkit::{
 
 use crate::{
     actions::{self, Action},
-    editor, ids, jobs,
+    arrive, editor, ids, jobs,
     look::{self, Look, TextSize},
     model::{self, Scope},
     store::Job,
@@ -202,14 +203,18 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
     })
 }
 
-/// Files dropped on the window: images go into the open note, after the
-/// block the caret was last in.
+/// Files dropped on the window: text files (Markdown, plain text) become pages of the shown
+/// notebook, images go into the open note, after the block the caret was last in.
 extern "C" fn on_dropped_file(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let files: Vec<PathBuf> = info
+    let dropped: Vec<PathBuf> = info
         .get_dropped_files()
         .as_ref()
         .iter()
         .map(|f| PathBuf::from(f.as_str()))
+        .collect();
+    let (texts, rest): (Vec<PathBuf>, Vec<PathBuf>) = dropped.into_iter().partition(|p| arrive::is_text_file(p));
+    let images: Vec<PathBuf> = rest
+        .into_iter()
         .filter(|p| {
             p.extension()
                 .and_then(|e| e.to_str())
@@ -221,21 +226,68 @@ extern "C" fn on_dropped_file(mut data: RefAny, mut info: CallbackInfo) -> Updat
                 })
         })
         .collect();
-    if files.is_empty() {
+    if texts.is_empty() && images.is_empty() {
         return Update::DoNothing;
     }
     with_state(&mut data, &mut info, |s, info, app| {
+        if !texts.is_empty() {
+            jobs::open_text_files(info, app, s, &texts);
+            // the pages are the main view: a phone's drawer gives way to them
+            s.sidebar = azul_appkit::form::after_choice(s.sidebar, ui_frame::phone_now(s));
+        }
+        if images.is_empty() {
+            return Update::RefreshDom;
+        }
         let Some(note) = s.open_note() else {
-            return Update::DoNothing;
+            return Update::RefreshDom;
         };
         let job = Job::Import {
             id: note.id.clone(),
             prefix: note.assets_prefix(),
-            sources: files,
+            sources: images,
             at: s.editor.caret_block,
         };
         jobs::spawn(info, app, s, job);
-        Update::DoNothing
+        Update::RefreshDom
+    })
+}
+
+/// File's "Open a file": the system's file picker, then the arrival of what was picked.
+pub(crate) fn open_file_dialog(data: &RefAny) {
+    let _request = FileDialog::open_file(
+        label("aznotes-open-dialog"),
+        OptionString::None,
+        OptionFileTypeList::None,
+        data.clone(),
+        on_file_picked,
+    );
+}
+
+/// The picker answered: a file arrives as a page; no file picked is a cancel (silent) or a refusal
+/// by the system, which the status line names.
+extern "C" fn on_file_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
+    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
+        return Update::DoNothing;
+    };
+    let why = picked.error.into_option().map(|e| e.as_str().to_string());
+    let path = picked
+        .path
+        .into_option()
+        .map(|p| PathBuf::from(p.as_string().as_str()));
+    with_state(&mut data, &mut info, |s, info, app| match path {
+        Some(path) => {
+            jobs::open_text_files(info, app, s, &[path]);
+            s.sidebar = azul_appkit::form::after_choice(s.sidebar, ui_frame::phone_now(s));
+            Update::RefreshDom
+        }
+        None => match why {
+            Some(why) => {
+                s.notice = t_args("aznotes-open-failed", &[("why", Arg::from(why))]);
+                Update::RefreshDom
+            }
+            // cancelled
+            None => Update::DoNothing,
+        },
     })
 }
 
@@ -432,7 +484,7 @@ pub(crate) fn export_markdown(data: &mut RefAny, info: &mut CallbackInfo) -> Upd
 fn export_bytes(data: &mut RefAny, name: &str, mime: &str, bytes: Vec<u8>, kind: &str) -> Update {
     let len = bytes.len();
     if !azul_appkit::form::touch_platform() {
-        if azul::dialog::FileDialog::save_bytes(name, mime, bytes) {
+        if FileDialog::save_bytes(name, mime, bytes) {
             println!("AZNOTES_EXPORTED {kind} {len}");
         }
         return Update::DoNothing;
