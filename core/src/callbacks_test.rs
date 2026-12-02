@@ -1544,6 +1544,110 @@ mod size_query_tests {
         assert!(upper.flips_at(LogicalSize::new(1024.1, 600.0)));
     }
 
+    /// A raw read of the window's size is a dependency the engine can see. The layout callback computes with the exact size, so
+    /// EVERY other size must rebuild what it returned - the two bounds `window_width_between(w, w)` records - and not only a size
+    /// that crosses a breakpoint or turns the window on its side, which was all a raw read ever caused: 1280 x 800 -> 914 x 411
+    /// (both landscape, no breakpoint between) re-flowed a DOM built for the desktop and never called the callback again.
+    #[test]
+    fn a_raw_read_of_the_size_is_a_dependency_on_the_exact_size() {
+        let rd = Rd::new();
+        let rd = rd.ref_data();
+        let _ = drain();
+
+        let info = info_at(&rd, 1280.0, 800.0);
+        assert_eq!((info.get_window_width(), info.get_window_height()), (1280.0, 800.0));
+        let (recorded, overflowed) = drain();
+        assert!(!overflowed);
+        let flips = |width: f32, height: f32| recorded.iter().any(|q| q.flips_at(LogicalSize::new(width, height)));
+        assert!(!flips(1280.0, 800.0), "the size it read: nothing to rebuild");
+        assert!(flips(914.0, 411.0), "a size of the same orientation that crosses no breakpoint");
+        assert!(flips(1279.0, 800.0) && flips(1281.0, 800.0), "a pixel of width either way");
+        assert!(flips(1280.0, 799.0) && flips(1280.0, 801.0), "a pixel of height either way");
+        assert!(flips(0.0, 0.0) && flips(1.0e9, 1.0e9), "any size at all");
+    }
+
+    /// Each axis is its own dependency: a callback that read only the width is not rebuilt for a change of the height.
+    #[test]
+    fn a_raw_read_of_one_axis_depends_on_that_axis_alone() {
+        let rd = Rd::new();
+        let rd = rd.ref_data();
+        let _ = drain();
+
+        let _ = info_at(&rd, 1280.0, 800.0).get_window_width();
+        let (width_only, _) = drain();
+        assert!(!width_only.iter().any(|q| q.flips_at(LogicalSize::new(1280.0, 411.0))), "the height was never read");
+        assert!(width_only.iter().any(|q| q.flips_at(LogicalSize::new(914.0, 800.0))));
+
+        let _ = info_at(&rd, 1280.0, 800.0).get_window_height();
+        let (height_only, _) = drain();
+        assert!(!height_only.iter().any(|q| q.flips_at(LogicalSize::new(914.0, 800.0))), "the width was never read");
+        assert!(height_only.iter().any(|q| q.flips_at(LogicalSize::new(1280.0, 411.0))));
+    }
+
+    /// A layout that reads the size in a dozen places asks one question per axis, not a dozen: the recording has a cap (past it
+    /// the engine rebuilds for every resize), and a raw read must not run into it by asking the same thing again.
+    #[test]
+    fn reading_the_size_again_and_again_records_each_question_once() {
+        let rd = Rd::new();
+        let rd = rd.ref_data();
+        let _ = drain();
+
+        let info = info_at(&rd, 1280.0, 800.0);
+        for _ in 0..400 {
+            let _ = (info.get_window_width(), info.get_window_height(), info.window_width_less_than(600.0));
+        }
+        let (recorded, overflowed) = drain();
+        assert!(!overflowed, "four hundred reads are not four hundred dependencies");
+        assert_eq!(recorded.len(), 5, "the two bounds of each axis and the one threshold: {recorded:?}");
+    }
+
+    /// A size that is no number cannot be a bound a later size is compared with: it is a dependency that flips at every size.
+    #[test]
+    fn a_raw_read_of_a_size_that_is_no_number_flips_at_every_size() {
+        let rd = Rd::new();
+        let rd = rd.ref_data();
+        let _ = drain();
+
+        let _ = info_at(&rd, f32::NAN, f32::NAN).get_window_width();
+        let (recorded, _) = drain();
+        assert!(recorded.iter().any(|q| q.flips_at(LogicalSize::new(1280.0, 800.0))));
+        assert!(recorded.iter().any(|q| q.flips_at(LogicalSize::new(0.0, 0.0))));
+    }
+
+    /// The cheap way to decide between layouts stays cheap: a threshold answer flips only where it is crossed, and a raw read
+    /// (above) flips at every size.
+    #[test]
+    fn a_threshold_query_flips_only_where_it_is_crossed() {
+        let rd = Rd::new();
+        let rd = rd.ref_data();
+        let _ = drain();
+
+        let info = info_at(&rd, 1280.0, 800.0);
+        let _ = info.window_width_less_than(600.0) || info.window_height_less_than(500.0);
+        let (recorded, _) = drain();
+        let flips = |width: f32, height: f32| recorded.iter().any(|q| q.flips_at(LogicalSize::new(width, height)));
+        assert!(!flips(1100.0, 700.0), "a smaller desktop window: the DOM it has is re-flowed");
+        assert!(!flips(600.0, 500.0), "the limits belong to the desktop (strict <)");
+        assert!(flips(914.0, 411.0), "short: a phone on its side");
+        assert!(flips(411.0, 914.0), "narrow: a phone upright");
+    }
+
+    /// `viewport_bigger_than` said the layout callback is re-run when the size changes, and recorded nothing: the DOM built for
+    /// a wide window stayed when the window was made narrow within one orientation.
+    #[test]
+    fn viewport_bigger_than_is_a_recorded_threshold_query() {
+        let rd = Rd::new();
+        let rd = rd.ref_data();
+        let _ = drain();
+
+        assert!(info_at(&rd, 1280.0, 800.0).viewport_bigger_than(720.0));
+        let (recorded, _) = drain();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].op, SizeQueryOp::GreaterThan);
+        assert!(!recorded[0].flips_at(LogicalSize::new(1000.0, 800.0)));
+        assert!(recorded[0].flips_at(LogicalSize::new(700.0, 800.0)), "narrower than the width it asked about");
+    }
+
     #[test]
     fn drain_resets_the_recording() {
         let rd = Rd::new();

@@ -245,8 +245,8 @@ for mode in "${mode_list[@]}"; do
       n=$((n + 1)); adb exec-out screencap -p >"$d/a11y-live/$(printf '%02d' "$n")-$set.png" 2>/dev/null || true
     done
     a11y_reset
-    # THE LANGUAGE, flipped for real under the running app (E11): the scenario scripts/ci/a11y/language_live_system.json scrolls AzWidgets to the
-    # 'Words: the system's language' block, takes the engine's picture, says A11Y_LANG_READY in the log and waits; meanwhile this script takes the
+    # THE LANGUAGE, flipped for real under the running app (E11): the scenario scripts/ci/a11y/language_live_system.json takes the engine's pictures of
+    # AzWidgets (the top of the page, the 'Words: the system's language' block), goes back to the top, says A11Y_LANG_READY in the log and waits; meanwhile this script takes the
     # device's picture, changes the app's language with `cmd locale set-app-locales` (API 33+, the path of the person's per-app language) while the app
     # stays in front, takes the device's picture again and puts English back. The scenario then ASSERTS the German words are in the window (no restart)
     # and takes its second picture. The scenario is outside examples/*/e2e/ on purpose: the matrix runs of everybody would run it with nobody flipping.
