@@ -104,6 +104,7 @@ use super::{
     roving,
     sidebar_layout::{
         chrome_text_cap, column_width, controls_height, sidebar_edge, swipe_opens_at, Edge, SidebarColumnWidth,
+        EXPANDED_WIDTH_DEFAULT_REM, EXPANDED_WIDTH_MAX_PERCENT,
         BUILT_FOR, TOUCH_PLATFORM,
         INDENT_PER_DEPTH, MAX_DEPTH, MAX_QUICK_ACTIONS, MAX_ROWS, MAX_STATUSES,
         RAIL_BUTTON_DESKTOP, RAIL_BUTTON_PHONE, RAIL_ICON_PX, RAIL_SLOP, RAIL_STATUS_PX,
@@ -2343,6 +2344,16 @@ fn foot_row(ctx: &Ctx, icon_name: &str, label: &str, class: &'static str, ev: Si
     on(node, EventFilter::Hover(HoverEventFilter::Click), ctx.part(ev), on_part_click)
 }
 
+/// The width declarations of an expanded desktop sidebar whose width the app did not choose: [`EXPANDED_WIDTH_DEFAULT_REM`] rem, never
+/// less than its width in px at the default text size and never more than [`EXPANDED_WIDTH_MAX_PERCENT`] of the frame (the page keeps
+/// its room at a large text size; in a frame so narrow that the share is less than the minimum, the minimum wins).
+fn default_width_css(col: SidebarColumnWidth) -> String {
+    format!(
+        "width: {EXPANDED_WIDTH_DEFAULT_REM}rem; min-width: {}px; max-width: {EXPANDED_WIDTH_MAX_PERCENT}%;",
+        col.px
+    )
+}
+
 /// The width declarations of a column.
 fn width_css(col: SidebarColumnWidth) -> String {
     if col.percent > 0.0 {
@@ -2477,12 +2488,15 @@ fn build(sb: Sidebar) -> Dom {
     } else {
         "overflow: hidden;"
     };
+    // the default width of an expanded desktop sidebar grows with the system's text size; a width the app chose (a user's drag) is in px
+    let grows_with_text =
+        state == SidebarState::Expanded && !phone && !(expanded_width.is_finite() && expanded_width > 0.0);
     let mut root_css = format!(
         "display: flex; flex-direction: column; flex-shrink: 0; flex-grow: 0; height: 100%; box-sizing: border-box; \
          {overflow} position: relative; font-size: 13px; user-select: none; \
          {}: 1px solid system:separator; {} {} {}",
         edge.inner_border(),
-        width_css(col),
+        if grows_with_text { default_width_css(col) } else { width_css(col) },
         // the column slides between its states (a transition of the width: it needs a width in px
         // on both sides, see `frame_width`; where the engine does not tween, the width jumps)
         if col.percent > 0.0 { "" } else { "animation: width 200ms ease-out;" },
