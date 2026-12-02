@@ -75,7 +75,7 @@ pub(crate) fn mime_of(path: &Path) -> Option<&'static str> {
 /// The request that hands the file at `path` to the share sheet, `title` being what the sheet calls it.
 #[must_use]
 pub(crate) fn request_for(path: &Path, title: &str) -> ShareRequest {
-    let mut item = ShareItem::file(&path.to_string_lossy());
+    let mut item = ShareItem::file(&*path.to_string_lossy());
     if let Some(mime) = mime_of(path) {
         item = item.with_mime(mime);
     }
