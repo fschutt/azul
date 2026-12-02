@@ -521,7 +521,8 @@ extern "C" fn on_run_back(mut data: RefAny, mut info: CallbackInfo) -> Update {
 extern "C" fn on_run_post(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_erp(&mut data, &mut info, |s, _info| {
         let year = s.state.run_year;
-        println!("AZERP_EXPORTED {}", s.state.post_run(year));
+        let key = s.state.post_run(year);
+        super::share::share_out(&key);
     })
 }
 

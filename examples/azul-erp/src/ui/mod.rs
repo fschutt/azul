@@ -26,6 +26,7 @@ pub mod location;
 pub mod panels;
 pub mod preview;
 pub mod ribbon;
+pub mod share;
 pub mod sheet;
 pub mod sidebar;
 pub mod states;
@@ -306,7 +307,7 @@ fn loaded(s: &mut Erp, outcomes: &[FileOutcome]) {
         states::load_sample(s);
     }
     if let Some((name, text)) = s.pending_import.take() {
-        s.state.start_import(&name, &text);
+        share::open_in(s, &name, text.as_bytes());
     }
     println!("AZERP_READY {}", s.state.book.assets.len());
 }
@@ -345,11 +346,7 @@ fn import_read(s: &mut Erp, outcomes: &[FileOutcome]) {
     for outcome in outcomes {
         if let FileOutcome::Got { key, result } = outcome {
             match result {
-                Ok(Some(bytes)) => {
-                    let text = String::from_utf8_lossy(bytes);
-                    s.state.start_import(key, &text);
-                    println!("AZERP_IMPORT_PREVIEW {key}");
-                }
+                Ok(Some(bytes)) => share::open_in(s, key, bytes),
                 Ok(None) => {
                     s.state.notice = t_args("azerp-file-missing", &[("key", Arg::from(key))])
                 }
@@ -568,10 +565,13 @@ pub(crate) fn run_action(s: &mut Erp, kind: &ActionKind, params: &Params) {
         ActionKind::Named(name) => {
             let id = params.get("id").cloned().unwrap_or_default();
             match name.as_str() {
-                "export_csv" => println!("AZERP_EXPORTED {}", s.state.export_register()),
+                "export_csv" => {
+                    let key = s.state.export_register();
+                    share::share_out(&key);
+                }
                 "export_schedule" => {
                     if let Some(key) = s.state.export_schedule(&id) {
-                        println!("AZERP_EXPORTED {key}");
+                        share::share_out(&key);
                     }
                 }
                 "check_in" => s.state.check_in(&id),

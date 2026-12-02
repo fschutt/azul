@@ -609,11 +609,18 @@ impl State {
         self.notice = t_args("azerp-deleted", &[("number", Arg::from(number))]);
     }
 
+    /// A file leaves the app: `csv` into the data tree under `key` (`erp/exports/<name>.csv`: the
+    /// user's ruling, exports go INTO the tree). The ONE place an export is written; the window
+    /// hands the key on ([`crate::ui::share::share_out`]).
+    fn write_export(&mut self, key: &str, csv: String) {
+        self.queue.put(key.to_string(), csv.into_bytes());
+    }
+
     /// The register as CSV into `erp/exports/assets-<today>.csv`; its key.
     pub fn export_register(&mut self) -> String {
         let key = store::export_key(&format!("assets-{}.csv", model::format_date(self.today)));
         let csv = csv_io::export_assets(&self.book, self.today);
-        self.queue.put(key.clone(), csv.into_bytes());
+        self.write_export(&key, csv);
         self.notice = t_args("azerp-exported-register", &[("key", Arg::from(&key))]);
         key
     }
@@ -638,7 +645,7 @@ impl State {
             model::format_date(self.today)
         ));
         let csv = csv_io::export_schedule(a);
-        self.queue.put(key.clone(), csv.into_bytes());
+        self.write_export(&key, csv);
         self.notice = t_args("azerp-exported-schedule", &[("key", Arg::from(&key))]);
         Some(key)
     }
@@ -675,10 +682,7 @@ impl State {
             .collect();
         let total: i64 = lines.iter().map(|l| l.3).sum();
         let key = store::export_key(&format!("depreciation-run-{year}.csv"));
-        self.queue.put(
-            key.clone(),
-            csv_io::export_journal(&lines, year).into_bytes(),
-        );
+        self.write_export(&key, csv_io::export_journal(&lines, year));
         self.run_step = 0;
         self.notice = t_args(
             "azerp-run-posted",
