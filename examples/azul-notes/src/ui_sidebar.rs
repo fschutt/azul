@@ -301,6 +301,7 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
                         return Update::DoNothing;
                     };
                     jobs::open_note(info, app, s, &id);
+                    s.notice.clear();
                     // the page is what the phone shows now: the drawer gives way to it
                     s.sidebar = after_choice(s.sidebar, phone);
                 }

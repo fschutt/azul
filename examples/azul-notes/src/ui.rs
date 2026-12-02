@@ -353,6 +353,9 @@ fn text_return(update: Update) -> OnTextInputReturn {
     }
 }
 
+/// The folder of the data root a phone's exports are written into.
+const EXPORTS_FOLDER: &str = "exports";
+
 /// A file name for an export of `title`.
 fn export_name(title: &str, extension: &str) -> String {
     let base: String = title
@@ -402,27 +405,55 @@ pub(crate) fn export_pdf(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
         eprintln!("[aznotes] the PDF export produced no bytes");
         return Update::DoNothing;
     }
-    let len = bytes.len();
-    if azul::dialog::FileDialog::save_bytes(name.as_str(), "application/pdf", bytes) {
-        println!("AZNOTES_EXPORTED pdf {len}");
-    }
-    Update::DoNothing
+    export_bytes(data, name.as_str(), "application/pdf", bytes, "pdf")
 }
 
 /// The open note's file as it is on disk (front matter and Markdown).
 pub(crate) fn export_markdown(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
-    with_state(data, info, |s, info, _| {
+    let mut file: Option<(String, Vec<u8>)> = None;
+    let update = with_state(data, info, |s, info, _| {
         let _ = editor::sync(s, info);
-        let Some(note) = s.open_note() else {
-            return Update::DoNothing;
-        };
-        let bytes = note.to_file().into_bytes();
-        let len = bytes.len();
-        if azul::dialog::FileDialog::save_bytes(export_name(note.display_title(), "md").as_str(), "text/markdown", bytes) {
-            println!("AZNOTES_EXPORTED md {len}");
+        if let Some(note) = s.open_note() {
+            file = Some((export_name(note.display_title(), "md"), note.to_file().into_bytes()));
         }
         Update::DoNothing
-    })
+    });
+    match file {
+        Some((name, bytes)) => export_bytes(data, &name, "text/markdown", bytes, "md"),
+        None => update,
+    }
+}
+
+/// How an export reaches the user: ONE function, so that every export does the same. A desktop shows
+/// the save dialog. A phone has none (`FileDialog::save_bytes` answers false there): the file is
+/// written into `<data>/exports` and the status line says where. WP-F's `CallbackInfo::share` (the
+/// phone's share sheet, `can_share`) joins this function's phone half when it is on master: one
+/// small change, here.
+fn export_bytes(data: &mut RefAny, name: &str, mime: &str, bytes: Vec<u8>, kind: &str) -> Update {
+    let len = bytes.len();
+    if !azul_appkit::form::touch_platform() {
+        if azul::dialog::FileDialog::save_bytes(name, mime, bytes) {
+            println!("AZNOTES_EXPORTED {kind} {len}");
+        }
+        return Update::DoNothing;
+    }
+    let Some(mut guard) = data.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    let s = &mut *guard;
+    let dir = s.root.join(EXPORTS_FOLDER);
+    let path = dir.join(name);
+    match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, &bytes)) {
+        Ok(()) => {
+            println!("AZNOTES_EXPORTED {kind} {len} {}", path.display());
+            s.notice = t_args("aznotes-exported-to", &[("path", Arg::from(path.display().to_string()))]);
+        }
+        Err(e) => {
+            eprintln!("[aznotes] the export {} could not be written: {e}", path.display());
+            s.notice = t_args("aznotes-export-failed", &[("why", Arg::from(e.to_string()))]);
+        }
+    }
+    Update::RefreshDom
 }
 
 // ==== Sheets over the window ====

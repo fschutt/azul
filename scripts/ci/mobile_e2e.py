@@ -825,7 +825,63 @@ def e2e_session(args):
         device_shot(s, "code-sheet")
         s.check("the status bar's Problems opens the panel at Problems (AZCODE_PANEL_TAB problems)", bool(problems) and "problems" in panel, f"at {problems}, printed {panel}")
 
-    scripts = {"paint": s_script_paint, "writer": s_script_writer, "maps": s_script_maps, "meet": s_script_meet, "code": s_script_code}
+    def s_script_notes(s):
+        """AzNotes on a phone (a WRITING app on the widget family, WP-B): the first start has no data; the app's own op loads the sample (a phone has no
+        command line); the page is the whole main view; a REAL tap into the text raises the soft keyboard; the frame ends where the keyboard begins (the
+        status line stays in sight); the input method types into the page; the rail's last button, New page, makes a page; the drawer opens beside the rail
+        and pushes the page aside; a row of the pages section opens its page and the drawer closes."""
+        dev.settle(8.0)
+        device_shot(s, "notes-first-start")
+        engine_frame(s, "notes-engine-first-start")
+        s.check("the keyboard is down at the first start", not dev.ime_shown(), "")
+        loaded = srv.op("aznotes_load_sample", timeout=60)
+        s.note(f"the sample op answered {json.dumps(loaded)[:160]}")
+        dev.settle(5.0)
+        device_shot(s, "notes-sample")
+        s.check("the sample library is read: its first page is in the accessibility tree", tree_says("Offsite agenda"), "")
+        height0 = (find_key(srv.op("get_state"), "logical_height") or 0)
+        at = tap_node(s, "#__aznotes_note-body")
+        if not at:
+            w, h = dev.dims
+            dev.tap(int(w * 0.5), int(h * 0.4))
+        dev.settle(2.0)
+        up = dev.ime_shown()
+        device_shot(s, "notes-keyboard-up")
+        s.check("a real tap into the page raises the soft keyboard", up, "the window system says " + ("shown" if up else "hidden"))
+        footer = srv.op("get_node_layout", selector="#__aznotes_footer", timeout=30)
+        box = find_key(footer, "screen_rect") or find_key(footer, "rect")
+        bottom = (box["y"] + box["height"]) if isinstance(box, dict) else None
+        s.check("the status line stands above the keyboard (the frame ends where the keyboard begins)",
+                bottom is not None and bool(height0) and bottom < height0 * 0.75, f"its bottom is at {bottom} dp, the window is {height0} dp high")
+        dev.sh("input text hello")
+        dev.settle(2.0)
+        device_shot(s, "notes-typed")
+        engine_frame(s, "notes-engine-typed")
+        s.check("the typed text 'hello' is in the accessibility tree", tree_says("hello"), "")
+        dev.back()
+        dev.settle(1.0)
+        s.check("Back takes the keyboard down", not dev.ime_shown(), "")
+        # the rail's last button is New page (nearest the thumb)
+        last = tap_node(s, ".__azul-native-sidebar-quick-button:last-child")
+        s.note(f"the rail's last quick-access button is at {last}")
+        dev.settle(2.0)
+        device_shot(s, "notes-new-page")
+        s.check("the rail's last button made a page (the location names it Untitled)", tree_says("Untitled"), "", required=False)
+        # the drawer
+        toggle = tap_node(s, ".__azul-native-sidebar-toggle")
+        s.check("the server names the sidebar's toggle with a box", bool(toggle), str(toggle))
+        dev.settle(2.0)
+        device_shot(s, "notes-drawer")
+        s.check("the drawer shows the notebooks", tree_says("Notebooks"), "")
+        row = find_named("Packing list")
+        s.check("the pages section names the page 'Packing list'", bool(row), str(row))
+        if row:
+            dev.tap(*row)
+            dev.settle(2.0)
+        device_shot(s, "notes-page-chosen")
+        s.check("choosing a page closes the drawer", not tree_says("Notebooks"), "")
+
+    scripts = {"paint": s_script_paint, "writer": s_script_writer, "maps": s_script_maps, "meet": s_script_meet, "code": s_script_code, "notes": s_script_notes}
     if args.script and args.platform == "android":
         run.step(f"e40-script-{args.script}", f"the scripted check of the {args.script} app", scripts[args.script])
 
@@ -1175,7 +1231,7 @@ def main(argv):
     ap.add_argument("--server-timeout", type=int, default=60)
     ap.add_argument("--logical-scale", type=float, default=0.0, help="device pixels per logical pixel of the window (the touch ops take logical pixels)")
     ap.add_argument("--audit-only", action="store_true", help="the phone-fit session of any app: frames, the layout audit in both orientations, the dark mode, --script")
-    ap.add_argument("--script", choices=["", "paint", "writer", "maps", "meet", "code"], default="", help="the scripted check of one app (Android)")
+    ap.add_argument("--script", choices=["", "paint", "writer", "maps", "meet", "code", "notes"], default="", help="the scripted check of one app (Android)")
     args = ap.parse_args(argv)
     run = e2e_session(args)
     failed = [s.name for s in run.steps if not s.ok]

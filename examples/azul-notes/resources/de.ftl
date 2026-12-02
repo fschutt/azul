@@ -217,3 +217,5 @@ aznotes-status-pages = { $count ->
     [one] 1 Seite
    *[other] { $count } Seiten
  }
+aznotes-exported-to = Exportiert nach { $path }
+aznotes-export-failed = Der Export konnte nicht geschrieben werden: { $why }

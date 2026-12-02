@@ -295,7 +295,8 @@ pub struct AppState {
     pub library: Library,
     /// The first load answered.
     pub loaded: bool,
-    /// An error or notice over the list.
+    /// A notice the status line shows instead of the status (an export's place, a file changed on disk, a read
+    /// that failed): the next edit or command clears it.
     pub notice: String,
     pub query: Query,
     /// The open note's id.
@@ -361,6 +362,8 @@ impl AppState {
         }
         self.last_edit = Some(Instant::now());
         self.status = Status::Editing;
+        // what the status line said about something else (an export, a file changed on disk) is old now
+        self.notice.clear();
     }
 
     /// The local time's offset from UTC, seconds (the list's days).

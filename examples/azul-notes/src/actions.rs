@@ -113,8 +113,9 @@ pub(crate) fn run(data: &mut RefAny, info: &mut CallbackInfo, action: Action) ->
 
 #[allow(clippy::too_many_lines)] // one match: a command, its effect
 pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, action: Action) -> Update {
-    // whatever a phone's sheet showed is answered now
+    // whatever a phone's sheet showed is answered now, and the status line's old notice is read
     s.sheet = None;
+    s.notice.clear();
     let phone = ui_frame::phone_now(s);
     match action {
         Action::NewPage => {

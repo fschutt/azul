@@ -1601,7 +1601,8 @@ class CodeScriptTests(unittest.TestCase):
 
     def test_the_script_is_registered_and_selectable(self):
         self.assertIn('"code": s_script_code', self.TEXT)
-        self.assertIn('choices=["", "paint", "writer", "maps", "meet", "code"]', self.TEXT)
+        start = self.TEXT.index('choices=["", "paint"')
+        self.assertIn('"code"', self.TEXT[start:start + 120])   # (the list grows with every app that has a script: AzNotes' follows)
 
     def test_the_audit_names_the_script_after_the_apk(self):
         self.assertIn("AzCode-*) ascript=code", self.SHELL)
@@ -1626,6 +1627,33 @@ class CodeScriptTests(unittest.TestCase):
         for name in names:
             self.assertIn(f'"{name}": s_script_{name}', table, name)
 
+
+
+class NotesScriptTests(unittest.TestCase):
+    """The audit script of AzNotes (mobile_e2e.py s_script_notes, WP-B 2026-12-02): the sample op, a real tap into the page raises the keyboard, the frame ends
+    where the keyboard begins, the input method types, the rail's last button, the drawer, a page row"""
+
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+    SHELL = (Path(__file__).resolve().parent / "android_qa.sh").read_text(encoding="utf-8")
+
+    def test_the_script_is_registered_and_selectable(self):
+        self.assertIn('"notes": s_script_notes', self.TEXT)
+        start = self.TEXT.index('choices=["", "paint"')
+        self.assertIn('"notes"', self.TEXT[start:start + 140])
+
+    def test_the_audit_names_the_script_after_the_apk(self):
+        self.assertIn("AzNotes-*) ascript=notes", self.SHELL)
+
+    def test_the_script_loads_the_sample_through_the_apps_op_and_uses_the_apps_ids(self):
+        body = self.TEXT[self.TEXT.index("def s_script_notes(s):"):self.TEXT.index('scripts = {"paint"')]
+        self.assertIn('srv.op("aznotes_load_sample"', body)
+        for selector in ("#__aznotes_note-body", "#__aznotes_footer", ".__azul-native-sidebar-quick-button:last-child", ".__azul-native-sidebar-toggle"):
+            self.assertIn(selector, body, selector)
+
+    def test_the_keyboard_and_the_typing_use_the_device_not_the_server(self):
+        body = self.TEXT[self.TEXT.index("def s_script_notes(s):"):self.TEXT.index('scripts = {"paint"')]
+        self.assertIn("dev.ime_shown()", body)
+        self.assertIn('dev.sh("input text hello")', body)
 
 class LocaleStepTests(unittest.TestCase):
     """The language step of the audit ends with a cold start back in English: the engine does not read the language while it runs, so without it every step after the
