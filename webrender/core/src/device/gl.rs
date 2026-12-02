@@ -1179,6 +1179,12 @@ pub struct Experiments {
     pub tf_quad: bool,
     /// The scissor test is never switched on.
     pub scissor_off: bool,
+    /// The quads of the textured quad program read their transform from the palette as before, and a transform id of 0 gets identity matrices instead.
+    pub txt_tid_identity: bool,
+    /// ... and a transform id of 0 is fetched as id 1 instead.
+    pub txt_tid_one: bool,
+    /// `dbg_N`: the textured quad's pixels show, as colour (red, green, blue = three values scaled to 0..1), what its vertex stage computed (a flat varying): see `apply_to_text`.
+    pub dbg: u8,
 }
 
 impl Experiments {
@@ -1221,6 +1227,9 @@ impl Experiments {
                 "txt_no_aa" => e.txt_no_aa = true,
                 "tf_quad" => e.tf_quad = true,
                 "scissor_off" => e.scissor_off = true,
+                "txt_tid_identity" => e.txt_tid_identity = true,
+                "txt_tid_one" => e.txt_tid_one = true,
+                w if w.starts_with("dbg_") => e.dbg = w[4..].parse().unwrap_or(0),
                 _ => {}
             }
         }
@@ -1248,6 +1257,9 @@ impl Experiments {
             || self.txt_seg_invalid
             || self.txt_no_aa
             || self.tf_quad
+            || self.txt_tid_identity
+            || self.txt_tid_one
+            || self.dbg != 0
     }
 
     /// The shader source with the text switches applied.
@@ -1259,6 +1271,7 @@ impl Experiments {
             source.contains("// shader: ps_quad_textured") && source.contains("#define WR_VERTEX_SHADER");
         let mut out = String::with_capacity(source.len());
         let mut skipping_block = false;
+        let mut in_pattern_fragment = false;
         for line in source.lines() {
             let trimmed = line.trim_start();
             if skipping_block {
@@ -1348,8 +1361,49 @@ impl Experiments {
             if textured_quad_fragment && self.txt_quad_alpha && trimmed.starts_with("oFragColor = output_color;") {
                 text = "    oFragColor = (v_flags.x != 0) ? vec4(0.0, 0.5, 0.0, 0.5) : vec4(0.5, 0.0, 0.5, 0.5);".to_owned();
             }
+            if textured_quad_vertex && self.txt_tid_identity && trimmed.starts_with("Transform transform = fetch_transform(qh.transform_id);") {
+                text = "    Transform transform = fetch_transform(qh.transform_id);\n    if (qh.transform_id == 0) { transform.m = mat4(1.0); transform.inv_m = mat4(1.0); }".to_owned();
+            }
+            if textured_quad_vertex && self.txt_tid_one && trimmed.starts_with("Transform transform = fetch_transform(qh.transform_id);") {
+                text = "    Transform transform = fetch_transform(qh.transform_id == 0 ? 1 : qh.transform_id);".to_owned();
+            }
+            if textured_quad_fragment && self.dbg != 0 {
+                // `ps_quad.glsl`'s `main` comes before `pattern_fragment` (and before the declaration of `v_dbg`): the colour is set where the pattern returns it.
+                if trimmed.starts_with("vec4 pattern_fragment(vec4 color) {") {
+                    text = format!("flat in highp vec4 v_dbg;\n{text}");
+                    in_pattern_fragment = true;
+                } else if in_pattern_fragment && trimmed.starts_with("return color;") {
+                    text = "    return vec4(clamp(v_dbg.rgb, 0.0, 1.0), 1.0);".to_owned();
+                    in_pattern_fragment = false;
+                }
+            }
             out.push_str(&text);
             out.push('\n');
+            // `dbg_N`: a flat varying that carries three values of the vertex stage to the fragment stage, which paints them as the colour.
+            if self.dbg != 0 && textured_quad_vertex {
+                if trimmed.starts_with("PER_INSTANCE in ivec4 aData;") {
+                    out.push_str("flat out highp vec4 v_dbg;\n");
+                }
+                if trimmed.starts_with("vec2 local_pos = mix(local_coverage_rect.p0, local_coverage_rect.p1, aPosition);") {
+                    let values = match self.dbg {
+                        1 => "transform.m[0][0], transform.m[1][1], transform.m[2][2]",
+                        2 => "transform.m[3][0] / 1024.0, transform.m[3][1] / 1024.0, transform.m[3][3]",
+                        3 => "transform.inv_m[0][0], transform.inv_m[1][1], transform.inv_m[3][3]",
+                        4 => "(transform.m * vec4(local_pos, 0.0, 1.0)).x / 1024.0, (transform.m * vec4(local_pos, 0.0, 1.0)).y / 512.0, (transform.m * vec4(local_pos, 0.0, 1.0)).w",
+                        5 => "float(qh.transform_id) / 8.0, float(qh.z_id) / 16.0, float(qi.picture_task_address) / 16.0",
+                        6 => "float(qi.quad_flags) / 16.0, float(qi.part_index) / 8.0, (qi.segment_index == INVALID_SEGMENT_INDEX ? 1.0 : float(qi.segment_index) / 16.0)",
+                        7 => "task.task_rect.p1.x / 1024.0, task.task_rect.p1.y / 512.0, task.device_pixel_scale / 4.0",
+                        8 => "seg.rect.p0.x / 1024.0, seg.rect.p0.y / 512.0, seg.rect.p1.x / 1024.0",
+                        9 => "prim.bounds.p0.x / 1024.0, prim.bounds.p0.y / 512.0, prim.bounds.p1.x / 1024.0",
+                        10 => "local_coverage_rect.p0.x / 1024.0, local_coverage_rect.p0.y / 512.0, local_coverage_rect.p1.x / 1024.0",
+                        11 => "seg.uv_rect.p1.x / 256.0, seg.uv_rect.p1.y / 256.0, float(qi.prim_address_f) / 1024.0",
+                        12 => "task.content_origin.x / 1024.0, task.content_origin.y / 512.0, z / 16.0",
+                        13 => "transform.m[3][2] / 16.0 + 0.5, transform.m[1][0] + 0.5, transform.m[0][1] + 0.5",
+                        _ => "0.0, 0.0, 0.0",
+                    };
+                    out.push_str(&format!("    v_dbg = vec4({values}, 1.0);\n"));
+                }
+            }
             // The debug outputs of the textured quad's vertex stage (`tf_quad`): declared once, assigned where the values exist.
             if self.tf_quad && textured_quad_vertex {
                 if trimmed.starts_with("PER_INSTANCE in ivec4 aData;") {

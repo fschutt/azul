@@ -874,6 +874,11 @@ impl<T> VertexDataTexture<T> {
         self.texture.as_ref().map_or(0, |t| t.size_in_bytes())
     }
 
+    /// EXPERIMENT (the Android GPU root-cause hunt, never for master): the texture, when there is one.
+    pub fn debug_texture(&self) -> Option<&Texture> {
+        self.texture.as_ref()
+    }
+
     pub fn update<'a>(
         &'a mut self,
         device: &mut Device,
@@ -1027,6 +1032,15 @@ impl VertexDataTextures {
             &self.render_task_texture.texture(),
             Swizzle::default(),
         );
+    }
+
+    /// EXPERIMENT (the Android GPU root-cause hunt, never for master): the float textures by name.
+    pub fn debug_textures(&self) -> [(&'static str, Option<&Texture>); 3] {
+        [
+            ("prim headers f", self.prim_header_f_texture.debug_texture()),
+            ("transforms", self.transforms_texture.debug_texture()),
+            ("render tasks", self.render_task_texture.debug_texture()),
+        ]
     }
 
     pub fn size_in_bytes(&self) -> usize {

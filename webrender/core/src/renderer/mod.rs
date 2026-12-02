@@ -970,6 +970,37 @@ impl Renderer {
     /// after a frame: how many texels are not zero when read through a framebuffer of the texture, and how many of a 64 x 64 grid over the
     /// whole texture are not zero when a plain program of the device's own samples it (`Device::debug_raw_texture_sample`): whether the
     /// texture's content is what a sampler sees.
+    pub fn debug_vertex_data_probe(&mut self) -> Vec<String> {
+        let _ = self.device.begin_frame();
+        let count = self.vertex_data_textures.len();
+        let mut lines = Vec::new();
+        for k in 0..count {
+            let index = (self.current_vertex_data_textures + count - 1 - k) % count;
+            let mut found = Vec::new();
+            {
+                let textures = self.vertex_data_textures[index].debug_textures();
+                for (name, texture) in textures {
+                    if let Some(texture) = texture {
+                        let size = texture.get_dimensions();
+                        let texels = self.device.debug_read_texture_rgbaf32(texture);
+                        let shown = if name == "transforms" { 24 } else { 12 };
+                        let first: Vec<String> = texels
+                            .chunks_exact(4)
+                            .take(shown)
+                            .map(|t| format!("[{:.2},{:.2},{:.2},{:.2}]", t[0], t[1], t[2], t[3]))
+                            .collect();
+                        found.push(format!("{name} {}x{}: {}", size.width, size.height, first.join(" ")));
+                    }
+                }
+            }
+            lines.push(format!("vertex data set {k} (the frame drawn {k} frames ago): {}", found.join(" | ")));
+            if k >= 1 {
+                break;
+            }
+        }
+        lines
+    }
+
     pub fn debug_target_probe(&mut self) -> Vec<String> {
         let _ = self.device.begin_frame();
         let mut ids: Vec<CacheTextureId> = self.texture_resolver.texture_cache_map.keys().copied().collect();

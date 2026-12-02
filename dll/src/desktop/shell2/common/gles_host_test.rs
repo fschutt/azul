@@ -356,6 +356,9 @@ impl<'a> GpuSession<'a> {
             renderer.debug_set_draw_probe(false);
             eprintln!("[probe] {}", renderer.debug_probe_textures());
             eprintln!("[probe] {}", renderer.debug_gpu_cache_probe());
+            for line in renderer.debug_vertex_data_probe() {
+                eprintln!("[probe] {line}");
+            }
             for line in renderer.debug_target_probe() {
                 eprintln!("[probe] target: {line}");
             }
