@@ -1165,7 +1165,7 @@ fn build(i: Preview) -> Dom {
     let grip = if bottom {
         let pill = styled(
             Dom::create_div(),
-            "width: 40px; height: 4px; border-radius: 2px; background: currentColor; opacity: 0.45;",
+            &format!("width: 40px; height: 4px; border-radius: 2px; background: {}; opacity: 0.45;", surface.ink()),
         )
         .with_ids_and_classes(classes(&[PREVIEW_PILL_CLASS]));
         styled(
