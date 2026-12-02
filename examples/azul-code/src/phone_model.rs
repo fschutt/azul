@@ -29,6 +29,11 @@ pub const EDITOR_LINE: f32 = 19.0;
 /// How far the editor's text follows the system's text size up: the largest steps of the phones' settings (Android 2.0, iOS about 3.1) would
 /// leave a phone's width 14 columns of code.
 pub const EDITOR_SCALE_MAX: f32 = 2.0;
+/// How far the phone's chrome (the bars, the tabs, the drawer, the sheet, the key row) follows the system's text size up: as far as the editor
+/// does, twice the default, which is what WCAG 1.4.4 asks. The bars are boxes of fixed px: at the largest accessibility sizes of iOS (about 3.1)
+/// their icons and labels ran out of them (the iPhone Simulator at that size: the drawer button cut off at the window's edge, the three
+/// dots of the menu piled over the bar's foot, the status bar's text clipped at its right end).
+pub const CHROME_SCALE_MAX: f32 = EDITOR_SCALE_MAX;
 /// The key row's height, px: its keys are a finger tall ([`TOUCH`]) with a little air above and below.
 pub const KEY_ROW: f32 = 56.0;
 /// The status bar's height, px: its segments are touch targets (Android asks 48 dp, iOS 44 pt) under the hairline that opens it.
@@ -65,6 +70,13 @@ pub fn editor_scale(system_text_scale: Option<f32>) -> f32 {
         Some(scale) if scale.is_finite() => scale.clamp(1.0, EDITOR_SCALE_MAX),
         _ => 1.0,
     }
+}
+
+/// The declaration that caps the engine's text scale for a subtree (`--azul-text-scale-max`, a custom property that inherits), at
+/// [`CHROME_SCALE_MAX`]: what the phone's window root says, so every bar, row and label under it takes the user's text size up to there.
+#[must_use]
+pub fn chrome_scale_css() -> String {
+    format!("--azul-text-scale-max: {CHROME_SCALE_MAX};")
 }
 
 /// The drawer's width in a window `window_width` px wide: [`DRAWER_SHARE`] of it between

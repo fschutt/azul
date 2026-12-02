@@ -858,7 +858,8 @@ pub extern "C" fn on_code_event(mut data: RefAny, mut info: CallbackInfo, event:
         if let Some(mut st) = data.downcast_mut::<AppState>() {
             if let Some(doc) = st.tabs.active_mut() {
                 doc.view = event.view.clone();
-                println!("AZCODE_SCROLLED {}", event.view.top_line);
+                // the first line and the first column shown: a pan over a long line moves the second
+                println!("AZCODE_SCROLLED {} {}", event.view.top_line, event.view.left_column);
             }
         }
         return Update::DoNothing;
