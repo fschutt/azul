@@ -125,6 +125,12 @@ pub struct Frame {
     /// How much bigger than its default the user wants text, from the system's settings (1.0 is the default; a layout that reads it is built
     /// again when the setting changes). What is text grows by itself; this is for the boxes sized in px that stand for lines of it.
     pub text_scale: f32,
+    /// Whether the window is wide enough for the panel at the left (from [`flow::WIDE_WIDTH`]). Asked of the engine as a threshold query
+    /// (`window_width_less_than`), which the engine records: a resize that crosses the width builds the window again, one that does not only
+    /// reflows it. A width read raw is a dependency the engine cannot see.
+    pub wide: bool,
+    /// Whether the window is narrower than the settings page's stacked form (azul_appkit::look::NARROW_WIDTH), asked the same way.
+    pub narrow: bool,
 }
 
 impl Frame {
@@ -165,7 +171,13 @@ impl Frame {
     /// Whether the panel stands at the left of the map.
     #[must_use]
     pub fn wide(&self) -> bool {
-        flow::is_wide(self.size.0)
+        self.wide
+    }
+
+    /// Whether the window is as narrow as a phone's: the settings page stacks.
+    #[must_use]
+    pub fn narrow(&self) -> bool {
+        self.narrow
     }
 
     /// The top of what floats: a gap under the root's top edge (the root starts under the status bar and the cutout) on a phone,
@@ -564,7 +576,7 @@ fn place_view(s: &MapState, app: &RefAny, card: &PlaceCard) -> Dom {
 fn directions_view(s: &MapState, app: &RefAny) -> Dom {
     let mut view = Dom::create_div().with_css(VIEW_IN_PANEL);
     // On a phone the sheet holds the ends, so the way back is the head of the view; in the panel it is the panel's head.
-    if !flow::is_wide(s.size.get().0) {
+    if !s.frame_of().wide() {
         view.add_child(
             Dom::create_div().with_css(HEAD_ROW).with_child(back_key(app)).with_child(
                 Dom::create_div()

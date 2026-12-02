@@ -676,24 +676,28 @@ impl MapState {
     /// What the panel at the left (its width) and the sheet at the bottom (its height) cover of
     /// the map, px: what a place or a route is framed beside.
     fn covered(&self) -> (f32, f32) {
-        let (width, height) = self.size.get();
+        let (_, height) = self.size.get();
         if self.drive.nav.is_some() {
             return (0.0, 0.0);
         }
-        if flow::is_wide(width) {
+        let frame = self.frame_of();
+        if frame.wide() {
             return (if self.flow.collapsed { 0.0 } else { ui::PANEL_COVER }, 0.0);
         }
-        let sheet = ui::sheet_height(self.sheet, &self.frame_of());
+        let sheet = ui::sheet_height(self.sheet, &frame);
         (0.0, sheet.min(height))
     }
 
     /// The window as the last build saw it (before the first build: its size, no insets).
     fn frame_of(&self) -> ui::Frame {
+        let size = self.size.get();
         self.frame.get().unwrap_or(ui::Frame {
-            size: self.size.get(),
+            size,
             insets: Insets::default(),
             title: kit::TitleInsets { left: 0.0, right: 0.0, height: 0.0 },
             text_scale: 1.0,
+            wide: flow::is_wide(size.0),
+            narrow: azul_appkit::look::narrow(size.0),
         })
     }
 
@@ -1645,7 +1649,11 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     s.size.set(size);
     // `get_accessibility_preferences` declares that this layout depends on the user's settings: it runs again when the text size changes.
     let text_scale = info.get_accessibility_preferences().text_scale.into_option().unwrap_or(1.0);
-    let frame = ui::Frame { size, insets: raw.inside_root(), title: kit::title_insets(&info), text_scale };
+    // The composition (the panel or the sheet) and the settings page's form are chosen through the engine's threshold queries: it records them,
+    // builds the window again when a resize flips one and only reflows it otherwise (a width read raw is no dependency it can see).
+    let wide = !info.window_width_less_than(flow::WIDE_WIDTH);
+    let narrow = info.window_width_less_than(azul_appkit::look::NARROW_WIDTH);
+    let frame = ui::Frame { size, insets: raw.inside_root(), title: kit::title_insets(&info), text_scale, wide, narrow };
     s.frame.set(Some(frame));
     let content = if kit::settings_open(&s.kit) {
         // azul-appkit's settings page: Appearance, Data, Shortcuts, About.

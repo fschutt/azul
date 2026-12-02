@@ -8,6 +8,8 @@ fn frame(width: f32, height: f32, top_inset: f32, keyboard: f32) -> Frame {
         insets: Insets::new(top_inset, 0.0, 0.0, 0.0, keyboard),
         title: kit::TitleInsets { left: 0.0, right: 0.0, height: 28.0 },
         text_scale: 1.0,
+        wide: flow::is_wide(width),
+        narrow: azul_appkit::look::narrow(width),
     }
 }
 

@@ -771,7 +771,7 @@ pub(crate) fn banner(s: &MapState, app: &RefAny, dark_window: bool) -> Vec<Dom> 
     };
     let look = shown.look;
     let car = look.car;
-    let phone = !crate::flow::is_wide(s.size.get().0);
+    let phone = !s.frame_of().wide();
     let banner_spot = if phone { BANNER_SPOT_PHONE } else { BANNER_SPOT };
     let banner_css = if look.night {
         format!("{banner_spot} {BANNER} {BANNER_NIGHT}")
@@ -1032,7 +1032,7 @@ pub(crate) fn location_section(s: &MapState, app: &RefAny, platform_accuracy: Op
 
 /// Whether the settings page is a phone's: the system is one, or the window is as narrow as one.
 fn phone_like(s: &MapState) -> bool {
-    cfg!(any(target_os = "android", target_os = "ios")) || azul_appkit::look::narrow(s.size.get().0)
+    cfg!(any(target_os = "android", target_os = "ios")) || s.frame_of().narrow()
 }
 
 /// Chooses `source`: kept in settings.json and read from now on.
