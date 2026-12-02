@@ -281,11 +281,11 @@ fn the_handle_moves_to_a_worker_thread_and_the_slot_hands_out_the_installed_back
 
 #[test]
 fn the_error_of_a_failure_says_what_the_person_does_next() {
-    assert!(DocumentError::NotFound(az("Downloads")).describe().contains("not there any more"));
-    assert!(DocumentError::Denied(az("Photos")).describe().contains("removed or never given"));
-    assert!(DocumentError::TimedOut(az("Drive")).describe().contains("did not answer in time"));
-    assert!(DocumentError::Cancelled.describe().contains("nothing was changed"));
-    assert_eq!(DocumentError::Failed(az("the provider said no")).describe(), "the provider said no");
+    assert!(DocumentError::NotFound(az("Downloads")).describe().as_str().contains("not there any more"));
+    assert!(DocumentError::Denied(az("Photos")).describe().as_str().contains("removed or never given"));
+    assert!(DocumentError::TimedOut(az("Drive")).describe().as_str().contains("did not answer in time"));
+    assert!(DocumentError::Cancelled.describe().as_str().contains("nothing was changed"));
+    assert_eq!(DocumentError::Failed(az("the provider said no")).describe().as_str(), "the provider said no");
 }
 
 // ---- the deadline of a call ----

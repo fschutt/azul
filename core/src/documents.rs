@@ -87,10 +87,10 @@ pub enum DocumentError {
 }
 
 impl DocumentError {
-    /// The words for the person.
+    /// Returns the words for the person: what happened and to which entry.
     #[must_use]
-    pub fn describe(&self) -> String {
-        match self {
+    pub fn describe(&self) -> AzString {
+        let text = match self {
             Self::NotFound(what) => alloc::format!("{} is not there any more", what.as_str()),
             Self::Denied(what) => alloc::format!("access to {} was removed or never given", what.as_str()),
             Self::TimedOut(what) => alloc::format!("{} did not answer in time", what.as_str()),
@@ -98,8 +98,9 @@ impl DocumentError {
             Self::Exists(what) => alloc::format!("{} exists already", what.as_str()),
             Self::NotADirectory(what) => alloc::format!("{} is not a folder", what.as_str()),
             Self::Cancelled => String::from("stopped; nothing was changed"),
-            Self::Failed(what) => what.as_str().into(),
-        }
+            Self::Failed(what) => String::from(what.as_str()),
+        };
+        AzString::from(text)
     }
 }
 

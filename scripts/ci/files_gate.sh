@@ -99,6 +99,7 @@ api_functions=(
   FolderPickResult.downcast
   FileDialog.export_bytes
   ExportResult.downcast
+  DocumentError.describe
   Documents.places
   Documents.forget
   Documents.stat

@@ -252238,6 +252238,22 @@
                                 }
                             }
                         ],
+                        "functions": {
+                            "describe": {
+                                "doc": [
+                                    "Returns the words for the person: what happened and to which entry."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "String"
+                                },
+                                "fn_body": "object.describe().into()"
+                            }
+                        },
                         "repr": "C, u8"
                     },
                     "ResultDocumentEntryDocumentError": {
