@@ -165184,6 +165184,12 @@
                                         "What stands between two folders (\"/\")."
                                     ]
                                 },
+                                "dom_id": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The DOM id of the block's root, for a scenario or an app that addresses it; empty: none."
+                                    ]
+                                },
                                 "theme": {
                                     "type": "OptionUiTheme",
                                     "doc": [
@@ -165638,6 +165644,37 @@
                                     "type": "LocationBar"
                                 },
                                 "fn_body": "object.with_name_as_placeholder(name_as_placeholder)"
+                            },
+                            "set_dom_id": {
+                                "doc": [
+                                    "The DOM id of the block's root (the other widgets of the family have one: `Sidebar::with_dom_id`)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "dom_id": "String"
+                                    }
+                                ],
+                                "fn_body": "object.set_dom_id(dom_id)"
+                            },
+                            "with_dom_id": {
+                                "doc": [
+                                    "[`Self::set_dom_id`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "dom_id": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "LocationBar"
+                                },
+                                "fn_body": "object.with_dom_id(dom_id)"
                             }
                         },
                         "repr": "C"
