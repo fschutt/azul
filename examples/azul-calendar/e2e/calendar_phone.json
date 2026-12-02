@@ -1,0 +1,724 @@
+[
+ {
+  "name": "azcalendar_phone_first_look_the_rail_the_day_and_the_empty_state",
+  "description": "AzCalendar on a phone: the tab row is the full width (one icon per tab), the 18 px rail starts below it, the Day view is the body (seven columns do not fit 360 dp). First start with no data shows the empty day; the sample then fills it. The body and the status bar start beside the rail.",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-app-frame-phone"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-app-frame-rail"
+   },
+   {
+    "op": "assert_layout",
+    "selector": ".__azul-native-sidebar-rail",
+    "property": "width",
+    "expected": 18,
+    "tolerance": 0.6
+   },
+   {
+    "op": "assert_layout",
+    "selector": ".__azul-native-app-frame-body",
+    "property": "x",
+    "expected": 18,
+    "tolerance": 1
+   },
+   {
+    "op": "assert_layout",
+    "selector": ".__azul-native-app-frame-footer",
+    "property": "x",
+    "expected": 18,
+    "tolerance": 1
+   },
+   {
+    "op": "print",
+    "text": "picture: first start, no data: the empty day, the rail"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azcal_load_sample"
+   },
+   {
+    "op": "azcal_view",
+    "view": "day"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: the sample loaded: the Day view with its events"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azcalendar_phone_the_drawer_pushes_the_view_aside_and_holds_the_calendars",
+  "description": "The toggle (or an edge swipe) opens the drawer: full height, it PUSHES the whole view aside; it holds the date navigator, the calendars as check rows (a box in the calendar's colour), Add a calendar. A tap on what is left of the view closes it.",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": ".__azul-native-sidebar-toggle"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-sidebar-expanded"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-app-frame-catcher"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Add a calendar"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Work"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "print",
+    "text": "picture: the drawer open: the view is pushed aside"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": ".__azul-native-sidebar-toggle"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-app-frame-catcher"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-sidebar-rail"
+   }
+  ]
+ },
+ {
+  "name": "azcalendar_phone_an_event_is_the_bottom_pane",
+  "description": "Selecting an event opens the Preview as the bottom pane (a grip, the event's title, its (?) buttons, Edit and Delete): the event itself and nothing else; a long press on an event opens its action sheet.",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_load_sample"
+   },
+   {
+    "op": "azcal_view",
+    "view": "day"
+   },
+   {
+    "op": "azcal_select_event",
+    "title": "Team standup"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-preview-bottom"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-preview-grip"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-preview-right"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Team standup"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "print",
+    "text": "picture: the event in the bottom pane at its peek"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azcal_sheet",
+    "for": "event"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: the event's action sheet: Edit, Delete this occurrence, Delete in red"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azcal_sheet",
+    "for": "none"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   }
+  ]
+ },
+ {
+  "name": "azcalendar_phone_the_month_is_numbers_and_dots",
+  "description": "The Month on a phone: the weekday in its short name, a day is its number over up to four coloured dots (the calendars' colours), a tap opens that day.",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_load_sample"
+   },
+   {
+    "op": "azcal_view",
+    "view": "month"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: the month with dots"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azcal_view",
+    "view": "agenda"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: the List: the coming days"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azcalendar_phone_file_is_the_location_and_its_pages_are_sheets",
+  "description": "File (tab 0) shows the location; `...` opens File's old items as an action sheet (Info, Open & Export, Print, Calendars, Options, About); each page is a dialog that the engine presents inline as a sheet.",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: File: the location"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azcal_sheet",
+    "for": "file"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: File's items as the action sheet"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azcal_sheet",
+    "for": "none"
+   },
+   {
+    "op": "azcal_page",
+    "page": "calendars"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: the Calendars page as a sheet"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azcal_page",
+    "page": "print"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: the Print page as a sheet"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azcal_page",
+    "page": "options"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: Options as a sheet"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azcal_page",
+    "page": "none"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   }
+  ]
+ },
+ {
+  "name": "azcalendar_phone_home_and_view_tabs",
+  "description": "The other tabs on a phone: one icon per tab, the band as tall as File's location band.",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_tab",
+    "index": 1
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: Home"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azcal_tab",
+    "index": 2
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: View"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azcal_tab",
+    "index": 0
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   }
+  ]
+ },
+ {
+  "name": "azcalendar_phone_dark_and_the_system_text_sizes",
+  "description": "Dark mode, then the system text size 1.3 and 2.0 (the engine applies it to text; rows and the location grow, the rail keeps its 18 px).",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "dark"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_load_sample"
+   },
+   {
+    "op": "azcal_select_event",
+    "title": "Team standup"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: dark"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "set_system_accessibility",
+    "text_scale": 1.3
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: text size 1.3"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "set_system_accessibility",
+    "text_scale": 2.0
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: text size 2.0"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "set_system_accessibility",
+    "reset": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   }
+  ]
+ }
+]

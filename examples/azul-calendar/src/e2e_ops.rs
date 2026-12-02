@@ -4,7 +4,9 @@
 //! a phone. They exist only where the debug server does: a scenario or a request names them.
 //!
 //! - `azcal_load_sample`: the sample (a "Work" calendar and a week of events around today) into
-//!   the calendar, as `--sample` does into an empty one.
+//!   the calendar, as `--sample` does into an empty one - but only in memory: nothing is written
+//!   into the data folder, so a scenario run on a desk never touches the user's calendar.
+//! - `azcal_tab` `{"index": 1}`: shows a tab of the ribbon (0 File, the location; 1 Home; 2 View).
 //! - `azcal_view` `{"view": "month"}`: shows a view (`day`, `work-week`, `week`, `month`,
 //!   `schedule`, `agenda`).
 //! - `azcal_goto` `{"date": "2026-11-28"}`: moves the view to a day.
@@ -26,7 +28,7 @@ use chrono::{Datelike, NaiveDate};
 
 use crate::{
     args::BackstagePage,
-    calendars,
+    calendars::Calendar,
     event::{self, Event},
     sample,
     ui_sheet::SheetFor,
@@ -40,15 +42,17 @@ pub const OP_GOTO: &str = "azcal_goto";
 pub const OP_SELECT_EVENT: &str = "azcal_select_event";
 pub const OP_PAGE: &str = "azcal_page";
 pub const OP_SHEET: &str = "azcal_sheet";
+pub const OP_TAB: &str = "azcal_tab";
 
 /// The ops and what `list_app_ops` says of them.
-static OPS: [(&str, &str); 6] = [
+static OPS: [(&str, &str); 7] = [
     (OP_LOAD_SAMPLE, "put the sample calendar (a Work calendar and a week of events around today) into the app"),
     (OP_VIEW, "show a view: {\"view\": \"day|work-week|week|month|schedule|agenda\"}"),
     (OP_GOTO, "move the view to a day: {\"date\": \"YYYY-MM-DD\"}"),
     (OP_SELECT_EVENT, "select the first event with a title: {\"title\": \"...\"}"),
     (OP_PAGE, "open a File dialog: {\"page\": \"info|open|print|calendars|options|about|none\"}"),
     (OP_SHEET, "open the phone's action sheet: {\"for\": \"event|file|none\"}"),
+    (OP_TAB, "show a tab of the ribbon: {\"index\": 0|1|2} (File, Home, View)"),
 ];
 
 /// The description `list_app_ops` shows for an op.
@@ -85,26 +89,25 @@ fn failed(why: &str) -> CustomE2eOpResult {
     answer(&serde_json::json!({ "success": false, "error": why }))
 }
 
-/// The sample into the calendar: the Work calendar and its events, each queued for the file
-/// thread like any save. Returns how many events were added.
-fn load_sample(s: &mut CalState) -> usize {
-    let work = s
-        .calendars
+/// The sample into the calendar, in memory only (no file is queued, nothing is announced on stdout):
+/// the Work calendar and its events, as `--sample` makes them, but only where the calendar has no
+/// events yet. Returns how many events were added.
+fn load_sample(events: &mut Vec<Event>, calendars: &mut Vec<Calendar>, today: NaiveDate) -> usize {
+    if !events.is_empty() {
+        return 0;
+    }
+    let work = calendars
         .iter()
         .find(|c| c.name == "Work")
         .map(|c| c.id.clone())
         .unwrap_or_else(|| {
-            let id = calendars::new_calendar_id();
-            let made = sample::work_calendar(&id);
-            s.store_calendar(&made);
-            s.calendars.push(made);
+            let id = crate::calendars::new_calendar_id();
+            calendars.push(sample::work_calendar(&id));
             id
         });
-    let events = sample::sample_events(s.today, &work, event::new_event_id);
-    let count = events.len();
-    for e in events {
-        let _ = s.store_event(e);
-    }
+    let made = sample::sample_events(today, &work, event::new_event_id);
+    let count = made.len();
+    events.extend(made);
     count
 }
 
@@ -149,8 +152,9 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
     };
     let result = match name.as_str() {
         OP_LOAD_SAMPLE => {
-            let added = load_sample(&mut s);
-            answer(&serde_json::json!({ "success": true, "events": added, "total": s.events.len() }))
+            let state = &mut *s;
+            let added = load_sample(&mut state.events, &mut state.calendars, state.today);
+            answer(&serde_json::json!({ "success": true, "events": added, "total": state.events.len() }))
         }
         OP_VIEW => match ViewKind::from_name(&text("view")) {
             Some(view) => {
@@ -185,6 +189,13 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
                 failed("a page is info, open, print, calendars, options, about or none")
             }
         }
+        OP_TAB => match args.get("index").and_then(serde_json::Value::as_u64) {
+            Some(index) if index <= 2 => {
+                s.ribbon_tab = index as usize;
+                answer(&serde_json::json!({ "success": true, "index": index }))
+            }
+            _ => failed("a tab is 0 (File), 1 (Home) or 2 (View)"),
+        },
         OP_SHEET => match text("for").as_str() {
             "none" => {
                 s.sheet = None;

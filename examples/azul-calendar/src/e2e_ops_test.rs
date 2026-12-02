@@ -19,6 +19,23 @@ fn an_ops_description_is_a_json_object_with_its_name() {
 }
 
 #[test]
+fn the_sample_is_only_in_memory_and_only_into_an_empty_calendar() {
+    let today = NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
+    let (mut events, mut calendars) = (Vec::new(), vec![Calendar::default_calendar()]);
+    let added = load_sample(&mut events, &mut calendars, today);
+    assert!(added >= 5, "a week of events: {added}");
+    assert_eq!(events.len(), added);
+    assert!(calendars.iter().any(|c| c.name == "Work"), "the Work calendar");
+    assert_eq!(calendars.len(), 2, "the default one and Work");
+    assert_eq!(load_sample(&mut events, &mut calendars, today), 0, "twice adds nothing");
+    assert_eq!(events.len(), added);
+    // an event of the user's is never joined by the sample
+    let mut mine = vec![events[0].clone()];
+    assert_eq!(load_sample(&mut mine, &mut calendars, today), 0);
+    assert_eq!(mine.len(), 1);
+}
+
+#[test]
 fn a_page_and_a_date_are_named_the_way_the_command_line_names_them() {
     assert_eq!(page_of("print"), Some(BackstagePage::Print));
     assert_eq!(page_of("calendars"), Some(BackstagePage::Calendars));

@@ -66,6 +66,7 @@ pub(crate) fn ribbon(view: &CallView, app: &RefAny, actions: &Actions, strip: &u
         )
         .with_group(
             RibbonGroup::create(label("azmeet-group-room"))
+                .with_item(large(button(app, "arrow_back", "azmeet-back", actions.room_back, room_open, "azmeet-needs-room")))
                 .with_item(large(button(app, "call", "azmeet-join-call", ui_frame::go_room_call, can_call, "azmeet-needs-room")))
                 .with_item(large(button(app, "link", "azmeet-copy-link", actions.room_copy, room_open, "azmeet-needs-room")))
                 .with_item(large(button(app, "logout", "azmeet-leave-room", actions.room_leave, room_open, "azmeet-needs-room"))),
