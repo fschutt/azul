@@ -84,13 +84,10 @@ layout)
     sudo apt-get install -y -qq fonts-liberation fonts-dejavu-core > /dev/null 2>&1
     export AZ_REQUIRE_TEST_FONTS=1
     features="azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/updater"
-    # --keep-going: every target is linted and every finding reported in ONE run (the lib failing first hides the test targets)
-    # Master's doc lints (the user's rewrite of the comments, until WP-CLIPPY has landed) are allowed except on the lines this branch
-    # changed: clippy_filtered.py caps every lint to a warning and fails the lints that are not allowed wherever they fire.
-    git fetch -q origin master
-    allow=doc_markdown,too_long_first_doc_paragraph,missing_safety_doc,missing_errors_doc
-    step clippy-features python3 scripts/ci/clippy_filtered.py --allow "$allow" --base FETCH_HEAD -- --keep-going -p azul-core -p azul-css -p azul-layout --all-targets --features "$features"
-    step clippy python3 scripts/ci/clippy_filtered.py --allow "$allow" --base FETCH_HEAD -- --keep-going -p azul-core -p azul-css -p azul-layout --all-targets
+    # The CI's two clippy invocations of the three crates (-D warnings, master is clippy-green): --keep-going lints every target
+    # and reports every finding in ONE run (the lib failing first hides the test targets).
+    step clippy-features cargo clippy --keep-going -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings
+    step clippy cargo clippy --keep-going -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings
     step workspace cargo test -p azul-css -p azul-core -p azul-layout -p webrender --lib --tests --features "$features" --no-fail-fast
     guard workspace
     step css-io cargo test -p azul-css --features io --test test_system_style
