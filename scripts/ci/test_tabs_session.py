@@ -210,7 +210,7 @@ class IdbProbeTests(unittest.TestCase):
     TEXT = (HERE / "ios_idb_probe.sh").read_text(encoding="utf-8")
 
     def test_the_job_installs_idb_taps_swipes_and_says_the_verdict(self):
-        for needle in ("brew install idb-companion", "fb-idb", "idb ui tap", "idb ui swipe", "IDB WORKS", "verdict.txt"):
+        for needle in ("brew trust facebook/fb", "brew install idb-companion", "fb-idb", "idb ui tap", "idb ui swipe", "IDB WORKS", "verdict.txt"):
             self.assertIn(needle, self.TEXT)
 
     def test_the_script_is_valid_shell(self):
