@@ -1865,6 +1865,8 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         recorded_size_queries: _,
         // A six-bit mask, keyed by nothing.
         recorded_style_dependencies: _,
+        // One flag.
+        system_style_notice: _,
         // Two flags, one language, and the app's language list - bounded by
         // the app's configuration, not by the document.
         depends_on_locale: _,
@@ -2411,6 +2413,9 @@ pub struct LayoutWindow {
     /// which is read conservatively - see
     /// `SystemStyleDependencies::dom_depends_on_change`.
     pub recorded_style_dependencies: azul_core::callbacks::SystemStyleDependencies,
+    /// The system's style changed since the last event pass: the dispatcher turns it into ONE
+    /// `SystemStyleChange` event, and clears it.
+    pub system_style_notice: crate::event_determination::SystemStyleNotice,
     /// This window's place in its App's global-hotkey manager: the shared
     /// handle and the window's sequence number. `regenerate_layout` hands
     /// every `layout()` pass's declarations (`LayoutCallbackInfo::
@@ -4616,6 +4621,7 @@ impl LayoutWindow {
             frame_report: FrameReport::default(),
             recorded_size_queries: (Vec::new(), false),
             recorded_style_dependencies: azul_core::callbacks::SystemStyleDependencies::empty(),
+            system_style_notice: crate::event_determination::SystemStyleNotice::default(),
             global_hotkeys: crate::managers::global_hotkey::WindowHotkeys::new(
                 app_services.hotkeys.clone(),
             ),
@@ -17245,13 +17251,28 @@ impl LayoutWindow {
     }
 
     /// The system-animation configuration this window runs with: the one it
-    /// was given (the app's, or a test's), else the defaults.
+    /// was given (the app's, or a test's), else the defaults - and, while the user
+    /// has asked the system for reduced motion, the same with every glide off: the
+    /// caret, the selection and the focus ring jump (a duration of 0), and the view
+    /// follows the caret without a spring. The app's interpolators are kept.
     #[must_use]
-    pub fn effective_system_animations(&self) -> &azul_core::resources::SystemAnimations {
-        self.system_animations_override.as_ref().unwrap_or_else(|| {
+    pub fn effective_system_animations(&self) -> std::borrow::Cow<'_, azul_core::resources::SystemAnimations> {
+        let configured = self.system_animations_override.as_ref().unwrap_or_else(|| {
             self.system_animations_default
                 .get_or_init(azul_core::resources::SystemAnimations::default)
-        })
+        });
+        let reduced = self.system_style.as_deref().is_some_and(|style| {
+            style.preferences.reduces_motion() || bool::from(style.prefers_reduced_motion)
+        });
+        if !reduced {
+            return std::borrow::Cow::Borrowed(configured);
+        }
+        let mut calm = configured.clone();
+        calm.caret_tween_duration_ms = 0;
+        calm.selection_tween_duration_ms = 0;
+        calm.focus_ring_duration_ms = 0;
+        calm.caret_scroll_glide = false;
+        std::borrow::Cow::Owned(calm)
     }
 
     /// Caret / selection tween post-pass over a freshly built display list.
@@ -17332,7 +17353,7 @@ impl LayoutWindow {
 
         use crate::managers::text_edit::{CaretTweenTrack, SelectionTweenTrack};
 
-        let cfg = self.effective_system_animations().clone();
+        let cfg = self.effective_system_animations().into_owned();
         let caret_ms = cfg.caret_tween_duration_ms;
         let sel_ms = cfg.selection_tween_duration_ms;
         let ring_ms = cfg.focus_ring_duration_ms;
@@ -26895,6 +26916,20 @@ impl LayoutWindow {
             };
             self.icu_localizer = IcuLocalizerHandle::from_system_language(language);
         }
+        // A style that differs from the one the window had (not the first one it takes, and not
+        // the same style handed in again by every layout pass) is an event of its own.
+        let changed = self.system_style.as_ref().is_some_and(|held| {
+            !Arc::ptr_eq(held, &system_style) && **held != *system_style
+        });
+        if changed {
+            // What was solved under the old style (the text sizes of a text scale, a palette, a
+            // weight) is not what the new one lays out: the incremental caches hold a solved tree
+            // that the DOM's own hashes cannot tell is stale, since the user's settings are applied
+            // where a node's style is READ, not in the cascade. (The shells drop them too, at their
+            // funnel; this is the one place every caller of the style passes.)
+            self.layout_cache.reset_incremental();
+            self.system_style_notice.raise();
+        }
         self.system_style = Some(system_style);
     }
 
@@ -35278,6 +35313,8 @@ impl LayoutWindow {
             recorded_size_queries: _,
             // A six-bit mask, keyed by nothing.
             recorded_style_dependencies: _,
+            // One flag.
+            system_style_notice: _,
             // Keyed by ACCELERATOR (and the window's sequence number), never
             // by NodeId: a global hotkey belongs to the window, not a node.
             global_hotkeys: _,

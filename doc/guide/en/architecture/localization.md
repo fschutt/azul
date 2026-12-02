@@ -118,6 +118,18 @@ The locale is the app's choice, not one window's: a window opened afterwards (a 
 in it. An empty locale (`info.set_locale("".into())`) follows the system's language again - the
 "System" entry of a Language setting.
 
+## The System's Language Changes
+
+The window's language is the system's unless the app chose one. A change of the system's language
+under a running app (the person changes the phone's language, or says it in a scenario with the
+`set_system_language` step) is a change of the window's system style, and it reaches the app
+without a restart: the DOM's `String::tr` text is translated again in place, `layout()` runs again
+where it read the locale (`LayoutCallbackInfo::get_locale` or `is_rtl`, and the text it builds
+for it, as `t()` of an app's helpers does) and a window listener hears
+`WindowEventFilter::SystemStyleChanged`. The language the app chose with `set_locale` stays while
+it stands. Where the platform tells a running app about a language change is in
+[The language](../system/accessibility.md#the-language) of the accessibility guide.
+
 ## Text That Is No DOM
 
 The layout pass translates the DOM's `String::tr` text. A notification's title and body, a native
