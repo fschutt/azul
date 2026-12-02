@@ -1970,6 +1970,8 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         hover_manager: _,
         virtual_view_manager: _,
         transient_windows: _,
+        // At most `MAX_OPEN_MENUS` menus, each one `Menu` the app built.
+        menu_overlays: _,
         laid_out_dock_generation: _,
         inline_tear: _,
         pointer_capture: _,
@@ -2791,6 +2793,9 @@ pub struct LayoutWindow {
     /// and under which `DomId` each one's content is laid out. See
     /// `crate::transient`.
     pub transient_windows: crate::transient::TransientWindowManager,
+    /// The menus this window shows inside itself when it has one surface (a phone): every
+    /// `Menu` an app opened, until it is picked from or closed. See `crate::menu_overlay`.
+    pub menu_overlays: crate::menu_overlay::MenuOverlays,
     /// The node that captured the pointer (`CallbackInfo::capture_pointer`):
     /// while set, mouse moves and the release are delivered to THIS node no
     /// matter what is under the cursor — W3C `setPointerCapture`. A slider
@@ -4745,6 +4750,7 @@ impl LayoutWindow {
             laid_out_dock_generation: 0,
             inline_tear: None,
             transient_windows: crate::transient::TransientWindowManager::new(),
+            menu_overlays: crate::menu_overlay::MenuOverlays::new(),
             pointer_capture: None,
             pending_transient_diff: crate::transient::TransientDiff::default(),
             gpu_state_manager: GpuStateManager::new(
@@ -8865,6 +8871,8 @@ impl LayoutWindow {
         source_node: NodeId,
     ) -> Option<crate::transient::OpenTransientWindow> {
         let closed = self.transient_windows.dismiss(source_node)?;
+        // A popup that showed a menu: the menu is over.
+        self.forget_menu_overlay_at(source_node);
         self.layout_results.remove(&closed.content_dom);
         self.pending_transient_diff
             .merge(crate::transient::TransientDiff {
@@ -8897,6 +8905,15 @@ impl LayoutWindow {
     #[must_use]
     pub const fn transient_docks_changed(&self) -> bool {
         self.transient_windows.dock_generation() != self.laid_out_dock_generation
+    }
+
+    /// Have the overlays - transient windows shown over the page on a one-surface window - changed
+    /// since the root was last laid out: one opened, closed or moved? The layout fast path
+    /// (identical DOM -> keep the retained layout) must not skip a pass that has to show or place
+    /// one. Not a dock change: that lays the root out cold, an overlay only has to be laid out.
+    #[must_use]
+    pub fn transient_overlays_changed(&self) -> bool {
+        self.transient_windows.overlays_changed()
     }
 
     /// The inline-docked `<transient-window>` that `node` (a pressed drag
@@ -9513,7 +9530,7 @@ impl LayoutWindow {
             .iter()
             .rev()
             .find(|w| {
-                !w.is_inline()
+                !w.has_no_surface()
                     && w.torn.is_none()
                     && root.is_none_or(|s| {
                         crate::transient::transient_takes_focus(s, w.source_node)
@@ -9533,7 +9550,7 @@ impl LayoutWindow {
             .iter()
             .rev()
             .find(|w| {
-                !w.is_inline()
+                !w.has_no_surface()
                     && w.torn.is_none()
                     && !crate::transient::transient_takes_focus(root, w.source_node)
             })
@@ -9593,6 +9610,11 @@ impl LayoutWindow {
         let parent = self.layout_results.get(&DomId::ROOT_ID)?;
         let mut dom =
             azul_core::transient::extract_subtree_as_dom(&parent.styled_dom, source_node)?;
+        // On a one-surface window the node is shown over the page, `position: fixed`; measured as
+        // the root of a window of its own it is the content, in flow.
+        dom.root.upsert_inline_css_property(CssProperty::const_position(
+            azul_css::props::layout::LayoutPosition::Static,
+        ));
         azul_core::transient::fit_root_to(&mut dom, room);
         let mut styled = StyledDom::create_from_dom(dom);
         styled.dom_id = content_dom;
@@ -9708,6 +9730,23 @@ impl LayoutWindow {
         let mut insets = preset.safe_area(window_state.size.dimensions);
         insets.keyboard = self.safe_area_insets.keyboard;
         insets
+    }
+
+    /// How this window presents the windows an app and its widgets ask for
+    /// ([`crate::transient::WindowPresentation`]): one surface when the shell reported it
+    /// ([`crate::transient::TransientWindowManager::set_shell_presentation`]) or when
+    /// `WindowFlags::display_preset` puts the window on a phone - every preset is one. THE one
+    /// place the engine asks whether a window can open another; no widget looks at the platform.
+    #[must_use]
+    pub const fn effective_presentation(
+        &self,
+        window_state: &FullWindowState,
+    ) -> crate::transient::WindowPresentation {
+        if window_state.flags.display_preset.is_simulated() {
+            crate::transient::WindowPresentation::OneSurface
+        } else {
+            self.transient_windows.shell_presentation()
+        }
     }
 
     /// The shell's report of the display's cutouts, corners, bars and fingerprint sensor, in
@@ -10863,7 +10902,20 @@ impl LayoutWindow {
                 self.layout_cache.display_list_patch_counters = patch_counters;
             }
             self.laid_out_dock_generation = self.transient_windows.dock_generation();
-            self.transient_windows.layout_docks()
+            let mut docks = self.transient_windows.layout_docks();
+            // An overlay's box is in the window's coordinates, the solver's insets are the
+            // viewport's: the safe area takes the status bar and the cutout off the window.
+            docks.viewport_origin = viewport.origin;
+            // The overlays that opened, moved or closed since the pass before are built fresh;
+            // the rest of the tree is kept. An overlay is shown, not docked: it is no reason to
+            // lay the root out cold (above), only for the overlay itself to be laid out.
+            css_dirty_for_this_pass.extend(
+                self.transient_windows
+                    .take_overlay_dirt()
+                    .into_iter()
+                    .map(|node| (node, azul_css::props::property::RelayoutScope::Full)),
+            );
+            docks
         } else {
             crate::transient::TransientDocks::default()
         };
@@ -13192,7 +13244,7 @@ impl LayoutWindow {
         &mut self,
         dom_id: DomId,
         node_id: NodeId,
-        props: Vec<azul_css::props::property::CssProperty>,
+        props: Vec<CssProperty>,
         override_only: bool,
     ) -> crate::overlay::ContentChangeResult {
         use crate::overlay::{ContentChangeResult, ContentDirtyTier};
@@ -13328,7 +13380,7 @@ impl LayoutWindow {
                     let before = cache
                         .get_property(nd, &node_id, &state.styled_node_state, &ty)
                         .cloned()
-                        .unwrap_or_else(|| azul_css::props::property::CssProperty::auto(ty));
+                        .unwrap_or_else(|| CssProperty::auto(ty));
                     (before != *prop).then(|| azul_core::styled_dom::ChangedCssProperty {
                         previous_state: state.styled_node_state,
                         previous_prop: before,
@@ -13386,7 +13438,7 @@ impl LayoutWindow {
                     &azul_css::props::property::CssPropertyType::Animation,
                 )
                 .and_then(|p| match p {
-                    azul_css::props::property::CssProperty::Animation(v) => {
+                    CssProperty::Animation(v) => {
                         v.get_property().cloned()
                     }
                     _ => None,
@@ -13401,7 +13453,7 @@ impl LayoutWindow {
                         let from = cache
                             .get_property(nd, &node_id, &state.styled_node_state, &ty)
                             .cloned()
-                            .unwrap_or_else(|| azul_css::props::property::CssProperty::auto(ty));
+                            .unwrap_or_else(|| CssProperty::auto(ty));
                         if from == *prop {
                             return None;
                         }
@@ -13492,12 +13544,15 @@ impl LayoutWindow {
         // transitions IT captures. One batch, one rebuild of the cascade's
         // tables. The returned restyle result is deliberately unused — the
         // tier below already schedules the rebuild.
-        let writes: Vec<(NodeId, azul_css::props::property::CssProperty)> = props
+        let writes: Vec<(NodeId, CssProperty)> = props
             .iter()
             .map(|prop| (node_id, prop.clone()))
             .chain(seeded.iter().map(|tr| (tr.node, tr.from.clone())))
             .collect();
-        drop(layout_result.styled_dom.restyle_user_properties(&writes));
+        // What the write changed, node by node (measured against the cascade before it): an override
+        // is no part of the node's data, so this diff is the ONLY thing that says which boxes the
+        // layout pass owes (see where it is staged below).
+        let restyled = layout_result.styled_dom.restyle_user_properties(&writes);
         // A style the app wrote (not a value the list binds: that path returned above): the
         // DOM is another one (`DomGenerations`).
         self.dom_generations.bump(dom_id);
@@ -13514,6 +13569,25 @@ impl LayoutWindow {
         // (a per-frame animated colour would re-layout the world).
         let props_vec: azul_css::props::property::CssPropertyVec = props.into();
         let needs_relayout = crate::callbacks::css_properties_need_relayout(&props_vec);
+
+        // THE LAYOUT PASS READS NODE DATA AND INTERACTION STATES, NEVER OVERRIDES. A write on the override
+        // channel changes neither (it leaves the inline style alone, which is its point), so the pass the
+        // `Relayout` tier asks the host for - the reconcile of the retained tree - finds every node as it
+        // was and keeps its box, unless something ELSE staged the node as css dirt for that pass: a
+        // `:hover` / `:active` / `:focus` restyle of it, or the tick of a tween. A write of `height` from a
+        // callback was laid out only when the pointer happened to change the node's state in the same
+        // pass (the mouse flow), and not by a touch that moves inside it (the e2e runner's touch ops).
+        // The diff of the write IS the dirt: stage it as every restyle does (`stage_css_dirty`) - for a
+        // write that is laid out only, because the list is drained by layout passes alone.
+        if override_only && needs_relayout {
+            self.stage_css_dirty(
+                dom_id,
+                &azul_core::styled_dom::RestyleResult {
+                    changed_nodes: restyled,
+                    ..Default::default()
+                },
+            );
+        }
 
         if !override_only {
             if needs_relayout && dom_id == DomId::ROOT_ID {
@@ -13604,7 +13678,7 @@ impl LayoutWindow {
         &mut self,
         dom_id: DomId,
         node_id: NodeId,
-        props: &[azul_css::props::property::CssProperty],
+        props: &[CssProperty],
     ) -> bool {
         use azul_css::props::property::CssProperty;
 
@@ -20859,7 +20933,7 @@ impl LayoutWindow {
                         &azul_css::props::property::CssPropertyType::Animation,
                     )
                     .and_then(|p| match p {
-                        azul_css::props::property::CssProperty::Animation(v) => {
+                        CssProperty::Animation(v) => {
                             v.get_property().cloned()
                         }
                         _ => None,
@@ -20917,9 +20991,9 @@ impl LayoutWindow {
                         // Endpoints with their `system:` colours resolved,
                         // each against its own cascade's theme: the frames
                         // interpolate colours, never keyword tokens.
-                        let value = |v: Option<&azul_css::props::property::CssProperty>| {
+                        let value = |v: Option<&CssProperty>| {
                             v.map_or_else(
-                                || azul_css::props::property::CssProperty::auto(ty),
+                                || CssProperty::auto(ty),
                                 Clone::clone,
                             )
                         };
@@ -21058,7 +21132,7 @@ impl LayoutWindow {
         // its target. The override rides the same user-override channel that
         // `migrate_user_overrides_from` just migrated, and the per-tick driver
         // in `tick_animations` walks it to `to` and then removes it.
-        let holds: Vec<(NodeId, azul_css::props::property::CssProperty)> = captured_transitions
+        let holds: Vec<(NodeId, CssProperty)> = captured_transitions
             .iter()
             .map(|tr| (tr.node, tr.from.clone()))
             .collect();
@@ -21120,7 +21194,7 @@ impl LayoutWindow {
                             &st.styled_node_state,
                             &azul_css::props::property::CssPropertyType::AnimationOut,
                         )?;
-                        let azul_css::props::property::CssProperty::AnimationOut(v) = prop else {
+                        let CssProperty::AnimationOut(v) = prop else {
                             return None;
                         };
                         // A LIST of animations: the first entry whose name
@@ -21651,7 +21725,7 @@ impl LayoutWindow {
                 t.keeps_target = false;
             }
         }
-        let holds: Vec<(NodeId, azul_css::props::property::CssProperty)> = captured_transitions
+        let holds: Vec<(NodeId, CssProperty)> = captured_transitions
             .iter()
             .map(|tr| (tr.node, tr.from.clone()))
             .collect();
@@ -21754,9 +21828,9 @@ impl LayoutWindow {
                 let Some(anim) = declared_animation_for(&old_anims, ty) else {
                     continue;
                 };
-                let value = |v: Option<&azul_css::props::property::CssProperty>| {
+                let value = |v: Option<&CssProperty>| {
                     v.map_or_else(
-                        || azul_css::props::property::CssProperty::auto(ty),
+                        || CssProperty::auto(ty),
                         Clone::clone,
                     )
                 };
@@ -21802,7 +21876,7 @@ impl LayoutWindow {
             &st.styled_node_state,
             &azul_css::props::property::CssPropertyType::AnimationIn,
         )?;
-        let azul_css::props::property::CssProperty::AnimationIn(v) = prop else {
+        let CssProperty::AnimationIn(v) = prop else {
             return None;
         };
         let rect = self
@@ -22358,6 +22432,29 @@ impl LayoutWindow {
         }
     }
 
+    /// [`Self::take_animation_frame_work`] with the display list it owes BUILT: what a shell's frame driver
+    /// does with the decision, for every shell at once.
+    ///
+    /// A shell answers `ShouldUpdateDisplayListCurrentWindow` by presenting the list it already has (macOS
+    /// and the headless window rebuild a list marked dirty, the others do not): whoever produces a new list
+    /// builds it - the rule `repaint_restyled_dom` follows for a restyle. A tick whose values the list cannot
+    /// be patched with in place (a fade between two backgrounds of different shapes - a paper that becomes a
+    /// stone -, a shadow, a border colour) owes that rebuild, and a driver that handed the bare decision to
+    /// a shell left the face it had on the screen for as long as nothing else rebuilt the list, while the
+    /// text colours, which are patched in place, moved (QA, the Android phone, 2026-11-28: the faces of rebuilt
+    /// buttons never repainted, settled included). A rebuilt list is a repaint: a GPU frame sends it in its
+    /// lightweight pass (the list's generation moved), a CPU frame renders it.
+    pub fn serve_animation_frame_work(&mut self) -> azul_core::events::ProcessEventResult {
+        use azul_core::events::ProcessEventResult;
+        match self.take_animation_frame_work() {
+            ProcessEventResult::ShouldUpdateDisplayListCurrentWindow => {
+                self.regenerate_display_list_for_dom(DomId::ROOT_ID);
+                ProcessEventResult::ShouldReRenderCurrentWindow
+            }
+            other => other,
+        }
+    }
+
     /// [`Self::tick_animations`] with `dt` taken from the wall clock.
     ///
     /// The clock is read ONLY when something is actually animating.
@@ -22855,7 +22952,7 @@ impl LayoutWindow {
                         snap_length_to_device_pixels(&mut shown, hidpi_factor);
                     }
                     let over = if tr.t >= 1.0 && !tr.keeps_target {
-                        azul_css::props::property::CssProperty::initial(tr.prop_type)
+                        CssProperty::initial(tr.prop_type)
                     } else {
                         shown.clone()
                     };
@@ -22909,7 +23006,7 @@ impl LayoutWindow {
                                 .refresh_opacity_value_of(&result.styled_dom, tr.node)
                                 .is_some()
                             {
-                                if let azul_css::props::property::CssProperty::Opacity(v) = &shown {
+                                if let CssProperty::Opacity(v) = &shown {
                                     if let Some(o) = v.get_property() {
                                         patch_compact_opacity(
                                             &mut result.styled_dom,
@@ -26199,16 +26296,16 @@ impl LayoutWindow {
                 if (wants.0.is_some() || wants.1.is_some())
                     && z.applied_sizes.get(&node) != Some(&wants)
                 {
-                    let mut props: Vec<azul_css::props::property::CssProperty> = Vec::new();
+                    let mut props: Vec<CssProperty> = Vec::new();
                     if let Some(w) = sample.width {
-                        props.push(azul_css::props::property::CssProperty::width(
+                        props.push(CssProperty::width(
                             azul_css::props::layout::LayoutWidth::Px(
                                 azul_css::props::basic::pixel::PixelValue::px(w),
                             ),
                         ));
                     }
                     if let Some(h) = sample.height {
-                        props.push(azul_css::props::property::CssProperty::height(
+                        props.push(CssProperty::height(
                             azul_css::props::layout::LayoutHeight::Px(
                                 azul_css::props::basic::pixel::PixelValue::px(h),
                             ),
@@ -27333,6 +27430,16 @@ impl LayoutWindow {
         };
         #[cfg(not(feature = "widgets"))]
         let _ = form_scope;
+        // A window with ONE surface shows its popups and dialogs inside itself: they get what the
+        // OS would have given a window of its own (`transient_overlay`). The shell ran this before
+        // it fingerprinted the DOM; the pass is idempotent, a DOM made another way meets it here.
+        // The menus the app opened belong to the window's own document, not to a view hosted in it.
+        #[cfg(feature = "widgets")]
+        let _ = if form_scope == FORM_SCOPE_ROOT && inherited_from_host.is_empty() {
+            self.present_root_overlays(&mut dom, window_state)
+        } else {
+            self.present_transient_windows(&mut dom, window_state)
+        };
         // A `<webview>` this window cannot show (its shell has no web view
         // backend) shows WHY in its box - a paragraph laid out as its content
         // (`managers::webview::insert_unavailable_fallback`), from the very
@@ -28611,10 +28718,10 @@ impl LayoutWindow {
                         .open_windows()
                         .iter()
                         .find(|w| w.source_node == n);
-                    // An inline-docked window is laid out here, so
+                    // An inline-docked window or an overlay is laid out here, so
                     // `rendered_nodes` already answered for its content.
                     if let Some(window) = owned {
-                        return !window.is_inline();
+                        return !window.has_no_surface();
                     }
                     if !cfg.open {
                         return false;
@@ -35602,6 +35709,9 @@ impl LayoutWindow {
             image_churn: _,
             // Keyed by DomId, which a regenerated tree keeps; no NodeIds.
             content_changed_doms: _,
+            // The menus a window shows: keyed by their own ids, which the id attribute of their
+            // popup node carries into every new build; no NodeIds of the arena it replaces.
+            menu_overlays: _,
         } = self;
 
         // Only a NOTIFIED edit can be rejected: an un-notified one cannot
@@ -39903,8 +40013,8 @@ pub struct CssTransition {
     /// NEW-tree node id (remapped if a further rebuild happens mid-flight).
     pub node: NodeId,
     pub prop_type: azul_css::props::property::CssPropertyType,
-    pub from: azul_css::props::property::CssProperty,
-    pub to: azul_css::props::property::CssProperty,
+    pub from: CssProperty,
+    pub to: CssProperty,
     /// 0..=1 progress on the one engine clock.
     pub t: f32,
     pub duration_s: f32,
@@ -39944,8 +40054,8 @@ impl CssTransition {
     fn declared(
         node: NodeId,
         prop_type: azul_css::props::property::CssPropertyType,
-        from: azul_css::props::property::CssProperty,
-        to: azul_css::props::property::CssProperty,
+        from: CssProperty,
+        to: CssProperty,
         anim: &azul_css::props::basic::animation::StyleAnimation,
         keeps_target: bool,
     ) -> Self {
@@ -40163,7 +40273,7 @@ fn overrides_of(
     index: usize,
 ) -> &[(
     azul_css::props::property::CssPropertyType,
-    azul_css::props::property::CssProperty,
+    CssProperty,
 )] {
     cache
         .user_overridden_properties
@@ -40483,8 +40593,8 @@ fn changed_styles<'c>(
     usize,
     Vec<(
         azul_css::props::property::CssPropertyType,
-        Option<&'c azul_css::props::property::CssProperty>,
-        Option<&'c azul_css::props::property::CssProperty>,
+        Option<&'c CssProperty>,
+        Option<&'c CssProperty>,
     )>,
 ) {
     let types = types_to_compare(
@@ -40860,10 +40970,10 @@ fn declared_animation_for(
 /// accordion closing is. Browsers start such a transition at the used size
 /// too (`interpolate-size: allow-keywords`).
 fn size_transition_start(
-    from: &azul_css::props::property::CssProperty,
-    to: &azul_css::props::property::CssProperty,
+    from: &CssProperty,
+    to: &CssProperty,
     laid_out: Option<LogicalSize>,
-) -> Option<azul_css::props::property::CssProperty> {
+) -> Option<CssProperty> {
     use azul_css::{
         css::CssPropertyValue,
         props::{
@@ -40900,10 +41010,10 @@ fn size_transition_start(
 /// colour drew that colour a second time over the fade of the property that
 /// does paint it (a hover from one colour to another).
 fn background_transition_start(
-    from: &azul_css::props::property::CssProperty,
-    to: &azul_css::props::property::CssProperty,
+    from: &CssProperty,
+    to: &CssProperty,
     painted: azul_css::props::basic::color::ColorU,
-) -> Option<azul_css::props::property::CssProperty> {
+) -> Option<CssProperty> {
     use azul_css::props::{
         basic::color::ColorU, property::CssProperty, style::StyleBackgroundContent as B,
     };
@@ -40942,7 +41052,7 @@ fn background_transition_start(
 /// their `min-` / `max-` bounds given in px. Anything else (another unit, a
 /// keyword, another property) is left as it is.
 fn snap_length_to_device_pixels(
-    prop: &mut azul_css::props::property::CssProperty,
+    prop: &mut CssProperty,
     hidpi_factor: f32,
 ) {
     use azul_css::{
@@ -40974,7 +41084,7 @@ fn snap_length_to_device_pixels(
 }
 
 fn transition_patch_color(
-    prop: &azul_css::props::property::CssProperty,
+    prop: &CssProperty,
 ) -> Option<(
     azul_css::props::basic::color::ColorU,
     solver3::display_list::PaintColorSlot,
@@ -41020,7 +41130,7 @@ fn transition_patch_color(
 /// (the list holds resolved ones). A single solid colour is
 /// [`transition_patch_color`]'s and never gets here.
 fn transition_patch_layers(
-    prop: &azul_css::props::property::CssProperty,
+    prop: &CssProperty,
 ) -> Option<Vec<azul_css::props::style::StyleBackgroundContent>> {
     use azul_css::props::{property::CssProperty, style::StyleBackgroundContent as B};
     let CssProperty::BackgroundContent(v) = prop else {

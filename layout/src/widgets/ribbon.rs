@@ -1713,6 +1713,10 @@ static CLS_TAB_ACTIVE: &[IdOrClass] = &[
 static CLS_TAB_FILLER: &[IdOrClass] = &[Class(AzString::from_const_str(
     "__azul-native-ribbon-tab-filler",
 ))];
+/// The scrolling row of the desktop pills: the tabs and the filler, between the application button and the strip's end.
+static CLS_TAB_SCROLL: &[IdOrClass] = &[Class(AzString::from_const_str(
+    "__azul-native-ribbon-tab-scroll",
+))];
 static CLS_CONTENT: &[IdOrClass] = &[Class(AzString::from_const_str(
     "__azul-native-ribbon-content",
 ))];
@@ -4074,6 +4078,28 @@ impl Ribbon {
             strip_scroll.lead += crate::widgets::tab_content_toggle::CONTENT_TOGGLE_PX;
         }
         let mut chevron = chevron;
+        // The desktop's pills (the look every theme starts in) are a row that scrolls where its tabs are wider than the room
+        // between the application button and the strip's end (a window of 700 px with twelve tabs, a chevron and two buttons at
+        // the end): the tabs and the filler stand in a row of their own that takes the room and scrolls sideways, with no
+        // scrollbar; the button and the end stay where they are. The curved row (`Rectangular`) hangs its curves over the row's
+        // rule and keeps the one row it had; a phone's row scrolls in the bar itself.
+        let scrolled_row = pills && !touch;
+        let mut scroller_kids: Vec<Dom> = Vec::new();
+        #[allow(clippy::cast_precision_loss)] // a few px
+        let row_gap = crate::widgets::tabs::PILL_GAP as f32;
+        let row_scroll = {
+            let mut data = crate::widgets::tabs::StripScrollData::for_band(
+                None,
+                vec!["__azul-native-ribbon-tab".to_string()],
+            );
+            // The row starts at its first tab and ends at its last: the room before and after is the bar's padding.
+            data.gap = row_gap;
+            data.lead = 0.0;
+            data.trail = 0.0;
+            data.inset = 0.0;
+            data.camera_room = false;
+            data
+        };
         let has_callback = on_tab_click.is_some();
         // The row of buttons is the title bar itself: no grab strip above it
         // (the window controls are centred in the same 28px row), and the
@@ -4313,6 +4339,9 @@ impl Ribbon {
                 if selected && !in_lanes {
                     d.add_child(crate::widgets::tabs::selected_marker(strip_scroll.clone(), idx));
                 }
+            } else if scrolled_row && selected {
+                // The selected tab brings itself into view of the scrolling row (after its label, which stays the first child).
+                d.add_child(crate::widgets::tabs::selected_marker(row_scroll.clone(), idx));
             }
             let mut cbs: Vec<CoreCallbackData> = Vec::with_capacity(4);
             if let Some(reveal) = view.reveal.as_ref() {
@@ -4363,14 +4392,34 @@ impl Ribbon {
             if !cbs.is_empty() {
                 d = d.with_callbacks(cbs.into());
             }
-            bar_children.push(d);
+            if scrolled_row {
+                scroller_kids.push(d);
+            } else {
+                bar_children.push(d);
+            }
         }
 
-        bar_children.push(
-            Dom::create_div()
-                .with_ids_and_classes(IdOrClassVec::from_const_slice(CLS_TAB_FILLER))
-                .with_css_props(style.resolved_tab_filler_style()),
-        );
+        let filler = Dom::create_div()
+            .with_ids_and_classes(IdOrClassVec::from_const_slice(CLS_TAB_FILLER))
+            .with_css_props(style.resolved_tab_filler_style());
+        if scrolled_row {
+            scroller_kids.push(filler);
+            // The row: it takes the room the button and the end leave, never more than its tabs need, and scrolls (the wheel, a
+            // trackpad, the keys) where they are wider; a window of another width brings the selected tab into view again.
+            bar_children.push(
+                Dom::create_div()
+                    .with_ids_and_classes(IdOrClassVec::from_const_slice(CLS_TAB_SCROLL))
+                    .with_css(&format!(
+                        "display: flex; flex-direction: row; align-items: center; box-sizing: border-box; \
+                         flex-grow: 1; flex-shrink: 1; flex-basis: 0px; min-width: 0px; height: 100%; \
+                         overflow-x: auto; overflow-y: hidden; scrollbar-width: none; column-gap: {row_gap}px;"
+                    ))
+                    .with_callbacks(crate::widgets::tabs::strip_resized_callbacks(row_scroll))
+                    .with_children(DomVec::from_vec(scroller_kids)),
+            );
+        } else {
+            bar_children.push(filler);
+        }
 
         // The row's right end: the app's buttons, then the chevron that locks
         // the content open (or closes locked content), 4px apart.

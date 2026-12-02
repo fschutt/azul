@@ -8,12 +8,13 @@
 # Steps (TABS_ONLY names them; none named = all of them):
 #   tests      the tests of the work by name, in azul-core and azul-layout, with the CI's feature list
 #   workspace  the CI's workspace test command of css, core, layout and webrender in full (the gate before a push)
-#   clippy     the CI's clippy line of the three crates, the test targets included
+#   clippy     the CI's two clippy lines of the three crates (default features, then the tests' feature set), -D warnings, no lint allowed
 #   autofix    api.json through azul-doc: `autofix add` for the new functions, patches until there are none, normalize; the
 #              result is api.json (upload it) and api.diff (what it changed); then a SECOND round that must change nothing
 #   doc_check  azul-doc check (the double-drop invariant, the guide links) and azul-doc check layout
-#   widgets_check  the AzWidgets example type-checks over the C ABI (after the autofix step's api.json)
+#   widgets_check  the AzWidgets example builds over the C ABI (the QA build, scripts/ci/desktop_e2e_build.sh; after the autofix step's api.json)
 #   dll_check  codegen of the bindings from the api.json as it stands, cargo check of azul-dll, the srcgate tests (no --codegen needed)
+#   dll_tests  the bindings, then `cd dll && cargo test` as the CI's "DLL tests" step (the flora window's mask test is one of them)
 # A step that fails does not stop the ones after it; the last lines are one `STEP <name> <exit>` each, and the exit code of the
 # script is 0 only when every step that ran passed.
 set -uo pipefail
@@ -61,8 +62,15 @@ workspace() {
 run workspace workspace
 
 clippy() {
-  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings 2>&1 | tee clippy.txt
-  return "${PIPESTATUS[0]}"
+  # The CI's clippy job as it runs (.github/workflows/rust.yml, "Clippy"): -D warnings and no lint allowed, since master is
+  # clippy-green again (2026-12-02): the default features first, then the feature set the tests compile. A doc lint on a line
+  # this work wrote is this work's to fix.
+  local code=0
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings 2>&1 | tee clippy.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings 2>&1 | tee clippy-features.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  return "$code"
 }
 run clippy clippy
 
@@ -163,10 +171,24 @@ dll_check() {
 }
 run dll_check dll_check
 
-# AzWidgets over the C ABI: the page of this work type-checks against the bindings of the api.json as it stands
+# The unit and integration tests of azul-dll in its default features, as the CI's "DLL tests" step runs them (the bindings of the
+# api.json as it stands first: azul-dll does not build without them). The tests of the flora window's masks, the shells' pure
+# logic (android_core, ios_logic) and the compositor live here, not in the three crates the `workspace` step tests.
+dll_tests() {
+  cargo run -r -p azul-doc -- codegen all || return 1
+  (cd dll && cargo test --no-fail-fast 2>&1 | tee ../dll-tests.txt)
+  local code=${PIPESTATUS[0]}
+  ./scripts/zero_test_guard.sh dll-tests.txt || code=1
+  return "$code"
+}
+run dll_tests dll_tests
+
+# AzWidgets over the C ABI: the page of this work builds against the bindings of the api.json as it stands. Not
+# `cargo check -p AzWidgets`: azul-dll refuses the `link-dynamic` feature the example asks for without the shipped library, which
+# is what the QA build makes (the same build the pictures job runs).
 widgets_check() {
   cargo run -r -p azul-doc -- codegen all || return 1
-  cargo check -p AzWidgets --lib --tests
+  bash scripts/ci/desktop_e2e_build.sh linux AzWidgets
 }
 run widgets_check widgets_check
 

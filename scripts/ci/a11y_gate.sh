@@ -17,6 +17,7 @@
 #   doc_tests  the CI's azul-doc tests (release, `--bins`: the e2e ops' classification, the guide link lint, the module map)
 #   dll_default_tests  the CI's `cd dll && cargo test` (default features)
 #   dll_tests  the dll's headless window tests of the work (localization_headless, android_language_contract, touch floor)
+#   apps_tests the CI's AzWidgets lib tests (against libazul.so) and azul-appkit's two test runs (source sweeps over every example)
 #   srcgate    the srcgate tests alone (the env gate, the speech gate, ...): no bindings needed, a few minutes
 # A step that fails does not stop the ones after it; the last lines are one `STEP <name> <exit>` each, and the exit code of the
 # script is 0 only when every step that ran passed.
@@ -196,6 +197,27 @@ dll_tests() {
   return "${PIPESTATUS[0]}"
 }
 run dll_tests dll_tests
+
+# the CI's tests of the example apps that this work touches: libazul.so (the C ABI the link-dynamic example lib tests run against), then
+# `cargo test -p AzWidgets --lib` against it, and azul-appkit's two runs (the shipped branch and `test-hooks`): the appkit holds the
+# source sweeps over every example (danger_ink_tests: no literal red) that a demo of this work can break
+apps_tests() {
+  local code=0
+  cargo run -r -p azul-doc -- codegen all || return 1
+  cargo build -p azul-dll --features build-dll || return 1
+  mkdir -p "$PWD/target/azul-cabi" && cp target/debug/libazul.so "$PWD/target/azul-cabi/" || return 1
+  AZ_LINK_PATH="$PWD/target/azul-cabi" cargo test -p AzWidgets --lib --no-fail-fast 2>&1 | tee azul-widgets-tests.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  ./scripts/zero_test_guard.sh --strict azul-widgets-tests.txt || code=1
+  cargo test -p azul-appkit --no-fail-fast 2>&1 | tee azul-appkit-tests.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  ./scripts/zero_test_guard.sh --strict azul-appkit-tests.txt || code=1
+  cargo test -p azul-appkit --features test-hooks --no-fail-fast 2>&1 | tee azul-appkit-test-hooks-tests.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  ./scripts/zero_test_guard.sh --strict azul-appkit-test-hooks-tests.txt || code=1
+  return "$code"
+}
+run apps_tests apps_tests
 
 # AzWidgets over the C ABI: the page of this work type-checks against the bindings of the api.json as it stands
 widgets_check() {
