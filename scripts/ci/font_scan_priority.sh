@@ -8,6 +8,7 @@
 # read warm files: the processor is the limit), with the builders at the ordinary priority and at the lower one.
 #
 #   scripts/remote.sh run <sha> ubuntu-22.04 'bash scripts/ci/font_scan_priority.sh perf/builder-priority heavy' --artifacts 'out/priority-*.txt'
+#   CPUS=0,1 bash scripts/ci/font_scan_priority.sh ...   (Linux) the scan and the main thread share these processors only: a small phone
 #   scripts/remote.sh run <sha> macos-15     'bash scripts/ci/font_scan_priority.sh perf/builder-priority'       --artifacts 'out/priority-*.txt'
 set +e
 ref="${1:-perf/builder-priority}"
@@ -42,13 +43,16 @@ drop() {
   fi
 }
 
+out="out/priority-$os${CPUS:+-cpus-$CPUS}.txt"
+run="$bin"
+[ -n "${CPUS:-}" ] && run="taskset -c $CPUS $bin"
 for threads in 0 8; do
   for priority in normal low; do
     flag=""; [ "$priority" = low ] && flag="--low-priority"
-    label="threads $threads ($( [ "$threads" = 0 ] && echo "the default" || echo "$threads" )), $priority priority"
-    echo "##### $label" | tee -a "out/priority-$os.txt"
+    label="threads $threads ($( [ "$threads" = 0 ] && echo "the default" || echo "$threads" )), $priority priority${CPUS:+, processors $CPUS}"
+    echo "##### $label" | tee -a "$out"
     drop
-    "$bin" --threads "$threads" $flag --repeat 3 --main-load 150 --top 0 2>&1 \
-      | grep -E "^== scan,|main thread:|^scout|^builders began" | tee -a "out/priority-$os.txt"
+    $run --threads "$threads" $flag --repeat 3 --main-load 150 --top 0 2>&1 \
+      | grep -E "^== scan,|main thread:|^scout|^builders began" | tee -a "$out"
   done
 done
