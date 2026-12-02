@@ -23,6 +23,7 @@ use crate::{
             Sidebar, SidebarEvent, SidebarEventKind, SidebarOnEventCallbackType, SidebarRow, SidebarSection,
         },
         sidebar_layout::{FormFactor, SidebarState},
+        text_input::TextInput,
     },
 };
 
@@ -60,11 +61,19 @@ extern "C" fn preview_record(mut data: RefAny, _info: CallbackInfo, event: Previ
 
 /// The window: the whole frame (sidebar, a 40 px header, the body and the Preview) in a box that spans it.
 fn page(told: &RefAny, form: FormFactor, state: SidebarState, width: f32, height: f32) -> StyledDom {
-    page_of(told, form, state, (width, height), 0)
+    page_of(told, form, state, (width, height), 0, None)
 }
 
-/// [`page`] with `extra_rows` more rows than the two of the usual page (the rail shows each as a button).
-fn page_of(told: &RefAny, form: FormFactor, state: SidebarState, (width, height): (f32, f32), extra_rows: usize) -> StyledDom {
+/// [`page`] with `extra_rows` more rows than the two of the usual page (the rail shows each as a button) and a `header` in the
+/// sidebar's slot above the rows.
+fn page_of(
+    told: &RefAny,
+    form: FormFactor,
+    state: SidebarState,
+    (width, height): (f32, f32),
+    extra_rows: usize,
+    header: Option<Dom>,
+) -> StyledDom {
     let mut drives = SidebarSection::create(AzString::from("Drives"))
         .with_row(SidebarRow::create(AzString::from("This computer")).with_icon(AzString::from("computer")).with_tag(1))
         .with_row(SidebarRow::create(AzString::from("Azul Drive")).with_icon(AzString::from("cloud")).with_tag(2));
@@ -78,6 +87,10 @@ fn page_of(told: &RefAny, form: FormFactor, state: SidebarState, (width, height)
         .with_form(form)
         .with_on_event(told.clone(), sidebar_record as SidebarOnEventCallbackType);
     let sidebar = if form == FormFactor::Phone { sidebar.with_frame_width(width) } else { sidebar };
+    let sidebar = match header {
+        Some(header) => sidebar.with_header(header),
+        None => sidebar,
+    };
     let preview = Preview::create(Dom::create_div(), Dom::create_div().with_css("height: 900px;"))
         .with_title(AzString::from("Preview"))
         .with_on_event(told.clone(), preview_record as PreviewOnEventCallbackType);
@@ -502,6 +515,75 @@ fn the_bottom_panes_grip_dragged_by_the_mouse_follows_it_past_the_pane() {
     assert_passes(&result, &told);
 }
 
+// ---- Escape and BACK ----
+
+/// The states the app was asked for by `StateChanged` events, in order.
+fn asked_states(told: &Told) -> Vec<SidebarState> {
+    told.sidebar.iter().filter(|e| e.kind == SidebarEventKind::StateChanged).map(|e| e.state).collect()
+}
+
+#[test]
+fn escape_closes_the_open_drawer_as_a_tap_on_the_catcher_does() {
+    let mut steps = vec![frame()];
+    steps.extend(press("Escape"));
+    let (result, told) = run("drawer_escape", (FormFactor::Phone, SidebarState::Expanded), (411, 700), &steps);
+    assert_passes(&result, &told);
+    assert_eq!(asked_states(&told), vec![SidebarState::Rail], "{}", told_text(&told));
+}
+
+#[test]
+fn escape_does_nothing_where_no_drawer_is_open() {
+    for (name, form, state, window) in [
+        ("rail_escape", FormFactor::Phone, SidebarState::Rail, (411, 700)),
+        ("handle_escape", FormFactor::Phone, SidebarState::Handle, (411, 700)),
+        ("desktop_escape", FormFactor::Desktop, SidebarState::Expanded, DESKTOP_WINDOW),
+    ] {
+        let mut steps = vec![frame()];
+        steps.extend(press("Escape"));
+        let (result, told) = run(name, (form, state), window, &steps);
+        assert_passes(&result, &told);
+        assert!(asked_states(&told).is_empty(), "{name}: {}", told_text(&told));
+    }
+}
+
+#[test]
+fn another_key_does_not_close_the_open_drawer() {
+    let mut steps = vec![frame()];
+    steps.extend(press("a"));
+    steps.extend(press("Enter"));
+    let (result, told) = run("drawer_other_keys", (FormFactor::Phone, SidebarState::Expanded), (411, 700), &steps);
+    assert_passes(&result, &told);
+    assert!(asked_states(&told).is_empty(), "{}", told_text(&told));
+}
+
+/// The drawer with a text field in its header: the field has the keyboard.
+fn drawer_with_a_field(told: &RefAny) -> StyledDom {
+    page_of(
+        told,
+        FormFactor::Phone,
+        SidebarState::Expanded,
+        (411.0, 700.0),
+        0,
+        Some(TextInput::create().with_text(AzString::from("abc")).dom()),
+    )
+}
+
+#[test]
+fn a_text_field_in_the_drawer_keeps_its_first_escape_and_the_second_closes_the_drawer() {
+    let mut once = focus_field();
+    once.extend(press("Escape"));
+    let (result, told) = run_page("drawer_field_escape_once", (411, 700), &once, drawer_with_a_field);
+    assert_passes(&result, &told);
+    assert!(asked_states(&told).is_empty(), "the field's own Escape: {}", told_text(&told));
+
+    let mut twice = focus_field();
+    twice.extend(press("Escape"));
+    twice.extend(press("Escape"));
+    let (result, told) = run_page("drawer_field_escape_twice", (411, 700), &twice, drawer_with_a_field);
+    assert_passes(&result, &told);
+    assert_eq!(asked_states(&told), vec![SidebarState::Rail], "the second Escape: {}", told_text(&told));
+}
+
 // ---- the location block's field ----
 
 /// The field takes the keyboard: the wrapper's mount does it for an app that opens the field by a rebuild (the pen's click), the
@@ -631,7 +713,7 @@ fn a_rail_with_more_buttons_than_the_window_holds_scrolls_and_keeps_its_foot_in_
         serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-sidebar-toggle" }),
     ];
     let (result, told) = run_page("crowded_rail", (700, 200), &steps, |t| {
-        page_of(t, FormFactor::Desktop, SidebarState::Rail, (700.0, 200.0), 12)
+        page_of(t, FormFactor::Desktop, SidebarState::Rail, (700.0, 200.0), 12, None)
     });
     assert_passes(&result, &told);
     let (_, list_y, _, list_h) = laid_out_rect(&result, 1);
