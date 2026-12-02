@@ -917,6 +917,10 @@ pub struct TransientWindowManager {
     /// What the shell reports of its windows ([`Self::set_shell_presentation`]). The
     /// window's [`WindowPresentation`] is this, or a phone when its display is simulated.
     shell_presentation: WindowPresentation,
+    /// What the shell reports of THIS window ([`Self::set_pushed_view`]): it is a view pushed over
+    /// another window of the app, on a shell with one surface. Its app bar and the room that bar
+    /// takes ([`LayoutWindow::view_bar_height`]) follow from it.
+    pushed_view: bool,
     /// The overlays the last root layout pass laid out, by node: what
     /// [`Self::overlays_changed`] compares the open set with, and
     /// [`Self::take_overlay_dirt`] diffs. Keyed by node, so a rebuild remaps it.
@@ -1004,6 +1008,7 @@ impl TransientWindowManager {
             pending_focus_restore: None,
             dock_generation: 0,
             shell_presentation: WindowPresentation::Windows,
+            pushed_view: false,
             laid_out_overlays: alloc::collections::BTreeMap::new(),
             pending_overlay_focus: Vec::new(),
             dismissed_overlay: None,
@@ -1022,6 +1027,20 @@ impl TransientWindowManager {
     #[must_use]
     pub const fn shell_presentation(&self) -> WindowPresentation {
         self.shell_presentation
+    }
+
+    /// The shell says this window is a view pushed over another window of the app
+    /// ([`WindowPresentation::OneSurface`] shells: a second window of the app is a full-screen
+    /// view with back navigation). Written where the shell makes the view's window; a view that
+    /// is popped is dropped with its window, so it never goes back to `false`.
+    pub const fn set_pushed_view(&mut self, pushed: bool) {
+        self.pushed_view = pushed;
+    }
+
+    /// What the shell reported ([`Self::set_pushed_view`]).
+    #[must_use]
+    pub const fn is_pushed_view(&self) -> bool {
+        self.pushed_view
     }
 
     /// Every currently open window.

@@ -9718,11 +9718,22 @@ impl LayoutWindow {
         window_state: &FullWindowState,
     ) -> azul_css::system::SafeAreaInsets {
         let preset = window_state.flags.display_preset;
-        if !preset.is_simulated() {
-            return self.safe_area_insets;
+        let mut insets = if preset.is_simulated() {
+            let mut simulated = preset.safe_area(window_state.size.dimensions);
+            simulated.keyboard = self.safe_area_insets.keyboard;
+            simulated
+        } else {
+            self.safe_area_insets
+        };
+        // The app bar of a pushed view stands in the top inset, under the status bar's band: the
+        // page of the view is laid out below it, and `env(safe-area-inset-top)` is the band the bar fills.
+        let bar = self.view_bar_height(window_state);
+        if bar > 0.0 {
+            let top = Self::safe_area_px(&insets)[0];
+            insets.top = azul_css::props::basic::pixel::OptionPixelValue::Some(
+                azul_css::props::basic::pixel::PixelValue::px(top + bar),
+            );
         }
-        let mut insets = preset.safe_area(window_state.size.dimensions);
-        insets.keyboard = self.safe_area_insets.keyboard;
         insets
     }
 

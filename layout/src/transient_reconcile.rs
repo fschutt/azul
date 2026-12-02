@@ -170,7 +170,8 @@ impl LayoutWindow {
     }
 
     /// The Dom pass of the window's OWN document - not of a view's content or an item DOM hosted in
-    /// it: the menus the app opened become popups at the end of the page, then
+    /// it: the menus the app opened become popups at the end of the page, a view pushed over another
+    /// window gets its app bar there ([`crate::view_bar`]), then
     /// [`Self::present_transient_windows`] presents every popup, those included. Returns how many
     /// popups it presented. The shell runs it where the app's DOM is made (before it is fingerprinted),
     /// [`Self::flatten_user_dom_inheriting`] runs it again for the root document; both are idempotent.
@@ -182,6 +183,8 @@ impl LayoutWindow {
         if self.effective_presentation(window_state).is_one_surface() {
             let _theme = azul_core::app_theme::ThemeScope::enter(self.app_theme.clone());
             crate::menu_overlay_dom::present_menu_overlays(dom, &self.menu_overlays);
+            // A view pushed over another window gets what the OS's title bar was.
+            self.present_view_bar(dom, window_state);
         }
         self.present_transient_windows(dom, window_state)
     }

@@ -26,7 +26,7 @@ use azul_core::{
     icon::{IconProviderHandle, SharedIconProvider},
     refany::RefAny,
     resources::AppConfig,
-    window::{CursorPosition, DarkLightMode},
+    window::{CursorPosition, DarkLightMode, WindowDecorations},
 };
 use azul_css::{
     props::basic::pixel::{OptionPixelValue, PixelValue},
@@ -34,6 +34,7 @@ use azul_css::{
 };
 use azul_layout::{
     callbacks::{Callback, CallbackInfo},
+    view_bar::{VIEW_BAR_BACK_CLASS, VIEW_BAR_CLASS, VIEW_BAR_HEIGHT},
     window_state::WindowCreateOptions,
 };
 use rust_fontconfig::FcFontCache;
@@ -41,6 +42,8 @@ use rust_fontconfig::FcFontCache;
 /// What the app counts: the windows it made.
 struct Mailer {
     composes_opened: Arc<AtomicUsize>,
+    /// The second window draws its own header (`WindowDecorations::NoTitle`), as AzMail's compose does.
+    own_header: bool,
 }
 
 /// The second window: a page with a button that closes the window it is in.
@@ -77,10 +80,15 @@ extern "C" fn inbox_page(data: RefAny, _info: LayoutCallbackInfo) -> Dom {
 }
 
 extern "C" fn on_new_message(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let mut own_header = false;
     if let Some(app) = data.downcast_ref::<Mailer>() {
         app.composes_opened.fetch_add(1, Ordering::SeqCst);
+        own_header = app.own_header;
     }
     let mut options = WindowCreateOptions::default();
+    if own_header {
+        options.window_state.flags.decorations = WindowDecorations::NoTitle;
+    }
     let page: extern "C" fn(RefAny, LayoutCallbackInfo) -> Dom = compose_page;
     options.window_state.layout_callback = LayoutCallback::create(page);
     options.window_state.window_id = "compose-1".into();
@@ -108,8 +116,15 @@ fn headless(options: WindowCreateOptions, app_data: Arc<RefCell<RefAny>>) -> Hea
 }
 
 fn inbox(preset: DisplayPreset) -> HeadlessWindow {
+    inbox_with(preset, false)
+}
+
+/// The first window of the app, on `preset`'s display; its second window draws its own header or
+/// keeps the default window style.
+fn inbox_with(preset: DisplayPreset, own_header: bool) -> HeadlessWindow {
     let app_data = Arc::new(RefCell::new(RefAny::new(Mailer {
         composes_opened: Arc::new(AtomicUsize::new(0)),
+        own_header,
     })));
     let mut options = WindowCreateOptions::default();
     options.window_state.size.dimensions = LogicalSize::new(412.0, 915.0);
@@ -123,6 +138,25 @@ fn inbox(preset: DisplayPreset) -> HeadlessWindow {
 }
 
 fn centre_of_class(window: &HeadlessWindow, class: &str) -> LogicalPosition {
+    let rect = rect_of_class(window, class);
+    LogicalPosition::new(
+        rect.origin.x + rect.size.width / 2.0,
+        rect.origin.y + rect.size.height / 2.0,
+    )
+}
+
+fn has_class(window: &HeadlessWindow, class: &str) -> bool {
+    let lw = window.get_layout_window().unwrap();
+    let nodes = lw.layout_results[&DomId::ROOT_ID].styled_dom.node_data.as_container();
+    (0..nodes.len()).map(azul_core::id::NodeId::new).any(|n| {
+        nodes[n]
+            .get_ids_and_classes()
+            .iter()
+            .any(|c| c.as_class() == Some(class))
+    })
+}
+
+fn rect_of_class(window: &HeadlessWindow, class: &str) -> azul_core::geom::LogicalRect {
     let lw = window.get_layout_window().unwrap();
     let nodes = lw.layout_results[&DomId::ROOT_ID].styled_dom.node_data.as_container();
     let node = (0..nodes.len())
@@ -140,10 +174,7 @@ fn centre_of_class(window: &HeadlessWindow, class: &str) -> LogicalPosition {
             node: azul_core::styled_dom::NodeHierarchyItemId::from_crate_internal(Some(node)),
         })
         .expect("laid out");
-    LogicalPosition::new(
-        rect.origin.x + rect.size.width / 2.0,
-        rect.origin.y + rect.size.height / 2.0,
-    )
+    rect
 }
 
 /// Press-and-release at `pos` through the real event path (hit test included).
@@ -215,6 +246,53 @@ fn closing_the_view_leaves_the_window_under_it() {
     window.pump_children();
     assert!(window.children.is_empty(), "the view is gone");
     assert!(window.is_open(), "and the window under it is not");
+}
+
+/// A second window with the default style (`Normal`) is shown with the bar the OS's title bar was,
+/// under the status bar of the phone, and the page of the view starts under it; a tap on the back
+/// button closes the view and leaves the window under it.
+#[test]
+fn a_view_with_a_title_bar_has_the_app_bar_and_its_back_button_closes_it() {
+    let mut window = inbox(DisplayPreset::Pixel8);
+    let at = centre_of_class(&window, "new-message");
+    tap_at(&mut window, at);
+    window.pump_children();
+    assert_eq!(window.children.len(), 1);
+
+    {
+        let child = &mut window.children[0];
+        child.regenerate_layout().expect("the view's layout");
+        assert!(has_class(child, VIEW_BAR_CLASS), "the view has the bar");
+        let status = LogicalSize::new(412.0, 915.0);
+        let status_band = azul_layout::window::LayoutWindow::safe_area_px(
+            &DisplayPreset::Pixel8.safe_area(status),
+        )[0];
+        let page = rect_of_class(child, "discard");
+        assert!(
+            (page.origin.y - (status_band + VIEW_BAR_HEIGHT)).abs() < 1.5,
+            "the page starts under the status bar and the bar: {page:?}"
+        );
+        let back = centre_of_class(child, VIEW_BAR_BACK_CLASS);
+        tap_at(child, back);
+    }
+    window.pump_children();
+    assert!(window.children.is_empty(), "the back button closed the view");
+    assert!(window.is_open(), "and the window under it is open");
+}
+
+/// A second window that draws its own header (AzMail's compose) has no bar of the engine's, and the
+/// first window of the app never has one.
+#[test]
+fn a_view_with_its_own_header_and_the_first_window_have_no_bar() {
+    let mut window = inbox_with(DisplayPreset::Pixel8, true);
+    assert!(!has_class(&window, VIEW_BAR_CLASS), "the first window is not a view");
+    let at = centre_of_class(&window, "new-message");
+    tap_at(&mut window, at);
+    window.pump_children();
+    assert_eq!(window.children.len(), 1);
+    let child = &mut window.children[0];
+    child.regenerate_layout().expect("the view's layout");
+    assert!(!has_class(child, VIEW_BAR_CLASS), "the app draws the header");
 }
 
 fn bar_of(px: f32) -> SafeAreaInsets {
