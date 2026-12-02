@@ -771,7 +771,7 @@ pub(crate) fn banner(s: &MapState, app: &RefAny, dark_window: bool) -> Vec<Dom> 
     };
     let look = shown.look;
     let car = look.car;
-    let phone = !crate::flow::is_wide(s.size.get().0);
+    let phone = !s.frame_of().wide();
     let banner_spot = if phone { BANNER_SPOT_PHONE } else { BANNER_SPOT };
     let banner_css = if look.night {
         format!("{banner_spot} {BANNER} {BANNER_NIGHT}")
@@ -968,14 +968,19 @@ fn source_index(source: &Source) -> usize {
 /// Settings > Navigation > Location: where the position comes from, the device or the file,
 /// the live fix-quality indicator, and the note on what each source is.
 pub(crate) fn location_section(s: &MapState, app: &RefAny, platform_accuracy: Option<f32>) -> kit::AppSection {
-    let mut content = Dom::create_div().with_css(SETTINGS_COLUMN).with_child(kit::row(
-        "azmaps-gps-source",
-        Segmented::create(labels(&SOURCES))
-            .with_selected_index(source_index(&s.drive.source))
-            .with_on_change(app.clone(), on_source_kind as SegmentedOnChangeCallbackType)
-            .dom()
-            .with_id(ids::GPS_SOURCE),
-    ));
+    let mut content = Dom::create_div().with_css(SETTINGS_COLUMN);
+    // A phone has its own GPS and nothing else to read a position from (no gpsd, no serial receiver, no file to replay), and a window
+    // as narrow as a phone's has no room for four choices in a row: the source is the platform's, which the note says.
+    if !phone_like(s) {
+        content.add_child(kit::row(
+            "azmaps-gps-source",
+            Segmented::create(labels(&SOURCES))
+                .with_selected_index(source_index(&s.drive.source))
+                .with_on_change(app.clone(), on_source_kind as SegmentedOnChangeCallbackType)
+                .dom()
+                .with_id(ids::GPS_SOURCE),
+        ));
+    }
     match &s.drive.source {
         Source::Nmea(_) => {
             let devices = gnss::serial_devices();
@@ -1025,6 +1030,11 @@ pub(crate) fn location_section(s: &MapState, app: &RefAny, platform_accuracy: Op
     }
 }
 
+/// Whether the settings page is a phone's: the system is one, or the window is as narrow as one.
+fn phone_like(s: &MapState) -> bool {
+    cfg!(any(target_os = "android", target_os = "ios")) || s.frame_of().narrow()
+}
+
 /// Chooses `source`: kept in settings.json and read from now on.
 fn choose_source(app: &mut RefAny, info: &mut CallbackInfo, source: Source) {
     let kit_ref = {
@@ -1071,7 +1081,23 @@ extern "C" fn on_device(mut app: RefAny, mut info: CallbackInfo, index: usize) -
     Update::RefreshDom
 }
 
+/// The longest text the GPS source's field takes, in characters: a gpsd address or the path of a file is far shorter. A longer text (a
+/// pasted page) is refused with a diagnostic line, the field keeps what it had.
+pub(crate) const MAX_SOURCE_CHARS: usize = 1024;
+
+/// Whether `text` is no longer than [`MAX_SOURCE_CHARS`] (looks at no more of it than that).
+pub(crate) fn source_text_fits(text: &str) -> bool {
+    text.chars().nth(MAX_SOURCE_CHARS).is_none()
+}
+
 extern "C" fn on_source_text(mut app: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    if !source_text_fits(state.get_text().as_str()) {
+        println!("AZMAPS_LIMIT source {MAX_SOURCE_CHARS}");
+        return OnTextInputReturn {
+            update: Update::DoNothing,
+            valid: TextInputValid::No,
+        };
+    }
     if let Some(mut s) = app.downcast_mut::<MapState>() {
         s.drive.source_text = state.get_text().as_str().to_string();
     }
@@ -1096,3 +1122,7 @@ extern "C" fn on_source_apply(mut app: RefAny, mut info: CallbackInfo) -> Update
     choose_source(&mut app, &mut info, source);
     Update::RefreshDom
 }
+
+#[cfg(test)]
+#[path = "drive_ui_test.rs"]
+mod drive_ui_test;
