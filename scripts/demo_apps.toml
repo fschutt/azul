@@ -281,8 +281,10 @@ e2e = true   # the QA variant too: the layout audit and the scripted checks of t
 package = "AzClock"
 dir = "examples/azul-clock"
 description = "alarms, timers, a stopwatch and a world clock"
-platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
+platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
+mobile_lib = "mobile"
+e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
 
 [[app]]
 package = "AzCode"
