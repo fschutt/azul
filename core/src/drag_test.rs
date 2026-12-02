@@ -85,7 +85,7 @@ mod audit_tests {
             .into_crate_internal()
             .unwrap();
         assert_eq!(cur, NodeId::new(50));
-        assert_eq!(prev, NodeId::new(60)); // previously left stale (bug)
+        assert_eq!(prev, NodeId::new(60));
     }
 }
 
@@ -99,7 +99,7 @@ mod autotest_generated {
     use super::*;
     use crate::{geom::PhysicalPosition, styled_dom::NodeHierarchyItemId};
 
-    // ---------------------------------------------------------------- helpers
+    // helpers
 
     fn dom(i: usize) -> DomId {
         DomId { inner: i }
@@ -162,8 +162,7 @@ mod autotest_generated {
         )
     }
 
-    // ============================================================ DragData
-    // parser-ish surface: get_data / set_data / set_text / get_text
+    // DragData parser-ish surface: get_data / set_data / set_text / get_text
 
     #[test]
     fn dragdata_new_is_empty_and_matches_default() {
@@ -279,7 +278,7 @@ mod autotest_generated {
 
         assert_eq!(d.get_data(emoji), Some(&b"grin"[..]));
         assert_eq!(d.get_data(combining), Some(&b"acute"[..]));
-        // NFC-equivalent but byte-distinct key must NOT match (no normalization).
+        // NFC-equivalent but byte-distinct key must not match (no normalization).
         assert!(d.get_data("text/\u{e9}").is_none());
         assert_eq!(d.data.len(), 2);
     }
@@ -426,8 +425,8 @@ mod autotest_generated {
     #[test]
     fn get_text_on_invalid_utf8_yields_empty_string_not_panic() {
         // Documents the `unwrap_or("")` fallback: invalid UTF-8 under
-        // "text/plain" is silently reported as an EMPTY string, not None and
-        // not a panic. (Lossy data: the bytes are still there via get_data.)
+        // "text/plain" is silently reported as an empty string, not None and
+        // not a panic. (The raw bytes remain accessible via get_data.)
         let mut d = DragData::new();
         d.set_data("text/plain", alloc::vec![0xFF, 0xFE, 0x80]);
         let got = d.get_text().expect("entry exists, so Some");
@@ -450,7 +449,7 @@ mod autotest_generated {
         assert!(d.get_text().is_none());
     }
 
-    // ==================================================== DragContext ctors
+    // DragContext ctors
 
     #[test]
     fn drag_context_new_preserves_session_id_and_is_not_cancelled() {
@@ -642,7 +641,7 @@ mod autotest_generated {
         assert_eq!(ctx.as_file_drop().unwrap().files.len(), 10_000);
     }
 
-    // ================================================ predicates / accessors
+    // predicates / accessors
 
     fn one_of_each() -> [DragContext; 6] {
         [
@@ -759,7 +758,7 @@ mod autotest_generated {
         assert_eq!(ctx.as_file_drop().unwrap().drop_effect, DropEffect::Link);
     }
 
-    // ============================================== update / position getters
+    // update / position getters
 
     #[test]
     fn update_position_moves_current_for_every_variant_and_leaves_start_alone() {
@@ -820,7 +819,7 @@ mod autotest_generated {
         assert!(ctx.as_window_move().is_none());
     }
 
-    // ===================================== calculate_scrollbar_scroll_offset
+    // calculate_scrollbar_scroll_offset
 
     #[test]
     fn scroll_offset_is_none_for_non_scrollbar_drags() {
@@ -910,8 +909,7 @@ mod autotest_generated {
 
     #[test]
     fn scroll_offset_non_scrollable_content_returns_start_offset_unchanged() {
-        // content <= viewport => nothing to scroll; the (possibly out-of-range)
-        // start offset is returned verbatim, WITHOUT clamping.
+        // content <= viewport leaves no scrollable range; returns the start offset unclamped.
         let mut ctx = vscroll(7.0, 100.0, 50.0, 100.0);
         ctx.update_position(LogicalPosition::new(0.0, 1000.0));
         assert_eq!(ctx.calculate_scrollbar_scroll_offset(), Some(7.0));
@@ -982,11 +980,8 @@ mod autotest_generated {
         assert!(off.is_nan(), "expected the 0 * inf NaN, got {off}");
     }
 
-    // A NaN `scrollable_range` (from a NaN, or inf-minus-inf, content/viewport
-    // length) used to make `new_offset.clamp(0.0, scrollable_range)` PANIC inside
-    // this getter (f32::clamp asserts min <= max, and every NaN comparison is
-    // false), taking the app down on the next scrollbar drag. The guard now uses
-    // `!(range > 0.0)`, so a NaN range falls back to the start offset.
+    // Guard `!(range > 0.0)` falls back to the start offset when `scrollable_range` is NaN
+    // instead of panicking inside `f32::clamp`.
     #[test]
     fn scroll_offset_nan_content_length_falls_back_without_panicking() {
         let mut ctx = vscroll(0.0, 100.0, f32::NAN, 100.0);
@@ -1009,7 +1004,7 @@ mod autotest_generated {
         assert_eq!(ctx.calculate_scrollbar_scroll_offset(), Some(0.0));
     }
 
-    // ================================================ remap_node_ids / targets
+    // remap_node_ids / targets
 
     #[test]
     fn remap_text_selection_other_dom_is_a_no_op_and_succeeds() {
@@ -1070,7 +1065,7 @@ mod autotest_generated {
         );
         ctx.as_node_drag_mut().unwrap().current_drop_target = Some(dnid(0, 5)).into();
 
-        // Map covers the drop target but NOT the dragged node => cancel.
+        // Map covers the drop target but not the dragged node => cancel.
         assert!(!ctx.remap_node_ids(dom(0), &nid_map(&[(5, 50)])));
         let nd = ctx.as_node_drag().unwrap();
         assert_eq!(nd.node_id, NodeId::new(1));
@@ -1176,7 +1171,7 @@ mod autotest_generated {
             LogicalPosition::zero(),
             0,
         );
-        // No target: nothing to do, drag survives.
+        // No target: no-op, drag stays active.
         assert!(ctx.remap_node_ids(dom(0), &BTreeMap::new()));
         assert!(ctx
             .as_file_drop()
@@ -1257,7 +1252,7 @@ mod autotest_generated {
         assert_eq!(ctx, before);
     }
 
-    // ==================================================== DragDelta
+    // DragDelta
 
     #[test]
     fn drag_delta_new_stores_extremes_verbatim() {

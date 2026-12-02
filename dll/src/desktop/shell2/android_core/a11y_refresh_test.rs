@@ -1,8 +1,8 @@
-//! When the accessibility snapshot is rebuilt after frames that changed no layout. No window, no clock.
+//! Tests when the accessibility snapshot is rebuilt after scroll/repaint frames without layout changes.
 
 use super::*;
 
-/// Nothing was repainted: there is nothing the snapshot has not seen, however long it has been.
+/// Snapshot is never rebuilt when no repaints occurred.
 #[test]
 fn a_snapshot_nothing_has_outdated_is_never_rebuilt() {
     let state = ScrollRefresh::new();
@@ -10,10 +10,9 @@ fn a_snapshot_nothing_has_outdated_is_never_rebuilt() {
     assert!(!state.is_due(10_000));
 }
 
-/// A repaint outdates the bounds (a scroll moved every node under its container) but the rebuild waits for the repaints
-/// to stop: a flick repaints every 16 ms and a rebuild per frame would walk the whole tree 60 times a second.
+/// Defers rebuild while repaints arrive continuously (e.g., 16 ms flick frames) until repaints settle.
 ///
-/// Mutation: due at once after the first repaint (the snapshot rebuilt at every scroll frame).
+/// Mutation: rebuild due immediately on the first repaint.
 #[test]
 fn the_rebuild_waits_until_the_repaints_have_stopped() {
     let mut state = ScrollRefresh::new();
@@ -23,10 +22,9 @@ fn the_rebuild_waits_until_the_repaints_have_stopped() {
     assert!(state.is_due(1_000 + QUIET_MS), "quiet for QUIET_MS: the scroll has settled");
 }
 
-/// While the repaints go on the snapshot is at most [`MAX_STALE_MS`] behind: a dump taken in the middle of a long flick
-/// is stale by a bounded amount, not by the whole flick.
+/// Caps staleness at [`MAX_STALE_MS`] during continuous repaints.
 ///
-/// Mutation: no upper bound (a flick of ten seconds leaves ten seconds of wrong bounds).
+/// Mutation: no upper bound on staleness.
 #[test]
 fn a_scroll_that_goes_on_is_published_every_so_often() {
     let mut state = ScrollRefresh::new();

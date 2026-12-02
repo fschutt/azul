@@ -1,27 +1,11 @@
-//! Custom properties (`--name: value`) and `var()`: the ONE resolver both
-//! cascades consult (design `RICING_LAYERS_AND_STOPTHEMINGMYAPP_2026_09_29.md`
-//! §7.3).
+//! CSS custom properties (`--name: value`) and `var()` / `env()` substitution.
 //!
-//! The model is CSS's:
-//!
-//! - A definition is a declaration like any other - in a stylesheet rule or in a node's own style,
-//!   under that rule's `@theme` / `@media` / `@os` / pseudo-state conditions - and it INHERITS: a
-//!   node sees the nearest live definition of each name ([`CustomPropertyMap::cascade`]). Priority
-//!   does not cross inheritance distance (design §9.1 pitfall 1): a definition on a panel beats a
-//!   `:root` one inside that panel, whatever either's priority.
-//! - A definition's own `var()` references are substituted where the definition IS, so a child
-//!   inherits the substituted text (CSS computed-value semantics). A reference cycle makes every
-//!   name in it invalid at that node - it does NOT fall back to the parent's value.
-//! - A `var()` consumer ([`DynamicCssProperty`]) reads the map of the node it applies to: the first
-//!   name of its fallback chain whose value parses as the consumer's property wins, otherwise its
-//!   fallback ([`resolve_var`]). There is no manifest of a theme's variables, so every `var()` must
-//!   declare a fallback (design §9 gap 1): the parser warns about one that does not, the widget
-//!   lint rejects it, and it resolves to the property's initial value.
-//!
-//! The cascade (`azul_core::prop_cache`) builds one map per node and
-//! pseudo-state at every restyle, under the window's live context, so a
-//! light/dark flip re-resolves every variable through the ordinary restyle
-//! path - no DOM rebuild.
+//! - Definitions cascade via inheritance ([`CustomPropertyMap::cascade`]); a closer ancestor
+//!   definition overrides an outer `:root` rule regardless of rule priority.
+//! - `var()` references inside a definition resolve at that node (computed-value semantics);
+//!   reference cycles invalidate every participant at that node without falling back to parents.
+//! - `var()` consumers ([`DynamicCssProperty`]) resolve via [`VarResolver`], falling back to the
+//!   supplied fallback or the property's initial value when undefined or cyclic.
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -35,11 +19,7 @@ use crate::{
     props::property::{CssProperty, CssPropertyType},
 };
 
-/// Upper bound on one substituted value, in bytes.
-///
-/// Substitution can grow a value exponentially (`--b: var(--a) var(--a)`,
-/// `--c: var(--b) var(--b)`, ...); a theme is untrusted input (design §9.1
-/// pitfall 8), so past this a value is invalid instead of eating the process.
+/// Upper bound on a single substituted value in bytes (guards against exponential expansion).
 pub const MAX_SUBSTITUTED_LEN: usize = 64 * 1024;
 
 /// Upper bound on nested substitution while one node's definitions are
@@ -104,22 +84,19 @@ impl CustomPropertyMap {
         }
     }
 
-    /// The map a node sees: `inherited` (its parent's map), overlaid with the
-    /// node's own live definitions `own` as `(name, value)` in cascade order
-    /// (a later definition of a name wins). Each own value has its `var()`
-    /// references substituted HERE - against the node's other own
-    /// definitions first, then `inherited` - and a definition that ends up
-    /// invalid (a cycle, a reference with neither a value nor a fallback, a
-    /// value past [`MAX_SUBSTITUTED_LEN`]) removes the name at this node.
+    /// Computes the property map visible at a node by overlaying `own` definitions onto `inherited`.
+    ///
+    /// Later entries in `own` override earlier ones; `var()` references inside `own` resolve
+    /// against the node's own definitions first and then `inherited`. Invalid definitions (cycles,
+    /// unresolved references without fallback, or values exceeding [`MAX_SUBSTITUTED_LEN`]) drop
+    /// the property at this node.
     #[must_use]
     pub fn cascade(inherited: &Self, own: &[(&str, &str)]) -> Self {
         Self::cascade_if_changed(inherited, own).unwrap_or_else(|| inherited.clone())
     }
 
-    /// [`Self::cascade`], `None` when the result equals `inherited`: most
-    /// nodes define nothing, and a `* { --x: .. }` rule re-defines the same
-    /// value on every element, so the caller shares the parent's map instead
-    /// of storing a copy per node.
+    /// Like [`Self::cascade`], returning `None` when the resulting map equals `inherited` so
+    /// unchanged nodes can share their parent's map.
     #[must_use]
     pub fn cascade_if_changed(inherited: &Self, own: &[(&str, &str)]) -> Option<Self> {
         if own.is_empty() {
@@ -217,11 +194,8 @@ impl<'a> Substituter<'a, '_> {
             .map_or(Lookup::Missing, |v| Lookup::Value(v.to_string()))
     }
 
-    /// `text` with every `var()` replaced; `None` = the whole value is invalid.
-    ///
-    /// Recursion (a definition reading a definition, a fallback that is a
-    /// `var()`) is bounded by [`MAX_REFERENCE_DEPTH`]: a theme is untrusted
-    /// input, and a chain of 100 000 definitions must not overflow the stack.
+    /// Replaces every `var()` call in `text`, returning `None` if invalid or if nesting exceeds
+    /// [`MAX_REFERENCE_DEPTH`].
     fn substitute(&mut self, text: &'a str) -> Option<String> {
         if self.depth >= MAX_REFERENCE_DEPTH {
             return None;
@@ -280,15 +254,9 @@ fn find_call(text: &str, call: &[u8]) -> Option<usize> {
     None
 }
 
-/// `text` with every `env(<name> [, <fallback>])` call replaced.
+/// Replaces every `env(<name> [, <fallback>])` call in `text` using `with`.
 ///
-/// `with` makes the replacement from the variable (`None` for a name the
-/// engine does not define) and the call's fallback text. `None` when a call
-/// is not closed, or `with` finds no value for one.
-///
-/// What both halves of an `env()` inside a `calc()` share: the parser
-/// substitutes every fallback to check the value, the cascade every live
-/// length to resolve it.
+/// Returns `None` if a call is unclosed or `with` yields `None` for any variable.
 #[must_use]
 pub fn substitute_env(
     text: &str,
@@ -353,14 +321,11 @@ pub fn is_custom_property_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || !c.is_ascii())
 }
 
-/// The inside of a `var( ... )` call split into the variable name (without
-/// `--`) and the fallback text, untrimmed.
+/// Splits the body of `var(...)` at its first top-level comma (via
+/// [`find_top_level`](crate::props::basic::parse::find_top_level)) into `(name, fallback)`.
 ///
-/// `"--a, rgb(1, 2, 3)"` -> `("a", Some(" rgb(1, 2, 3)"))`, `"--a"` ->
-/// `("a", None)`. The split is at the first TOP-LEVEL comma (the crate's one
-/// scanner, [`find_top_level`](crate::props::basic::parse::find_top_level)).
-/// `None` when the name is not a custom-property name (`var(a)`, `var(--)`,
-/// `var(--a b)`).
+/// Strips the leading `--` from `name` and leaves `fallback` untrimmed; returns `None` if the
+/// name is not a valid custom property identifier.
 #[must_use]
 pub fn split_var_arguments(inner: &str) -> Option<(&str, Option<&str>)> {
     let comma = crate::props::basic::parse::find_top_level(inner, |byte| byte == b',');
@@ -369,25 +334,17 @@ pub fn split_var_arguments(inner: &str) -> Option<(&str, Option<&str>)> {
     is_custom_property_name(name).then_some((name, fallback))
 }
 
-/// Resolves `var()` consumers, remembering how each raw value parsed as each
-/// property type.
-///
-/// One restyle reads the same few variables on many nodes (a
-/// `* { color: var(--fg) }` reads one on every element), and the property
-/// parser is the expensive part.
+/// Caches parsed `var()` consumer property values across nodes during a restyle pass.
 #[derive(Debug, Default)]
 pub struct VarResolver {
     parsed: BTreeMap<CssPropertyType, BTreeMap<String, Option<CssProperty>>>,
-    /// Names a reference WITHOUT a fallback found undefined (or unusable)
-    /// during this resolver's lifetime - the cascade warns about each once.
+    /// Custom property names referenced without a fallback that resolved as undefined or invalid.
     pub missing_without_fallback: BTreeSet<String>,
 }
 
 impl VarResolver {
-    /// The value `reference` takes on a node that sees `vars`: the first name
-    /// of its fallback chain whose value parses as the reference's property,
-    /// else its fallback (the property's initial value when it declared
-    /// none).
+    /// Resolves `reference` against `vars` using the first chain entry whose substituted value
+    /// parses as the target property, or falls back to the declaration's fallback / initial value.
     pub fn resolve(
         &mut self,
         reference: &DynamicCssProperty,

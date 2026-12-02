@@ -1,19 +1,9 @@
-//! Linux windowing backend selector.
+//! Linux windowing backend selector (X11 vs. Wayland).
 //!
-//! Automatically selects between X11 and Wayland at runtime,
-//! or allows manual selection via environment variable.
-//! See [`BackendType`] and [`LinuxWindow::select_backend`] for the selection logic.
-//!
-//! # On macOS (`x11-macos`)
-//!
-//! The module is also built into a macOS binary with the `x11-macos` feature
-//! (the `az_x11` cfg), where the macOS `run()` hands it the process when
-//! `AZ_BACKEND=x11` asks for it, so the X11 backend runs against XQuartz.
-//! There it is the X11 backend and nothing else: Wayland is the Linux desktop's
-//! protocol and is not built, `system_style` (GNOME/KDE/portal settings) is
-//! replaced by an inert stand-in, and `LinuxWindow` has the one variant. The
-//! D-Bus modules are built but inert - they look for libdbus by its Linux
-//! soname only.
+//! Selects between X11 and Wayland at runtime or via environment variables
+//! ([`BackendType`], [`LinuxWindow::select_backend`]). When built with `x11-macos` (`az_x11`
+//! on macOS for XQuartz via `AZ_BACKEND=x11`), only the X11 variant is compiled and `system_style`
+//! and D-Bus modules act as inert stubs.
 
 pub mod common;
 /// libgtk-3's input method context, loaded when a text field first has a caret to hand over (not at window creation).
@@ -27,19 +17,15 @@ pub(crate) mod system_icons;
 pub(crate) mod system_style;
 pub mod timer;
 
-/// X11 on a macOS host: the desktop is Aqua, not GNOME or KDE, so there is no
-/// xdg-desktop-portal to watch and no desktop configuration to re-read. The
-/// windows keep the `SystemStyle` `App::create` detected through the macOS
-/// path (colours, fonts, light/dark at startup); a later appearance switch is
-/// not followed. The X11 backend's calls land here as no-ops.
+/// Stub `system_style` for X11 on macOS: keeps the startup `SystemStyle` without GNOME/KDE portal watchers.
 #[cfg(not(target_os = "linux"))]
 pub(crate) mod system_style {
-    /// No portal watcher, so nothing to put in a poll set.
+    /// Returns `-1` (no portal wake fd on macOS).
     pub(crate) fn theme_wake_fd(_env: &crate::desktop::platform_settings::PlatformEnv) -> i32 {
         -1
     }
 
-    /// Nothing is ever signalled.
+    /// No-op on macOS.
     pub(crate) fn drain_theme_wake() {}
 
     /// The desktop theme is never observed changing.
@@ -50,10 +36,10 @@ pub(crate) mod system_style {
     }
 }
 
-/// DBus dynamic loading (for GNOME menus)
+/// D-Bus dynamic loader (used by GNOME menus).
 pub mod dbus;
 
-/// GNOME native menu integration (DBus with dlopen)
+/// GNOME native menu integration via D-Bus (`dlopen`).
 pub mod gnome_menu;
 
 /// Wayland implementation
@@ -97,8 +83,7 @@ pub enum LinuxEvent {
     Wayland(wayland::WaylandEvent),
 }
 
-/// Hands the app threads and the keyring ops of `closing` (already out of the registry) to the
-/// first registered window that may take them (`common::thread_handover`).
+/// Transfers app threads and keyring operations from `closing` (already removed from the registry) to the first remaining window.
 ///
 /// # Safety
 ///
@@ -153,12 +138,7 @@ impl LinuxWindow {
         }
     }
 
-    // NOTE: there is deliberately no `present()` here. Both backends present
-    // through their own frame machinery (X11 `render_and_present`, Wayland
-    // `generate_frame_if_needed`); a generic present entry invited callers to
-    // bypass the frame-callback latch / damage tracking and shipped three
-    // latent traps before it was removed (see git history of
-    // `WaylandWindow::present`).
+    // No generic `present()` here: X11 (`render_and_present`) and Wayland (`generate_frame_if_needed`) manage frame-callback latches and damage tracking separately.
 
     pub fn is_open(&self) -> bool {
         match self {
@@ -177,11 +157,7 @@ impl LinuxWindow {
         }
     }
 
-    /// A close the APP raised (`CallbackInfo::close_window`, the CSD
-    /// titlebar's close button) runs the close protocol now
-    /// (`PlatformWindow::confirm_app_close`): its `CloseRequested` callbacks
-    /// can veto it, and a veto leaves [`Self::close_requested`] false. Call
-    /// it before acting on [`Self::close_requested`].
+    /// Runs `PlatformWindow::confirm_app_close` for app-initiated close requests (`CloseRequested` callbacks may veto and keep `close_requested` false).
     pub fn confirm_app_close(&mut self) {
         use crate::desktop::shell2::common::event::PlatformWindow;
         match self {
@@ -195,11 +171,7 @@ impl LinuxWindow {
         }
     }
 
-    /// One turn of the window's `<webview>`s (`common::webview::pump`):
-    /// placements, ops and input to the `azul-webview` thread, its reports
-    /// to the views' callbacks, its frames into the display list. Only while
-    /// a web view exists or is owed something - an app without one pays
-    /// nothing. A repaint or rebuild it asks for is requested here.
+    /// Pumps `<webview>` placements, ops, input, reports, and frames when any web view exists or has pending work.
     pub fn pump_webviews(&mut self) {
         use crate::desktop::shell2::common::event::PlatformWindow;
         let busy = |lw: &azul_layout::window::LayoutWindow| {
@@ -245,13 +217,7 @@ impl LinuxWindow {
         }
     }
 
-    /// Run the items picked in the window-drawn menus this window opened, as
-    /// its own (`PlatformWindow::run_menu_picks`; a Wayland popup's menus
-    /// post here too). The loop calls it once per turn, after every window's
-    /// input was dispatched: the menu that posted a pick closed in that pass,
-    /// and may come after its owner in the registry. A pick asks for a frame
-    /// whatever it did - the frame is also what wakes the loop for a close it
-    /// requested (Quit), which the next turn's event pass honours.
+    /// Executes pending menu picks once per turn after event dispatch and requests a redraw so follow-up actions (e.g., Quit) wake the loop.
     pub fn run_menu_picks(&mut self) {
         use crate::desktop::shell2::common::event::PlatformWindow;
         match self {
@@ -317,10 +283,7 @@ impl LinuxWindow {
             )?)),
             #[cfg(target_os = "linux")]
             BackendType::Wayland => {
-                // F3: try Wayland, but fall back to X11 if it fails to initialise
-                // (missing/old libwayland, no compositor, etc.) instead of aborting
-                // the whole app. Only a HARD override (AZ_BACKEND=wayland) propagates
-                // the error, so a user who explicitly asked for Wayland still sees it.
+                // Fall back to X11 if Wayland initialization fails unless Wayland was explicitly requested.
                 match wayland::WaylandWindow::new(options.clone(), resources.clone()) {
                     Ok(w) => Ok(LinuxWindow::Wayland(w)),
                     Err(e) => {
@@ -351,26 +314,16 @@ impl LinuxWindow {
         }
     }
 
-    /// Detect and select the windowing backend (X11 vs Wayland).
+    /// Selects the windowing backend (`X11` vs. `Wayland`), independent of the render backend in `AZ_BACKEND`.
     ///
-    /// This is a SEPARATE axis from the render backend (CPU vs GPU), which is read from
-    /// `AZ_BACKEND` by [`AzBackend::resolve`]. The two used to collide in a single
-    /// `AZ_BACKEND` variable, so "X11 + CPU" could not be expressed. Now:
-    ///   - `AZ_WINDOW=x11|wayland|auto` selects the windowing backend (highest priority).
-    ///   - `AZ_BACKEND=x11|wayland` is still honored for backward compatibility, but `AZ_WINDOW`
-    ///     wins. (`AZ_BACKEND`'s render values cpu/gpu/auto are ignored here.)
-    ///   - Otherwise auto-detect: Wayland if `WAYLAND_DISPLAY`, else X11 if `DISPLAY`.
-    ///
-    /// e.g. `AZ_WINDOW=x11 AZ_BACKEND=cpu` → X11 windowing + CPU rendering.
-    ///
-    /// `window` and `backend` are `AZ_WINDOW` and `AZ_BACKEND` as typed (`ShellSettings::window`,
-    /// `ShellSettings::backend`); `env` holds the session variables the app read at its start.
+    /// Priority: `AZ_WINDOW=x11|wayland|auto` > legacy `AZ_BACKEND=x11|wayland` > auto-detect
+    /// (`WAYLAND_DISPLAY` -> Wayland, `DISPLAY` -> X11).
     pub fn select_backend(
         window: Option<&str>,
         backend: Option<&str>,
         env: &PlatformEnv,
     ) -> Result<BackendType, WindowError> {
-        // Windowing preference: AZ_WINDOW first, then legacy AZ_BACKEND=x11|wayland.
+        // Windowing preference: AZ_WINDOW takes precedence over legacy AZ_BACKEND=x11|wayland.
         let win_pref = window.or_else(|| {
             backend.filter(|b| matches!(b.to_lowercase().as_str(), "x11" | "wayland"))
         });

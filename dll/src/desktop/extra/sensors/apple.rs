@@ -1,53 +1,13 @@
-//! Apple (iOS / macOS) motion-sensor backend — CoreMotion `CMMotionManager`.
+//! Apple (iOS / macOS) motion-sensor backend via CoreMotion `CMMotionManager`.
 //!
-//! Uses CoreMotion's **pull** API (`startAccelerometerUpdates` +
-//! `accelerometerData`, no handler block): [`start`] creates the manager and
-//! begins sampling; [`poll`] — called once per layout pass — reads the
-//! latest sample of each sensor and parks it in the app's `SensorChannel`,
-//! which the pass then folds into `SensorManager`. The pull API avoids the
-//! `NSOperationQueue` + handler-block plumbing the push API needs, and the
-//! per-frame poll cadence matches how the manager is consumed anyway.
+//! Polls raw accelerometer, gyroscope, magnetometer, and fused `CMDeviceMotion`
+//! (`gravity`, `userAcceleration`, `attitude`) once per layout pass into `SensorChannel`
+//! using a process-lifetime `CMMotionManager` singleton. Accelerometer values are scaled
+//! from G to m/s^2 ([`G_TO_MS2`]); timestamps use `timestamp_ms`.
 //!
-//! The manager is a process-lifetime singleton: [`start`] leaks a +1 retain
-//! into [`MANAGER`] so it outlives the call and keeps sampling. It's created
-//! once (the dispatcher's `ensure_started` is OnceLock-guarded) and read each
-//! frame by [`poll`] on the layout thread — CoreMotion's pull API is designed
-//! for exactly this polling use.
-//!
-//! # The FUSED kinds (8e-i-a) come from a different object
-//!
-//! `CMDeviceMotion` is not a fourth sensor: it is the OS's SENSOR FUSION, and
-//! its `gravity`, `userAcceleration` and `attitude` are what an app cannot
-//! reproduce from the raw three - the drift correction is the whole point.
-//! It joins the same pull API, so it is one more `deviceMotion()` read per
-//! frame and no new plumbing.
-//!
-//! `gravity` and `userAcceleration` always sum back to the raw accelerometer;
-//! they are separate kinds precisely because the SPLIT is what the fusion buys.
-//!
-//! # The barometer and the step counter are iOS-only, and push-only
-//!
-//! `CMAltimeter` and `CMPedometer` have no pull API at all, so unlike
-//! everything else here they take handler blocks. They are also gated to iOS:
-//! both classes are in fact PRESENT on this macOS (checked with
-//! `objc_getClass`, not assumed), but a Mac has neither sensor, and linking a
-//! class the docs mark iOS-only would make an older macOS fail to LAUNCH
-//! rather than quietly report nothing.
-//!
-//! `AmbientLight` and `HingeAngle` are not filled on Apple - iOS has no public
-//! ambient-light API and no hinge (see 8e-i-a-i). `Proximity` IS, on iOS: it
-//! is a boolean there (`UIDevice.proximityState`), which the typed
-//! `Proximity::Near` / `Far` answer carries without inventing a distance for
-//! "far" - the mismatch that kept it unfilled (8e-i-a-i, user ruling).
-//!
-//! Units: CoreMotion reports acceleration in **G**, so we scale to azul-core's
-//! m/s² ([`G_TO_MS2`]); gyroscope (rad/s) and magnetometer (µT) already match
-//! Android's units (research/03 §2) and pass through. Axis *sign* conventions
-//! differ between iOS and Android — the `SensorReading::magnitude` helper that
-//! shake/tilt detection uses is sign-agnostic, and per-axis sign calibration
-//! is a future refinement. The sample `timestamp` (seconds since boot, from
-//! the `CMLogItem` superclass) becomes `timestamp_ms` so the manager's
-//! change-detection sees a stable stamp when the sensor hasn't advanced.
+//! On iOS only (push-based handler blocks): `CMAltimeter`, `CMPedometer` (requires
+//! `NSMotionUsageDescription`), and `UIDevice` boolean proximity. `AmbientLight` and
+//! `HingeAngle` are unsupported on Apple.
 
 use std::sync::atomic::{AtomicPtr, Ordering};
 
@@ -60,8 +20,7 @@ use super::units::G_TO_MS2;
 /// Target sample interval (s). CoreMotion clamps to the hardware max rate.
 const UPDATE_INTERVAL_S: f64 = 1.0 / 60.0;
 
-/// The process-lifetime `CMMotionManager` (leaked +1 retain — see module
-/// docs). Null until [`start`] runs; read by [`poll`].
+/// Process-lifetime `CMMotionManager` (leaked +1 retain); null until started.
 static MANAGER: AtomicPtr<CMMotionManager> = AtomicPtr::new(core::ptr::null_mut());
 
 /// The backend groups the pump starts and stops on demand (bits of `SensorChannel::started_groups`).
@@ -91,9 +50,8 @@ enum Step {
     Keep,
 }
 
-/// The step for a group that is `running` while the app `wants` it: start what is wanted and not running, stop what
-/// runs and is not wanted. (`stoppable`: the push-only sensors hand their handler to CoreMotion for good and are
-/// never stopped.)
+/// Computes the transition for a sensor group (`Start`, `Stop`, or `Keep`);
+/// non-stoppable push-only groups remain active once started.
 const fn step_for(running: bool, wants: bool, stoppable: bool) -> Step {
     match (running, wants) {
         (false, true) => Step::Start,
@@ -102,8 +60,7 @@ const fn step_for(running: bool, wants: bool, stoppable: bool) -> Step {
     }
 }
 
-/// Start what the app wants and stop what it no longer wants (the dispatcher's `sync`, on every pump pass). Nothing
-/// starts at launch: no group runs until something reads its kind.
+/// Starts newly requested sensor groups and stops unused ones; no group runs until read.
 pub fn sync(channel: &std::sync::Arc<SensorChannel>, wanted: Wanted) {
     let running = channel.started_groups();
     let is = |bit: u32| running & bit != 0;
@@ -182,9 +139,7 @@ fn start_motion() {
             mgr.setMagnetometerUpdateInterval(UPDATE_INTERVAL_S);
             mgr.startMagnetometerUpdates();
         }
-        // The FUSED stream. Available separately from the raw three: a device
-        // can have an accelerometer and no fusion, and asking for device
-        // motion on one that cannot fuse simply never produces a sample.
+        // Fused device-motion stream; devices may support raw sensors without fusion.
         if mgr.isDeviceMotionAvailable() {
             mgr.setDeviceMotionUpdateInterval(UPDATE_INTERVAL_S);
             mgr.startDeviceMotionUpdates();
@@ -192,7 +147,7 @@ fn start_motion() {
     }
 }
 
-/// Stop the motion streams: sampling a sensor nobody reads costs battery for nothing.
+/// Stops motion sampling when no reader needs it to save battery.
 fn stop_motion() {
     let ptr = MANAGER.load(Ordering::Acquire);
     if ptr.is_null() {
@@ -208,16 +163,9 @@ fn stop_motion() {
     }
 }
 
-/// `CMAltimeter` (pressure) and `CMPedometer` (steps).
+/// Checks `NSMotionUsageDescription` before starting iOS push sensors (`CMAltimeter` / `CMPedometer`).
 ///
-/// These are the two sensors with NO pull API, so they take handler blocks and
-/// park their samples in the same channel the polled ones use - which is what
-/// makes the difference invisible to the layout pass.
-///
-/// Both are also PERMISSIONED on iOS: they need `NSMotionUsageDescription` in
-/// the app's Info.plist, and without it the handler is called once with an
-/// error and never again. That degrades to "no readings", which is the same
-/// outcome as absent hardware and needs no separate handling.
+/// Missing the key or permission degrades to no readings rather than crashing.
 #[cfg(target_os = "ios")]
 fn motion_key_blocks(what: &str) -> bool {
     use crate::desktop::extra::info_plist::{keys, missing_key_message, request_would_stop_the_process};
@@ -232,9 +180,8 @@ fn motion_key_blocks(what: &str) -> bool {
     false
 }
 
-/// The barometer: started by an app that READS it (`get_sensor_reading(Barometer)`), never at launch: it is behind the
-/// Motion & Fitness prompt. The altimeter, its queue and its block are leaked for the process lifetime (CoreMotion
-/// holds the block), so it is never stopped.
+/// Starts the iOS barometer (`CMAltimeter`) on first read; leaks the altimeter, queue, and
+/// handler block for the process lifetime because CoreMotion retains the block.
 #[cfg(target_os = "ios")]
 fn start_barometer(channel: &std::sync::Arc<SensorChannel>) {
     use block2::RcBlock;
@@ -255,7 +202,7 @@ fn start_barometer(channel: &std::sync::Arc<SensorChannel>) {
                     let Some(data) = data.as_ref() else {
                         return;
                     };
-                    // KILOPASCALS, like iio and unlike the WinRT barometer.
+                    // Pressure in kilopascals (matching iio, unlike WinRT's barometer).
                     let kpa = data.pressure().doubleValue() as f32;
                     channel.push_reading(SensorReading {
                         kind: SensorKind::Barometer,
@@ -268,9 +215,7 @@ fn start_barometer(channel: &std::sync::Arc<SensorChannel>) {
             );
             altimeter
                 .startRelativeAltitudeUpdatesToQueue_withHandler(&queue, RcBlock::as_ptr(&handler));
-            // The altimeter, the queue and the block must all OUTLIVE this
-            // scope - CoreMotion holds the block and calls it later - so all
-            // three are leaked deliberately, once, for the process lifetime.
+            // Deliberately leaked for process lifetime because CoreMotion retains the block.
             core::mem::forget(handler);
             core::mem::forget(queue);
             core::mem::forget(altimeter);
@@ -278,8 +223,7 @@ fn start_barometer(channel: &std::sync::Arc<SensorChannel>) {
     }
 }
 
-/// The step counter: started by an app that READS it (`get_sensor_reading(StepCounter)`), never at launch (the Motion
-/// & Fitness prompt). Leaked like the altimeter, never stopped.
+/// Starts the iOS step counter (`CMPedometer`) on first read and leaks it for the process lifetime.
 #[cfg(target_os = "ios")]
 fn start_steps(channel: &std::sync::Arc<SensorChannel>) {
     use block2::RcBlock;
@@ -292,12 +236,8 @@ fn start_steps(channel: &std::sync::Arc<SensorChannel>) {
     unsafe {
         if CMPedometer::isStepCountingAvailable() {
             let pedometer = CMPedometer::new();
-            // FROM NOW, not from boot. iOS counts from a date you give it,
-            // where Android's `TYPE_STEP_COUNTER` counts from boot - so this
-            // reports steps since the app started. Still monotonic, which is
-            // what `SensorKind::StepCounter` actually asks for: it tells apps
-            // to take differences against their own baseline rather than to
-            // expect an absolute origin.
+            // From now (not from boot, unlike Android's TYPE_STEP_COUNTER); still monotonic,
+            // so callers diff against their own baseline.
             let from = NSDate::dateWithTimeIntervalSinceNow(0.0);
             let channel = std::sync::Arc::clone(channel);
             let handler = RcBlock::new(
@@ -322,8 +262,6 @@ fn start_steps(channel: &std::sync::Arc<SensorChannel>) {
     }
 }
 
-/// Wall-clock milliseconds, for the push-only sensors whose sample carries no
-/// `CMLogItem` timestamp.
 #[cfg(target_os = "ios")]
 /// Turn proximity monitoring on. UIKit answers by leaving
 /// `proximityMonitoringEnabled` false on a device without the sensor, which
@@ -357,8 +295,7 @@ fn stop_proximity() {
     }
 }
 
-/// Publish `UIDevice.proximityState` when it changes. A boolean, so the
-/// typed `Near` / `Far` answer is the whole truth (8e-i-a-i).
+/// Publishes `UIDevice.proximityState` as `Near` / `Far` whenever it changes.
 #[cfg(target_os = "ios")]
 fn poll_proximity(channel: &SensorChannel) {
     use core::sync::atomic::AtomicU8;
@@ -396,11 +333,8 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// MWA-C-sensors: non-destructive IMU presence probe for AzCapability —
-/// the capability report used to hardcode available=false on macOS while
-/// this real check existed unused. Reuses the started manager when
-/// available (avoids a second CMMotionManager); otherwise creates a
-/// temporary one just for the availability bits.
+/// Probes whether IMU hardware is present, reusing the active `CMMotionManager` when started
+/// or creating a temporary instance otherwise.
 pub fn has_motion_hardware() -> bool {
     unsafe {
         let existing = MANAGER.load(Ordering::Acquire);
@@ -467,8 +401,7 @@ pub fn poll(channel: &SensorChannel) {
                 timestamp_ms: (d.timestamp() * 1000.0) as u64,
             });
         }
-        // ONE object, THREE kinds - the fused stream is a single read and the
-        // reason `CMDeviceMotion` is worth having at all.
+        // Read gravity, linear acceleration, and attitude together from CMDeviceMotion.
         if let Some(d) = mgr.deviceMotion() {
             let ts = (d.timestamp() * 1000.0) as u64;
             let g = d.gravity();
@@ -487,9 +420,8 @@ pub fn poll(channel: &SensorChannel) {
                 z: u.z as f32 * G_TO_MS2,
                 timestamp_ms: ts,
             });
-            // The VECTOR PART only, matching Android's `TYPE_ROTATION_VECTOR`
-            // and the WinRT `SensorQuaternion` reads beside it. `w` is
-            // recoverable for a unit quaternion, which an attitude always is.
+            // Vector part only, matching Android `TYPE_ROTATION_VECTOR` and WinRT
+            // `SensorQuaternion` (`w` is recoverable from unit quaternion).
             let q = d.attitude().quaternion();
             channel.push_reading(SensorReading {
                 kind: SensorKind::RotationVector,

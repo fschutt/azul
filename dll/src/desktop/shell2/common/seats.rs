@@ -1,17 +1,9 @@
-//! Pointer-SEAT bookkeeping for the shells that can present more than one
-//! cursor (9b-ii-a).
+//! Pointer-seat bookkeeping for multi-cursor Wayland/X11 shells.
 //!
-//! A shell that binds N `wl_seat`s (or sees N X11 master pointers) needs one
-//! rule for "which azul seat is this event from": the seat bound FIRST is the
-//! primary - `FullWindowState::mouse_state`, the one every pre-existing path
-//! reads - and every later one is keyed by its registry name. The rule lives
-//! here, generic over the proxy pointer type, because a file `cfg`-gated to
-//! Linux is a file whose tests never run on this machine; the Wayland shell
-//! instantiates it with `*mut c_void` and casts at the edges.
-//!
-//! What is NOT modelled, on purpose: per-seat keyboards and touch (the engine
-//! has one `KeyboardState` and one `TouchState`), and the primary seat going
-//! away (a compositor that revokes its only seat has bigger problems than us).
+//! Generic over the proxy pointer type so host unit tests run without Linux-only bindings. The first
+//! bound `wl_seat` maps to `PRIMARY_POINTER_SEAT` (`FullWindowState::mouse_state`), and subsequent
+//! seats map to their Wayland global name; the primary seat is never removed and keyboards/touch
+//! remain singleton-modeled at the engine level.
 
 use azul_core::window::PRIMARY_POINTER_SEAT;
 
@@ -26,10 +18,9 @@ pub struct SeatEntry<P> {
     pub seat: P,
     /// The seat's `wl_pointer`, once its capabilities said it has one.
     pub pointer: Option<P>,
-    /// The seat's `wl_keyboard` while it advertises one (9b-ii-a-i-b).
+    /// Bound `wl_keyboard` proxy while the seat advertises keyboard capability.
     pub keyboard: Option<P>,
-    /// This seat's touch object (`wl_touch`), when it has a touchscreen
-    /// (9b-ii-a-i-c).
+    /// Bound `wl_touch` proxy when the seat exposes touch capability.
     pub touch: Option<P>,
     /// The bound interface version.
     pub version: u32,
@@ -57,8 +48,8 @@ impl<P> SeatTable<P> {
 }
 
 impl<P: Copy + PartialEq> SeatTable<P> {
-    /// Record a newly bound seat and answer its azul seat id: the FIRST seat
-    /// is the primary, every later one is keyed by its global name.
+    /// Records a newly bound seat and returns its seat ID (`PRIMARY_POINTER_SEAT` for the first,
+    /// `global_name` thereafter).
     pub fn insert(&mut self, global_name: u32, seat: P, version: u32) -> u64 {
         self.entries.push(SeatEntry {
             global_name,
@@ -95,13 +86,8 @@ impl<P: Copy + PartialEq> SeatTable<P> {
         self.index_of_seat(seat).map(|i| self.seat_id_at(i))
     }
 
-    /// Which seat a `wl_pointer` event came from.
-    ///
-    /// `PRIMARY_POINTER_SEAT` for the primary's pointer AND for a pointer the
-    /// table does not know: the single-seat shell never looked at the proxy
-    /// at all, so "unknown means primary" is exactly what every pre-existing
-    /// path did, and a second seat can only ever be recognised, never
-    /// invented.
+    /// Returns the seat ID for a `wl_pointer` proxy, defaulting to `PRIMARY_POINTER_SEAT` for
+    /// unknown proxies.
     #[must_use]
     pub fn seat_id_for_pointer(&self, pointer: P) -> u64 {
         self.entries
@@ -125,9 +111,8 @@ impl<P: Copy + PartialEq> SeatTable<P> {
         }
     }
 
-    /// The seat a `wl_keyboard` belongs to, by the keyboard PROXY (the same
-    /// rule as the pointers - listener user data is the window and gets
-    /// re-pointed wholesale). Unknown keyboards are the primary's.
+    /// Returns the seat ID for a `wl_keyboard` proxy, defaulting to `PRIMARY_POINTER_SEAT` for
+    /// unknown proxies.
     #[must_use]
     pub fn seat_id_for_keyboard(&self, keyboard: P) -> u64 {
         self.entries
@@ -148,9 +133,8 @@ impl<P: Copy + PartialEq> SeatTable<P> {
         }
     }
 
-    /// The seat a `wl_touch` belongs to (9b-ii-a-i-c); the primary when the
-    /// object is not one of the tracked seats' (the primary's touch is not
-    /// in this table).
+    /// Returns the seat ID for a `wl_touch` proxy, defaulting to `PRIMARY_POINTER_SEAT` for
+    /// untracked touch objects.
     #[must_use]
     pub fn seat_id_for_touch(&self, touch: P) -> u64 {
         self.entries
@@ -240,10 +224,8 @@ mod tests {
 
     #[test]
     fn a_pointer_names_its_seat_and_an_unknown_one_is_the_primary() {
-        // THE RULE THE OLD SHELL HAD BY OMISSION: it never looked at which
-        // wl_pointer an event came from, so everything was the primary. That
-        // stays true for anything the table does not know - a second seat is
-        // recognised, never invented.
+        // Unknown proxies default to `PRIMARY_POINTER_SEAT`, matching single-seat behavior so
+        // secondary seats are recognized only when explicitly tracked.
         let mut t: SeatTable<P> = SeatTable::new();
         t.insert(1, 100, 9);
         t.insert(2, 200, 9);

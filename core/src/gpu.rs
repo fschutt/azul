@@ -1,22 +1,7 @@
-//! GPU value caching for CSS transforms and opacity.
+//! GPU value caching for CSS transforms, opacity, background colors, and scrollbar fades.
 //!
-//! This module manages the synchronization between DOM CSS properties (transforms and opacity)
-//! and GPU-side keys used by WebRender. It tracks changes to transform and opacity values
-//! and generates events when values are added, changed, or removed.
-//!
-//! # Performance
-//!
-//! The cache uses CPU feature detection (SSE/AVX on x86_64) to optimize transform calculations.
-//! Values are only recalculated when CSS properties change, minimizing GPU updates.
-//!
-//! # Architecture
-//!
-//! - `GpuValueCache`: Stores current transform/opacity keys and values for all nodes
-//! - `GpuEventChanges`: Contains delta events for transform/opacity changes
-//! - `GpuTransformKeyEvent`: Events for transform additions, changes, and removals
-//!
-//! The cache is synchronized with the `StyledDom` on each frame, generating minimal
-//! update events to send to the GPU.
+//! Synchronizes `StyledDom` property changes into [`GpuValueCache`] stamped maps, emits
+//! minimal delta events ([`GpuEventChanges`]), and tracks write generations for renderers.
 
 #[cfg(not(feature = "std"))]
 use alloc::collections::BTreeMap as HashMap;
@@ -51,8 +36,7 @@ pub enum TransformChannel {
     ScrollbarHorizontal,
     /// The node's CSS `transform` (owned by [`GpuValueCache::synchronize`]).
     Css,
-    /// An engine-driven movement of the painted node: a FLIP slide, an enter
-    /// track, a drag.
+    /// Engine-driven movement of the painted node (layout slide, enter track, or drag).
     Animation,
     /// How far a scroll moved a `position: sticky` box since its layout.
     Sticky,
@@ -66,7 +50,7 @@ pub enum TransformChannel {
 pub enum OpacityChannel {
     /// The node's CSS `opacity` (owned by [`GpuValueCache::synchronize`]).
     Css,
-    /// An engine-driven fade: an enter or exit, a FLIP's opacity.
+    /// Engine-driven opacity transition (enter, exit, or layout slide fade).
     Animation,
     /// The eased strength of a material's sheen layer.
     Sheen,
@@ -81,11 +65,7 @@ pub trait RekeyNodes {
     fn dom_node_map<V>(&mut self, map: &mut DomNodeMap<V>);
 }
 
-/// What the key of a [`StampedMap`] has to be: what the map of this build
-/// asks of a key (`Eq + Hash` for the `HashMap` of a build with `std`, `Ord`
-/// for the `BTreeMap` of one without).
-///
-/// Every such type is one.
+/// Key trait required by [`StampedMap`] (`Eq + Hash` with `std`, `Ord` without `std`).
 #[cfg(feature = "std")]
 pub trait StampedKey: Eq + core::hash::Hash {}
 #[cfg(feature = "std")]
@@ -98,38 +78,17 @@ pub trait StampedKey: Ord {}
 #[cfg(not(feature = "std"))]
 impl<K: Ord> StampedKey for K {}
 
-/// One of the twenty-four value maps of a [`GpuValueCache`]: the keys or
-/// the values of one channel, by node (`K` = [`NodeId`], the default) or,
-/// for a scrollbar's fade, by DOM and node.
+/// Write-stamped map storing keys or values for one [`GpuValueCache`] channel.
 ///
-/// A `HashMap` that carries a
-/// STAMP of its content - its own write generation. Two readers use the
-/// stamps: [`GpuValueCache::value_generation`] is one number made of all
-/// of them (a frame that finds it unchanged reads no value again), and
-/// [`GpuValueCache::transform_stamps`] are those of the six maps a node's
-/// reference frame is read from (the hit tester keeps where every frame's
-/// boxes are painted while they are what they were, instead of reading
-/// every frame's matrix again).
+/// Tracks a process-wide monotonic write stamp so readers ([`GpuValueCache::value_generation`]
+/// and [`GpuValueCache::transform_stamps`]) can skip work when equal stamps match:
 ///
-/// The rule the stamp keeps: two maps with the same stamp have the same
-/// content. 0 is the empty map nobody wrote; every change takes a number
-/// never handed out before (one counter for the process), and a clone keeps
-/// the stamp of what it copies. The stamp cannot be forgotten by a writer:
-/// reading goes through `Deref`, and every way to change the map goes
-/// through [`Self::insert`], [`Self::remove`], [`Self::retain`] (which
-/// restamp only when the content did change) or through `DerefMut` (which
-/// restamps always: `entry`, `clear`, a `&mut HashMap` handed to a function).
-/// So a path that runs every frame writes with the three methods, never
-/// through `DerefMut`: an `entry()` for a key that is there changes nothing
-/// and still moves the generation, and every frame that skips work on an
-/// unchanged generation would stop skipping.
-///
-/// A map that is REPLACED whole (by an empty one, by a clone taken earlier)
-/// has the stamp of what replaced it, which can be an OLDER number than it
-/// had. The rule still holds (that stamp is that content), so a reader
-/// compares every stamp it depends on for equality and never asks for the
-/// newest alone: `transform_stamps` is the six numbers, `value_generation`
-/// a number every stamp goes into.
+/// - `0` represents an unwritten empty map; clones preserve the source map's stamp.
+/// - [`Self::insert`], [`Self::remove`], and [`Self::retain`] advance the stamp only when
+///   entries actually change; `DerefMut` (`entry`, `clear`, etc.) always advances the stamp,
+///   so per-frame paths should use the three typed methods.
+/// - Replacing a map whole (with an empty map or earlier clone) restores that source's older
+///   stamp, so readers must compare stamps for equality rather than taking a maximum.
 #[derive(Clone)]
 pub struct StampedMap<V, K = NodeId> {
     map: HashMap<K, V>,
@@ -232,12 +191,10 @@ impl<V: PartialEq, K: StampedKey> StampedMap<V, K> {
     }
 }
 
-/// A bound value of a [`GpuValueCache`] that is no map (the light the sheens
-/// shine in), stamped the way a [`StampedMap`] is.
+/// Single write-stamped value inside [`GpuValueCache`] (such as sheen lighting).
 ///
-/// It is read through `Deref` and written through [`Self::set`] alone, which
-/// takes a stamp from the maps' clock when the value is another one. There is
-/// no `DerefMut`: an assignment of the plain value does not compile.
+/// Read via `Deref` and written via [`Self::set`], advancing its stamp only when the value
+/// changes.
 #[derive(Clone, Default)]
 pub struct StampedValue<T> {
     value: T,
@@ -287,11 +244,8 @@ impl<T: PartialEq> StampedValue<T> {
     }
 }
 
-/// Caches GPU transform and opacity keys and their current values for all nodes.
-///
-/// This cache stores the `WebRender` keys and computed values for nodes with
-/// CSS transforms or opacity. It's synchronized with the `StyledDom` to detect
-/// changes and generate minimal update events.
+/// Caches `WebRender` transform, opacity, and color keys along with their current values for
+/// DOM nodes, generating minimal delta events when synchronized with `StyledDom`.
 #[derive(Default, Debug, Clone)]
 pub struct GpuValueCache {
     /// Vertical scrollbar thumb transform keys (keyed by scrollable node ID)
@@ -302,51 +256,33 @@ pub struct GpuValueCache {
     pub h_transform_keys: StampedMap<TransformKey>,
     /// Current horizontal scrollbar thumb transform values
     pub h_current_transform_values: StampedMap<ComputedTransform3D>,
-    /// CSS transform keys (keyed by node ID) — for CSS `transform` property animation.
-    /// Separate from scrollbar transform keys to avoid `SpatialTreeItemKey` collisions.
+    /// CSS `transform` keys (keyed by node ID), kept separate from scrollbar keys to avoid
+    /// `SpatialTreeItemKey` collisions.
     pub css_transform_keys: StampedMap<TransformKey>,
     /// Current CSS transform values (keyed by node ID)
     pub css_current_transform_values: StampedMap<ComputedTransform3D>,
-    /// The border-box size (logical px) each value of
-    /// [`Self::css_current_transform_values`] was resolved against: what its
-    /// `transform-origin` and `translate()` percentages were taken of.
+    /// Border-box size (logical px) each [`Self::css_current_transform_values`] matrix was
+    /// resolved against for `transform-origin` and `translate()` percentages.
     ///
-    /// A value is a function of the cascade and of this size, and one layout
-    /// pass asks for it three times with one cascade (the sync before layout,
-    /// the display-list builder, the refresh after layout). The sync builds
-    /// the matrix and compares it; the other two find the size they ask for
-    /// here and take the value as it is ([`Self::reference_frame_at`],
-    /// [`Self::refresh_transform_values`]). An entry exists only for a value
-    /// THIS type's methods resolved from the cascade; an event applied from
-    /// outside drops it, and a value without an entry is built again.
+    /// Populated by cascade resolution so [`Self::reference_frame_at`] and
+    /// [`Self::refresh_transform_values`] reuse the cached matrix when the node size matches;
+    /// external event writes drop the size entry so the next pass re-resolves from the cascade.
     css_transform_sizes: HashMap<NodeId, (f32, f32)>,
-    /// ANIMATION transform keys (keyed by node ID).
+    /// Animation transform keys (keyed by node ID).
     ///
-    /// A separate channel from `css_transform_keys` on purpose. That map is
-    /// OWNED by `synchronize`, which adds and removes entries to match the
-    /// DOM's CSS `transform` property — so an animation writing into it has its
-    /// keys evicted on the very next frame, and the element snaps instead of
-    /// moving. Scrollbar thumbs already have their own channel for the same
-    /// reason; this follows that precedent rather than fighting the cascade for
-    /// one map.
+    /// Separate from `css_transform_keys` because `synchronize` owns that map and evicts entries
+    /// not backed by a CSS `transform` property.
     pub anim_transform_keys: StampedMap<TransformKey>,
     /// Current animation transform values (keyed by node ID).
     pub anim_current_transform_values: StampedMap<ComputedTransform3D>,
-    /// STICKY transform keys (keyed by node ID): one per `position: sticky`
-    /// box, minted by `synchronize`, so its display list wraps the box in a
-    /// reference frame. A channel of its own for the reason the animation
-    /// channel has one: `synchronize` owns the CSS map.
+    /// Sticky transform keys (keyed by node ID) for `position: sticky` boxes, allocated by
+    /// `synchronize` in a separate channel from `css_transform_keys`.
     pub sticky_transform_keys: StampedMap<TransformKey>,
-    /// Current sticky translations (keyed by node ID): how far a scroll
-    /// since the layout pass moved the box from where that pass placed it.
-    /// The identity right after layout; written per frame by the layout
-    /// crate's `GpuStateManager::update_scrollbar_transforms`.
+    /// Current sticky scroll offsets (keyed by node ID), reset to identity after layout and
+    /// updated per scroll frame by the layout crate's `GpuStateManager`.
     pub sticky_current_transform_values: StampedMap<ComputedTransform3D>,
-    /// The cursor's SHEEN over a material (keyed by the material's node): the
-    /// transform that moves the sheen's highlight to the cursor. A channel of
-    /// its own, minted by the layout window for a window `WebRender` draws; the
-    /// display list opens a sheen layer over a material exactly where its node
-    /// has both sheen keys.
+    /// Cursor sheen transform keys (keyed by material node ID), moving the material highlight
+    /// toward the cursor when both sheen keys are present.
     pub sheen_transform_keys: StampedMap<TransformKey>,
     /// Where each sheen's highlight sits now: a translation to the cursor,
     /// logical px from the material's top-left.
@@ -355,21 +291,15 @@ pub struct GpuValueCache {
     pub sheen_opacity_keys: StampedMap<OpacityKey>,
     /// Each sheen's eased strength now, 0 (none) to 1.
     pub sheen_current_opacity_values: StampedMap<f32>,
-    /// The light the sheens shine in: the window's material light's colour
-    /// and intensity, which the layer bakes into its highlight's stops (so it
-    /// is in the emission fingerprint: a new colour is a new list). `None`
-    /// until the layout window sets it: the default light's. Written with
-    /// [`Self::set_sheen_light`] (it stamps itself as the maps do).
+    /// Window material light color and intensity baked into sheen highlight stops (`None` uses
+    /// the default light). Updated via [`Self::set_sheen_light`], which advances the stamp and
+    /// display-list emission fingerprint.
     pub sheen_light: StampedValue<Option<(azul_css::props::basic::ColorU, f32)>>,
-    /// BACKGROUND COLOUR keys (keyed by node ID): one per node whose solid
-    /// `background` colour fades. The display list binds the node's
-    /// background rect to it (`DisplayList::color_bindings`), so each frame
-    /// of the fade is a property value - `WebRender`'s colour binding of a
-    /// rect, the CPU renderer's bound colour - instead of a new list. Kept
-    /// by the layout window: minted when a fade starts, released by the
-    /// display-list build after it settled.
+    /// Background color keys (keyed by node ID) for fading solid backgrounds bound via
+    /// `DisplayList::color_bindings`, allowing per-frame color updates without display-list
+    /// rebuilds.
     pub color_keys: StampedMap<ColorKey>,
-    /// The colour each bound background shows now.
+    /// Current bound background color for each keyed node.
     pub current_color_values: StampedMap<azul_css::props::basic::ColorU>,
     /// Animation opacity keys (keyed by node ID).
     pub anim_opacity_keys: StampedMap<OpacityKey>,
@@ -387,29 +317,15 @@ pub struct GpuValueCache {
     pub scrollbar_v_opacity_values: StampedMap<f32, (DomId, NodeId)>,
     /// Current horizontal scrollbar opacity values
     pub scrollbar_h_opacity_values: StampedMap<f32, (DomId, NodeId)>,
-    /// The stamp of the last NOTED write ([`Self::note_value_write`]): one
-    /// part of the WRITE GENERATION of the bound values, which is read with
-    /// [`Self::value_generation`] and is made of this and of the values'
-    /// own stamps. A frame that finds the generation it last read has
-    /// nothing to read again - no copy of the values, no comparison with
-    /// the previous ones, no synchronization with the compositor.
+    /// Stamp of the last explicit [`Self::note_value_write`] call (for non-value mutations such
+    /// as `clear` or node rekeying), combined with every [`StampedMap`] and [`StampedValue`]
+    /// stamp in [`Self::value_generation`].
     ///
-    /// Every bound value of this cache moves the generation by itself,
-    /// whoever writes it, and only when a value or a key really changed (a
-    /// `synchronize` that finds every value as it was leaves it alone,
-    /// however many events it reports): the twenty-four maps are
-    /// [`StampedMap`]s and the sheens' light is a [`StampedValue`]. No
-    /// writer has to say anything; a note is for what is no value of this
-    /// cache (`clear`, a rekeying). A FIELD ADDED TO THIS STRUCT THAT A
-    /// RENDERER READS MUST BE ONE OF THE TWO TYPES and be listed in
-    /// `value_stamps` (the test `every_value_field_of_the_cache_is_stamped`
-    /// reads this struct's source and fails otherwise). Only equality is
-    /// compared.
+    /// Every renderer-read bound value field added to this struct must use [`StampedMap`] or
+    /// [`StampedValue`] and be included in `value_stamps` (enforced by
+    /// `every_value_field_of_the_cache_is_stamped`).
     pub value_generation: u64,
-    /// How many CSS matrices this cache has built (`css_transform_of`).
-    ///
-    /// The cascade lookups and the matrix products of one node's `transform`. What a test reads
-    /// to say a pass builds each matrix once; no renderer reads it.
+    /// Test counter for CSS matrices resolved by `css_transform_of` (unread by renderers).
     pub css_matrices_built: WorkCount,
 }
 
@@ -439,24 +355,12 @@ impl GpuValueCache {
         Self::default()
     }
 
-    /// The write generation of the bound values: ONE NUMBER MADE OF EVERY
-    /// STAMP of this cache - of its twenty-four value maps and of the
-    /// sheens' light, which stamp themselves ([`StampedMap`],
-    /// [`StampedValue`]), and of the last write that was noted
-    /// ([`Self::note_value_write`]: `clear`, a rekeying). The same number
-    /// while none of them changed, another one after any did; 0 is the
-    /// cache nobody wrote. Only equality is meaningful.
+    /// Combined write generation across all 24 [`StampedMap`] fields, `sheen_light`, and
+    /// `value_generation` (`0` for an untouched cache; compare for equality only).
     ///
-    /// Every stamp goes in at a place of its own (`g = g * STEP + stamp`,
-    /// `STEP` odd): ONE stamp that changes changes the number, whichever
-    /// it is and whatever it changes to; several that change at once give
-    /// the old number only if their differences cancel modulo 2^64 (as two
-    /// windows' generations can collide in
-    /// `GpuStateManager::value_generation`: not in practice). It was the
-    /// NEWEST stamp alone, which is right only while no stamp ever goes
-    /// back - and a map that is replaced whole (an empty one, a clone
-    /// taken earlier) goes back to an older stamp, which the newest of the
-    /// other maps hid: values had changed and the generation had not.
+    /// Folds every stamp positionally (`g = g * STEP + stamp`) rather than taking the maximum
+    /// so replacing a single map with an older clone or empty map still changes the combined
+    /// generation.
     #[must_use]
     pub const fn value_generation(&self) -> u64 {
         const STEP: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -470,12 +374,8 @@ impl GpuValueCache {
         generation
     }
 
-    /// The stamps of every bound value of this cache: the twelve transform
-    /// maps (keys and values of the six channels), the six opacity maps, the
-    /// two colour maps, the four scrollbar-fade maps and the sheens' light.
-    /// EVERY field of the struct that holds a bound value is here (the test
-    /// `every_value_field_of_the_cache_is_stamped` compares this list with
-    /// the struct's source).
+    /// Returns all 25 bound-value stamps (12 transform maps, 6 opacity maps, 2 color maps,
+    /// 4 scrollbar-fade maps, and `sheen_light`), enforced against the struct definition by tests.
     const fn value_stamps(&self) -> [u64; 25] {
         [
             self.transform_keys.stamp(),
@@ -506,25 +406,16 @@ impl GpuValueCache {
         ]
     }
 
-    /// Notes that the set of bound values changed in a way no value's own
-    /// stamp shows: takes a stamp from the maps' clock, so
-    /// [`Self::value_generation`] is another number. No writer of a map or
-    /// of the light needs it: none of them can be written without
-    /// restamping. Never call it on a path that runs every frame without a
-    /// change behind it: the generation would move every frame, and every
-    /// frame that skips work on an unchanged generation would stop skipping.
+    /// Advances `value_generation` for structural changes not covered by an individual
+    /// [`StampedMap`] or [`StampedValue`] stamp (for example `clear` or rekeying).
+    ///
+    /// Do not call unconditionally on per-frame paths or renderers will stop skipping unchanged frames.
     pub fn note_value_write(&mut self) {
         self.value_generation = next_map_stamp();
     }
 
-    // ------------------------------------------------------------------
-    // The write methods: one call per kind of write of a bound key or
-    // value, each moving the write generation exactly when it changed
-    // something. (The maps are public fields that stamp themselves, so a
-    // writer that uses them directly moves it as well: `insert`, `remove`
-    // and `retain` exactly when the content changes, anything else that
-    // takes a `&mut` to the map inside - `entry()` - always.)
-    // ------------------------------------------------------------------
+    // Write helpers: advance the write generation only when keys or values actually change.
+    // Direct writes through `StampedMap::insert`/`remove`/`retain` follow the same rule.
 
     const fn transform_maps(
         &self,
@@ -632,9 +523,8 @@ impl GpuValueCache {
         self.wrote_transform(channel, node, key_changed || value_changed)
     }
 
-    /// [`Self::set_transform`] for a node that has NO key in `channel` yet;
-    /// a node that has one keeps its key and its value. Returns whether the
-    /// node was bound (a display list's key registered for the first time).
+    /// Like [`Self::set_transform`], but only inserts if `node` has no key in `channel` yet;
+    /// returns whether a new binding was added.
     pub fn register_transform(
         &mut self,
         channel: TransformChannel,
@@ -673,17 +563,12 @@ impl GpuValueCache {
         key
     }
 
-    /// Gives `node` a key in `channel` when it has none, and leaves its
-    /// value alone: a frame that is keyed before its value is known (a
-    /// sheen layer, keyed with its material and moved when the cursor
-    /// comes). Returns the key.
+    /// Ensures `node` has a key in `channel` without modifying its value (used when keying a
+    /// sheen layer before its cursor offset is set), returning the key.
     pub fn ensure_transform_key(&mut self, channel: TransformChannel, node: NodeId) -> TransformKey {
         let (keys, _) = self.transform_maps_mut(channel);
-        // Looked up first, not `entry()`: a map that stamps itself when it
-        // is written (the `StampedMap` the transform maps are on the
-        // integration branch) takes every `entry()` for a write, minted or
-        // not, and the generation then moved on every call for a node that
-        // had its key.
+        // Check `get` before inserting because `entry()` calls `DerefMut` and always restamps
+        // the `StampedMap`, even when the key already exists.
         if let Some(key) = keys.get(&node).copied() {
             return key;
         }
@@ -693,8 +578,8 @@ impl GpuValueCache {
         key
     }
 
-    /// Writes `value` for `node` in `channel` and leaves its key alone (a
-    /// value without a key binds nothing). Returns the value it had.
+    /// Sets `value` for `node` in `channel` without altering its key (values without keys are
+    /// unbound), returning the previous value.
     pub fn set_transform_value(
         &mut self,
         channel: TransformChannel,
@@ -957,8 +842,8 @@ impl GpuValueCache {
         self.wrote(key_changed || value_changed)
     }
 
-    /// [`Self::set_scrollbar_opacity`] for a bar that has NO key yet; a bar
-    /// that has one keeps its key and its value. Returns whether it was bound.
+    /// Like [`Self::set_scrollbar_opacity`], but only inserts if the scrollbar has no key yet;
+    /// returns whether a new binding was added.
     pub fn register_scrollbar_opacity(
         &mut self,
         orientation: ScrollbarOrientation,
@@ -1006,25 +891,24 @@ impl GpuValueCache {
         key
     }
 
-    /// The colour key of `node`'s background.
+    /// Returns the background color key for `node`.
     #[must_use]
     pub fn color_key(&self, node: NodeId) -> Option<ColorKey> {
         self.color_keys.get(&node).copied()
     }
 
-    /// The colour `node`'s bound background shows now.
+    /// Returns the current bound background color for `node`.
     #[must_use]
     pub fn color_value(&self, node: NodeId) -> Option<azul_css::props::basic::ColorU> {
         self.current_color_values.get(&node).copied()
     }
 
-    /// Every node whose background is bound to a colour key, with the key.
+    /// Iterates over all nodes bound to a background color key.
     pub fn color_keys_of(&self) -> impl Iterator<Item = (NodeId, ColorKey)> + '_ {
         self.color_keys.iter().map(|(node, key)| (*node, *key))
     }
 
-    /// Gives `node`'s background the colour `value` under the key it has, or
-    /// under a new one. Returns the key.
+    /// Sets `node`'s background color to `value`, reusing its existing key or minting a new one.
     pub fn key_color(&mut self, node: NodeId, value: azul_css::props::basic::ColorU) -> ColorKey {
         // Not `entry()`: it restamps the keys whether or not one is minted.
         let (key, minted) = if let Some(key) = self.color_keys.get(&node).copied() { (key, false) } else {
@@ -1037,8 +921,7 @@ impl GpuValueCache {
         key
     }
 
-    /// Writes the colour of `node`'s background and leaves its key alone.
-    /// Returns the colour it had.
+    /// Sets `node`'s bound background color without altering its key, returning the previous color.
     pub fn set_color_value(
         &mut self,
         node: NodeId,
@@ -1049,7 +932,7 @@ impl GpuValueCache {
         old
     }
 
-    /// Takes `node`'s background out, key and colour. Returns the key it had.
+    /// Removes `node`'s background color key and value, returning the previous key.
     pub fn remove_color(&mut self, node: NodeId) -> Option<ColorKey> {
         let key = self.color_keys.remove(&node);
         let had_value = self.current_color_values.remove(&node).is_some();
@@ -1081,10 +964,8 @@ impl GpuValueCache {
         self.note_value_write();
     }
 
-    /// Hands every map of this cache that is keyed by a node to `rekey`, to
-    /// have its node ids rewritten after a DOM rebuild (keys AND values AND
-    /// what belongs to them: a map left out keeps a stranger's value under a
-    /// reused id). The one place that lists the maps for that.
+    /// Passes every node-keyed map in this cache to `rekey` so node IDs are updated
+    /// consistently across all channels after a DOM rebuild.
     pub fn rekey_nodes(&mut self, rekey: &mut impl RekeyNodes) {
         // `&mut *map`: the map inside a `StampedMap`, which is restamped by
         // handing it out.
@@ -1116,31 +997,14 @@ impl GpuValueCache {
         self.note_value_write();
     }
 
-    /// The reference frame the display list opens for `node`, as its key
-    /// and the matrix it is painted with now - or `None` when it opens none.
+    /// Returns the composed reference frame `(key, matrix)` for `node`, or `None` if no
+    /// transform channel has both a key and a value.
     ///
-    /// THE rule, shared by the display-list builder (which emits a
-    /// `PushReferenceFrame` exactly when this is `Some`), the hit tester and
-    /// every "where is it on screen" question. A node has up to three
-    /// transform channels: its CSS `transform`, the ANIMATION channel - an
-    /// engine-driven movement of the painted node (a FLIP slide, an enter
-    /// track, a drag) - and the STICKY channel, a `position: sticky` box
-    /// following its scroller. A key without a value is no channel.
-    ///
-    /// The node gets ONE frame. Its key is the key of the first channel it
-    /// has, in that order (so the key a list binds does not change when a
-    /// second channel starts or ends), and its matrix is the PRODUCT of all
-    /// the channels it has, in that order: the CSS transform first, then the
-    /// animation, then the sticky translation (`css.then(anim).then(sticky)`).
-    /// Every channel's matrix acts in the node's own box, about its top-left
-    /// corner, so the product does too. A dragged or sliding node that has a
-    /// CSS transform of its own used to show the CSS matrix alone: the drag
-    /// and the slide were not drawn, and a transformed sticky box did not
-    /// follow its scroller between layouts.
-    ///
-    /// The value under the frame's key in [`Self::for_each_bound_value`] is
-    /// this product: the display list, both renderers and the hit tester
-    /// read the same matrix.
+    /// Shared by display-list emission (`PushReferenceFrame`), hit testing, and both renderers.
+    /// Each node receives at most one reference frame across the CSS, animation, and sticky
+    /// channels (in priority order): its key is the first active channel's key, and its matrix is
+    /// `css.then(anim).then(sticky)` in the node's top-left local coordinate space (matching
+    /// [`Self::for_each_bound_value`]).
     #[must_use]
     pub fn reference_frame_of(&self, node: NodeId) -> Option<(TransformKey, ComputedTransform3D)> {
         let css = self
@@ -1186,10 +1050,8 @@ impl GpuValueCache {
         frame
     }
 
-    /// The stamps of the six maps [`Self::reference_frame_of`] reads (keys and
-    /// values of the CSS, animation and sticky channel). While they are what
-    /// they were, every node of this cache has the reference frame and the
-    /// matrix it had ([`StampedMap`]).
+    /// Returns the stamps of the six CSS, animation, and sticky transform maps read by
+    /// [`Self::reference_frame_of`].
     #[must_use]
     pub const fn transform_stamps(&self) -> [u64; 6] {
         [
@@ -1202,20 +1064,11 @@ impl GpuValueCache {
         ]
     }
 
-    /// [`Self::reference_frame_of`] for a node laid out at `size` (its border
-    /// box, logical px): the CSS channel's matrix is resolved against that
-    /// box. The cache holds what the PREVIOUS pass's sizes gave, and nothing
-    /// is known before a node's first layout, so a percentage origin (the
-    /// default `50% 50%`) would pivot at the corner. The display list is
-    /// built after layout, so it bakes this pass's matrix: a renderer that
-    /// reads the list's own value (a `VirtualView`'s list on the CPU, a
-    /// screenshot) draws the same as one that reads the live value.
+    /// Like [`Self::reference_frame_of`], resolving the CSS transform against `size` (border
+    /// box, logical px) when `size` differs from the cached resolution size.
     ///
-    /// Where the cache's value was resolved against this very `size` (the
-    /// steady state: the layout kept the node's box) it IS that matrix and
-    /// nothing is built. `styled_dom` must be the DOM the cache was last
-    /// synchronized with ([`Self::synchronize_with_sizes`], which every
-    /// display-list build runs first).
+    /// Reuses the cached matrix in steady state when `size` matches; `styled_dom` must match
+    /// the DOM last passed to [`Self::synchronize_with_sizes`].
     #[must_use]
     pub fn reference_frame_at(
         &self,
@@ -1251,27 +1104,11 @@ impl GpuValueCache {
         self.reference_frame_of(node).map(|(_, transform)| transform)
     }
 
-    /// Fingerprint of the KEY POPULATION the display-list builder consumes —
-    /// which nodes carry which transform/opacity keys, and (for the channels
-    /// the builder `zip`s with their value map) whether a value exists.
+    /// Computes an order-normalized fingerprint of active GPU key populations and bindings
+    /// consumed during display-list emission (excluding live animated values).
     ///
-    /// This exists because the solver's structural-identity display-list cache
-    /// keyed on (root subtree hash, viewport) alone, and the emitted list is
-    /// ALSO a function of this population: `PushReferenceFrame` is emitted for
-    /// a node exactly when it has a key+value pair. Diff-driven animation
-    /// mints its keys AFTER the first layout (First/Last need solved rects),
-    /// so the very next relayout of the unchanged DOM hit the cache and served
-    /// the PRE-KEY display list back — no reference frames, so no GPU damage,
-    /// so the animation was invisible and every subsequent screenshot froze.
-    ///
-    /// Deliberately a population fingerprint, not a value fingerprint: values
-    /// change every animation tick, and serving the cached list across ticks
-    /// is the entire point of routing animation through GPU keys. The hash
-    /// covers exactly the maps the builder reads: css/anim transform keys
-    /// (plus the keysets of their value maps — a key without a value emits
-    /// nothing), scrollbar v/h thumb transform keys, and scrollbar v/h
-    /// opacity keys. In-process comparison only, so hasher stability across
-    /// runs is not required; iteration order is normalised by sorting.
+    /// Included in display-list cache keys so adding/removing GPU keys invalidates cached lists
+    /// while per-tick value updates keep reusing the cached display list.
     #[must_use]
     pub fn dl_emission_fingerprint(&self) -> u64 {
         const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -1344,21 +1181,17 @@ impl GpuValueCache {
         for (n, k) in &self.sheen_opacity_keys {
             entries.push((14, n.index() as u64, k.id as u64));
         }
-        // A background rect is bound to a colour key exactly when its node
-        // has one (`color_keys`).
+        // A background rect is bound to a color key when its node is in `color_keys`.
         for (n, k) in &self.color_keys {
             entries.push((16, n.index() as u64, k.id as u64));
         }
-        // ...in the colour of the window's light, baked into its stops.
+        // ...in the color of the window's light, baked into its stops.
         if let Some((c, intensity)) = *self.sheen_light {
             let rgba = u64::from(u32::from_be_bytes([c.r, c.g, c.b, c.a]));
             entries.push((15, rgba, u64::from(intensity.to_bits())));
         }
         entries.sort_unstable();
-        // FNV-1a over the sorted entry words. Hand-rolled because this file
-        // builds under no_std (where `HashMap` above is really `BTreeMap` and
-        // `DefaultHasher` does not exist) — and in-process comparison needs
-        // no cryptographic strength, only sensitivity to every entry.
+        // Hand-rolled FNV-1a over sorted entries for `no_std` compatibility.
         let mut h: u64 = FNV_OFFSET;
         for (tag, a, b) in entries {
             for word in [u64::from(tag), a, b] {
@@ -1371,16 +1204,11 @@ impl GpuValueCache {
         h
     }
 
-    /// Every value a display list can BIND, by key id: `on_transform` for
-    /// each transform key with a value (scrollbar thumbs, CSS `transform`,
-    /// the animation channel), `on_opacity` for each opacity key with a value
-    /// (scrollbar fades of `dom_id`, CSS `opacity`, the animation channel).
+    /// Yields every active transform and opacity binding by key ID for both the CPU renderer
+    /// and `WebRender` dynamic properties.
     ///
-    /// THE one "current animated values by key" source. The CPU renderer
-    /// (`cpurender::extract_gpu_values`) and `WebRender`'s dynamic properties
-    /// (`wr_translate2::synchronize_gpu_values`) both read it, so a value that
-    /// changes without a display-list rebuild - an animation tick - reaches
-    /// both backends the same way.
+    /// Covers scrollbar thumbs/fades (for `dom_id`), CSS `transform`/`opacity`, animation, and
+    /// sticky channels so value updates without display-list rebuilds reach both backends.
     pub fn for_each_bound_value(
         &self,
         dom_id: DomId,
@@ -1397,18 +1225,12 @@ impl GpuValueCache {
                 on_transform(key.id, value);
             }
         }
-        // A node's frame is bound to the key of its FIRST channel (CSS,
-        // animation, sticky) and painted with the product of all its
-        // channels (`reference_frame_of`): that product is the value under
-        // the frame's key. A key that is not its node's frame key binds
-        // nothing in a list and carries its own channel's value. A DOM in
-        // which no node has a second channel takes the plain values without a
-        // lookup more than before.
+        // Bind the composed multi-channel product under the node's primary channel key
+        // (CSS > animation > sticky); secondary channel keys carry their own channel values.
         let animated = !self.anim_current_transform_values.is_empty();
         let stuck = !self.sticky_current_transform_values.is_empty();
-        // The ANIMATION channel is separate from the CSS one because
-        // `synchronize` owns `css_transform_keys` and evicts anything not
-        // backed by a CSS `transform`.
+        // Animation keys are separate from CSS keys because `synchronize` evicts unbacked entries
+        // from `css_transform_keys`.
         for (node_id, key) in &self.anim_transform_keys {
             if let Some(value) = self.anim_current_transform_values.get(node_id) {
                 // The animation key is the frame key of a node without a CSS
@@ -1455,12 +1277,8 @@ impl GpuValueCache {
                 on_opacity(key.id, value);
             }
         }
-        // The opacity twin of the frame rule: a node's layer binds its
-        // ANIMATION opacity key when it has one, else its CSS key (the
-        // display-list builder's `PushOpacity`), and is painted at the
-        // product of the two - a half-transparent node that slides or fades
-        // in stays half transparent instead of showing the animation's
-        // opacity alone.
+        // Opacity composition mirrors transforms: bind under the animation key when present,
+        // multiplying CSS and animation opacity so translucent nodes preserve CSS opacity.
         for (node_id, key) in &self.anim_opacity_keys {
             if let Some(&value) = self.anim_current_opacity_values.get(node_id) {
                 let css = if self.current_opacity_values.is_empty() {
@@ -1492,9 +1310,7 @@ impl GpuValueCache {
         }
     }
 
-    /// Every bound background colour, by key id: `on_color` for each colour
-    /// key with a value ([`Self::color_keys`]) - the colour twin of
-    /// [`Self::for_each_bound_value`], read by both renderers.
+    /// Yields every bound background color by key ID ([`Self::color_keys`]) for both renderers.
     pub fn for_each_bound_color(&self, mut on_color: impl FnMut(usize, azul_css::props::basic::ColorU)) {
         for (node_id, key) in &self.color_keys {
             if let Some(&value) = self.current_color_values.get(node_id) {
@@ -1513,16 +1329,11 @@ impl GpuValueCache {
         self.synchronize_with_sizes(styled_dom, &|_| None)
     }
 
-    /// [`Self::synchronize`] with the nodes' border-box sizes (logical px),
-    /// which is what `transform-origin` and `translate()` percentages
-    /// resolve against (CSS Transforms 1: the element's own box). Layout
-    /// runs AFTER this sync, so callers pass the PREVIOUS pass's sizes —
-    /// exact in steady state — and correct the values once the new sizes
-    /// exist with [`Self::refresh_transform_values`]. With no size source
-    /// a percentage origin resolves to 0, i.e. the top-left corner: that
-    /// was the only behaviour before, and it pivoted every `rotate()` /
-    /// `scale()` under the default `transform-origin: 50% 50%` at the
-    /// corner instead of the centre.
+    /// Synchronizes the cache with `styled_dom`, resolving `transform-origin` and
+    /// `translate()` percentages against `node_size` (border-box size in logical px).
+    ///
+    /// Pass the previous layout's sizes before layout runs (or `&|_| None` to resolve
+    /// percentage origins to `0`), then call [`Self::refresh_transform_values`] after layout.
     #[must_use]
     pub fn synchronize_with_sizes(
         &mut self,
@@ -1586,10 +1397,8 @@ impl GpuValueCache {
         if sticky.is_empty() && self.sticky_transform_keys.is_empty() {
             return;
         }
-        // `sticky` is in node order (the loop above): a binary search, where
-        // `Vec::contains` made this quadratic in the sticky boxes. Through
-        // the write methods, so a box that became or stopped being sticky
-        // moves the write generation.
+        // `sticky` is sorted by node order, so `binary_search` runs in O(log n) while
+        // `retain_transforms` updates the write generation.
         self.retain_transforms(TransformChannel::Sticky, |node| {
             sticky.binary_search(&node).is_ok()
         });
@@ -1644,28 +1453,17 @@ impl GpuValueCache {
         ))
     }
 
-    /// AFTER layout: recompute every cached CSS transform with the nodes'
-    /// real sizes (see [`Self::synchronize_with_sizes`]). Returns how many
-    /// values changed. Both compositors read the LIVE values from this cache
-    /// (the display list's baked matrix is only the fallback for a key
-    /// nothing has published), so a corrected value reaches the screen in
-    /// the same frame.
+    /// Recomputes cached CSS transforms after layout for nodes whose border-box size changed
+    /// since [`Self::synchronize_with_sizes`], returning the number of updated matrices.
     ///
-    /// Only a value whose node has another size than the one it was
-    /// resolved against is built again: call this after
-    /// [`Self::synchronize_with_sizes`] of the SAME `styled_dom` (the layout
-    /// pass does), which has just read every value from the cascade.
+    /// Unchanged node sizes reuse their cached matrix without re-evaluating the cascade.
     pub fn refresh_transform_values(
         &mut self,
         styled_dom: &StyledDom,
         node_size: &dyn Fn(NodeId) -> Option<(f32, f32)>,
     ) -> usize {
         let node_count = styled_dom.node_data.len();
-        // The values whose size is another one than they were resolved
-        // against (a node the layout resized, a node laid out for the first
-        // time): usually none, and then nothing is built and nothing
-        // allocated. The cascade is the one the sync of this pass read, so
-        // the same size is the same matrix.
+        // Collect only keyed nodes whose size changed or lacks a resolved entry.
         let mut stale: Vec<(NodeId, (f32, f32))> = Vec::new();
         for node_id in self.css_transform_keys.keys() {
             if node_id.index() >= node_count {
@@ -1700,18 +1498,11 @@ impl GpuValueCache {
         changed
     }
 
-    /// One node's [`Self::refresh_transform_values`]: re-read `node`'s CSS
-    /// `transform` from the cascade (its user override first) and publish it
-    /// under the key it ALREADY has, with percentages resolved against
-    /// `size` (its border box, logical px).
+    /// Re-evaluates `node_id`'s CSS `transform` against `size` and updates its existing key
+    /// without a layout or display-list rebuild.
     ///
-    /// The per-frame channel of a `transform` tween: the reference frame
-    /// exists (the key was minted by `synchronize`), only its matrix moves,
-    /// and both compositors read the matrix live from here - no layout, no
-    /// display-list rebuild. Returns `false` and changes nothing when the
-    /// node has no key, or no longer resolves to a transform: that is a
-    /// change of the key POPULATION, which only a display-list build can
-    /// show (`synchronize` then adds or removes the key).
+    /// Returns `false` without modifying the cache if `node_id` has no key or no longer resolves
+    /// to a CSS transform.
     pub fn refresh_transform_value_of(
         &mut self,
         styled_dom: &StyledDom,
@@ -1735,14 +1526,11 @@ impl GpuValueCache {
         true
     }
 
-    /// The `opacity` twin of [`Self::refresh_transform_value_of`]: re-read
-    /// `node`'s CSS `opacity` from the cascade (its user override first) and
-    /// publish it under the key it ALREADY has - the per-frame channel of an
-    /// `opacity` tween, read live by both compositors through the key the
-    /// display list's `PushOpacity` binds. Returns that key, or `None` and
-    /// changes nothing when the node has no key or no longer resolves to an
-    /// opacity (a change of the key population: only a display-list build
-    /// can show it).
+    /// Re-evaluates `node_id`'s CSS `opacity` and updates its existing key without a layout or
+    /// display-list rebuild.
+    ///
+    /// Returns `None` without modifying the cache if `node_id` has no key or no longer resolves
+    /// to an opacity.
     pub fn refresh_opacity_value_of(
         &mut self,
         styled_dom: &StyledDom,
@@ -1780,10 +1568,7 @@ impl GpuValueCache {
 
         // calculate the transform values of every single node that has a non-default transform.
         //
-        // GPU fast path: `has_transform` is a single bit in the compact cache.
-        // The overwhelmingly common case is "no transform set", which now reads one
-        // byte and bails — no cascade walk. Only nodes that actually have a
-        // transform pay the slow-walk cost (required to retrieve the parsed value).
+        // Fast path: check compact cache `has_transform` bit before walking the cascade.
         let mut events = (0..styled_dom.node_data.len())
             .filter_map(|node_id| {
                 let node_id = NodeId::new(node_id);
@@ -1791,12 +1576,8 @@ impl GpuValueCache {
                 // Bit-check short-circuit: only proceed if the node might have a transform.
                 if styled_node_state.is_normal() {
                     if let Some(ref cc) = css_property_cache.compact_cache {
-                        // M12.7: short-circuit the empty-map get. hashbrown's
-                        // empty-map probe touches the static empty control-group,
-                        // which mis-lifts to wasm (out-of-bounds access); the web
-                        // headless layout uses a fresh (empty) GpuValueCache. An
-                        // empty map has no entry anyway, and is_empty() is len-based
-                        // (no probe), so the result is identical on desktop.
+                        // Check `is_empty()` before probing hashbrown so empty maps avoid
+                        // probing the static control group in wasm builds.
                         if !cc.has_transform(node_id.index())
                             && (self.css_current_transform_values.is_empty()
                                 || !self.css_current_transform_values.contains_key(&node_id))
@@ -1805,13 +1586,8 @@ impl GpuValueCache {
                         }
                     }
                 }
-                // `css_transform_of` turns "no transform cascade entry" (the
-                // ordinary case) into `None` rather than skipping the node, so
-                // a node that just LOST its transform still reaches the
-                // `(Some(old), None) => Removed` arm and its cached
-                // TransformKey is evicted. Percentages resolve against the
-                // node's own box — the previous pass's size before layout, 0
-                // (the corner) when no size is known yet.
+                // Allow `None` transforms to reach `(Some(old), None) => Removed` so nodes
+                // whose transform was removed have their cached `TransformKey` evicted.
                 let size = node_size(node_id).unwrap_or((0.0, 0.0));
                 let current_transform =
                     Self::css_transform_of(styled_dom, node_id, size, &self.css_matrices_built);
@@ -1868,15 +1644,12 @@ impl GpuValueCache {
 
     /// Applies transform key changes (additions/removals) to the cache.
     fn apply_transform_events(&mut self, events: &[GpuTransformKeyEvent]) {
-        // remove / add the CSS transform keys accordingly
-        // Whether a key or a value is another one after an event (an event
-        // that writes the value the cache holds changes nothing).
+        // Apply CSS transform key changes; identical values do not mark the cache dirty.
         let mut wrote = false;
         for event in events {
             match &event {
-                // An event says nothing of the size its value was resolved
-                // against: the entry goes, and `synchronize_with_sizes` (which
-                // knows the size) writes it again after this.
+                // Clear cached resolved size since events do not carry it;
+                // `synchronize_with_sizes` repopulates it when known.
                 GpuTransformKeyEvent::Added(node_id, key, matrix) => {
                     wrote |= self.css_transform_keys.insert(*node_id, *key) != Some(*key);
                     wrote |= self.css_current_transform_values.insert(*node_id, *matrix)
@@ -1912,10 +1685,7 @@ impl GpuValueCache {
 
         // calculate the opacity of every single node that has a non-default opacity
         //
-        // GPU fast path: compact cache encodes opacity as a single u8. Nodes with
-        // no author-set opacity (the common case) have `OPACITY_SENTINEL` and
-        // return immediately — no cascade walk. Only non-default opacities
-        // generate key events.
+        // Fast path: compact cache `OPACITY_SENTINEL` skips cascade walks for default opacity.
         let mut events = (0..styled_dom.node_data.len())
             .filter_map(|node_id| {
                 let node_id = NodeId::new(node_id);
@@ -2095,9 +1865,7 @@ pub enum GpuOpacityKeyEvent {
 #[path = "gpu_test.rs"]
 mod gpu_test;
 
-/// A2-gpu (audit 2026-11-21): what a synchronization reports and builds, how the
-/// channels of one node compose, the write methods and the write generation
-/// (`audit/A2-gpu.md`, findings A2-gpu-08, -10, -13).
+/// Regression tests for GPU cache synchronization, channel composition, and write generations.
 #[cfg(test)]
 mod audit_a2_gpu_tests {
     use super::*;
@@ -2120,19 +1888,8 @@ mod audit_a2_gpu_tests {
         StyledDom::create(&mut dom, css)
     }
 
-    /// A2-gpu-08. A map view's labels each carry a CSS transform; a pass that
-    /// changed none of them reported `Changed(old, old)` for every one (2 118
-    /// events, about 300 KB, per layout pass of the Tuebingen view).
-    ///
-    /// 40 children: 20 transforms and 20 opacities. First sync: 20 + 20
-    /// `Added`. Second sync of the same DOM at the same sizes: 0 + 0 events
-    /// (was 20 + 20 `Changed`) and the write generation where it was. A sync at
-    /// another box size (the origin is 50% 50%: (100, 20) instead of
-    /// (50, 20)) moves every transform: 20 `Changed`, 0 opacity events.
-    ///
-    /// Mutation: the arm `(Some(old), Some(new)) if *old == new => None`
-    /// removed from `compute_transform_events` fails "no event for a value
-    /// that did not change".
+    /// Verifies synchronizing an unchanged DOM at the same sizes emits zero events and leaves
+    /// `value_generation` unchanged, while resizing transformed nodes emits `Changed` events.
     #[test]
     fn a_sync_of_unchanged_values_reports_no_event() {
         let styled = labels(40);
@@ -2172,23 +1929,8 @@ mod audit_a2_gpu_tests {
         assert_ne!(cache.value_generation(), generation);
     }
 
-    /// A2-gpu-08. One layout pass asked for every CSS matrix three times with
-    /// one cascade: the sync before layout, the display-list builder
-    /// (`reference_frame_at`), the refresh after layout. 2 118 labels: 6 354
-    /// cascade walks and matrix products per pass.
-    ///
-    /// 20 transformed nodes. First pass, sizes unknown before layout: 20
-    /// (sync at (0, 0)) + 20 (list at 100 x 40) + 20 (refresh at 100 x 40) =
-    /// 60 builds, as before. Second pass, nothing changed: 20 + 0 + 0 = 20
-    /// builds (was 60), no event, and the list bakes the matrix a build
-    /// gives. One node resized by the layout: 1 build by the list and 1 by
-    /// the refresh, none for the 19 others.
-    ///
-    /// Mutations: the size comparison dropped from `reference_frame_at`
-    /// (always build) fails "one build per transformed node"; the size
-    /// comparison dropped from `refresh_transform_values` fails it too; a
-    /// `refresh_transform_values` that skips every node fails "the refresh
-    /// publishes the resized node's matrix".
+    /// Verifies steady-state layout passes build each CSS matrix once during sync and reuse
+    /// cached matrices in `reference_frame_at` and `refresh_transform_values` unless resized.
     #[cfg(feature = "std")]
     #[test]
     fn a_pass_that_changes_nothing_builds_each_matrix_once() {
@@ -2199,7 +1941,7 @@ mod audit_a2_gpu_tests {
         }
         let mut cache = GpuValueCache::empty();
 
-        // The first pass: nothing is laid out yet when the sync runs.
+        // First pass runs before layout has computed node sizes.
         let before = built(&cache);
         let _ = cache.synchronize_with_sizes(&styled, &|_| None);
         let transformed: Vec<NodeId> = cache.css_transform_keys.keys().copied().collect();
@@ -2212,7 +1954,7 @@ mod audit_a2_gpu_tests {
         assert_eq!(cache.refresh_transform_values(&styled, &small), 20);
         assert_eq!(built(&cache) - before, 60);
 
-        // The second pass changes nothing.
+        // Second pass uses identical DOM and sizes.
         let before = built(&cache);
         let events = cache.synchronize_with_sizes(&styled, &small);
         assert!(events.transform_key_changes.is_empty());
@@ -2292,22 +2034,8 @@ mod audit_a2_gpu_tests {
         (p.x, p.y)
     }
 
-    /// A2-gpu-10. A node has one frame, and it showed one channel: a node
-    /// with a CSS `transform` that was dragged, slid (FLIP) or stuck was
-    /// painted with its CSS matrix alone, on both renderers and in the hit
-    /// tester.
-    ///
-    /// By hand, in the node's own box (origin = its top-left corner): CSS
-    /// `scale(2)` about the corner, a drag by (30, 10), a sticky shift of
-    /// (0, -5). The point (10, 10): scaled (20, 20), dragged (50, 30), stuck
-    /// (50, 25). Old: (20, 20). The other order - the drag and the shift
-    /// scaled with the node - would give ((10 + 30) x 2, (10 - 5 + 10) x 2) =
-    /// (80, 30).
-    ///
-    /// Mutations: `so_far.then(&transform)` -> `transform.then(&so_far)` in
-    /// `frame_of_channels` gives (80, 30) and fails "CSS, then the drag, then
-    /// the sticky shift"; `for_each_bound_value` publishing the CSS value
-    /// under the CSS key fails "the frame's key carries the product".
+    /// Verifies `reference_frame_of` and `for_each_bound_value` compose CSS, animation, and
+    /// sticky transforms in `css.then(anim).then(sticky)` order under the primary channel key.
     #[test]
     fn a_node_is_painted_with_the_product_of_its_channels() {
         let scale = ComputedTransform3D::new_scale(2.0, 2.0, 1.0);
@@ -2374,12 +2102,8 @@ mod audit_a2_gpu_tests {
         assert_eq!(cache.reference_frame_of(all), Some((css_key, scale)));
     }
 
-    /// A2-gpu-10, the list's side: `reference_frame_at` bakes the CSS matrix
-    /// of this pass's size WITH the node's other channels.
-    ///
-    /// A `.t` node (`rotate(45deg)` about the centre of its 100 x 40 box,
-    /// (50, 20)) dragged by (30, 10): its centre stays the centre under the
-    /// rotation and is then moved by the drag: (80, 30). Old: (50, 20).
+    /// Verifies `reference_frame_at` resolves CSS transform percentages against `size` and
+    /// composes them with active animation and sticky channels.
     #[test]
     fn the_list_bakes_the_product_of_the_channels() {
         let styled = labels(4);
@@ -2404,12 +2128,8 @@ mod audit_a2_gpu_tests {
         }
     }
 
-    /// A2-gpu-10, opacity: a node's layer binds its animation opacity key
-    /// when it has one, and showed the animation's opacity alone. A node at
-    /// CSS `opacity: 0.5` half way through a fade-in (0.4): 0.5 x 0.4 = 0.2
-    /// under the key its layer binds. Old: 0.4.
-    ///
-    /// Mutation: `css.map_or(value, |css| value * css)` -> `value` fails it.
+    /// Verifies `for_each_bound_value` multiplies CSS opacity and animation opacity under the
+    /// animation opacity key when both are active.
     #[test]
     fn a_fading_node_keeps_its_css_opacity() {
         let (both, fading) = (NodeId::new(1), NodeId::new(2));
@@ -2441,17 +2161,8 @@ mod audit_a2_gpu_tests {
     const OPACITY_CHANNELS: [OpacityChannel; 3] =
         [OpacityChannel::Css, OpacityChannel::Animation, OpacityChannel::Sheen];
 
-    /// A2-gpu-13. The write generation is what lets a pan or an idle frame
-    /// skip the copy of the bound values, their comparison and the walk for
-    /// the compositor: it has to move with every write that changes a key or
-    /// a value, and with no other (a thumb written where it is, a `retain`
-    /// that drops nothing).
-    ///
-    /// Mutations: `self.wrote_transform(channel, node, key_changed ||
-    /// value_changed)` -> `..., key_changed)` in `set_transform` fails "a new
-    /// value"; `note_value_write` called unconditionally in `wrote` fails
-    /// "the same value"; two channels sharing a map in `transform_maps_mut`
-    /// fail "each channel is its own pair of maps".
+    /// Verifies write methods advance `value_generation` only when keys or values change and
+    /// leave it unchanged on idempotent writes.
     #[test]
     fn a_write_method_moves_the_generation_exactly_when_it_changes_something() {
         let node = NodeId::new(4);
@@ -2582,10 +2293,8 @@ mod audit_a2_gpu_tests {
         assert_eq!(cache.sheen_light, None);
     }
 
-    /// A2-gpu-13. Each channel is its own pair of maps, and they are the maps
-    /// the renderers read (`for_each_bound_value`): six transforms and three
-    /// opacities written through the methods, one node per channel, come out
-    /// under their keys with their values.
+    /// Verifies all six transform channels and three opacity channels use independent maps and
+    /// are emitted by `for_each_bound_value`.
     #[test]
     fn each_channel_is_its_own_pair_of_maps_and_the_renderers_read_them() {
         let mut cache = GpuValueCache::empty();
@@ -2617,13 +2326,8 @@ mod audit_a2_gpu_tests {
         assert_eq!(opacities, want_opacities);
     }
 
-    /// A2-gpu-13 and A2-gpu-08. A CSS value written through a write method
-    /// was not resolved from the cascade at a known size: the list builds its
-    /// matrix from the cascade again instead of baking what was written.
-    ///
-    /// Mutation: `self.css_transform_sizes.remove(&node)` removed from
-    /// `wrote_transform` makes `reference_frame_at` return the written value
-    /// (a translation by (7, 7)) for the rotation the cascade holds.
+    /// Verifies manual writes to CSS transforms invalidate `css_transform_sizes` so
+    /// `reference_frame_at` re-evaluates from the cascade.
     #[test]
     fn a_css_value_written_by_hand_is_not_taken_for_the_cascades() {
         let styled = labels(4);
@@ -2676,15 +2380,8 @@ mod audit_a2_gpu_tests {
         }
     }
 
-    /// A2-gpu-13. A DOM rebuild renumbers the nodes, and every map keyed by
-    /// a node has to follow: 6 transform channels x 2, the sizes of the CSS
-    /// values, 3 opacity channels x 2, the colour keys and values = 21 maps
-    /// by node, and the 4 scrollbar fade maps by (DOM, node). The layout
-    /// crate's remap named 24 of the 25 one by one and left the colours out;
-    /// the cache lists them now.
-    ///
-    /// Mutation: a `rekey.node_map(..)` line removed from `rekey_nodes` fails
-    /// the count and "<map> follows its node".
+    /// Verifies `rekey_nodes` passes all 21 node-keyed maps (including color keys/values and
+    /// `css_transform_sizes`) and all 4 `(DomId, NodeId)` scrollbar maps.
     #[test]
     fn a_rebuild_rekeys_every_map_of_the_cache() {
         let mut cache = GpuValueCache::empty();
@@ -2736,7 +2433,7 @@ mod audit_a2_gpu_tests {
     }
 }
 
-/// Audit A6-05 and A6-22: the stamps of the value maps and the write generation.
+/// Regression tests for [`StampedMap`] stamps and `value_generation`.
 #[cfg(test)]
 mod audit_a6_tests {
     use super::*;
@@ -2747,11 +2444,8 @@ mod audit_a6_tests {
         t
     }
 
-    /// Equal stamps, equal content: a write that changes nothing keeps the stamp, every write
-    /// that changes the map takes a new one, and so does every `&mut` to the map inside.
-    /// Mutation: `insert` never restamping fails the second comparison; `deref_mut` not
-    /// restamping fails the `entry` step (a frame's matrix would change under the hit
-    /// tester's kept bounds).
+    /// Verifies [`StampedMap`] keeps its stamp on no-op writes and advances it on content
+    /// changes or `DerefMut` access.
     #[test]
     fn a_transform_map_is_restamped_when_its_content_changes() {
         let (a, b) = (NodeId::new(1), NodeId::new(2));
@@ -2791,10 +2485,8 @@ mod audit_a6_tests {
         assert!(map.is_empty());
     }
 
-    /// The cache's six stamps change with the frame of a node, and with nothing else: an
-    /// opacity or a colour written leaves them alone.
-    /// Mutation: a map left out of `transform_stamps` (the animation keys, say) fails the
-    /// step that removes only that map's entry.
+    /// Verifies `transform_stamps` tracks all six CSS/animation/sticky transform maps and
+    /// ignores opacity or color writes.
     #[test]
     fn the_caches_stamps_follow_the_reference_frames() {
         let node = NodeId::new(4);
@@ -2823,23 +2515,8 @@ mod audit_a6_tests {
         assert_ne!(cache.transform_stamps(), moved);
     }
 
-    /// ONE clock (the merge of A3-core's write generation, A2-gpu's write methods and the
-    /// stamps): the write generation is made of every stamp of the cache. A transform map
-    /// written directly - no write method, no `note_value_write` - moves it; a write that
-    /// changes nothing moves neither it nor the stamps; a noted write moves the generation
-    /// and leaves the frames' stamps alone; a scrollbar thumb moves the generation and not
-    /// the frames' stamps either (its maps are stamped, and are no frame's).
-    ///
-    /// A6-23, the last step: a map REPLACED by a clone taken earlier goes back to the
-    /// clone's older stamp. Keys {a}: stamp s1; a second key: s2; an opacity written after
-    /// it: s3, the newest. The key map put back to its clone: s1 again, s3 still the newest.
-    /// The newest stamp alone answered s3 before and after: the keys had changed and the
-    /// generation had not.
-    ///
-    /// Mutations: `value_generation()` answering the noted stamp only (the field) fails the
-    /// direct write; `key_transform` through `entry()` again fails "the same value" (the key
-    /// map restamps); a thumb map among `transform_stamps` fails the step before the last;
-    /// `value_generation()` as the maximum of the stamps fails "a map put back".
+    /// Verifies `value_generation` tracks all stamped maps, noted writes, and whole-map
+    /// replacements (including restoring an earlier clone or empty map).
     #[test]
     fn the_write_generation_is_made_of_every_stamp_of_the_cache() {
         let node = NodeId::new(9);
@@ -2852,7 +2529,7 @@ mod audit_a6_tests {
         let direct = cache.value_generation();
         assert_ne!(direct, 0, "a transform map cannot be written without the generation moving");
 
-        // The write methods, with what is there already: nothing moves.
+        // Re-writing identical keys and values leaves stamps and generation unchanged.
         let frames = cache.transform_stamps();
         let key = cache.key_transform(TransformChannel::Animation, node, tx(1.0));
         assert_eq!(cache.transform_key(TransformChannel::Animation, node), Some(key));
@@ -2949,23 +2626,13 @@ mod audit_a6_tests {
         fields
     }
 
-    /// The fields of the cache that hold NO bound value, and why each may be a plain type:
-    /// `css_transform_sizes` is the size a CSS matrix was resolved against (no renderer
-    /// reads it; a matrix that changes with it restamps its own map), `value_generation` is
-    /// the noted stamp itself, `css_matrices_built` counts the matrices built (a test reads it).
+    /// Fields of `GpuValueCache` that do not store bound GPU values (`css_transform_sizes`,
+    /// `value_generation`, and `css_matrices_built`).
     const NOT_A_BOUND_VALUE: [&str; 3] =
         ["css_transform_sizes", "value_generation", "css_matrices_built"];
 
-    /// A6-22. The guarantee "a frame that finds the generation it last read has no value to
-    /// read again" is only as wide as the list of stamps the generation is made of. This
-    /// walks the struct's own source: every field is a `StampedMap` or a `StampedValue` AND
-    /// is in `value_stamps`, or it is one of the two named fields that hold no bound value.
-    /// A map added later as a plain `HashMap` (written by anybody, seen by no reader of the
-    /// generation: stale pixels until something else moves it) fails here by name.
-    ///
-    /// Mutations: a field's type back to `HashMap<NodeId, f32>` fails "is not stamped"; a
-    /// line removed from `value_stamps` fails "is not in `value_stamps`"; a new field
-    /// `pub blur_radii: HashMap<NodeId, f32>` fails "is not stamped".
+    /// Parses `GpuValueCache` source to assert every bound-value field uses [`StampedMap`] or
+    /// [`StampedValue`] and appears in `value_stamps`.
     #[test]
     fn every_value_field_of_the_cache_is_stamped() {
         let source = include_str!("gpu.rs");
@@ -3009,10 +2676,8 @@ mod audit_a6_tests {
         assert_eq!(cache.value_generation(), 0, "the cache nobody wrote");
     }
 
-    /// The five steps of one value map, written DIRECTLY (the public field: no write method
-    /// and no `note_value_write`): a new entry moves the generation, the same value again
-    /// does not, reading does not, another value does, a `retain` that drops nothing and a
-    /// `remove` of a key that is not there do not, a `remove` of the entry does.
+    /// Exercises direct `StampedMap` writes (insert, no-op insert, read, overwrite, no-op
+    /// retain/remove, and effective remove) against `value_generation`.
     macro_rules! direct_writes_of {
         ($cache:ident, $walked:ident, $field:ident, $key:expr, $missing:expr, $a:expr, $b:expr) => {{
             let field = stringify!($field);
@@ -3066,19 +2731,8 @@ mod audit_a6_tests {
         }};
     }
 
-    /// A6-22. Every value map of the cache moves the write generation by itself when it is
-    /// written directly, exactly when its content changes; before, twelve of the twenty-four
-    /// (opacities, colours, scrollbar fades) and the sheens' light were plain, and a writer
-    /// that forgot `note_value_write()` changed a value no reader of the generation saw
-    /// (`tick_animations` released a faded colour's key and value that way).
-    ///
-    /// The rows are compared with the struct's source, so a map added later has to get one.
-    ///
-    /// Mutations: a field's type back to a plain `HashMap` fails its row at "a new entry"
-    /// (and does not compile at `.stamp()`); `StampedMap::insert` restamping always fails
-    /// "the same value again"; `StampedMap::remove` restamping always fails "nothing
-    /// removed"; `Deref` restamping (a `deref` that took a stamp) fails "a read"; a field
-    /// left out of `value_stamps` fails its row at "a new entry".
+    /// Verifies every stamped field in `GpuValueCache` (checked against source) updates
+    /// `value_generation` on direct writes only when its content changes.
     #[test]
     fn a_direct_write_of_any_value_map_moves_the_generation_exactly_when_it_changes() {
         use azul_css::props::basic::ColorU;
@@ -3148,13 +2802,8 @@ mod audit_a6_tests {
         assert!(!cache.sheen_light.set(None));
     }
 
-    /// A6-22. The write methods that key a node (`key_opacity`, `ensure_opacity_key`,
-    /// `key_color`) looked the key up with `entry()`. On a stamped map that is a `&mut` to
-    /// the map inside: the keys were restamped on every call, also for a node that had its
-    /// key - once per animated node per tick, with nothing changed.
-    ///
-    /// Mutation: `entry()` back in any of the three fails its line (the stamp of the key map
-    /// moves).
+    /// Verifies `key_opacity`, `ensure_opacity_key`, and `key_color` do not restamp key maps
+    /// when a node already has a key.
     #[test]
     fn keying_a_node_that_has_its_key_restamps_nothing() {
         let node = NodeId::new(2);

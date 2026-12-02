@@ -4,8 +4,7 @@ pub use super::*;
 mod tests {
     use super::*;
 
-    /// A recorder of this test's own that says nothing on stderr: no other test reads or writes it,
-    /// so nothing here takes [`test_lock`].
+    /// Creates an isolated [`Diagnostics`] recorder with a no-op sink (no [`test_lock`] needed).
     fn quiet() -> Diagnostics {
         let diagnostics = Diagnostics::new();
         diagnostics.set_sink(|_| {});
@@ -45,8 +44,7 @@ mod tests {
         );
     }
 
-    /// Two recorders share nothing: what one says, the other has not heard, and clearing one
-    /// leaves the other's ring and findings alone.
+    /// Separate [`Diagnostics`] instances keep independent rings and deduplication keys.
     #[test]
     fn a_recorder_of_its_own_shares_nothing_with_another() {
         let (a, b) = (quiet(), quiet());
@@ -81,8 +79,7 @@ mod tests {
         assert_eq!(said(), 1);
     }
 
-    /// Past the cap no new finding is said: one notice, then nothing, until the recorder is
-    /// cleared.
+    /// Emitting past `MAX_ONCE_KEYS` records one overflow notice and drops further keys until cleared.
     #[test]
     fn the_findings_are_capped_with_one_notice() {
         let d = quiet();
@@ -122,10 +119,7 @@ mod tests {
     }
 }
 
-/// A diagnostic must never take the process down because its destination
-/// closed. `eprintln!` panics on a failed write, so piping a running app into
-/// `head` killed it the moment `head` exited - see `write_diagnostic`'s own
-/// doc for the captured backtrace.
+/// Diagnostic output ignores broken-pipe write errors instead of panicking (unlike `eprintln!`).
 #[test]
 fn a_diagnostic_survives_a_destination_that_is_gone() {
     use std::io::{Error, ErrorKind, Write};
@@ -140,7 +134,6 @@ fn a_diagnostic_survives_a_destination_that_is_gone() {
         }
     }
 
-    // The assertion is that this RETURNS. With `writeln!(..).unwrap()` or
-    // `eprintln!` behind it, this test panics instead.
+    // Verify `write_diagnostic` returns cleanly instead of panicking on a closed pipe.
     super::write_diagnostic(ClosedPipe, "a warning nobody can hear");
 }

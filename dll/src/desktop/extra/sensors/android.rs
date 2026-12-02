@@ -1,35 +1,16 @@
-//! Android motion-sensor backend (JNI).
+//! Android motion-sensor backend (JNI) backed by `scripts/android/AzulSensors.java`.
 //!
-//! `start` calls a Java helper `com.azul.sensors.AzulSensors` (same
-//! Rust/Java split as `AzulBiometric` / `AzulGeolocation`):
-//! `start(Activity)` registers a `SensorEventListener` for every sensor
-//! azul models - the raw accelerometer/gyroscope/magnetometer, the fused
-//! rotation-vector/gravity/linear-acceleration the OS derives from them,
-//! and the single-value light/proximity/pressure/step-count/hinge-angle
-//! sensors (`SENSOR_DELAY_GAME`). From
-//! its `onSensorChanged`, the Java side calls back into the
-//! `nativeOnSensorReading` symbol below with `(kind, x, y, z, timestampMs)`,
-//! which parks a [`SensorReading`] in azul-layout's async channel
-//! (the app's `SensorChannel`); the layout pass folds it into `SensorManager`.
-//!
-//! Android reports accelerometer in m/s², gyroscope in rad/s, magnetometer
-//! in µT — already azul-core's units (research/03 §2), so the Java side
-//! forwards `SensorEvent.values[0..3]` verbatim.
-//!
-//! `AzulSensors.java` SHIPPED (`scripts/android/`); the "pending" note that
-//! stood here was stale. No sensor permission is needed for any of these
-//! (`HIGH_SAMPLING_RATE_SENSORS` applies only above 200 Hz, and this
-//! registers at GAME rate ~50 Hz). A device missing a given sensor returns
-//! null from `getDefaultSensor` and simply never reports it, which is why
-//! nothing here is version-gated.
+//! `start` registers a `SensorEventListener` at `SENSOR_DELAY_GAME` (~50 Hz, requiring no extra
+//! permissions) for accelerometer, gyroscope, magnetometer, fused orientation/gravity/linear-
+//! acceleration, light, proximity, pressure, step-count, and hinge-angle sensors.
+//! `nativeOnSensorReading` forwards `SensorEvent.values[0..3]` (already in `azul-core` units:
+//! m/s^2, rad/s, uT) into `SensorChannel` for the next layout pass.
 
 use azul_core::sensors::{SensorKind, SensorReading};
 #[cfg(target_os = "android")]
 use azul_layout::managers::sensors::SensorChannel;
 
-/// The app's `SensorChannel` the callbacks below park readings in. They are JNI entry points the
-/// Java `SensorEventListener` calls, which carry no context pointer: the App's services are read
-/// where `App::run` put them (`process_app`).
+/// Returns the process-wide `SensorChannel` for JNI callbacks that lack a context pointer.
 #[cfg(target_os = "android")]
 fn channel() -> Option<std::sync::Arc<SensorChannel>> {
     crate::desktop::process_app::services().map(|services| services.sensors)
@@ -55,14 +36,8 @@ pub fn start() {
 #[cfg(not(target_os = "android"))]
 pub fn start() {}
 
-// Kind contract with the Java side, mirroring the `SensorKind` discriminant
-// order. `AzulSensors.java`'s switch is the other half of this contract and
-// the two must be edited together - a code that means one sensor here and
-// another there would report a barometer's hPa as a step count, silently.
-//
-// Unknown codes are DROPPED rather than mapped to a nearby sensor: a reading
-// attributed to the wrong kind is worse than a missing one, because the
-// units differ and nothing downstream can detect it.
+// Discriminant mapping mirrored in `AzulSensors.java`; both must stay in sync.
+// Unknown codes are dropped because misattributing sensor units cannot be detected downstream.
 #[cfg(target_os = "android")]
 fn map_kind(code: i32) -> Option<SensorKind> {
     match code {
@@ -81,10 +56,7 @@ fn map_kind(code: i32) -> Option<SensorKind> {
     }
 }
 
-/// Attach the current thread to the published JavaVM and run `f` with the
-/// `JNIEnv` + the activity `JObject`. `None` if the VM/activity aren't
-/// published or `f` short-circuits. Mirrors the biometric / geolocation
-/// backend attach sequence.
+/// Attaches the current thread to the published `JavaVM` and runs `f` with `JNIEnv` and activity.
 #[cfg(target_os = "android")]
 fn attach<R>(f: impl FnOnce(&mut jni::JNIEnv, jni::objects::JObject) -> Option<R>) -> Option<R> {
     use jni::{objects::JObject, JavaVM};
@@ -102,13 +74,10 @@ fn attach<R>(f: impl FnOnce(&mut jni::JNIEnv, jni::objects::JObject) -> Option<R
     f(&mut env, activity)
 }
 
-// ───────── JNI inbound: Java → Rust ─────────────────────────────────
+// JNI inbound: Java -> Rust
 
-/// Receives one motion sample from `AzulSensors`' `SensorEventListener`.
-/// Maps the kind code and parks a [`SensorReading`] in the async channel
-/// for the next layout pass; an unrecognized kind is dropped. Runs on
-/// Android's sensor thread — `SensorChannel::push_reading` is the thread-safe
-/// hand-off into azul-layout (no `LayoutWindow` handle here, hence [`channel`]).
+/// JNI callback receiving one sample from `AzulSensors` on Android's sensor thread and
+/// forwarding it into `SensorChannel` (unknown sensor codes are dropped).
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_sensors_AzulSensors_nativeOnSensorReading(
@@ -131,11 +100,9 @@ pub unsafe extern "system" fn Java_com_azul_sensors_AzulSensors_nativeOnSensorRe
     }
 }
 
-/// The typed proximity answer (8e-i-a-ii's sibling on Android). Android's
-/// own rule: a sensor that cannot range reports its MAXIMUM RANGE when far
-/// and a lesser value when near; a ranging sensor reports the distance in
-/// cm. So the maximum range IS far, zero IS near (touching, or the usual
-/// binary near value), and anything between is a distance the app judges.
+/// JNI proximity callback converting Android's `distance_cm` / `max_range_cm` into [`Proximity`].
+///
+/// Android sensors report `max_range_cm` when far, `0` when near, or an intermediate distance.
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_sensors_AzulSensors_nativeOnProximity(

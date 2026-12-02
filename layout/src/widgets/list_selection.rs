@@ -107,7 +107,11 @@ fn ascending(mut keys: Vec<u64>) -> U64Vec {
 }
 
 impl ListSelection {
-    /// Nothing selected, no anchor, no focus.
+    /// Creates an empty `ListSelection` with no selected keys, no anchor, and no focus.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ListSelection` instance ready for configuration or use.
     #[must_use]
     pub const fn create() -> Self {
         Self {
@@ -124,7 +128,7 @@ impl ListSelection {
         self.keep_one = keep_one;
     }
 
-    /// [`Self::set_keep_one`] for the builder chain.
+    /// Builder method for `set_keep_one`.
     #[must_use]
     pub const fn with_keep_one(mut self, keep_one: bool) -> Self {
         self.set_keep_one(keep_one);
@@ -143,7 +147,7 @@ impl ListSelection {
         self.keys.len()
     }
 
-    /// Whether nothing is selected.
+    /// Returns `true` if no items are currently selected.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.keys.is_empty()
@@ -182,15 +186,12 @@ impl ListSelection {
         self.focus = OptionU64::Some(key);
     }
 
-    /// Shift+click on row `key` of a positional list: the rows from the
-    /// anchor to it, nothing else; the anchor stays (no anchor: `key`).
+    /// Handles Shift+click on positional row `key`, replacing the selection with the range from `anchor` to `key` (or `key` alone if unset) while keeping `anchor` unchanged.
     pub fn extend(&mut self, key: u64) {
         self.extend_over(Order::Positions(u64::MAX), key);
     }
 
-    /// Shift+click on `key` of a keyed list shown in `order`: the items from
-    /// the anchor to it in that order, nothing else; the anchor stays. A key
-    /// not in `order` selects nothing; an anchor not in it, `key` alone.
+    /// Extends selection across a keyed list in `order` from the anchor item to `key` (keeping the anchor unchanged).
     pub fn extend_in(&mut self, order: U64Vec, key: u64) {
         self.extend_over(Order::Keys(order.as_slice()), key);
     }
@@ -208,18 +209,18 @@ impl ListSelection {
     }
 
     /// A click on row `key` of a positional list with the modifiers held:
-    /// plain = [`Self::click`], `ctrl` = [`Self::toggle`], `shift` =
-    /// [`Self::extend`], both = [`Self::add_range`].
+    /// plain = `click`, `ctrl` = `toggle`, `shift` =
+    /// `extend`, both = `add_range`.
     pub fn select(&mut self, key: u64, shift: bool, ctrl: bool) {
         self.select_over(Order::Positions(u64::MAX), key, shift, ctrl);
     }
 
-    /// [`Self::select`] for a keyed list shown in `order`.
+    /// `select` for a keyed list shown in `order`.
     pub fn select_in(&mut self, order: U64Vec, key: u64, shift: bool, ctrl: bool) {
         self.select_over(Order::Keys(order.as_slice()), key, shift, ctrl);
     }
 
-    /// [`Self::select`] for the builder chain: the selection after a click
+    /// `select` for the builder chain: the selection after a click
     /// on row `key` with the modifiers held.
     #[must_use]
     pub fn apply(mut self, key: u64, shift: bool, ctrl: bool) -> Self {
@@ -227,12 +228,12 @@ impl ListSelection {
         self
     }
 
-    /// Select all: rows `0..count`. With nothing focused, the first is.
+    /// Selects all positional rows in `0..count`, focusing index `0` when no item is focused.
     pub fn select_all(&mut self, count: u64) {
         self.select_all_over(Order::Positions(count));
     }
 
-    /// Select all: every key of `order`. With nothing focused, the first is.
+    /// Selects every key in `order`, focusing the first key when no item is focused.
     pub fn select_all_in(&mut self, order: U64Vec) {
         self.select_all_over(Order::Keys(order.as_slice()));
     }
@@ -274,16 +275,12 @@ impl ListSelection {
         self.keys = ascending(keys);
     }
 
-    /// An arrow key over rows `0..count`: the focus moves `delta` rows
-    /// (clamped); `extend` (Shift) selects from the anchor to it, `keep`
-    /// (Ctrl) moves only the focus, otherwise the focused row is the
-    /// selection. With nothing focused the first row (the last, going back)
-    /// is the target. Returns the focused row.
+    /// Moves row focus by `delta` across `0..count` rows (`extend` extends selection; `keep` moves focus without replacing selection).
     pub fn step(&mut self, delta: i64, extend: bool, keep: bool, count: u64) -> OptionU64 {
         self.step_over(Order::Positions(count), delta, extend, keep)
     }
 
-    /// [`Self::step`] over the keys of `order`.
+    /// `step` over the keys of `order`.
     pub fn step_in(&mut self, order: U64Vec, delta: i64, extend: bool, keep: bool) -> OptionU64 {
         self.step_over(Order::Keys(order.as_slice()), delta, extend, keep)
     }
@@ -295,9 +292,7 @@ impl ListSelection {
         }
     }
 
-    /// The key of an item named by a string (a file path, a uuid): equal
-    /// names give equal keys. The same hash `NodeData::set_key` uses - stable
-    /// within a process, not a value to store.
+    /// Computes the process-stable `u64` selection key for item name `name` (not stable across processes).
     #[must_use]
     pub fn key_of(name: &str) -> u64 {
         use core::hash::{Hash, Hasher};

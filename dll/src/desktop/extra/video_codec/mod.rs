@@ -1,27 +1,14 @@
-//! Video encode/decode (SUPER_PLAN_2 P7/P8) - `VideoEncoder` / `VideoDecoder`.
+//! Platform-native video encode/decode handles (`VideoEncoder` / `VideoDecoder`).
 //!
-//! For azul-meet's video leg: compress captured `VideoFrame`s before
-//! `Udp::send_chunked`, and decompress received bitstreams back into frames for
-//! a display widget. Like `AudioSink` / `Db`, these are C-ABI handles the app
-//! holds in its own State (no globals).
+//! C-ABI handles owned by application state (no globals) backed by each target's native codec:
+//! - Desktop Linux/Windows (`x86_64` + `video-native`): Vulkan Video (`gpu-video`, H.264 encode
+//!   when `VK_KHR_video_encode_h264` is supported).
+//! - Apple (macOS/iOS + `libloading`): VideoToolbox.
+//! - Android: MediaCodec (`AMediaCodec` via `dlopen` of `libmediandk.so`).
+//! - Other targets: unsupported (`open` returns an invalid handle with `is_open() == false`).
 //!
-//! **Native-per-platform backend** (per the user directive + the vk-video
-//! research): the codec used is whatever is native to the platform -
-//!   - desktop Linux / Windows: **gpu-video** (Vulkan Video, H.264/H.265),
-//!   - Apple (macOS / iOS): **VideoToolbox** (Vulkan Video can't build on Apple - no MoltenVK
-//!     video),
-//!   - Android: **MediaCodec**,
-//!   - anything else: none (encode/decode no-op).
-//! [`VideoEncoder::backend_name`] reports the selection. The handles are
-//! honest: `open` returns an invalid handle (`is_open()` false) wherever this
-//! build has no working engine (today: encode and decode via VideoToolbox,
-//! MediaCodec on Android (`mediacodec.rs`: the NDK's `AMediaCodec` through a
-//! dlopen'd `libmediandk.so`, hardware or the system's software codec), or
-//! Vulkan Video on x86_64 + `video-native` - encode where the GPU has
-//! `VK_KHR_video_encode_h264`; no H.265 anywhere),
-//! so an open handle always produces output. `VideoEncodeCheck`,
-//! `VideoStartupCheck` and `PlatformCapability::video_codec` answer from the
-//! same engine checks.
+//! [`VideoEncoder::backend_name`], `VideoEncodeCheck`, `VideoStartupCheck`, and
+//! `PlatformCapability::video_codec` report availability from the same backend checks.
 
 use core::ffi::c_void;
 
@@ -41,13 +28,9 @@ pub mod container;
 // exposes `azul_dll::unified::video_codec::{Mp4Demuxer, Mp4Muxer}`.
 pub use container::{Mp4Demuxer, Mp4Muxer};
 
-// Streaming decode worker for the VideoWidget: runs the VK decode on a background
-// framework Thread (off-main), exactly like the map's tile_fetch_worker. The
-// hardware decode inside is video-native-gated; the worker fn is always present.
+// Off-main-thread streaming decode worker for `VideoWidget` (hardware decode is `video-native`-gated).
 pub mod stream;
-// `video_widget_dom` is the FFI `VideoWidget::dom()` entry point (wires the
-// streaming worker), surfaced at the module level so `unified::video_codec`'s
-// glob re-export exposes `azul_dll::unified::video_codec::video_widget_dom`.
+// Expose `video_widget_dom` for `unified::video_codec` glob re-exports.
 pub use stream::{ensure_video_decoder, video_widget_dom};
 
 // File -> frames pipeline (demux + feed through VideoDecoder). Behind
@@ -55,22 +38,16 @@ pub use stream::{ensure_video_decoder, video_widget_dom};
 #[cfg(feature = "video-native")]
 pub mod pipeline;
 
-// Real Vulkan Video H.264 decoder (Linux + Windows). Behind `video-native`; the
-// gpu-video wiring + NV12->RGBA CPU conversion live here. Other platforms keep
-// the stub (Apple: VideoToolbox / Android: MediaCodec have their own backends).
+// Vulkan Video H.264 decoder (Linux/Windows, gated on `az_gpu_video`) with NV12->RGBA conversion.
 #[cfg(az_gpu_video)]
 mod decode_vulkan;
 
-// Real Vulkan Video H.264 ENCODER (Linux + Windows, the same gate as the
-// decoder): a call off Apple sends H.264 instead of JPEG where the GPU
-// encodes (`VK_KHR_video_encode_h264`).
+// Vulkan Video H.264 encoder (Linux/Windows, gated on `az_gpu_video` / `VK_KHR_video_encode_h264`).
 #[cfg(az_gpu_video)]
 mod encode_vulkan;
 
-// Real VideoToolbox H.264 encoder + decoder (macOS/iOS). Every framework
-// symbol is dlopen'd at runtime (no build-time link — loads on any macOS
-// version), so this needs only `libloading` and is NOT behind `video-native`:
-// azul-meet's `link-static` build gets the real codec too.
+// VideoToolbox H.264 encoder/decoder (macOS/iOS). Dynamically loaded via `libloading` without a
+// build-time framework link so `link-static` builds also include it.
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "libloading"))]
 mod videotoolbox;
 
@@ -79,9 +56,8 @@ mod videotoolbox;
 // drivers for me?" flow.
 pub mod provision;
 
-// The MediaCodec backend (Android): the NDK's AMediaCodec through a dlopen'd libmediandk.so. Its
-// pure parts (the H.264 bitstream helpers, the YUV layouts, the limits and the waits) are
-// compiled for the host's tests too, so a Linux runner tests them.
+// Android MediaCodec backend (`AMediaCodec` via `dlopen` of `libmediandk.so`).
+// Pure helpers (`h264`, `mediacodec_plan`, `yuv420`) also compile for host unit tests.
 #[cfg(any(target_os = "android", test))]
 mod h264;
 #[cfg(any(target_os = "android", test))]
@@ -108,10 +84,7 @@ fn backend() -> &'static str {
     }
 }
 
-/// Whether this build contains a real DECODE engine that `DecoderInner` can
-/// hold (Vulkan Video on x86_64 Linux/Windows behind `video-native`, the
-/// dlopen'd VideoToolbox on Apple behind `libloading`, or MediaCodec on
-/// Android). Without one, `VideoDecoder::open` hands out an invalid handle.
+/// Returns whether this build includes a decode engine (`Vulkan Video`, `VideoToolbox`, or `MediaCodec`).
 const fn decode_engine_compiled() -> bool {
     cfg!(az_gpu_video)
         || cfg!(all(
@@ -121,13 +94,9 @@ const fn decode_engine_compiled() -> bool {
         || cfg!(target_os = "android")
 }
 
-/// The H.264 ENCODE engine of this BUILD on this machine: `Ok(backend)` when
-/// one is compiled in and loads here, `Err(why not)` otherwise: VideoToolbox
-/// (Apple + `libloading`), Vulkan Video (`az_gpu_video`) where the driver
-/// encodes H.264, or MediaCodec (Android: the NDK's media library loads).
-/// `VideoEncoder::open` asks it before it makes an engine; the capability and
-/// `VideoEncodeCheck` ask [`encode_engine_proven`]. Neither claims an encoder
-/// that cannot give a packet back.
+/// Checks whether an H.264 encode engine is compiled in and available on this machine.
+///
+/// Called by `VideoEncoder::open`; capability probes use [`encode_engine_proven`] instead.
 pub(crate) fn encode_engine() -> Result<String, String> {
     #[cfg(target_os = "android")]
     {
@@ -175,9 +144,8 @@ pub(crate) fn encode_engine() -> Result<String, String> {
     }
 }
 
-/// The H.264 DECODE engine of this BUILD on this machine (see
-/// [`encode_engine`]). Whether a Vulkan Video device decodes is only known
-/// when a decoder opens, which `VideoDecoder::open` checks.
+/// Checks whether an H.264 decode engine is compiled in and loadable (Vulkan Video decoder support
+/// is verified when `VideoDecoder::open` creates the session).
 pub(crate) fn decode_engine() -> Result<String, String> {
     if !decode_engine_compiled() {
         return Err(decode_engine_missing_reason());
@@ -205,12 +173,8 @@ pub(crate) fn decode_engine() -> Result<String, String> {
     }
 }
 
-/// [`encode_engine`], proven: where the engine is the OS's codec service
-/// (Android) a codec is really created, named and deleted, so the answer is
-/// `Ok("MediaCodec (c2.android.avc.encoder, software)")` only for a device that
-/// has one, and the reason otherwise. The capability probes and the check
-/// structs ask this; `VideoEncoder::open` does not (it creates the codec
-/// itself next, and says why not).
+/// Probes [`encode_engine`] and on Android instantiates/deletes a temporary `MediaCodec` to verify
+/// codec service availability (used by capability probes; `VideoEncoder::open` opens directly).
 pub(crate) fn encode_engine_proven() -> Result<String, String> {
     #[cfg(target_os = "android")]
     {
@@ -246,11 +210,7 @@ fn say_not_open(what: &str, why: &str) {
     }
 }
 
-/// One line naming why a DECODE handle can never produce output on this build
-/// (feature compiled out / wrong target / backend not implemented). A handle
-/// that opens fine and then yields nothing forever is indistinguishable from
-/// "no data yet" — same say-so-when-inert contract as
-/// `shell2::run::warn_about_inert_env_knobs`.
+/// Returns a one-line diagnostic explaining why video decoding is unavailable on this build.
 fn decode_engine_missing_reason() -> String {
     if cfg!(any(target_os = "macos", target_os = "ios")) {
         "this build has no `libloading` feature, so the VideoToolbox backend is compiled out"
@@ -268,9 +228,7 @@ fn decode_engine_missing_reason() -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The codec thread: engines run off the thread that holds the handle
-// ---------------------------------------------------------------------------
+// Codec worker thread: engines run off the handle owner's thread.
 
 /// How many frames may wait for an encoder. A frame that finds the queue
 /// full is not taken (`VideoEncoder::encode` returns false): a realtime
@@ -301,13 +259,8 @@ enum JobQueue<J> {
     Unbounded(std::sync::mpsc::Sender<J>),
 }
 
-/// A codec engine's own thread. The engine is made ON the thread and never
-/// leaves it (no engine has to be `Send`); jobs run on it in the order they
-/// were queued; the handle only queues jobs and takes results out of shared
-/// queues. So the thread that holds a `VideoEncoder` / `VideoDecoder` - the
-/// UI thread, in a call - never encodes, decodes or copies a picture. Idle,
-/// the thread sleeps in `recv` (no CPU); dropped, the handle stops it and
-/// joins it.
+/// Dedicated thread owning a non-`Send` codec engine and processing queued jobs in FIFO order
+/// so UI threads never block on encoding, decoding, or pixel conversion.
 struct CodecThread<J: Send + 'static> {
     jobs: Option<JobQueue<J>>,
     /// Set when the handle goes: jobs still queued are skipped.
@@ -316,10 +269,8 @@ struct CodecThread<J: Send + 'static> {
 }
 
 impl<J: Send + 'static> CodecThread<J> {
-    /// Starts the thread `name`: `open` makes the engine on it, and its
-    /// answer comes back before this returns (so a handle is open exactly
-    /// when its engine is); then `run` takes every job. `bound`: the queue's
-    /// length, `None` for no bound.
+    /// Spawns thread `name`, runs `open` on it before returning, and processes jobs with `run`.
+    /// `bound` sets a bounded queue capacity, or `None` for unbounded.
     fn spawn<E, O, R>(
         name: &str,
         bound: Option<usize>,
@@ -398,9 +349,8 @@ impl<J: Send + 'static> CodecThread<J> {
         }
     }
 
-    /// Waits until every job queued before this call has run: `barrier`
-    /// makes the job that answers on the sender it is given. False on a
-    /// timeout ([`FLUSH_TIMEOUT`]) or a gone thread.
+    /// Waits until all previously queued jobs finish (`barrier` constructs the marker job),
+    /// returning `false` on [`FLUSH_TIMEOUT`] or thread exit.
     fn wait_idle(&self, barrier: impl FnOnce(std::sync::mpsc::Sender<()>) -> J) -> bool {
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         self.queue(barrier(done_tx)) && done_rx.recv_timeout(FLUSH_TIMEOUT).is_ok()
@@ -462,17 +412,12 @@ struct EncoderInner {
     thread: CodecThread<EncodeJob>,
     /// The engine said, when it opened, that it runs in hardware.
     hardware: bool,
-    /// The bitrate (kbit/s) the app last asked for: the codec thread hands
-    /// it to the engine before the next frame when it changed
-    /// ([`VideoEncoder::set_bitrate`]). Shared, so a change never waits for
-    /// room in the frame queue and is never lost when the queue is full.
+    /// Latest target bitrate (kbit/s) requested via [`VideoEncoder::set_bitrate`], read atomically
+    /// by the codec thread so updates are never blocked or dropped by a full frame queue.
     bitrate_kbps: std::sync::Arc<core::sync::atomic::AtomicU32>,
 }
 
-/// The encode engine of this build, made and used on an encoder's codec
-/// thread: VideoToolbox (Apple) or Vulkan Video (x86_64 Linux / Windows with
-/// `video-native`). One copy of the per-backend dispatch, as
-/// [`DecodeEngine`] for decoding.
+/// Platform encode engine owned by an encoder's codec thread (matching [`DecodeEngine`]).
 #[cfg(any(
     all(any(target_os = "macos", target_os = "ios"), feature = "libloading"),
     az_gpu_video,
@@ -548,10 +493,8 @@ impl EncodeEngine {
         }
     }
 
-    /// The Annex-B packets that came out of this frame: stamped `micros` (an
-    /// export), else with the wall clock (a live call). VideoToolbox and
-    /// Vulkan Video give this frame's own packet at once; MediaCodec gives what
-    /// its codec has ready, which can be an earlier frame's or none yet.
+    /// Encodes `frame` into Annex-B packets stamped with `micros` (or wall-clock time if `None`).
+    /// VideoToolbox and Vulkan Video return this frame's packet immediately; MediaCodec may return earlier queued packets.
     fn encode(
         &mut self,
         frame: &VideoFrame,
@@ -651,10 +594,8 @@ impl EncoderInner {
                         if kbps != engine.bitrate_kbps() {
                             engine.set_bitrate(kbps);
                         }
-                        // The engine hands this frame's packets back at once
-                        // (VideoToolbox: NV12 into a pooled buffer as it is,
-                        // BGRA as it is, RGBA swizzled; Vulkan Video: NV12 as
-                        // it is, RGB converted once).
+                        // Encode frame synchronously on the codec thread (NV12/BGRA pass through;
+                        // RGBA/RGB convert to the backend's preferred format).
                         for chunk in engine.encode(&frame, force_keyframe, micros) {
                             push_packet(&out, chunk);
                         }
@@ -689,10 +630,8 @@ impl EncoderInner {
     }
 }
 
-/// The decode engine of this build: Vulkan Video (x86_64 Linux / Windows
-/// with `video-native`) or VideoToolbox (Apple), whichever opened. Made and
-/// used on one thread: a decoder's codec thread, or the caller's for
-/// [`VideoDecoder::open_on_this_thread`].
+/// Platform decode engine bound to a single thread (either the decoder's codec thread or the
+/// caller's thread for [`VideoDecoder::open_on_this_thread`]).
 struct DecodeEngine {
     #[cfg(az_gpu_video)]
     vulkan: Option<decode_vulkan::VulkanVideoDecoder>,
@@ -948,7 +887,9 @@ impl DecoderInner {
 /// the platform; `encode` turns a `VideoFrame` (RGBA) into an encoded chunk.
 #[repr(C)]
 pub struct VideoEncoder {
+    /// Opaque pointer to the underlying `VideoEncoder` state.
     pub ptr: *mut c_void,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -970,15 +911,18 @@ impl Default for VideoEncoder {
 }
 
 impl VideoEncoder {
-    /// Open an encoder for `width` x `height`, H.265 if `h265` else H.264, at
-    /// `bitrate_kbps`. Uses the platform-native backend ([`backend_name`]).
-    /// Returns an invalid handle (`is_open()` false) wherever this build
-    /// cannot encode: no engine compiled in (Linux / Windows without
-    /// `video-native`), a GPU without Vulkan Video H.264 encode, a device
-    /// without an H.264 MediaCodec encoder, the engine does not load or
-    /// refuses the size (MediaCodec takes even sides from 16 to 4096 pixels),
-    /// or H.265 (no backend implements it yet). An open handle gives packets
-    /// back.
+    /// Opens a hardware or platform video encoder (`width` x `height`, H.265 if `h265` else H.264, at `bitrate_kbps`). Returns a closed handle (`is_open() == false`) if unavailable.
+    ///
+    /// # Arguments
+    ///
+    /// * `width` - Width in physical pixels (for example `800`).
+    /// * `height` - Height in physical pixels (for example `600`).
+    /// * `h265` - Boolean flag controlling `h265` (`true` or `false`).
+    /// * `bitrate_kbps` - Bitrate kbps value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A new `VideoEncoder` instance initialized via `open` (for example `VideoEncoder::open(...)`).
     pub fn open(width: u32, height: u32, h265: bool, bitrate_kbps: u32) -> VideoEncoder {
         let engine = if h265 {
             Err(String::from("H.265 encode is not wired yet (H.264 only)"))
@@ -1001,40 +945,48 @@ impl VideoEncoder {
 
     /// The native codec backend selected for this platform ("VideoToolbox",
     /// "MediaCodec", "gpu-video", or "none").
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     pub fn backend_name() -> AzString {
         AzString::from_const_str(backend())
     }
 
     /// Whether the encoder opened (a backend exists for this platform).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     pub fn is_open(&self) -> bool {
         !self.ptr.is_null()
     }
 
-    /// Submit one `VideoFrame` (NV12, BGRA8 or RGBA8) for encoding.
-    /// `force_keyframe` requests an IDR. The frame is handed to the
-    /// encoder's own thread and this returns at once: `true` if the frame
-    /// was taken, `false` when the encoder is not open or still has three
-    /// frames to work through (a realtime encoder that falls behind drops
-    /// frames rather than queue latency). The
-    /// encoded chunks (Annex-B for H.264/H.265) come out of
-    /// [`recv_packet`](Self::recv_packet), in frame order, once encoded -
-    /// later than this call; [`flush`](Self::flush) waits for them.
-    /// Hardware and browser (WebCodecs) encoders are output-callback shaped,
-    /// so submit and poll are separate steps on every target.
+    /// Submits an RGBA `VideoFrame` for encoding (requesting an IDR keyframe when `force_keyframe` is `true`); retrieve encoded chunks via `recv_packet`.
+    ///
+    /// # Arguments
+    ///
+    /// * `frame` - Frame parameter (`VideoFrame`, passed as `VideoFrame`).
+    /// * `force_keyframe` - Boolean flag controlling `force_keyframe` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `encode` succeeded or matched, or `false` otherwise.
     pub fn encode(&self, frame: VideoFrame, force_keyframe: bool) -> bool {
         self.submit(frame, force_keyframe, None)
     }
 
-    /// Submit one `VideoFrame` stamped with its own presentation time,
-    /// `timestamp_us` microseconds from the start of the stream - what an
-    /// EXPORT does: it renders frames far faster than they play, and the
-    /// rate control spends bits by the time between the stamps, so a frame
-    /// [`encode`](Self::encode) stamps with the wall clock would get a
-    /// fraction of the bitrate. Stamps must rise; one encoder takes one kind
-    /// of stamp. Otherwise as [`encode`](Self::encode), except that it WAITS
-    /// for room when the encoder thread is behind: an export must not lose a
-    /// frame, and it has no deadline to drop one for. `false` only when the
-    /// encoder is not open (or its thread is gone).
+    /// Submits a `VideoFrame` with explicit presentation timestamp `timestamp_us` (in microseconds from stream start) and optional keyframe flag.
+    ///
+    /// # Arguments
+    ///
+    /// * `frame` - Frame parameter (`VideoFrame`, passed as `VideoFrame`).
+    /// * `timestamp_us` - Timestamp us value as `u64` (for example `0` or `1`).
+    /// * `force_keyframe` - Boolean flag controlling `force_keyframe` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `encode_at` succeeded or matched, or `false` otherwise.
     pub fn encode_at(&self, frame: VideoFrame, timestamp_us: u64, force_keyframe: bool) -> bool {
         self.submit(
             frame,
@@ -1043,11 +995,15 @@ impl VideoEncoder {
         )
     }
 
-    /// Spend `kbps` kilobits a second from the next frame the encoder takes
-    /// on - what a call does when its network gets slower or faster (the
-    /// app's rate controller reads the path statistics). The stream goes on:
-    /// no new session, no forced keyframe, no frame lost. False when the
-    /// encoder is not open.
+    /// Updates target encoder bitrate to `kbps` from the next frame without resetting the stream (`false` if closed).
+    ///
+    /// # Arguments
+    ///
+    /// * `kbps` - Kbps value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `set_bitrate` succeeded or matched, or `false` otherwise.
     pub fn set_bitrate(&self, kbps: u32) -> bool {
         match unsafe { (self.ptr as *const EncoderInner).as_ref() } {
             Some(inner) => {
@@ -1080,9 +1036,11 @@ impl VideoEncoder {
         taken
     }
 
-    /// Pull the next encoded chunk, or `None` when nothing is ready yet.
-    /// Drain it from a timer (or after each [`encode`](Self::encode)): the
-    /// chunks of a frame come out once its encoder thread has them.
+    /// Pops the next encoded chunk from the encoder thread, returning `None` if no chunk is ready yet (poll from a timer or after `encode`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionU8Vec::Some(U8Vec)` when available, or `OptionU8Vec::None` if absent.
     pub fn recv_packet(&mut self) -> azul_css::corety::OptionU8Vec {
         match unsafe { (self.ptr as *mut EncoderInner).as_mut() } {
             Some(inner) => lock(&inner.packets).pop_front().into(),
@@ -1090,10 +1048,7 @@ impl VideoEncoder {
         }
     }
 
-    /// Wait until every frame handed to [`encode`](Self::encode) so far is
-    /// encoded, so [`recv_packet`](Self::recv_packet) gives back all of their
-    /// packets (end of stream, a probe, a test). Blocks the caller for as
-    /// long as that takes (one hardware encode per queued frame).
+    /// Blocks until all frames submitted to `encode` have been encoded and can be read via `recv_packet`.
     pub fn flush(&self) {
         if let Some(inner) = unsafe { (self.ptr as *const EncoderInner).as_ref() } {
             let _ = inner.thread.wait_idle(EncodeJob::Flush);
@@ -1109,11 +1064,19 @@ impl VideoEncoder {
 
     /// Whether the encoder runs in hardware (as its engine opened). False when it runs in
     /// software, when the platform cannot say, and for a handle that is not open.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     pub fn is_hardware(&self) -> bool {
         unsafe { (self.ptr as *const EncoderInner).as_ref() }.is_some_and(|inner| inner.hardware)
     }
 
-    /// Frames submitted to [`encode`](Self::encode) so far (stub progress).
+    /// Frames submitted to `encode` so far (stub progress).
+    ///
+    /// # Returns
+    ///
+    /// Computed `u64` result (for example `0` or `1`).
     pub fn frames_encoded(&self) -> u64 {
         unsafe { (self.ptr as *const EncoderInner).as_ref() }
             .map(|i| i.frames_encoded)
@@ -1151,14 +1114,12 @@ struct RecorderInner {
     frames: u64,
 }
 
-/// A **software** screen/frame recorder: feed it RGBA [`VideoFrame`]s and it muxes
-/// them into an MP4 via a gstreamer `x264enc` subprocess (`fdsrc ! rawvideoparse !
-/// videoconvert ! video/x-raw,format=I420 ! x264enc ! mp4mux ! filesink`). This is
-/// the fallback when there's no hardware encode (see [`provision::VideoEncodeCheck`]
-/// — true on this GTX 960). A C-ABI handle like [`VideoEncoder`].
+/// Software RGBA-to-MP4 screen/frame recorder backed by a GStreamer `x264enc` subprocess (`fdsrc ! rawvideoparse ! videoconvert ! video/x-raw,format=I420 ! x264enc ! mp4mux ! filesink`), serving as a C-ABI fallback when hardware encoding is unavailable (see `provision::VideoEncodeCheck`).
 #[repr(C)]
 pub struct ScreenRecorder {
+    /// Opaque pointer to the underlying `ScreenRecorder` state.
     pub ptr: *mut c_void,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -1180,9 +1141,18 @@ impl Default for ScreenRecorder {
 }
 
 impl ScreenRecorder {
-    /// Start recording RGBA frames of `width`x`height` at `fps` to the MP4 at
-    /// `path` (software x264). Returns an invalid handle (`is_recording()` false)
-    /// if gstreamer (`gst-launch-1.0`) isn't installed.
+    /// Starts recording `width` x `height` RGBA frames at `fps` to an MP4 at `path` (used as the download filename on web). Returns an invalid handle if the backend is unavailable.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    /// * `width` - Width in physical pixels (for example `800`).
+    /// * `height` - Height in physical pixels (for example `600`).
+    /// * `fps` - Fps value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A new `ScreenRecorder` instance initialized via `start` (for example `ScreenRecorder::start(...)`).
     pub fn start(path: AzString, width: u32, height: u32, fps: u32) -> ScreenRecorder {
         use std::process::{Command, Stdio};
         let fps = fps.max(1);
@@ -1239,12 +1209,23 @@ impl ScreenRecorder {
     }
 
     /// Whether recording is active (the gstreamer subprocess started).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     pub fn is_recording(&self) -> bool {
         !self.ptr.is_null()
     }
 
-    /// Feed one RGBA `VideoFrame` (its `width`x`height` must match `start`). Returns
-    /// false if not recording, the frame is too small, or the encoder has exited.
+    /// Feed one RGBA `VideoFrame` (its `width` x `height` must match `start`). Returns false if not recording, the frame is too small, or the encoder exited.
+    ///
+    /// # Arguments
+    ///
+    /// * `frame` - Frame parameter (`VideoFrame`, passed as `VideoFrame`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `write_frame` succeeded or matched, or `false` otherwise.
     pub fn write_frame(&self, frame: VideoFrame) -> bool {
         use std::io::Write;
         if let Some(inner) = unsafe { (self.ptr as *mut RecorderInner).as_mut() } {
@@ -1264,19 +1245,26 @@ impl ScreenRecorder {
     }
 
     /// Frames written so far.
+    ///
+    /// # Returns
+    ///
+    /// Computed `u64` result (for example `0` or `1`).
     pub fn frames_written(&self) -> u64 {
         unsafe { (self.ptr as *const RecorderInner).as_ref() }
             .map(|i| i.frames)
             .unwrap_or(0)
     }
 
-    /// Finish the recording and resume `on_result` with a
-    /// [`ScreenRecordingResult`]: closes the encoder's input so it finalizes
-    /// the MP4, waits for it, and releases the handle. Finalizing is
-    /// asynchronous by nature (MediaRecorder's `dataavailable` on web, the
-    /// gstreamer exit here), which is why the answer is delivered as a
-    /// resume rather than returned. Same contract as every request function:
-    /// the callback never runs re-entrantly inside the requesting activation.
+    /// Finalizes the recording, closes the encoder, and invokes `on_result` with a `ScreenRecordingResult`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `ScreenRecorder::finish` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `ScreenRecorder::finish`.
     pub fn finish(
         &mut self,
         data: azul_core::refany::RefAny,
@@ -1303,10 +1291,8 @@ impl ScreenRecorder {
         )
     }
 
-    /// The synchronous finalize behind [`Self::finish`]: close the encoder's
-    /// input so it finalizes the MP4, wait for it, and release the handle.
-    /// Returns true if gstreamer exited cleanly. (Drop does a best-effort
-    /// finalize too, if you don't call this.)
+    /// Synchronously closes encoder input to finalize the MP4, waits for gstreamer to exit, and
+    /// releases the handle (`Drop` also performs a best-effort finalize).
     pub fn finish_blocking(&mut self) -> bool {
         let ok = if let Some(inner) = unsafe { (self.ptr as *mut RecorderInner).as_mut() } {
             drop(inner.stdin.take()); // EOF → gst writes the moov atom + exits
@@ -1332,12 +1318,14 @@ impl ScreenRecorder {
     }
 }
 
-/// Result of [`ScreenRecorder::finish`]. `ok` is `true` when the recording
-/// was finalized; `error` says why not otherwise.
+/// Result of `ScreenRecorder::finish`. `ok` is `true` when the recording was
+/// finalized; `error` says why not otherwise.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScreenRecordingResult {
+    /// Whether stopping or saving the screen recording completed without error.
     pub ok: bool,
+    /// Diagnostic error message if recording failed, or `None` on success.
     pub error: azul_css::corety::OptionString,
 }
 
@@ -1349,7 +1337,15 @@ azul_css::impl_option!(
 );
 
 impl ScreenRecordingResult {
-    /// Downcast the `result` RefAny delivered to a `ResumeCallback`.
+    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionScreenRecordingResult::Some(ScreenRecordingResult)` when available, or `OptionScreenRecordingResult::None` if absent.
     pub fn downcast(mut result: azul_core::refany::RefAny) -> OptionScreenRecordingResult {
         result.downcast_ref::<Self>().map(|r| r.clone()).into()
     }
@@ -1373,7 +1369,9 @@ impl Drop for ScreenRecorder {
 /// returns decoded `VideoFrame`s as they become available.
 #[repr(C)]
 pub struct VideoDecoder {
+    /// Opaque pointer to the underlying `VideoDecoder` state.
     pub ptr: *mut c_void,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -1395,14 +1393,17 @@ impl Default for VideoDecoder {
 }
 
 impl VideoDecoder {
-    /// Open a decoder (H.265 if `h265` else H.264) using the platform-native
-    /// backend, on a thread of its own: [`decode`](Self::decode) only queues
-    /// the chunk, and the pictures come out of
-    /// [`recv_frame`](Self::recv_frame) once that thread has decoded them.
-    /// Returns an invalid handle (`is_open()` false) wherever this build
-    /// cannot decode: no engine compiled in, the engine does not open on
-    /// this machine (no Vulkan Video device, VideoToolbox not loadable), or
-    /// H.265 (no backend implements it yet).
+    /// Opens a platform-native video decoder (H.265 when `h265` is `true`, otherwise H.264) on a background thread (`decode` queues chunks for `recv_frame`).
+    ///
+    /// Returns an invalid handle (`is_open() == false`) when no decoder backend is compiled in, no hardware decoder can be opened, or `h265` is requested without backend support.
+    ///
+    /// # Arguments
+    ///
+    /// * `h265` - Boolean flag controlling `h265` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// A new `VideoDecoder` instance initialized via `open` (for example `VideoDecoder::open(...)`).
     pub fn open(h265: bool) -> VideoDecoder {
         Self::open_with(h265, true)
     }
@@ -1434,6 +1435,10 @@ impl VideoDecoder {
     }
 
     /// Whether the decoder opened.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     pub fn is_open(&self) -> bool {
         !self.ptr.is_null()
     }
@@ -1447,14 +1452,15 @@ impl VideoDecoder {
         }
     }
 
-    /// Submit one encoded chunk (Annex-B H.264). Returns `true` if the chunk
-    /// was taken (the decoder is open and not 512 chunks behind: a codec that
-    /// stalled refuses chunks instead of queueing them for ever). It is decoded on the decoder's own
-    /// thread; the frames come out of [`recv_frame`](Self::recv_frame) once
-    /// decoded - later than this call, and decode is pipelined and B-frame
-    /// reordered, so one chunk can yield zero or several frames. The same
-    /// output-callback shape as WebCodecs, so submit and poll are separate
-    /// steps on every target.
+    /// Submits an encoded Annex-B H.264 chunk to the decoder and returns `true` if accepted; retrieve output frames with `recv_frame`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `decode` succeeded or matched, or `false` otherwise.
     pub fn decode(&self, data: U8Vec) -> bool {
         let Some(inner) = (unsafe { (self.ptr as *mut DecoderInner).as_mut() }) else {
             return false;
@@ -1463,40 +1469,43 @@ impl VideoDecoder {
         inner.submit(DecodeJob::Chunk(data))
     }
 
-    /// Hand decoded frames out in `format`: an NV12 variant (the decoder's
-    /// own 4:2:0 - no conversion; a tile shows it through the GPU's YUV
-    /// shader or the CPU rasterizer's fused convert), BGRA8, or RGBA8 (the
-    /// default). Applies from the next picture. Backends that cannot give
-    /// the format hand out RGBA8; every frame says its format
-    /// (`VideoFrame::format`).
+    /// Sets the output pixel format for decoded frames (`NV12`, `BGRA8`, or `RGBA8`), taking effect at the next keyframe (falls back to `RGBA8` if unsupported).
+    ///
+    /// # Arguments
+    ///
+    /// * `format` - Format parameter (`RawImageFormat`, passed as `RawImageFormat`).
     pub fn set_output_format(&self, format: azul_core::resources::RawImageFormat) {
         if let Some(inner) = unsafe { (self.ptr as *mut DecoderInner).as_mut() } {
             let _ = inner.submit(DecodeJob::Format(format));
         }
     }
 
-    /// Hand decoded frames out at `width` x `height` (`0 x 0`: the stream's
-    /// own size) - the size of the tile that shows them, so a 720p stream in
-    /// a small tile is scaled once, by the decoder (on the GPU with
-    /// VideoToolbox), instead of by the renderer on every paint. Applies
-    /// from the next picture. Backends that cannot scale hand out the
-    /// stream's size.
+    /// Requests decoded frames scaled to `width` x `height` (`0` x `0` keeps the stream size). Applies from the next keyframe when scaling is supported.
+    ///
+    /// # Arguments
+    ///
+    /// * `width` - Width in physical pixels (for example `800`).
+    /// * `height` - Height in physical pixels (for example `600`).
     pub fn set_output_size(&self, width: u32, height: u32) {
         if let Some(inner) = unsafe { (self.ptr as *mut DecoderInner).as_mut() } {
             let _ = inner.submit(DecodeJob::Size(width, height));
         }
     }
 
-    /// Pull the next decoded frame, or `None` when nothing is ready yet.
-    /// Drain it from a timer (or after each [`decode`](Self::decode)).
+    /// Pops the next decoded frame from the decoder thread, returning `None` if no frame is ready yet (drain in a loop after `decode` or from a timer).
+    ///
+    /// # Returns
+    ///
+    /// `OptionVideoFrame::Some(VideoFrame)` when available, or `OptionVideoFrame::None` if absent.
     pub fn recv_frame(&mut self) -> OptionVideoFrame {
         self.next_frame()
     }
 
-    /// Pull the next already-decoded frame without feeding more input. Several
-    /// may be waiting (pipelining + B-frame reordering, or the decoder's
-    /// thread got ahead of the caller); loop `next_frame` until it returns
-    /// `None`.
+    /// Returns the next decoded `VideoFrame` already queued by the decoder, or `None` when none are ready.
+    ///
+    /// # Returns
+    ///
+    /// `OptionVideoFrame::Some(VideoFrame)` when available, or `OptionVideoFrame::None` if absent.
     pub fn next_frame(&self) -> OptionVideoFrame {
         match unsafe { (self.ptr as *const DecoderInner).as_ref() } {
             Some(inner) => lock(&inner.ready).pop_front().into(),
@@ -1504,10 +1513,11 @@ impl VideoDecoder {
         }
     }
 
-    /// Flush the decoder at end-of-stream: waits until every chunk handed to
-    /// [`decode`](Self::decode) is decoded and the frames held back for
-    /// reordering are out, and returns the first frame not pulled yet (drain
-    /// the rest with [`next_frame`](Self::next_frame)).
+    /// Flushes buffered frames at end-of-stream and returns the first remaining `VideoFrame` (drain the rest with `next_frame`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionVideoFrame::Some(VideoFrame)` when available, or `OptionVideoFrame::None` if absent.
     pub fn flush(&self) -> OptionVideoFrame {
         let Some(inner) = (unsafe { (self.ptr as *mut DecoderInner).as_mut() }) else {
             return OptionVideoFrame::None;
@@ -1558,7 +1568,7 @@ mod honest_handle_tests {
     const W: u32 = 320;
     const H: u32 = 240;
 
-    /// Frame `i` of eight vertical colour bars moving 4 px per frame.
+    /// Frame `i` of eight vertical color bars shifting 4 px per frame.
     fn bars(i: u32) -> VideoFrame {
         const COLOURS: [[u8; 3]; 8] = [
             [235, 235, 235],
@@ -1596,11 +1606,7 @@ mod honest_handle_tests {
         chunks
     }
 
-    /// An encoder and a decoder do their work on a thread of their own: the
-    /// thread that holds the handle - the UI thread, in a call - only queues
-    /// frames and chunks and takes packets and pictures out. Encoding and
-    /// decoding on it cost every frame a VideoToolbox round trip (and the
-    /// pixel copies around it) inside a UI callback.
+    /// Encoders and decoders must run work on a dedicated thread so UI callbacks only queue and drain data.
     #[test]
     fn an_open_codec_runs_its_engine_on_a_thread_of_its_own() {
         let here = std::thread::current().id();
@@ -1620,10 +1626,7 @@ mod honest_handle_tests {
         }
     }
 
-    /// `encode` hands the frame over and returns; what comes out is pulled
-    /// with `recv_packet` once the codec thread has it, and `flush` waits for
-    /// every frame handed over before it. The first frame (forced) is a
-    /// keyframe, as before.
+    /// Verifies that `flush` waits for queued frames and yields the forced keyframe packet via `recv_packet`.
     #[test]
     fn a_flushed_encoder_has_given_back_the_packets_of_every_frame_it_took() {
         let mut encoder = VideoEncoder::open(W, H, false, 400);
@@ -1644,11 +1647,7 @@ mod honest_handle_tests {
         );
     }
 
-    /// Off Apple a GPU whose Vulkan driver encodes H.264
-    /// (`VK_KHR_video_encode_h264`) gets an open encoder that gives packets
-    /// back: a call there sends H.264, not JPEG. (Before, Linux and Windows
-    /// had no encode engine at all, whatever the GPU.) A machine without such
-    /// a GPU, or a build without Vulkan Video, has nothing to check.
+    /// On non-Apple systems with `VK_KHR_video_encode_h264`, `VideoEncoder::open` succeeds and yields H.264 packets.
     #[test]
     fn a_gpu_whose_driver_encodes_h264_gets_an_open_encoder() {
         #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -1668,11 +1667,7 @@ mod honest_handle_tests {
         }
     }
 
-    /// `VideoEncoder::open` hands out an open handle only where this build
-    /// encodes: an engine is compiled in and works on this machine. An open
-    /// handle gives packets back; everywhere else (no engine in this build,
-    /// or it does not load here) the handle is not open, and
-    /// `VideoEncodeCheck` says the same.
+    /// `VideoEncoder::open` matches `VideoEncodeCheck::run().hw_encode_ready` and open handles produce packets.
     #[test]
     fn an_encoder_handle_is_open_only_where_it_gives_packets_back() {
         let check = VideoEncodeCheck::run();
@@ -1722,9 +1717,7 @@ mod honest_handle_tests {
         assert_eq!(encoder.frames_encoded(), 8);
     }
 
-    /// An encoder says whether it runs in hardware - every Mac VideoToolbox knows has an H.264
-    /// encoder in hardware, and the session asks for it first - so an app can show it and a
-    /// script can check that a call does not encode on the CPU.
+    /// VideoToolbox encoders report running in hardware.
     #[test]
     fn an_open_videotoolbox_encoder_runs_in_hardware_and_says_so() {
         let encoder = VideoEncoder::open(W, H, false, 400);
@@ -1742,10 +1735,7 @@ mod honest_handle_tests {
         assert!(!VideoDecoder::open(true).is_open());
     }
 
-    /// `VideoDecoder::open` hands out an open handle only where this build
-    /// has a decode engine that opened here, and
-    /// `PlatformCapability::video_codec` never reports decode a build without
-    /// an engine cannot do (whatever the GPU could).
+    /// `VideoDecoder::open` and `PlatformCapability::video_codec` agree on build decode support.
     #[test]
     fn a_decoder_handle_is_open_only_where_this_build_decodes() {
         let capability = PlatformCapability::video_codec();

@@ -1,18 +1,12 @@
-//! WebRender compositor integration for azul-dll
+//! Bridges `azul-layout`'s `DisplayList` to WebRender's GPU/CPU display list builder.
 //!
-//! This module bridges between azul-layout's DisplayList and WebRender's rendering pipeline.
-//! It handles both GPU (hardware) and CPU (software) rendering paths.
+//! [`translate_displaylist_to_wr`] walks an Azul `DisplayList` using two stacks:
+//! - `clip_stack`: nested WebRender clip chain IDs (`PushClip` / `PopClip`)
+//! - `spatial_stack`: spatial nodes (`PushScrollFrame` / `PushReferenceFrame`)
 //!
-//! The main entry point is [`translate_displaylist_to_wr`], which iterates over an azul
-//! `DisplayList` and emits the corresponding WebRender display list primitives.  Three
-//! stacks manage the coordinate translation:
-//!
-//! - **clip_stack** – tracks nested clip chain IDs (`PushClip` / `PopClip`)
-//! - **spatial_stack** – tracks spatial nodes (`PushScrollFrame` / `PushReferenceFrame`)
-//! - no offset stack: the items are in absolute window coordinates, which are a scroll frame's own
-//!   (it makes no new origin), so nothing is subtracted (`current_offset!()` is zero)
-//!
-//! Called from `generate_frame` in `wr_translate2.rs`.
+//! Display list items use absolute window coordinates; WebRender scroll frames do not shift
+//! child coordinate origins, so `current_offset!()` is `(0.0, 0.0)`. Called from
+//! `generate_frame` in `wr_translate2.rs`.
 
 use alloc::collections::BTreeMap;
 
@@ -71,13 +65,8 @@ fn scale_bounds_to_layout_rect(bounds: &azul_core::geom::LogicalRect, dpi: f32) 
     )
 }
 
-/// Convert a [`WindowLogicalRect`] (absolute window coordinates) to a WebRender
-/// `LayoutRect` (frame-relative physical pixels) in one step.
-///
-/// This combines DPI scaling **and** scroll-frame offset subtraction so that
-/// callers cannot accidentally forget one of the two conversion steps.
-///
-///.
+/// Converts a [`WindowLogicalRect`] (absolute window coordinates) to a WebRender `LayoutRect`
+/// (frame-relative physical pixels) by scaling by `dpi` and subtracting `offset`.
 #[inline]
 fn resolve_rect(
     bounds: &azul_layout::solver3::display_list::WindowLogicalRect,
@@ -99,16 +88,12 @@ fn scale_px(val: f32, dpi: f32) -> f32 {
 
 const DEFAULT_ROOT_FONT_SIZE_PX: f32 = 16.0;
 
-/// The second half of the `SpatialTreeItemKey` of the plain frame that brings
-/// a transformed box's items back to window coordinates; the transformed
-/// frame itself is `(transform key, 0)`. Scroll frames count their second
-/// half up from 0, so they never reach it.
+/// Second half of the `SpatialTreeItemKey` for the inverse-origin frame returning a transformed
+/// box's children to window coordinates; the transform frame uses `(key, 0)` and scroll frames count up from `0`.
 const WINDOW_SPACE_FRAME: u64 = u64::MAX;
 
-/// A solid rect, bound to its colour key when it has one
-/// (`DisplayList::color_bindings`): `WebRender` then paints it in the key's
-/// dynamic property, with `color` - the colour the list was built with - as
-/// the value it shows while the key has none.
+/// Pushes a solid rect, dynamically bound via `PropertyBinding` when `binding` is `Some`
+/// (`DisplayList::color_bindings`) with `color` as its fallback value.
 fn push_bound_rect(
     builder: &mut WrDisplayListBuilder,
     info: &CommonItemProperties,
@@ -174,34 +159,24 @@ fn push_text_decoration_rect(
     builder.push_rect(&info, rect, color_f);
 }
 
-/// Whether `AZ_OVERLAY=hit-test` asked for the hit-test overlay.
-///
-/// Read ONCE per process: the environment cannot change under a running app,
-/// and this is consulted for every `HitTestArea` in every display list, so a
-/// `getenv` per item would be a real cost in a large DOM.
+/// Returns whether `AZ_OVERLAY=hit-test` enabled the hit-test debug overlay (cached once per process).
 fn show_hit_test_overlay() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| azul_core::window::DebugState::from_lookup(&crate::env::ProcessEnv::new()).show_hit_test_areas)
 }
 
-/// Whether the hit-test areas of a display list are handed to WebRender
-/// (`AZ_WR_HIT_TEST=1`; off by default).
+/// Returns whether display list hit-test areas are emitted to WebRender (`AZ_WR_HIT_TEST=1`, off by default; cached once per process).
 ///
-/// Nothing in azul asks WebRender's hit tester any more: every backend answers
-/// from the layout's own (`CommonWindowState::perform_hit_test`). The items
-/// were still translated - 3,703 of the 17,495 items of a map view - put into
-/// the scene's hit-testing scene, and they made the render backend build a new
-/// hit tester over every spatial node after each scroll offset or property
-/// value that changed (`Document::rebuild_hit_tester`): once per pan frame and
-/// per zoom step (audit A4-03). Read once per process, like the overlay switch.
+/// Backends answer hit tests via `CommonWindowState::perform_hit_test`, so skipping WebRender
+/// hit-test items avoids translating them and rebuilding WebRender's hit tester on every scroll or
+/// dynamic property update.
 fn wr_hit_test_items() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("AZ_WR_HIT_TEST").map(|v| v == "1").unwrap_or(false))
 }
 
-/// The scroll id, and the first half of the spatial key, of the scroll frame a
-/// view's content is put under ([`view_content_scroll_frames`]). A node's scroll
-/// id is a hash and a transform key a counter from 1: neither is this.
+/// Reserved scroll ID and primary spatial key for a view's picture-cache slice frame
+/// ([`view_content_scroll_frames`]), disjoint from hashed node scroll IDs and sequential transform keys.
 const VIEW_CONTENT_FRAME: u64 = u64::MAX - 1;
 
 #[cfg(test)]
@@ -211,29 +186,13 @@ thread_local! {
         const { core::cell::Cell::new(None) };
 }
 
-/// Whether the content of a view - the display list of a DOM other than the
-/// window's own, which WebRender draws as an iframe - is put under an explicit
-/// scroll frame of its own. On unless the environment says `AZ_WR_VIEW_SLICE=0`
-/// (read once per process).
+/// Returns whether child view DOMs (rendered as WebRender iframes) are wrapped in an explicit
+/// non-scrolling scroll frame (`AZ_WR_VIEW_SLICE=0` disables; cached once per process).
 ///
-/// The frame does not scroll and moves nothing. It is there for WebRender's
-/// picture cache, which cuts its slices by SCROLL ROOT, and an iframe's own
-/// (pipeline root) frame is never one (`SceneSpatialTree::find_scroll_root`).
-/// Without a scroll frame inside it a view's content had the root of the
-/// document for its scroll root: the view scrolls on its pipeline's root
-/// frame, so to the cache every primitive of the view moved on every frame of
-/// a pan, and every tile under it was drawn again - a map's 17,495 items
-/// prepared, batched and rasterised per pan frame. With the frame the view's
-/// slice hangs on the frame, the pan is an offset ABOVE the slice's spatial
-/// node, and WebRender moves the tiles it has and draws the strip that came
-/// into view (audit A4-08). A transform inside the view (a zoom of the map) is
-/// below the frame: its steps draw the tiles again, as before.
-///
-/// This is the arrangement WebRender is made for (a page: a root iframe, in it
-/// an explicit scroll frame, in that the content). What it cannot be checked
-/// for without a window is the picture on the screen while a view pans; hence
-/// the switch. A view under a transformed box of its host gets no slice of its
-/// own (the fork looks above the root pipeline, A4-28).
+/// WebRender's picture cache slices by scroll root, and an iframe pipeline root is never a scroll
+/// root (`SceneSpatialTree::find_scroll_root`). Wrapping view content creates a slice below the
+/// pan offset so panning moves cached tiles instead of re-rasterizing every frame; views under
+/// transformed host boxes get no slice because WebRender checks above the root pipeline.
 fn view_content_scroll_frames() -> bool {
     #[cfg(test)]
     if let Some(on) = VIEW_CONTENT_FRAMES.with(core::cell::Cell::get) {
@@ -243,9 +202,8 @@ fn view_content_scroll_frames() -> bool {
     *ON.get_or_init(|| !std::env::var("AZ_WR_VIEW_SLICE").is_ok_and(|v| v == "0"))
 }
 
-/// The scroll id, and the first half of the spatial key, of the scroll frame
-/// the ZOOMED content of a view is put under (the zoom frame of
-/// [`translate_displaylist_with_zoom_frame`]).
+/// Reserved scroll ID and primary spatial key for a view's zoomed-content frame
+/// ([`translate_displaylist_with_zoom_frame`]).
 const VIEW_ZOOM_CONTENT_FRAME: u64 = u64::MAX - 2;
 
 #[cfg(test)]
@@ -256,17 +214,11 @@ thread_local! {
         const { core::cell::Cell::new(None) };
 }
 
-/// Whether a view's zoom - one transform over most of its list - is put ABOVE
-/// a picture cache slice of its own, so that a step of the zoom is served by
-/// the tiles the renderer has (audit A4-29). On unless the environment says
-/// `AZ_WR_ZOOM_TILES=0` (read once per process), and only with the view's own
-/// scroll frame ([`view_content_scroll_frames`]): without that there is no
-/// slice of the view to cut.
+/// Returns whether a view's primary zoom transform is hoisted above a dedicated picture-cache
+/// slice so zoom gestures scale cached tiles (`AZ_WR_ZOOM_TILES=0` disables; requires [`view_content_scroll_frames`]).
 ///
-/// It decides two things that only work together: the renderer is created with
-/// `low_quality_pinch_zoom` (`wr_translate2::default_renderer_options`), and a
-/// view's list is translated with its zoom frame
-/// (`wr_translate2::submit_display_lists`).
+/// Controls both `low_quality_pinch_zoom` in `wr_translate2::default_renderer_options` and
+/// zoom-frame translation in `wr_translate2::submit_display_lists`.
 pub(crate) fn zoom_frames_enabled() -> bool {
     #[cfg(test)]
     if let Some(on) = ZOOM_FRAMES.with(core::cell::Cell::get) {
@@ -277,17 +229,10 @@ pub(crate) fn zoom_frames_enabled() -> bool {
         && view_content_scroll_frames()
 }
 
-/// The scale of `m` when it is a uniform, positive scale and a 2D translation
-/// and nothing else - `[s 0 0 0 / 0 s 0 0 / 0 0 1 0 / tx ty 0 1]` - and `None`
-/// for every other matrix (a rotation, a skew, two different scales, a
-/// perspective, a shift in z, a value that is not finite).
+/// Extracts the uniform positive scale `s` when `m` is strictly `[s 0 0 0 / 0 s 0 0 / 0 0 1 0 / tx ty 0 1]`
+/// with finite entries, or `None` otherwise.
 ///
-/// It is the promise a zoom frame makes to WebRender
-/// (`is_2d_scale_translation`): below such a frame a picture cache is drawn at
-/// the frame's scale and placed at its offset. Exact zeros are asked for, not
-/// small numbers: a `translate()` and a `scale()` multiply to exact zeros, and
-/// what a rotation by a tiny angle leaves is not a promise kept. A uniform
-/// scale, because the renderer keeps ONE raster scale per cache.
+/// Requires exact zeros so WebRender's `is_2d_scale_translation` picture-cache contract holds.
 pub(crate) fn uniform_scale_translation(
     m: &azul_core::transform::ComputedTransform3D,
 ) -> Option<f32> {
@@ -320,23 +265,13 @@ pub(crate) struct ZoomFrameCandidate {
     pub(crate) key: usize,
 }
 
-/// The ONE reference frame of `display_list` that can be a view's zoom frame
-/// (audit A4-29), by the list alone: the first frame that
+/// Finds the single reference frame in `display_list` eligible as a view's zoom frame:
+/// - opened at depth 0 with no enclosing reference frame, scroll frame, clip, mask, or effect group
+/// - encloses at least half of the display list's items
+/// - uses a uniform 2D scale/translation ([`uniform_scale_translation`])
+/// - uses a transform key that appears only once in the list
 ///
-/// - is opened while nothing else of the list is open that places, clips or
-///   groups what is inside it - no other reference frame, no scroll frame, no
-///   clip or image mask, no opacity or filter group (a plain stacking context
-///   may be: it is no surface and no spatial node). Its parent is then the
-///   view's own scroll frame, and no clip of the list reaches into it from a
-///   space the zoom does not move;
-/// - holds at least half of the list's items (it is the picture, not a label);
-/// - is, as the list has it, a uniform scale and a translation
-///   ([`uniform_scale_translation`]);
-/// - and whose key opens no other frame of the list (the renderer finds the
-///   frame of a gesture by its key).
-///
-/// Whether the frame's value NOW still is such a matrix is the caller's to
-/// check (it has the window's bound values): `wr_translate2::zoom_frame_of`.
+/// Callers must also verify live dynamic property values via `wr_translate2::zoom_frame_of`.
 pub(crate) fn zoom_frame_candidate(display_list: &DisplayList) -> Option<ZoomFrameCandidate> {
     use azul_layout::solver3::display_list::DisplayListItem as I;
 
@@ -399,8 +334,7 @@ pub(crate) fn zoom_frame_candidate(display_list: &DisplayList) -> Option<ZoomFra
     (frames_of_its_key == 1).then_some(found)
 }
 
-/// `builder.push_hit_test` for the lists that still feed WebRender's hit
-/// tester ([`wr_hit_test_items`]); nothing otherwise.
+/// Calls `builder.push_hit_test` only when [`wr_hit_test_items`] is enabled.
 #[inline]
 fn push_wr_hit_test(
     builder: &mut WrDisplayListBuilder,
@@ -423,21 +357,10 @@ thread_local! {
     pub(crate) static TRANSLATIONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
-/// The radii of a radial gradient's ending shape (CSS Images 3, 3.2.1): the
-/// shape `shape` sized by `size` about `center` in a box of `extent`, all in
-/// the same units; `(rx, ry)`, equal for a circle.
+/// Computes `(rx, ry)` radii for a radial gradient's ending shape (CSS Images 3, section 3.2.1).
 ///
-/// A circle to a side takes the distance to that side, to a corner the
-/// distance to that corner. An ellipse to a side takes the two distances to
-/// the sides. An ellipse to a CORNER passes through that corner with the
-/// proportions it would have to the SIDE of the same kind: the side ellipse
-/// grown by sqrt(2), because the corner (dx, dy) lies on the ellipse
-/// (k dx, k dy) exactly when 1/k^2 + 1/k^2 = 1. The two corner arms used to
-/// hand WebRender the side distances themselves: `radial-gradient(ellipse
-/// farthest-corner, ..)` - the CSS default - in a centred 200 x 100 box ended
-/// at radii 100 x 50, at the sides, where it has to end at 141.4 x 70.7, in
-/// the corners (the CPU renderer's `radial_gradient_radii` has it since
-/// A1-51).
+/// For ellipses sized to a corner, scales the corresponding side radii by `sqrt(2)` so the
+/// ellipse passes through `(dx, dy)` (`(dx / (k*dx))^2 + (dy / (k*dy))^2 = 1` for `k = sqrt(2)`).
 pub(crate) fn radial_gradient_radii(
     shape: &azul_css::props::style::background::Shape,
     size: &azul_css::props::style::background::RadialGradientSize,
@@ -508,33 +431,17 @@ pub fn translate_displaylist_to_wr(
     )
 }
 
-/// Translate ONE Azul `DisplayList` - a DOM's, the window's or a
-/// `VirtualView` child's - to a WebRender display list, to be put into a
-/// transaction as the pipeline `pipeline_id` by the caller.
+/// Translates one Azul `DisplayList` (window or `VirtualView` child) into a WebRender display list
+/// for `pipeline_id`.
 ///
-/// `halo_store`: the window's kept text halos ([`TextHaloStore`]), asked which shadows of
-/// the list are painted as kept pictures (the scan of the frame's resources drew them).
-///
-/// `zoom_frame`: the index of the `PushReferenceFrame` that is the view's
-/// zoom frame, if the caller found one ([`zoom_frame_candidate`]) whose value
-/// is a uniform scale and a translation NOW and will be for as long as the
-/// renderer holds this list (the caller sends the list again, without it, in
-/// the transaction that carries another kind of value). That frame is not
-/// opened inside the view's own scroll frame but next to it, directly in the
-/// pipeline's root frame; it is declared a 2D scale / translation; and what
-/// is inside it gets a scroll frame of its own (it does not scroll either).
-/// WebRender then cuts a picture cache slice for the zoomed content whose
-/// spatial node is BELOW the zoom and below the view's pan: a step of the zoom
-/// is a new scale of the slice in the compositor, not new content of every
-/// tile (`TileCacheInstance::pre_update`; audit A4-29). Only for a view's list
-/// (`pipeline_id.0 != 0`), and only this one frame is declared: a declaration
-/// changes which scroll root WebRender finds below it.
-///
-/// A `VirtualView` item is only an iframe naming its child's pipeline
-/// (`document_id`, the child's DOM id): the child's own list is a DOM of its
-/// own in `layout_results`, translated by its own call
-/// (`wr_translate2::submit_display_lists`). `layout_results` is read to see
-/// that the child exists.
+/// - `halo_store`: supplies pre-rendered text shadow images (`TextHaloStore`) when cached.
+/// - `zoom_frame`: optional `PushReferenceFrame` index from [`zoom_frame_candidate`] whose live
+///   matrix is currently a uniform 2D scale/translation (`pipeline_id.0 != 0` only). Placed directly
+///   under the pipeline root and paired with an inner scroll frame so WebRender slices below the
+///   zoom (`TileCacheInstance::pre_update`); callers must re-submit without it if the matrix
+///   changes shape.
+/// - `VirtualView`: emits a WebRender iframe pointing to the child's pipeline; `layout_results`
+///   is checked to verify the child DOM exists.
 pub fn translate_displaylist_with_zoom_frame(
     display_list: &DisplayList,
     pipeline_id: PipelineId,
@@ -563,9 +470,7 @@ pub fn translate_displaylist_with_zoom_frame(
 
     use crate::desktop::wr_translate2::wr_translate_scrollbar_hit_id;
 
-    // NOTE: Caller (generate_frame) will add resources to transaction
-    // NOTE: Caller (generate_frame) will set document_view
-    // We just build the display list here
+    // Caller (generate_frame) adds resources and sets document_view on the transaction.
 
     // Extract DPI scale factor for converting logical to physical pixels
     // All display list coordinates are in logical CSS pixels
@@ -574,7 +479,7 @@ pub fn translate_displaylist_with_zoom_frame(
     // Create WebRender display list builder
     let mut builder = WrDisplayListBuilder::new(pipeline_id);
 
-    // CRITICAL: Begin building the display list before pushing items
+    // Begin building the display list before pushing items.
     log_trace!(
         LogCategory::DisplayList,
         "[compositor2] Calling builder.begin()"
@@ -586,10 +491,8 @@ pub fn translate_displaylist_with_zoom_frame(
         display_list.items.len()
     );
 
-    // The space every item of the list is in unless a frame of the list opens
-    // another: the pipeline's root scroll frame - or, for a view, a scroll frame
-    // of the view's own inside it ([`view_content_scroll_frames`]). It has no
-    // scroll range (content and frame are one rect) and never gets an offset.
+    // Default spatial node: pipeline root, or an explicit non-scrolling slice frame for child
+    // views (`view_content_scroll_frames`) with zero scroll range.
     let spatial_id = if pipeline_id.0 != 0 && view_content_scroll_frames() {
         let extent = LayoutRect::from_origin_and_size(
             LayoutPoint::zero(),
@@ -610,9 +513,7 @@ pub fn translate_displaylist_with_zoom_frame(
     };
     let root_clip_chain_id = WrClipChainId::INVALID;
 
-    // NOTE: We DON'T push a stacking context here anymore!
-    // The display list generation now includes PushStackingContext items.
-    // Pushing one here would create an extra nested context that isn't needed.
+    // Display list generation emits explicit PushStackingContext / PopStackingContext pairs.
 
     // Clip stack management (for PushClip/PopClip)
     let mut clip_stack: Vec<WrClipChainId> = vec![root_clip_chain_id];
@@ -625,23 +526,14 @@ pub fn translate_displaylist_with_zoom_frame(
     // whose image is not registered opens none.
     let mut mask_contexts: Vec<bool> = Vec::new();
 
-    // How often each scroll id has been pushed so far. The display list
-    // closes a frame around a box painted outside it and reopens it after
-    // (`DisplayListGenerator::enter_scroll_chain` - a position:fixed header
-    // on a scrolled page, a translucent item inside a plain scroll box), so
-    // one id can open several frames. Each is a spatial node of its own, and
-    // WebRender asserts that no two nodes of a scene share a
-    // `SpatialTreeItemKey`; `set_scroll_offsets` moves every node carrying
-    // the id, so they still scroll as one.
+    // Push count per scroll_id: re-entering a scroll chain (`enter_scroll_chain`, e.g., around
+    // fixed or translucent items) opens multiple spatial nodes, which WebRender requires to have
+    // unique `SpatialTreeItemKey` values while `set_scroll_offsets` moves all nodes sharing the id.
     let mut scroll_frame_pushes: BTreeMap<u64, u64> = BTreeMap::new();
 
-    // The same for the reference frames of a transform key: a node painted
-    // twice in one list (a box broken across regions, a fixed box repeated
-    // per page) opens its frame twice with the one key, and the scene builder
-    // PANICS on a spatial key it has seen (`SceneSpatialTree::add_spatial_node`:
-    // "duplicate key"), which takes the window with it - the UI thread waits
-    // for that thread in `flush_scene_builder`. Almost every key is pushed
-    // once, so only the ones seen before are counted (audit A4-06, A2-gpu-12).
+    // Push count for repeated transform keys (e.g., split boxes or repeated fixed elements):
+    // SceneSpatialTree panics on duplicate `SpatialTreeItemKey` entries. Track unique keys first
+    // and only allocate repeat counts when a key recurs.
     let mut reference_frames_seen: std::collections::HashSet<u64> =
         std::collections::HashSet::with_capacity(64);
     let mut reference_frame_repeats: BTreeMap<u64, u64> = BTreeMap::new();
@@ -653,15 +545,7 @@ pub fn translate_displaylist_with_zoom_frame(
     // A zoom frame is a view's: the window's own list has none.
     let zoom_frame = zoom_frame.filter(|_| pipeline_id.0 != 0);
 
-    // Coordinate offset stack - tracks the origin offset for each spatial context.
-    // When we enter a scroll frame, items inside have absolute coordinates but
-    // WebRender expects coordinates relative to the scroll frame's content_rect origin.
-    // We push the scroll frame's origin when entering, and subtract it from all coordinates.
-    //
-    // There is no such stack any more (A2-gpu's row): nothing ever pushed to
-    // it, because a scroll frame makes no new origin (see `PushScrollFrame`),
-    // so the "current offset" is zero wherever it is asked for. The arms still
-    // pass it to `resolve_rect` and the text helpers, as a constant.
+    // WebRender scroll frames share their parent's origin, so `current_offset!()` is `(0.0, 0.0)`.
 
     // Helper to apply current offset to a rect
     let apply_offset = |rect: LayoutRect, offset: (f32, f32)| -> LayoutRect {
@@ -689,12 +573,8 @@ pub fn translate_displaylist_with_zoom_frame(
         };
     }
 
-    // The text shadows drawn as kept pictures (`text_halos`; their images
-    // were drawn and registered with the frame's resources), by the index of
-    // their PushTextShadow: a shadow's own picture, or for a spread shadow whose
-    // picture a later frame draws the one that stands in for it. Every other
-    // shadow goes to WebRender's own. (What the list's shadows are found by is
-    // kept from the scan of the frame's resources while the list is the same.)
+    // Pre-rendered text shadow halos (`text_halos`) indexed by PushTextShadow item index;
+    // remaining shadows fall back to WebRender's built-in shadow pass.
     let halos: BTreeMap<usize, TextHalo> = halo_store
         .text_halos_of_held_list(display_list, dpi_scale, None)
         .into_iter()
@@ -715,9 +595,7 @@ pub fn translate_displaylist_with_zoom_frame(
                 let rect = resolve_rect(bounds, dpi_scale, current_offset!());
 
                 let color_f = color_u_to_wr(color);
-                // A background whose colour fades is bound to its key: the
-                // frames of the fade are property values
-                // (`synchronize_gpu_values`), not new lists.
+                // Fading backgrounds bind to a dynamic color key (`synchronize_gpu_values`).
                 let binding = display_list.color_binding(item_index);
 
                 let current_clip_chain = current_clip!();
@@ -1038,8 +916,7 @@ pub fn translate_displaylist_with_zoom_frame(
                     };
                     builder.push_rect(&track_info, track_rect, track_color);
 
-                    // Add hit-test for scrollbar track (for page up/down on click)
-                    // This is pushed BEFORE the thumb hit-test so thumb gets priority
+                    // Push track hit-test before thumb hit-test so the thumb gets priority.
                     if let Some(scrollbar_hit_id) = &info.hit_id {
                         use azul_core::hit_test::ScrollbarHitId;
                         // Convert thumb hit_id to track hit_id
@@ -1126,13 +1003,8 @@ pub fn translate_displaylist_with_zoom_frame(
                         wr_transform,
                     );
 
-                    // The thumb's key is its NODE's: a scroll box painted twice in
-                    // one list (a box broken across regions, a fixed box
-                    // repeated per page) opens two thumb frames with it. The
-                    // rule of the transformed frames below: how often this list
-                    // has opened the key before (A2-gpu-15; thumb keys and
-                    // frame keys are both `TransformKey::unique()` ids, so the
-                    // two collections serve both).
+                    // Deduplicate spatial keys when a scrollbar thumb is painted more than once in
+                    // one list (shares repeat tracking with transform reference frames).
                     let push_index = if reference_frames_seen.insert(transform_key.id as u64) {
                         0
                     } else {
@@ -1361,8 +1233,7 @@ pub fn translate_displaylist_with_zoom_frame(
                 content_size,
                 scroll_id,
             } => {
-                // Create a scroll frame with proper clipping and content size
-                // The frame_rect is in PARENT space (where the visible viewport is)
+                // Viewport bounds (`frame_rect`) in parent coordinate space.
                 let frame_rect = LayoutRect::from_origin_and_size(
                     LayoutPoint::new(
                         scale_px(clip_bounds.0.origin.x, dpi_scale),
@@ -1389,10 +1260,8 @@ pub fn translate_displaylist_with_zoom_frame(
                 // Apply parent offset to frame_rect for correct positioning in parent space
                 let adjusted_frame_rect = apply_offset(frame_rect, current_offset);
 
-                // The content_rect is in PARENT space (same coordinate system as frame_rect)
-                // Origin should match frame_rect.origin, size is the total scrollable content
-                // This ensures that child coordinates (which are in parent-space after offset
-                // adjustment) are correctly positioned relative to the scroll frame
+                // `content_rect` shares `frame_rect.origin` in parent space because child items
+                // stay in parent/window coordinates.
                 let content_rect = LayoutRect::from_origin_and_size(
                     adjusted_frame_rect.min, // Content origin matches frame origin
                     LayoutSize::new(
@@ -1444,37 +1313,13 @@ pub fn translate_displaylist_with_zoom_frame(
                 // Push the new spatial ID onto the stack
                 spatial_stack.push(scroll_spatial_id);
 
-                // IMPORTANT: Do NOT push a new offset to offset_stack here.
-                //
-                // WebRender scroll frames do NOT create a new coordinate origin.
-                // They are NOT reference frames — they share the same coordinate space
-                // as their parent. The scroll frame only applies a translation (scroll
-                // offset) to child content, and clips it to the viewport (frame_rect).
-                //
-                // Our display list uses ABSOLUTE WINDOW coordinates for all primitives.
-                // Inside a scroll frame, those absolute coordinates ARE the correct
-                // scroll-frame-local coordinates. A rect at window position (11, 53)
-                // should appear at scroll-frame-local (11, 53), which renders at
-                // world (11, 53) when scroll_y=0 — exactly at the top of the viewport.
-                //
-                // Subtracting frame_rect.origin would wrongly move Row 0 from (11, 53)
-                // to (0, 0), placing it ABOVE the viewport clip at y=53.
+                // Do not push an origin offset: WebRender scroll frames share their parent's
+                // coordinate space and apply scroll translation + viewport clipping on top of
+                // absolute window coordinates.
 
-                // Define clip for the scroll frame in PARENT SPACE (where the viewport is)
-                // CRITICAL: The clip must be in parent space so it stays stationary while content
-                // scrolls! If we define it in scroll space, the clip would scroll
-                // with the content (wrong).
-                //
-                // A box's own scroll frame comes directly after the `PushClip`
-                // of the same box (the builder pushes the clip, then the
-                // frame, with one rect): that clip - this very rect, on this
-                // very parent node, or its rounded form - is already the top
-                // of the clip stack, and a second clip node saying the same
-                // was defined here for every scroll box (A2-gpu's row). Such
-                // a frame takes the chain that is there. A frame without that
-                // clip in front of it - the viewport's frame, a frame opened
-                // again around a box painted outside it - defines its own, as
-                // before: it is the only thing that clips its content.
+                // Define the scroll clip in parent space so it stays stationary while content scrolls.
+                // When preceded directly by `PushClip` with identical bounds, reuse that clip chain
+                // instead of creating a redundant clip node.
                 let clipped_by_the_item_before = current_clip != WrClipChainId::INVALID
                     && item_index
                         .checked_sub(1)
@@ -1560,7 +1405,7 @@ pub fn translate_displaylist_with_zoom_frame(
                 let spatial_before = spatial_stack.len();
                 let clip_before = clip_stack.len();
 
-                // Pop spatial and clip stacks (no offset stack — scroll frames don't push one)
+                // Pop spatial and clip stacks (no offset stack -- scroll frames don't push one)
                 let popped_clip = clip_stack.pop();
                 let popped_spatial = spatial_stack.pop();
 
@@ -1588,17 +1433,7 @@ pub fn translate_displaylist_with_zoom_frame(
             DisplayListItem::HitTestArea { bounds, tag } => {
                 let rect = resolve_rect(bounds, dpi_scale, current_offset!());
 
-                // Draw a translucent red rectangle over the hit-test area when
-                // `AZ_OVERLAY=hit-test` is set.
-                //
-                // This used to be `#[cfg(debug_assertions)]`: a debug build
-                // painted EVERY hit-test area red and a release build painted
-                // none, with no way to ask for either. That is a debug/release
-                // divergence in visual output, and it misleads — running
-                // hello-world showed a red window and the first hypothesis was
-                // "this linked the wrong DLL". Now it is a runtime switch, and
-                // it works in release too, because the build you need to inspect
-                // hit regions on is usually the one a user is running.
+                // Draw a translucent red debug overlay when `AZ_OVERLAY=hit-test` is set.
                 if show_hit_test_overlay() {
                     let debug_color = ColorF::new(1.0, 0.0, 0.0, 0.3); // Red with 30% opacity
                     let debug_info = CommonItemProperties {
@@ -1713,9 +1548,7 @@ pub fn translate_displaylist_with_zoom_frame(
                     flags: Default::default(),
                 };
 
-                // Use push_text helper with font_hash lookup
-                // NOTE: font_size_px is logical, Au conversion and DPI scaling happens in
-                // translate_add_font_instance
+                // `font_size_px` is logical; Au conversion and DPI scaling happen in `translate_add_font_instance`.
                 let font_size_au = azul_core::resources::Au::from_px(*font_size_px);
 
                 // Scale container origin for glyph positioning, then subtract
@@ -1748,11 +1581,8 @@ pub fn translate_displaylist_with_zoom_frame(
                 // Get the ImageRefHash from the ImageRef
                 let image_ref_hash = image.get_hash();
 
-                // The picture's key and colour model - or, for a node that
-                // shows a null image, the key kept as the place of its picture
-                // to come (`wr_translate2::reserve_image_places`: one clear
-                // pixel until the picture arrives as an update of that key,
-                // with this list as it is).
+                // Resolve the image key and color format, falling back to reserved placeholder slots
+                // for null images (`wr_translate2::reserve_image_places`).
                 let resolved = renderer_resources
                     .get_image(&image_ref_hash)
                     .map(|resolved| (resolved.key, resolved.descriptor.format))
@@ -1832,10 +1662,7 @@ pub fn translate_displaylist_with_zoom_frame(
                     // ImageRendering::Auto and PremultipliedAlpha are reasonable defaults
                     use webrender::api::ImageRendering as WrImageRendering;
 
-                    // An NV12 frame (camera / decoder) is a YUV image: its two
-                    // planes (R8 luma + RG8 chroma, see
-                    // `wr_translate2::nv12_plane_descriptors`) are converted to
-                    // RGB in the shader, in the frame's own matrix and range.
+                    // NV12 frames store Y (R8) and UV (RG8) in two planes (`wr_translate2::nv12_plane_descriptors`).
                     let chroma_key = if format.is_nv12() {
                         renderer_resources
                             .nv12_chroma_keys
@@ -1895,11 +1722,8 @@ pub fn translate_displaylist_with_zoom_frame(
                     dpi_scale
                 );
 
-                // WebRender moves everything inside a stacking context by its
-                // origin, and the items inside are already in window
-                // coordinates: opened at the box's position, the box would be
-                // drawn that far off a second time. So the context opens at
-                // zero, like the opacity and filter groups below.
+                // Open at `(0, 0)` because WebRender shifts children by the stacking context origin,
+                // while display list items already use window coordinates.
                 let current_spatial_id = current_spatial!();
                 builder.push_simple_stacking_context(
                     LayoutPoint::zero(),
@@ -1930,15 +1754,10 @@ pub fn translate_displaylist_with_zoom_frame(
                 initial_transform,
                 bounds,
             } => {
-                // GPU-accelerated transform reference frame.
-                // This creates a new spatial node with a PropertyBinding for the transform,
-                // allowing WebRender to animate the transform via append_dynamic_properties
-                // without rebuilding the display list.
+                // GPU-animated transform reference frame bound via PropertyBinding.
 
-                // The view's zoom frame is opened next to the view's own
-                // scroll frame, not inside it: the slice of the zoomed
-                // content then has the zoom ABOVE its spatial node, as it
-                // has the view's pan (see the function's docs).
+                // Hoist a view's zoom frame directly under the pipeline root so its picture-cache
+                // slice sits below both pan and zoom.
                 let is_zoom_frame = zoom_frame == Some(item_index);
                 let parent_spatial_id = if is_zoom_frame {
                     SpatialId::root_scroll_node(pipeline_id)
@@ -1946,14 +1765,8 @@ pub fn translate_displaylist_with_zoom_frame(
                     current_spatial!()
                 };
 
-                // Convert ComputedTransform3D (row-major [[f32;4];4]) to WR LayoutTransform.
-                // IMPORTANT: Scale the translation components (m[3][0], m[3][1], m[3][2]) by DPI
-                // because the transform operates in the same coordinate space as display list
-                // items, which are all scaled from CSS (logical) pixels to physical pixels.
-                // The perspective column (m[0][3], m[1][3], m[2][3]) multiplies a
-                // coordinate that is now dpi times as large, so it is divided by it:
-                // the matrix in device px is S^-1 * M * S with S = diag(dpi, dpi, dpi, 1)
-                // (audit A2-gpu-01).
+                // Scale translation (m[3][0..3]) by dpi_scale and divide perspective (m[0..3][3])
+                // by dpi_scale so the device-px matrix is S^-1 * M * S, S = diag(dpi, dpi, dpi, 1).
                 let wr_transform = LayoutTransform::new(
                     initial_transform.m[0][0],
                     initial_transform.m[0][1],
@@ -1994,16 +1807,10 @@ pub fn translate_displaylist_with_zoom_frame(
                 };
                 let spatial_key = SpatialTreeItemKey::new(transform_key.id as u64, push_index);
 
-                // The transform works about the box's own top-left corner
-                // (`transform-origin` resolves against the box, and the CPU
-                // renderer applies it about `bounds`' origin); the items
-                // inside stay in window coordinates. WebRender draws a frame's
-                // content at `transform(p) + origin`, so the transformed frame
-                // opens at the box's corner and a plain frame inside it opens
-                // at minus that corner: the transform turns the box about its
-                // corner and the items keep their coordinates. The live value
-                // `synchronize_gpu_values` sends for the key replaces the
-                // outer frame's matrix as it is.
+                // Apply transform around the box's top-left corner while keeping children in window
+                // coordinates: WebRender evaluates `transform(p) + origin`, so the outer frame opens
+                // at `corner` and an inner plain frame shifts back by `-corner`. Live updates via
+                // `synchronize_gpu_values` replace the outer frame's matrix directly.
                 let corner = LayoutPoint::new(
                     scale_px(bounds.0.origin.x, dpi_scale),
                     scale_px(bounds.0.origin.y, dpi_scale),
@@ -2044,10 +1851,8 @@ pub fn translate_displaylist_with_zoom_frame(
                 spatial_stack.push(transformed);
                 spatial_stack.push(window_space);
 
-                // The zoomed content's own scroll frame: the scroll root of
-                // everything up to the frame's pop, so WebRender cuts a slice
-                // for it below the zoom. Like the view's own it has no scroll
-                // range and never gets an offset.
+                // Dedicated scroll frame for zoomed content (zero range/offset) so WebRender cuts a
+                // picture-cache slice below the zoom frame.
                 if is_zoom_frame {
                     let extent = LayoutRect::from_origin_and_size(
                         LayoutPoint::zero(),
@@ -2069,8 +1874,7 @@ pub fn translate_displaylist_with_zoom_frame(
             }
 
             DisplayListItem::PopReferenceFrame => {
-                // The scroll frame of a zoom frame's content is a spatial
-                // node of this translation only: nothing of the builder to pop.
+                // The zoomed content scroll frame only lives in `spatial_stack`; no builder frame to pop.
                 if zoom_frames_open.pop() == Some(true) {
                     spatial_stack.pop();
                 }
@@ -2090,18 +1894,8 @@ pub fn translate_displaylist_with_zoom_frame(
                 // every frame, so a scroll needs no new display list.
                 content_offset: _,
             } => {
-                // A VirtualView is an iframe of ITS OWN pipeline: the child
-                // DOM's list is translated and submitted as a DOM of its own
-                // (`wr_translate2::submit_display_lists` walks every DOM of
-                // `layout_results`, and sends only the lists WebRender does
-                // not hold), so here the iframe only NAMES the pipeline.
-                //
-                // This arm used to translate the child's whole list again,
-                // inline, and hand it back as a nested pipeline - while the
-                // walk over `layout_results` translated the same list as a DOM
-                // of its own: every frame built a map's 5 000-item child
-                // twice, and a restyle of the host (a hover, the caret) built
-                // it once more although it had not changed.
+                // `VirtualView` references a separate child pipeline submitted via
+                // `wr_translate2::submit_display_lists`, so only emit an iframe here.
                 let child_pipeline_id = wr_translate_pipeline_id(AzulPipelineId(
                     child_dom_id.inner as u32,
                     document_id,
@@ -2153,9 +1947,7 @@ pub fn translate_displaylist_with_zoom_frame(
                 );
             }
 
-            // A `<webview>`'s rect: the native view is a child view the
-            // platform composites over the window (placed by the shell's
-            // web view pump), so WebRender draws nothing here.
+            // Native `<webview>` is composited by the platform shell; WebRender emits no primitives.
             DisplayListItem::WebView { .. } => {}
 
             DisplayListItem::TextLayout { .. } => {
@@ -2181,11 +1973,7 @@ pub fn translate_displaylist_with_zoom_frame(
                 // Convert CSS gradient to WebRender gradient
                 let rect = resolve_rect(bounds, dpi_scale, current_offset!());
 
-                // The gradient line and every stop on it, from the resolver the
-                // CPU renderer shares (CSS Images 3: `90deg` runs like `to right`,
-                // a stop at a length sits at that length, a hard stop is two stops
-                // at one offset - WebRender draws those as a hard change). It
-                // works in the box's CSS px; the line is scaled to device px.
+                // Resolve the gradient line and stops in CSS px (CSS Images 3), then scale to device px.
                 use azul_css::props::style::background::{color_stops_on_the_line, ExtendMode};
                 let mut resolved =
                     gradient.resolve_in_box(bounds.0.size.width, bounds.0.size.height);
@@ -2603,7 +2391,7 @@ pub fn translate_displaylist_with_zoom_frame(
                 );
                 let current_spatial_id = current_spatial!();
                 // An animated group binds its key so the fade advances GPU-side
-                // without a display-list rebuild — the same
+                // without a display-list rebuild -- the same
                 // PropertyBindingKey scheme the scrollbar fade uses above.
                 let opacity_filter = match opacity_key {
                     Some(k) => WrFilterOp::Opacity(
@@ -2647,9 +2435,7 @@ pub fn translate_displaylist_with_zoom_frame(
                     "[compositor2] PushTextShadow: {:?}",
                     shadow
                 );
-                // A kept halo is painted as an image tinted with the shadow's
-                // colour, below the text that follows, as WebRender paints
-                // its own shadow: no surface and no blur pass this frame.
+                // Draw a kept halo as a tinted image below the text to avoid a per-frame blur pass.
                 let halo = halos.get(&item_index).and_then(|halo| {
                     renderer_resources
                         .get_image(&halo.image.get_hash())
@@ -2717,12 +2503,8 @@ pub fn translate_displaylist_with_zoom_frame(
                 }
             }
 
-            // A STROKED PATH. WebRender has no vector rasteriser, so the
-            // stroke arrives pre-rasterised as an R8 coverage mask and is
-            // painted as a colour THROUGH it - the same primitive pair the
-            // clip-mask path already uses, so no new WebRender concept is
-            // needed. (The CPU backend reads the same item and strokes the
-            // real outline instead, which stays sharp at any zoom.)
+            // WebRender has no vector path rasterizer, so stroked paths arrive as pre-rasterized
+            // R8 coverage masks painted as a colored rect clipped through the mask.
             DisplayListItem::StrokedPath {
                 bounds,
                 color,
@@ -2730,8 +2512,7 @@ pub fn translate_displaylist_with_zoom_frame(
                 ..
             } => {
                 let Some(mask) = mask.as_ref() else {
-                    // No rasteriser in this build: draw nothing rather than a
-                    // filled box where an outline belongs.
+                    // Skip when no rasterizer built a coverage mask.
                     continue;
                 };
                 let Some(resolved_mask) = renderer_resources.get_image(&mask.get_hash()) else {
@@ -2776,9 +2557,7 @@ pub fn translate_displaylist_with_zoom_frame(
                 let current_clip = current_clip!();
                 let current_offset = current_offset!();
 
-                // Resolve the mask image to a WebRender ImageKey
-                // A mask without an image (a build with no rasteriser) resolves
-                // to nothing, like a mask whose image is not registered.
+                // Resolve the mask image to a WebRender ImageKey (absent when unregistered or without a rasterizer).
                 let resolved_mask = mask_image
                     .as_ref()
                     .and_then(|mask| renderer_resources.get_image(&mask.get_hash()));
@@ -2818,14 +2597,8 @@ pub fn translate_displaylist_with_zoom_frame(
                     };
                     let new_clip_chain_id = builder.define_clip_chain(parent, vec![clip_id]);
 
-                    // WebRender masks a stacking context with an image mask:
-                    // it draws the context to a surface and masks that. In an
-                    // item's own clip chain the mask is skipped by every item
-                    // that takes the brush path (gradients, text, images), so
-                    // the content goes into a context that carries the mask,
-                    // and the items inside keep the clip around it. Opened at
-                    // zero, like every context here: the items are already in
-                    // frame coordinates.
+                    // Apply image masks to a stacking context (opened at zero since items use
+                    // frame coordinates); WebRender brush items skip image masks in per-item clip chains.
                     builder.push_stacking_context(
                         LayoutPoint::zero(),
                         current_spatial,
@@ -2873,8 +2646,7 @@ pub fn translate_displaylist_with_zoom_frame(
         }
     }
 
-    // NOTE: We DON'T pop a stacking context here anymore!
-    // The display list now includes PopStackingContext items that match the Push items.
+    // PopStackingContext items in the display list close each stacking context.
 
     // Finalize and return display list
     log_trace!(
@@ -2894,10 +2666,7 @@ pub fn translate_displaylist_with_zoom_frame(
         wr_resources.len()
     );
 
-    // Print detailed display list summary before returning - at TRACE, and the
-    // gate is asked ONCE for the whole dump: one line per item is 5 000 lines for
-    // a map's list (3.4 million lines, 60 s of a 124 s session when this was at
-    // Debug and Debug was the default).
+    // Gate per-item summary logging at Trace level before iterating (avoids huge log output on large maps).
     if crate::desktop::shell2::common::log_gate::should_log(
         LogCategory::DisplayList,
         crate::desktop::shell2::common::log_gate::Level::Trace,
@@ -2999,12 +2768,10 @@ fn rounded_box_clip(
     define_border_radius_clip(builder, rect, wr_border_radius, spatial_id, parent)
 }
 
-/// The item properties of a gradient painted at `rect` (device px, relative
-/// to the current frame), clipped to its box's rounded corners.
+/// Item properties for a gradient at `rect` (device px), clipped to its rounded corners.
 ///
-/// This defines the corner clip, so call it before the gradient's stops are
-/// pushed: WebRender gives a stops marker to the item right after it, and a
-/// clip in between would take them.
+/// Call before pushing gradient stops so WebRender attaches the stops marker to the gradient
+/// item rather than an intervening clip.
 fn gradient_item_properties(
     builder: &mut WrDisplayListBuilder,
     bounds: &azul_layout::solver3::display_list::WindowLogicalRect,
@@ -3062,9 +2829,7 @@ fn translate_style_filters_to_wr(
 ) -> Vec<WrFilterOp> {
     use azul_css::props::style::filter::{fold_flood_in, StyleFilter};
 
-    // WebRender's `Flood` REPLACES its input with the colour and it has no
-    // composite step, so `flood(c) composite(in)` - an icon tint - would paint
-    // a filled box (ledger E15). The pair is one colour matrix; fold it first.
+    // Fold `flood(c) + composite(in)` into a color matrix because WebRender's `Flood` replaces its input.
     let filters = fold_flood_in(filters);
     filters
         .iter()
@@ -3099,10 +2864,7 @@ fn translate_style_filters_to_wr(
             StyleFilter::Invert(v) => Some(WrFilterOp::Invert(v.normalized())),
             StyleFilter::Saturate(v) => Some(WrFilterOp::Saturate(v.normalized())),
             StyleFilter::Sepia(v) => Some(WrFilterOp::Sepia(v.normalized())),
-            // The azul matrix is row-major (SVG order); WebRender takes the
-            // input-channel columns, then the offsets. Passed through as-is
-            // (as it was) the matrix was scrambled - the icon grayscale
-            // matrix came out as a different colour transform entirely.
+            // Convert row-major SVG matrix order to WebRender's column-major order.
             StyleFilter::ColorMatrix(m) => Some(WrFilterOp::ColorMatrix(m.to_column_major())),
             StyleFilter::DropShadow(s) => {
                 let offset = LayoutVector2D::new(
@@ -3211,9 +2973,7 @@ fn push_text(
         }
     };
 
-    // Glyph positions are already absolute (container origin was added in paint_inline_content).
-    // Scale from logical to physical pixels, then subtract the scroll frame offset
-    // so glyphs render at the correct position inside scroll frames.
+    // Scale absolute glyph positions to physical pixels and subtract scroll offset.
     let wr_glyphs: Vec<_> = glyphs
         .iter()
         .map(|g| webrender::api::GlyphInstance {
@@ -3257,10 +3017,7 @@ fn push_text(
 
 #[cfg(test)]
 mod stacking_context_tests {
-    //! What WebRender is handed for a box painted inside a stacking context.
-    //! The display list gives every item in window coordinates, and
-    //! WebRender moves everything inside a stacking context by the context's
-    //! origin, so the rects it ends up with are where the box is drawn.
+    //! Verifies stacking contexts open at `(0, 0)` so window-coordinate items inside are not shifted twice.
 
     use alloc::collections::BTreeMap;
 
@@ -3343,10 +3100,7 @@ mod stacking_context_tests {
         (rects, clips)
     }
 
-    /// A selected tab is `position: relative; z-index: 1`, a stacking
-    /// context of its own. Its face and its clip are drawn where the layout
-    /// put them, as the CPU renderer and Chrome draw them, and not a second
-    /// time the tab's offset further right and down.
+    /// A `position: relative; z-index: 1` stacking context keeps its layout position and clip without doubling its origin offset.
     #[test]
     fn a_box_inside_a_stacking_context_is_drawn_where_the_layout_put_it() {
         let tab = rect(60.0, 4.0, 80.0, 28.0);
@@ -3378,8 +3132,7 @@ mod stacking_context_tests {
         }
     }
 
-    /// Stacking contexts nest (an icon with a tint filter inside the
-    /// selected tab): the inner one moves nothing either.
+    /// Nested stacking contexts (such as a tinted icon inside a tab) also preserve window coordinates.
     #[test]
     fn a_box_inside_nested_stacking_contexts_is_drawn_where_the_layout_put_it() {
         let tab = rect(60.0, 4.0, 80.0, 28.0);
@@ -3432,13 +3185,7 @@ mod stacking_context_tests {
 
 #[cfg(test)]
 mod gradient_stop_tests {
-    //! The stops WebRender is handed for a gradient. WebRender fills its
-    //! gradient table from a first stop at 0 to a last stop at 1 and paints
-    //! white wherever the stops stop short. A gradient whose stops end early
-    //! reaches it mapped onto that range: a linear one through its line, a
-    //! radial or conic one through its start and end offsets. The CPU
-    //! renderer paints the stops where the CSS puts them, so the two draw the
-    //! same gradient.
+    //! Verifies gradient stops are remapped onto WebRender's `[0, 1]` span so gradients ending early remain transparent past the last stop.
 
     use azul_css::props::{
         basic::{angle::AngleValue, color::ColorU, direction::Direction, length::PercentageValue},
@@ -3561,10 +3308,7 @@ mod gradient_stop_tests {
         (a - b).abs() < 1e-4
     }
 
-    /// flora's blue stone lays a bloom over its face that fades out 45% of
-    /// the way to the ellipse. WebRender is handed it as stops from 0 to 1
-    /// over the first 45% of the ray, so past that ring the bloom is
-    /// transparent, as the CPU renderer paints it, and not white.
+    /// Radial bloom stops ending at 45% map onto `[0, 1]` over the first 45% of the ray so the outer region remains transparent.
     #[test]
     fn a_radial_gradient_that_fades_out_at_45_percent_reaches_webrender_as_stops_from_0_to_1() {
         let got = handed(radial(ExtendMode::Clamp, &[(0.0, GLOW), (45.0, CLEAR)]));
@@ -3652,12 +3396,7 @@ mod gradient_stop_tests {
 
 #[cfg(test)]
 mod image_mask_tests {
-    //! What WebRender is handed for content clipped by an image mask: an SVG
-    //! path clip, such as the S-curves of flora's selected tab. WebRender
-    //! applies an image mask to a stacking context, which it draws to a
-    //! surface and masks as a whole (Gecko hands it `clip-path` that way).
-    //! An item that only carries the mask in its own clip chain is drawn
-    //! unmasked when it takes the brush path: a gradient, text, an image.
+    //! Verifies image masks (`clip-path`) wrap content in a masked stacking context so brush items (gradients, text, images) receive the mask.
 
     use azul_core::resources::{
         IdNamespace, ImageDescriptor, ImageDescriptorFlags, ImageKey, ImageRef, RawImageFormat,
@@ -3835,8 +3574,7 @@ mod image_mask_tests {
         );
     }
 
-    /// A mask whose image never reached the renderer clips nothing, and the
-    /// list stays balanced.
+    /// Missing mask images are skipped without unbalancing the clip stack.
     #[test]
     fn an_unregistered_image_mask_leaves_its_content_unmasked_and_the_list_balanced() {
         let mask = ImageRef::null_image(18, 28, RawImageFormat::R8, Vec::new());
@@ -3860,10 +3598,7 @@ mod image_mask_tests {
 
 #[cfg(test)]
 mod rounded_corner_tests {
-    //! The corners WebRender is handed for a box with `border-radius`. The
-    //! display list gives radii in CSS px, as it gives every length;
-    //! WebRender works in device px, so at 2x a 6px corner is 12 device px,
-    //! as the CPU renderer draws it.
+    //! Verifies `border-radius` corners scale from CSS px to device px by the DPI factor.
 
     use azul_css::props::basic::pixel::PixelValue;
     use azul_css::props::{
@@ -4026,11 +3761,7 @@ mod rounded_corner_tests {
 
 #[cfg(test)]
 mod reference_frame_tests {
-    //! Where WebRender draws a box under a CSS transform. The transform is
-    //! computed about the box's own top-left corner (`transform-origin`
-    //! resolves against the box, `GpuValueCache` keeps it that way), and the
-    //! CPU renderer applies it about that corner; the display list gives the
-    //! box itself in window coordinates.
+    //! Verifies CSS transforms pivot around the box's top-left corner while keeping window-coordinate children aligned.
 
     use azul_core::{
         resources::TransformKey,
@@ -4092,10 +3823,7 @@ mod reference_frame_tests {
         at
     }
 
-    /// flora's tick: a 4 x 8 box with a right and a bottom border, turned
-    /// 45 degrees about its centre. Turned, its centre stays where it is, as
-    /// the CPU renderer and Chrome draw it - not swung round the window's
-    /// corner and out of its check box.
+    /// A 45-degree rotated `4 x 8` box stays centered in place rather than rotating around the window origin.
     #[test]
     fn a_rotated_box_turns_about_its_own_centre() {
         let tick = rect(80.0, 190.0, 4.0, 8.0);
@@ -4163,11 +3891,7 @@ mod reference_frame_tests {
 
 #[cfg(test)]
 mod text_halo_tests {
-    //! What WebRender is handed for text under a blurred shadow, a map
-    //! label's halo. A map pans by drawing every label again where it moved,
-    //! on every frame; WebRender draws a blurred shadow as an offscreen
-    //! surface blurred in two passes, so a frame of a pan paid that for each
-    //! label. A halo is drawn once as a picture and painted as an image.
+    //! Verifies cached text halo images replace per-frame offscreen shadow blurs.
 
     use alloc::collections::BTreeMap;
 
@@ -4282,10 +4006,7 @@ mod text_halo_tests {
         (shadows, images)
     }
 
-    /// A halo is a picture drawn once. The labels of a map move with every pan
-    /// and are laid out again, and a halo that was kept is found, not drawn
-    /// again: `collect_image_resource_updates` draws none for the frames after
-    /// the first.
+    /// Cached halos are reused across frames without re-rendering when labels move.
     #[test]
     fn a_halo_is_drawn_once_and_found_kept_by_every_later_frame() {
         let mut window = LayoutWindow::new(FcFontCache::build()).expect("a layout window");
@@ -4307,10 +4028,7 @@ mod text_halo_tests {
         }
     }
 
-    /// A frame that finds more new halos than its budget leaves the rest for a
-    /// later frame instead of drawing them all on the UI thread (25 new halos were
-    /// 5.0 s in one frame): they are found missing, then drawn by the next
-    /// scans, and once every one is kept a scan draws nothing.
+    /// Halo generation honors the per-frame budget, deferring remaining halos to later frames.
     #[test]
     fn a_frame_draws_only_the_halos_its_budget_allows_and_the_rest_come_later() {
         const MANY: usize = 24;
@@ -4404,11 +4122,7 @@ mod text_halo_tests {
         );
     }
 
-    /// A halo tinted with its colour is the CPU renderer's text shadow, so the
-    /// GPU paints what the CPU paints. Upright labels in all but clear ink -
-    /// their shadows are what paints; clear text is not drawn at all, nor its
-    /// shadow - and black halos on white: each picture laid over
-    /// white where it lands holds the CPU frame's pixels.
+    /// Tinted halo images match the CPU renderer's text shadows, skipping shadows for transparent text.
     #[test]
     fn a_halo_tinted_with_its_colour_is_the_cpu_renderers_text_shadow() {
         use azul_layout::{
@@ -4483,11 +4197,7 @@ mod text_halo_tests {
 
 #[cfg(test)]
 mod flora_window_tests {
-    //! A whole flora window as WebRender is handed it: the ribbon's tab strip
-    //! (its selected tab's S-curves are SVG path masks over gradients), a tab
-    //! bar and the stone buttons, at 1x and 2x. The gradients and the masks
-    //! are what the GPU drew wrong; these hold every one of them to the rules
-    //! the single-item tests above pin.
+    //! Full-window GPU display list checks (tab strip SVG masks, gradients, and stone buttons at 1x and 2x).
 
     use alloc::collections::BTreeMap;
 
@@ -4503,7 +4213,7 @@ mod flora_window_tests {
         widgets::{
             button::{Button, ButtonType},
             ribbon::{Ribbon, RibbonAppButton, RibbonTab, RibbonTabVec},
-            tabs::TabHeader,
+            tabs::{TabHeader, TabStyle},
             themes::UiTheme,
         },
         window::LayoutWindow,
@@ -4518,14 +4228,17 @@ mod flora_window_tests {
     use super::translate_displaylist_to_wr;
     use crate::desktop::wr_translate2::register_frame_resources;
 
-    /// AzDrive's ribbon (the application button, the second tab selected), a
-    /// flora tab bar and a primary, a default and a danger button.
-    pub(super) fn flora_window() -> Dom {
+    /// AzDrive's ribbon (the application button, the second tab selected) in `look`, a flora tab bar and a
+    /// primary, a default and a danger button. The default look (`Auto`) is the theme's buttons on the
+    /// leather, rounded gradients with no mask; the Australis curves, the masked parts, are the
+    /// `Rectangular` ribbon's since the one tab look of 2026-11-28.
+    pub(super) fn flora_window(look: TabStyle) -> Dom {
         let ribbon = Ribbon::new(RibbonTabVec::from_vec(vec![
             RibbonTab::new(AzString::from("Computer")),
             RibbonTab::new(AzString::from("Ansicht")),
         ]))
         .with_theme(UiTheme::Flora)
+        .with_tab_style(look)
         .with_app_button(RibbonAppButton::new(AzString::from("Datei")))
         .with_active_tab(1)
         .dom_desktop();
@@ -4557,9 +4270,9 @@ mod flora_window_tests {
             .with_child(buttons)
     }
 
-    /// The WebRender list of the flora window at `dpi`, its fonts and images
+    /// The WebRender list of the flora window (its ribbon in `look`) at `dpi`, its fonts and images
     /// (the masks among them) registered as a frame registers them.
-    fn built(dpi: f32) -> BuiltDisplayList {
+    fn built(dpi: f32, look: TabStyle) -> BuiltDisplayList {
         let mut window = LayoutWindow::new(FcFontCache::build()).expect("a layout window");
         let mut state = FullWindowState::default();
         state.size.dimensions = LogicalSize::new(500.0, 260.0);
@@ -4568,7 +4281,7 @@ mod flora_window_tests {
         let mut messages = None;
         window
             .layout_and_generate_display_list(
-                StyledDom::create_from_dom(flora_window()),
+                StyledDom::create_from_dom(flora_window(look)),
                 &state,
                 &RendererResources::default(),
                 &ExternalSystemCallbacks::rust_internal(),
@@ -4596,14 +4309,11 @@ mod flora_window_tests {
         built
     }
 
-    /// WebRender fills its gradient table from a stop at 0 to a stop at 1
-    /// and logs "Gradient stops abruptly ..., auto-completing to white" for
-    /// a gradient whose stops end early - and paints that white. Every
-    /// gradient of the window reaches it with stops from 0 to 1, in order.
+    /// All window gradients provide ordered stops covering `0..=1` so WebRender does not auto-complete to white.
     #[test]
     fn every_gradient_of_a_flora_window_reaches_webrender_with_stops_from_0_to_1() {
         for dpi in [1.0, 2.0] {
-            let list = built(dpi);
+            let list = built(dpi, TabStyle::Auto);
             let mut gradients = 0;
             let mut iter = list.iter();
             while let Some(item) = iter.next() {
@@ -4628,72 +4338,83 @@ mod flora_window_tests {
         }
     }
 
-    /// WebRender applies an image mask to a stacking context, which it draws
-    /// to a surface and masks as a whole; a gradient, text or image that only
-    /// carries the mask in its own clip chain is drawn unmasked - the selected
-    /// tab's curves were drawn as boxes. Every mask of the window's curves
-    /// clips a stacking context and no gradient, text or image. (A plain
-    /// colour is masked in its own chain: a stroke is painted that way.)
+    /// Tab-curve image masks attach to stacking contexts rather than individual brush items (gradients, text, images).
+    ///
+    /// The curves are the `Rectangular` ribbon's (the selected tab's and the application button's, two each): that look
+    /// must mask at least four contexts. The default look has none (the buttons on the leather are rounded gradients),
+    /// and in either look no single item carries a mask.
     #[test]
     fn every_image_mask_of_a_flora_window_clips_a_stacking_context_and_no_single_item() {
-        for dpi in [1.0, 2.0] {
-            let list = built(dpi);
-            let mut masks: Vec<ClipId> = Vec::new();
-            let mut masked_chains: Vec<ClipChainId> = Vec::new();
-            let mut masked_contexts = 0;
-            let mut iter = list.iter();
-            while let Some(item) = iter.next() {
-                let masked = |chain: ClipChainId, chains: &[ClipChainId]| chains.contains(&chain);
-                match item.item() {
-                    DisplayItem::ImageMaskClip(mask) => masks.push(mask.id),
-                    DisplayItem::ClipChain(chain) => {
-                        if item.clip_chain_items().iter().any(|c| masks.contains(c))
-                            || chain.parent.is_some_and(|p| masked_chains.contains(&p))
-                        {
-                            masked_chains.push(chain.id);
+        for look in [TabStyle::Auto, TabStyle::Rectangular] {
+            for dpi in [1.0, 2.0] {
+                let list = built(dpi, look);
+                let mut masks: Vec<ClipId> = Vec::new();
+                let mut masked_chains: Vec<ClipChainId> = Vec::new();
+                let mut masked_contexts = 0;
+                let mut iter = list.iter();
+                while let Some(item) = iter.next() {
+                    let masked = |chain: ClipChainId, chains: &[ClipChainId]| chains.contains(&chain);
+                    match item.item() {
+                        DisplayItem::ImageMaskClip(mask) => masks.push(mask.id),
+                        DisplayItem::ClipChain(chain) => {
+                            if item.clip_chain_items().iter().any(|c| masks.contains(c))
+                                || chain.parent.is_some_and(|p| masked_chains.contains(&p))
+                            {
+                                masked_chains.push(chain.id);
+                            }
                         }
-                    }
-                    DisplayItem::PushStackingContext(sc) => {
-                        if sc
-                            .stacking_context
-                            .clip_chain_id
-                            .is_some_and(|c| masked(c, &masked_chains))
-                        {
-                            masked_contexts += 1;
+                        DisplayItem::PushStackingContext(sc) => {
+                            if sc
+                                .stacking_context
+                                .clip_chain_id
+                                .is_some_and(|c| masked(c, &masked_chains))
+                            {
+                                masked_contexts += 1;
+                            }
                         }
+                        DisplayItem::Gradient(g) => {
+                            assert!(
+                                !masked(g.common.clip_chain_id, &masked_chains),
+                                "a gradient carries a mask ({look:?} at {dpi}x)"
+                            )
+                        }
+                        DisplayItem::RadialGradient(g) => {
+                            assert!(
+                                !masked(g.common.clip_chain_id, &masked_chains),
+                                "a radial gradient carries a mask ({look:?} at {dpi}x)"
+                            )
+                        }
+                        DisplayItem::Text(t) => {
+                            assert!(
+                                !masked(t.common.clip_chain_id, &masked_chains),
+                                "text carries a mask ({look:?} at {dpi}x)"
+                            )
+                        }
+                        DisplayItem::Image(i) => {
+                            assert!(
+                                !masked(i.common.clip_chain_id, &masked_chains),
+                                "an image carries a mask ({look:?} at {dpi}x)"
+                            )
+                        }
+                        _ => {}
                     }
-                    DisplayItem::Gradient(g) => {
-                        assert!(!masked(g.common.clip_chain_id, &masked_chains), "a gradient carries a mask at {dpi}x")
-                    }
-                    DisplayItem::RadialGradient(g) => {
-                        assert!(!masked(g.common.clip_chain_id, &masked_chains), "a radial gradient carries a mask")
-                    }
-                    DisplayItem::Text(t) => {
-                        assert!(!masked(t.common.clip_chain_id, &masked_chains), "text carries a mask at {dpi}x")
-                    }
-                    DisplayItem::Image(i) => {
-                        assert!(!masked(i.common.clip_chain_id, &masked_chains), "an image carries a mask at {dpi}x")
-                    }
-                    _ => {}
+                }
+                if look == TabStyle::Rectangular {
+                    assert!(
+                        masked_contexts >= 4,
+                        "the selected tab's and the application button's curves are masked at {dpi}x \
+                         ({masked_contexts} masked contexts, {} masks)",
+                        masks.len()
+                    );
                 }
             }
-            assert!(
-                masked_contexts >= 4,
-                "the selected tab's and the application button's curves are masked at {dpi}x \
-                 ({masked_contexts} masked contexts, {} masks)",
-                masks.len()
-            );
         }
     }
 }
 
 #[cfg(all(test, target_os = "macos"))]
 mod tab_curve_pixel_tests {
-    //! The curves of flora's selected ribbon tab and application button as
-    //! the GPU draws them, held to the CPU renderer's frame. Each curve is a
-    //! stone and a band of metal, both cut by an SVG mask; a mask, clip or
-    //! border slice that WebRender is handed wrong shows inside the curve's
-    //! box as a block, a seam or a bar, where the two frames then part.
+    //! Pixel-comparison tests for GPU vs CPU rendering of curved ribbon tabs and application buttons.
 
     use azul_core::dom::Dom;
     use azul_css::AzString;
@@ -4701,6 +4422,7 @@ mod tab_curve_pixel_tests {
         solver3::display_list::DisplayListItem,
         widgets::{
             ribbon::{Ribbon, RibbonAppButton, RibbonTab, RibbonTabVec},
+            tabs::TabStyle,
             themes::UiTheme,
             titlebar::TabsInTitlebar,
         },
@@ -4708,8 +4430,8 @@ mod tab_curve_pixel_tests {
 
     use crate::desktop::shell2::macos::headless_gpu::{draw_both, keep, pixels_differing};
 
-    /// AzDrive's ribbon: the application button and the second tab
-    /// selected, the strip in the titlebar or below it.
+    /// AzDrive's ribbon as the curved Australis row (`Rectangular`; the default look is the floating buttons, which have
+    /// no curves): the application button and the second tab selected, the strip in the titlebar or below it.
     fn ribbon(in_titlebar: bool) -> Dom {
         let tabs = RibbonTabVec::from_vec(vec![
             RibbonTab::new(AzString::from("Computer")),
@@ -4717,6 +4439,7 @@ mod tab_curve_pixel_tests {
         ]);
         let mut ribbon = Ribbon::new(tabs)
             .with_theme(UiTheme::Flora)
+            .with_tab_style(TabStyle::Rectangular)
             .with_app_button(RibbonAppButton::new(AzString::from("Datei")))
             .with_active_tab(1);
         if in_titlebar {
@@ -4727,10 +4450,7 @@ mod tab_curve_pixel_tests {
             .with_child(ribbon.dom_desktop())
     }
 
-    /// Inside every curve's box at most one pixel in twenty-five differs from
-    /// the CPU's frame by more than an edge's antialiasing (32 in a channel)
-    /// once the curve's edges may lie a device pixel apart; a bar three CSS
-    /// px wide down a curve is still ten in a hundred.
+    /// At most 4% of curve-box pixels differ from the CPU frame beyond edge antialiasing (32 per channel).
     #[test]
     fn the_ribbons_tab_curves_are_drawn_on_the_gpu_as_on_the_cpu() {
         const DPI: f32 = 2.0;
@@ -4782,10 +4502,7 @@ mod tab_curve_pixel_tests {
 // test build), and these tests draw them.
 #[cfg(all(test, target_os = "macos", feature = "materials"))]
 mod material_gpu_tests {
-    //! The built-in materials as a GPU window draws them - the material
-    //! shader run with the window's GL context into a texture of its own -
-    //! held to the CPU renderer's frame of the same surfaces: the two
-    //! renderers share every formula, so their pictures match to the dither.
+    //! Pixel-comparison tests verifying GPU material shaders match CPU rendering.
 
     use azul_core::dom::Dom;
 
@@ -4849,12 +4566,7 @@ mod material_gpu_tests {
 
 #[cfg(test)]
 mod log_volume_tests {
-    //! What building a display list writes to the log. At the default level it
-    //! must write NOTHING, and at Debug a handful of lines however long the
-    //! list is: the translation logged every item at Debug, plus about three
-    //! more lines per item, and Debug was the default - 3.4 million lines
-    //! (612 MB, 60 s of a 124 s session) from a two-minute session of the map
-    //! editor, 15 000 lines (0.27 s) for every frame of a 5 000-item map.
+    //! Verifies display-list translation emits no log records at default level and minimal output at Debug.
 
     use alloc::collections::BTreeMap;
 
@@ -4872,12 +4584,11 @@ mod log_volume_tests {
     /// Items in the list the child translates.
     const ITEMS: usize = 300;
 
-    /// The child re-runs THIS test; the name has to match `--exact`.
+    /// Re-runs this test in the child process (`--exact`).
     const CHILD_TEST: &str =
         "desktop::compositor2::log_volume_tests::translate_a_list_and_count_its_records";
 
-    /// The child half: translate a list of [`ITEMS`] rects and print how many
-    /// log records that emitted (it prints nothing in the ordinary run).
+    /// Child helper: translates [`ITEMS`] rects and prints the emitted log record count.
     #[test]
     fn translate_a_list_and_count_its_records() {
         if std::env::var_os("AZ_TRANSLATE_PROBE_CHILD").is_none() {
@@ -4989,16 +4700,14 @@ mod log_volume_tests {
 
 #[cfg(test)]
 mod audit_a4_tests {
-    //! A4-03: what the translation leaves out, counted in the built list.
+    //! Display-list translation invariants: skipped hit-test items, transform DPI scaling,
+    //! spatial key uniqueness, view slices, zoom frames, radial gradient radii, and scroll clips.
     use azul_layout::solver3::display_list::DisplayListItem;
     use webrender::api::DisplayItem;
 
     use super::stacking_context_tests::{built, rect};
 
-    /// The hit-test areas of a list are not WebRender's business: azul's own hit
-    /// tester answers every pointer, so a list of n hit areas reaches WebRender
-    /// with none (and a scene without hit-test items rebuilds no hit tester).
-    /// Mutation: `push_wr_hit_test` pushing unconditionally -> 64 items, not 0.
+    /// Hit-test areas are omitted from WebRender when `AZ_WR_HIT_TEST` is unset (handled by Azul's hit tester).
     #[test]
     fn a4_03_hit_test_areas_are_not_sent_to_webrender() {
         let mut items = Vec::new();
@@ -5073,12 +4782,8 @@ mod audit_a4_tests {
         ]
     }
 
-    /// A2-gpu-01 (applied by A4). `perspective(500px)` has m[2][3] = -1/500 in
-    /// CSS px. On a 2x window every coordinate is twice as large, so the same
-    /// picture needs -1/1000: a point 100 CSS px deep (200 device px) has
-    /// w = 1 - 200/1000 = 0.8, as at 1x (1 - 100/500). The translation row is
-    /// multiplied (10 px -> 20). Before: -1/500 at 2x, w = 0.6.
-    /// Mutation: dropping `/ dpi_scale` in the `PushReferenceFrame` arm fails this.
+    /// `perspective(500px)` (`m[2][3] = -1/500`) scales by `1 / dpi_scale` at 2x (`-1/1000`) while
+    /// translation scales by `dpi_scale`.
     #[test]
     fn a_perspective_reaches_webrender_in_device_pixels() {
         let mut m = azul_core::transform::ComputedTransform3D::IDENTITY;
@@ -5092,10 +4797,8 @@ mod audit_a4_tests {
         }
     }
 
-    /// A4-06. A transform key whose frame a list opens twice (a node painted in
-    /// two parts) gives WebRender four DIFFERENT spatial keys: the scene builder
-    /// panics on one it has seen. A key opened once keeps the keys it had.
-    /// Mutation: `push_index` fixed at 0 -> two of the four keys are equal.
+    /// Repeated transform keys in one list receive distinct `SpatialTreeItemKey` indices to prevent
+    /// SceneSpatialTree duplicate-key panics.
     #[test]
     fn a4_06_a_transform_key_opened_twice_in_a_list_opens_distinct_frames() {
         use azul_core::{resources::TransformKey, transform::ComputedTransform3D};
@@ -5109,7 +4812,7 @@ mod audit_a4_tests {
         let distinct: std::collections::HashSet<_> = keys.iter().copied().collect();
         assert_eq!(distinct.len(), 6, "every frame of the list has a key of its own: {keys:?}");
 
-        // Once: the keys every list before this change had.
+        // Single occurrence keeps index 0 and WINDOW_SPACE_FRAME.
         let once = frames(framed(key, ComputedTransform3D::IDENTITY), 1.0);
         assert_eq!(
             (once[0].0, once[1].0),
@@ -5120,15 +4823,8 @@ mod audit_a4_tests {
         );
     }
 
-    /// A4-08. The content of a view (the list of a DOM other than the window's
-    /// own) is under an explicit scroll frame of the view's own, inside the
-    /// pipeline's root frame: the scroll root WebRender cuts the view's picture
-    /// cache by, so a pan of the view moves tiles (see
-    /// `view_content_scroll_frames`). The frame has no scroll range. The
-    /// window's own list has none, and `AZ_WR_VIEW_SLICE=0` (here per thread)
-    /// leaves a view without one, as before.
-    /// Mutation: `pipeline_id.0 != 0 &&` dropped gives the window's list a frame;
-    /// `spatial_id` left at the pipeline's root puts the rect outside the frame.
+    /// Child view DOMs (`pipeline_id.0 != 0`) wrap content in an explicit non-scrolling slice frame
+    /// under the pipeline root unless `AZ_WR_VIEW_SLICE=0` is set.
     #[test]
     fn a_views_content_is_under_a_scroll_frame_of_its_own() {
         use std::collections::BTreeMap;
@@ -5232,12 +4928,7 @@ mod audit_a4_tests {
         }
     }
 
-    /// A2-gpu-15 (found by A2-gpu reading A4-06, applied by A4). The thumb of a
-    /// scroll box's bar has its frame under the NODE's key, so a scroll box
-    /// that one list paints twice opened two frames with one spatial key, which
-    /// the scene builder panics on. The same bar twice: `(key, 0)` and
-    /// `(key, 1)`; once: `(key, 0)`, as every list before.
-    /// Mutation: `push_index` fixed at 0 in the `ScrollBarStyled` arm -> equal.
+    /// Repeated scrollbar thumbs sharing a transform key receive distinct `SpatialTreeItemKey` indices.
     #[test]
     fn a_scrollbar_painted_twice_in_a_list_opens_two_thumb_frames_with_two_keys() {
         use webrender::api::SpatialTreeItemKey;
@@ -5258,7 +4949,7 @@ mod audit_a4_tests {
         assert_eq!(once, vec![SpatialTreeItemKey::new(key.id as u64, 0)]);
     }
 
-    // ==== A4-29: a view's zoom frame is above a slice of its own ====
+    // View zoom frame placement above its picture-cache slice
 
     /// A uniform scale `s` and a shift.
     fn zoom_matrix(s: f32, tx: f32, ty: f32) -> azul_core::transform::ComputedTransform3D {
@@ -5288,10 +4979,7 @@ mod audit_a4_tests {
         }
     }
 
-    /// A view's list as a map makes it: a rect outside the picture (item 0),
-    /// the picture's root frame (item 1; key `zoom`, matrix `matrix`) with a
-    /// rect (2) and a turned label (3 to 5) in it, its pop (6), and a rect
-    /// after it (7).
+    /// Builds a sample view display list: outside rect, zoom frame wrapping rect + rotated label, and trailing rect.
     fn zoomed_view(
         zoom: azul_core::resources::TransformKey,
         label: azul_core::resources::TransformKey,
@@ -5315,12 +5003,7 @@ mod audit_a4_tests {
         }
     }
 
-    /// A4-29, which frame. The zoom frame of a list is the first reference
-    /// frame opened with nothing else open that holds half of the list and is
-    /// a uniform scale and a translation; a list without one has none.
-    /// Mutations: `depth == 0 &&` dropped finds the frame inside the clip;
-    /// `* 2 >= items.len()` dropped finds the small frame; the key count
-    /// dropped finds the frame whose key opens two.
+    /// Selects the first depth-0 uniform-scale/translation reference frame enclosing >= 50% of items with a unique key.
     #[test]
     fn the_zoom_frame_of_a_list_is_its_one_plain_frame_over_most_of_it() {
         use azul_core::resources::TransformKey;
@@ -5378,25 +5061,8 @@ mod audit_a4_tests {
         assert_eq!(uniform_scale_translation(&zoom_matrix(f32::NAN, 0.0, 0.0)), None);
     }
 
-    /// A4-29, where it is put. Translated with its zoom frame, a view's list
-    /// opens that frame directly in the pipeline's root frame (next to the
-    /// view's own scroll frame, not inside it), declares it a 2D scale /
-    /// translation, and puts what is inside under a second scroll frame
-    /// without a range. By WebRender's rule for a slice's scroll root
-    /// (`SceneSpatialTree::find_scroll_root`: the outermost explicit scroll
-    /// frame, forgotten at a reference frame that is not declared, up to the
-    /// pipeline's root frame - written out here over the built list) the
-    /// zoomed content, its turned label included, then has that second frame
-    /// for its scroll root, with nothing but declared frames between it and
-    /// the pipeline's root: the zoom and the view's pan are both ABOVE the
-    /// slice. What is outside the zoom keeps the view's own frame. Without a
-    /// zoom frame the list is translated as before: the zoom is BELOW the
-    /// one slice of the view.
-    /// Mutations: `parent_spatial_id` left at `current_spatial!()` fails the
-    /// parent; `is_2d_scale_translation: false` fails the declaration and the
-    /// scroll root of the zoomed rect; the second scroll frame not pushed
-    /// fails "the content is in it"; the extra `spatial_stack.pop()` dropped
-    /// leaves the rect after the frame in the zoomed space.
+    /// Places a view's zoom frame directly under the pipeline root with `is_2d_scale_translation = true`
+    /// and an inner scroll frame so WebRender caches tiles below both pan and zoom.
     #[test]
     fn a_views_zoom_frame_is_above_a_slice_of_its_own() {
         use std::collections::BTreeMap;
@@ -5557,17 +5223,8 @@ mod audit_a4_tests {
         assert_eq!(scroll_frames, 0);
     }
 
-    /// A1's row for A4. An ellipse to a CORNER passes through that corner with
-    /// the proportions of the ellipse to the side of the same kind: the side
-    /// radii times sqrt(2). By hand, a 200 x 100 box:
-    /// centred (100, 50): `ellipse farthest-corner` (the CSS default) has radii
-    /// 100 sqrt(2) x 50 sqrt(2) = 141.42 x 70.71 - the corner (100, 50) is on
-    /// it: (100 / 141.42)^2 + (50 / 70.71)^2 = 1/2 + 1/2. It was 100 x 50: the
-    /// gradient ended at the sides.
-    /// centre (50, 20): near sides 50, 20, far sides 150, 80: closest-corner
-    /// 70.71 x 28.28 (was 50 x 20), farthest-corner 212.13 x 113.14 (was
-    /// 150 x 80). The sides and the circles are what they were.
-    /// Mutation: `* SQRT_2` dropped from either corner arm.
+    /// Corner-sized ellipses scale side radii by `sqrt(2)` so the ellipse passes through the target
+    /// corner (e.g., `(141.42, 70.71)` on a centered `200 x 100` box).
     #[test]
     fn an_ellipse_to_a_corner_has_the_proportions_of_the_ellipse_to_the_side() {
         use azul_css::props::style::background::{RadialGradientSize as Size, Shape};
@@ -5597,16 +5254,8 @@ mod audit_a4_tests {
         assert!(close(off(Shape::Circle, Size::FarthestCorner), (170.0, 170.0)));
     }
 
-    /// A2-gpu's row for A4. What clips an item under a scroll frame is the
-    /// frame's rect on the frame's parent node, once: a box's own scroll frame
-    /// comes directly after the `PushClip` of the same rect and takes that
-    /// clip's chain (it used to define a second clip node saying the same); a
-    /// scroll frame without that clip in front of it - or behind a clip of
-    /// another rect - still defines its own, the only thing that clips its
-    /// content to it.
-    /// Mutations: `clipped_by_the_item_before` forced true leaves the bare
-    /// frame's rect without a clip (0 clips, the rect unclipped); forced false
-    /// defines two clips for the box.
+    /// Scroll frames preceded by a matching `PushClip` reuse its clip chain; otherwise they define
+    /// their own single parent-space rect clip.
     #[test]
     fn an_item_under_a_scroll_frame_is_clipped_to_the_frames_rect_once() {
         use webrender::api::{units::LayoutRect, ClipChainId};
@@ -5665,7 +5314,7 @@ mod audit_a4_tests {
         assert_eq!(rects, vec![device]);
         assert_eq!(chain.map(|c| (c.1, c.2)), Some((None, 1)));
 
-        // A frame behind a clip of ANOTHER rect: both clip.
+        // A frame behind a clip of another rect applies both clips.
         let (rects, chain) = clips(vec![
             clip_of(rect(0.0, 0.0, 300.0, 300.0)),
             scroll_frame(),

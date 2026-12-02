@@ -25,10 +25,9 @@ mod autotest_generated {
 
     use super::*;
 
-    // ---------------------------------------------------------------- helpers
+    // helpers
 
-    /// A matrix whose 16 entries are all `v` — the worst case for any code that
-    /// assumes a well-formed (invertible / affine) transform.
+    /// Matrix with all 16 entries set to `v` (stress-tests non-invertible / non-affine paths).
     fn filled(v: f32) -> ComputedTransform3D {
         ComputedTransform3D { m: [[v; 4]; 4] }
     }
@@ -80,8 +79,7 @@ mod autotest_generated {
         sum
     }
 
-    /// `row * B` — the reference for the SSE/AVX linear-combination kernels.
-    /// (Only reachable from the x86_64 / non-Miri tests below.)
+    /// Reference `row * B` multiplication for x86_64 SSE/AVX kernel tests.
     #[allow(dead_code)]
     fn naive_row_combine(a: [f32; 4], b: &ComputedTransform3D) -> [f32; 4] {
         let mut out = [0.0f32; 4];
@@ -112,7 +110,7 @@ mod autotest_generated {
         )
     }
 
-    // ------------------------------------------------------ constructors: new
+    // constructors: new
 
     #[test]
     fn new_stores_all_16_elements_row_major() {
@@ -187,7 +185,7 @@ mod autotest_generated {
         assert_eq!(t.m[3][3], 1.0);
     }
 
-    // -------------------------------------------- constructors: scale / translate
+    // constructors: scale / translate
 
     #[test]
     fn new_scale_places_factors_on_the_diagonal() {
@@ -256,19 +254,16 @@ mod autotest_generated {
         assert!(t.m[3][0].is_nan());
         assert!(t.m[3][1].is_infinite());
         assert_eq!(t.m[0][0], 1.0);
-        // determinant only sees the 1.0s and 0.0s of the linear part... except the
-        // 24-term expansion also multiplies through the translation row, so a NaN
-        // offset does reach it. Assert the *actual* (defined) behaviour: NaN in,
-        // NaN out — no panic.
+        // The 24-term determinant expansion includes the translation row, so NaN offset
+        // propagates to NaN without panicking.
         assert!(t.determinant().is_nan() || t.determinant() == 1.0);
     }
 
-    // ------------------------------------------- constructors: perspective / skew
+    // constructors: perspective / skew
 
     #[test]
     fn a_transform_list_composes_like_css_last_function_first() {
-        // CSS: `translate(100px) scale(2)` SCALES first, then translates:
-        // (1, 0) -> (2, 0) -> (102, 0). The reversed fold gave (202, 0).
+        // CSS applies transforms right-to-left: `scale(2)` then `translate(100px)` -> (102, 0).
         let list = [
             StyleTransform::Translate(StyleTransformTranslate2D {
                 x: PixelValue::px(100.0),
@@ -298,9 +293,7 @@ mod autotest_generated {
             "CSS order: scale then translate, got {p:?}"
         );
 
-        // The origin wraps the WHOLE list once: `scale(2)` about the centre
-        // of a 100x100 box keeps the centre fixed and doubles distances from
-        // it - (25, 25) -> (0, 0).
+        // `transform-origin` wraps the full list: scaling 2x around center (50, 50) maps (25, 25) -> (0, 0).
         let centre = StyleTransformOrigin {
             x: PixelValue::const_percent(50),
             y: PixelValue::const_percent(50),
@@ -330,10 +323,7 @@ mod autotest_generated {
 
     #[test]
     fn perspective_is_applied_about_the_transform_origin() {
-        // The CSS idiom `perspective(500px) rotateX(60deg)` about the centre
-        // of a 200x100 box (CSS order: rotateX applies first, the projection
-        // last): the centre is fixed, and the vertical centre line STAYS
-        // vertical (a perspective about (0,0) bends it sideways).
+        // `perspective(500px) rotateX(60deg)` around box center keeps the vertical centerline vertical.
         let origin = StyleTransformOrigin {
             x: PixelValue::px(100.0),
             y: PixelValue::px(50.0),
@@ -388,10 +378,7 @@ mod autotest_generated {
 
     #[test]
     fn new_perspective_zero_distance_is_treated_as_one_pixel() {
-        // A2-gpu-11 (audit 2026-11-21). This test used to pin `-1.0 / 0.0 = -inf`
-        // ("no panic, but the matrix is unusable") as the behaviour of
-        // `perspective(0)`. CSS Transforms 2 says what it is: a depth below 1px
-        // is treated as 1px. The guard's number changes with the fix: -inf -> -1.
+        // Per CSS Transforms 2, perspective depths below 1px clamp to 1px (-1.0).
         let t = ComputedTransform3D::new_perspective(0.0);
         assert_eq!(t, ComputedTransform3D::new_perspective(1.0));
         assert_eq!(t.m[2][3], -1.0);
@@ -405,8 +392,7 @@ mod autotest_generated {
 
     #[test]
     fn new_perspective_extreme_distances_do_not_panic() {
-        // A2-gpu-11: a depth that is not a number is the 1px depth too (was: a
-        // NaN in the matrix).
+        // Non-finite perspective depth clamps to 1px.
         let nan = ComputedTransform3D::new_perspective(f32::NAN);
         assert_eq!(nan.m[2][3], -1.0);
 
@@ -414,8 +400,7 @@ mod autotest_generated {
         assert_eq!(inf.m[2][3], -0.0); // -1/inf == -0.0 => equals the identity
         assert!(all_finite(&inf));
 
-        // A2-gpu-11: the smallest subnormal is below 1px, so it is 1px (was:
-        // -1 / 1e-45 overflowed f32 to -inf).
+        // Subnormal perspective depth below 1px clamps to 1px.
         let tiny = ComputedTransform3D::new_perspective(1e-45);
         assert_eq!(tiny.m[2][3], -1.0);
     }
@@ -438,9 +423,7 @@ mod autotest_generated {
 
     #[test]
     fn new_skew_90_degrees_stays_finite() {
-        // tan(pi/2) is not representable; f32's rounded pi/2 makes tan() a huge
-        // (but finite) number rather than inf. Assert it does not panic and that
-        // nothing becomes NaN/inf.
+        // `tan(f32::FRAC_PI_2)` yields a finite large float rather than inf/NaN.
         let t = ComputedTransform3D::new_skew(90.0, 90.0);
         assert!(
             all_finite(&t),
@@ -465,7 +448,7 @@ mod autotest_generated {
         assert!(inf.m[0][1].is_nan());
     }
 
-    // --------------------------------------------------- constructors: rotation
+    // constructors: rotation
 
     #[test]
     fn new_rotation_zero_angle_is_identity() {
@@ -541,7 +524,7 @@ mod autotest_generated {
         }
     }
 
-    // ------------------------------------------------------------- determinant
+    // determinant
 
     #[test]
     fn determinant_of_identity_is_one() {
@@ -602,7 +585,7 @@ mod autotest_generated {
         assert!(filled(f32::NAN).determinant().is_nan());
     }
 
-    // ----------------------------------------------------------------- inverse
+    // inverse
 
     #[test]
     fn inverse_of_identity_is_identity() {
@@ -632,12 +615,7 @@ mod autotest_generated {
 
     #[test]
     fn inverse_of_a_small_scale_is_the_large_scale() {
-        // A2-gpu-11 (audit 2026-11-21). This test used to pin a PRECISION HAZARD
-        // "as the documented contract": the guard was `det.abs() < f32::EPSILON`
-        // (~1.19e-7), so a perfectly invertible uniform scale of 1e-3
-        // (det = 1e-9) was called singular and the IDENTITY came back instead
-        // of the 1000x up-scale. A matrix is singular when its determinant is
-        // zero, not when it is small: the number changes with the fix.
+        // Uniform scale 1e-3 (det = 1e-9 < f32::EPSILON) is non-singular and inverts to 1000x.
         let tiny = ComputedTransform3D::new_scale(1e-3, 1e-3, 1e-3);
         let det = tiny.determinant();
         assert!(
@@ -652,19 +630,14 @@ mod autotest_generated {
 
     #[test]
     fn inverse_of_nan_matrix_does_not_panic() {
-        // A2-gpu-11: a determinant that is not a number is no determinant: the
-        // matrix has no inverse. (Was: the `< EPSILON` guard let NaN through
-        // and an all-NaN matrix came back.)
+        // Matrices with NaN determinant have no inverse.
         assert_eq!(filled(f32::NAN).try_inverse(), None);
         assert_eq!(filled(f32::NAN).inverse(), ComputedTransform3D::IDENTITY);
     }
 
     #[test]
     fn inverse_of_a_matrix_whose_f32_products_overflow_is_still_its_inverse() {
-        // A2-gpu-11: diag(1e20, 1e20, 1e20, 1e20) inverts to diag(1e-20, ...).
-        // (Was pinned as NaN: in f32 the determinant was +inf, the factor
-        // 1/inf = 0, and cofactor(inf) * 0 = NaN. The adjugate and the
-        // determinant are accumulated in f64 now: 1e60 / 1e80.)
+        // Determinant and adjugate accumulate in f64 so diag(1e20) inverts to diag(1e-20) without overflow.
         let mut big = ComputedTransform3D::new_scale(1e20, 1e20, 1e20);
         big.m[3][3] = 1e20;
         let inv = big.try_inverse().expect("a diagonal matrix without a zero has an inverse");
@@ -678,7 +651,7 @@ mod autotest_generated {
         assert_eq!(inv.m[0][1], 0.0);
     }
 
-    // ------------------------------------------------------- multiply_scalar
+    // multiply_scalar
 
     #[test]
     fn multiply_scalar_by_zero_zeroes_every_entry() {
@@ -711,9 +684,7 @@ mod autotest_generated {
 
     #[test]
     fn multiply_scalar_by_infinity_poisons_zero_entries_with_nan() {
-        // IEEE-754: 0.0 * inf == NaN. Scaling the IDENTITY by inf therefore does
-        // NOT give an "infinitely scaled identity" — every off-diagonal 0 becomes
-        // NaN. Asserted so a future refactor cannot silently change it.
+        // IEEE-754: 0.0 * inf == NaN, so scaling identity by inf turns off-diagonal zeros into NaN.
         let t = ComputedTransform3D::IDENTITY.multiply_scalar(f32::INFINITY);
         assert!(t.m[0][0].is_infinite());
         assert!(
@@ -729,7 +700,7 @@ mod autotest_generated {
         assert!(t.m.iter().flatten().all(|v| v.is_nan()));
     }
 
-    // ------------------------------------------------------ get_column_major
+    // get_column_major
 
     #[test]
     fn get_column_major_transposes() {
@@ -771,7 +742,7 @@ mod autotest_generated {
         assert!(t.m.iter().flatten().all(|v| v.is_nan()));
     }
 
-    // ----------------------------------------------------- transform_point2d
+    // transform_point2d
 
     #[test]
     fn transform_point2d_identity_is_the_point_itself() {
@@ -818,11 +789,7 @@ mod autotest_generated {
 
     #[test]
     fn transform_point2d_zero_w_has_no_image() {
-        // A2-gpu-11 (audit 2026-11-21). This test used to pin the BOUNDARY it
-        // flagged: the guard was `!w.is_sign_positive()`, (+0.0) is sign-positive,
-        // so a fully degenerate w == +0.0 slipped through and the function
-        // divided by zero, returning Some(inf, inf). A point in the plane of the
-        // eye has no image: `None`, whatever the sign of the zero.
+        // Reject `w == 0` (both `+0.0` and `-0.0`) with `None` instead of dividing by zero.
         let mut t = ComputedTransform3D::IDENTITY;
         t.m[3][3] = 0.0;
         assert!(t
@@ -881,7 +848,7 @@ mod autotest_generated {
         assert!(out.x.is_infinite() && out.x.is_sign_positive());
     }
 
-    // --------------------------------------------------------- scale_for_dpi
+    // scale_for_dpi
 
     #[test]
     fn scale_for_dpi_touches_only_the_translation_row() {
@@ -951,7 +918,7 @@ mod autotest_generated {
         assert_eq!(t.m[0][0], 1.0);
     }
 
-    // -------------------------------------------------------------------- then
+    // then
 
     #[test]
     fn then_has_identity_as_a_two_sided_unit() {
@@ -1002,7 +969,7 @@ mod autotest_generated {
         assert!(mixed.m[0][0].is_infinite() || mixed.m[0][0].is_nan());
     }
 
-    // ------------------------------------------------ SIMD paths (x86_64 only)
+    // SIMD paths (x86_64 only)
 
     // `not(miri)`: Miri cannot execute SSE/AVX intrinsics.
     #[cfg(all(target_arch = "x86_64", not(miri)))]
@@ -1085,10 +1052,8 @@ mod autotest_generated {
     #[cfg(all(target_arch = "x86_64", not(miri)))]
     #[test]
     fn simd_paths_do_not_panic_on_extreme_matrices() {
-        // NaN/inf must flow through the intrinsics exactly like the scalar path:
-        // no trap, no panic. (Values are not compared against the scalar path
-        // because `then` fuses with mul_add while the SIMD kernels do not, and
-        // fusion legitimately changes which NaN/inf a saturating term produces.)
+        // Non-finite inputs propagate without panicking (not compared against scalar because
+        // `then` fuses with `mul_add` while SIMD kernels do not).
         let extremes = [
             filled(f32::NAN),
             filled(f32::INFINITY),
@@ -1155,7 +1120,7 @@ mod autotest_generated {
         }
     }
 
-    // ------------------------------------------------ from_style_transform_vec
+    // from_style_transform_vec
 
     #[test]
     fn from_style_transform_vec_empty_is_identity() {
@@ -1229,10 +1194,7 @@ mod autotest_generated {
         // A NaN basis yields a NaN offset — defined, and no panic.
         assert!(run(f32::NAN).m[3][0].is_nan());
 
-        // HAZARD, asserted as-is: an *infinite* basis does not just give an
-        // infinite offset — `then` multiplies the identity's zero w-column by it
-        // (0.0 * inf == NaN), so the NaN spreads into the linear part as well.
-        // Same on the scalar, SSE and AVX paths.
+        // Infinite basis spreads NaN into the linear part via `0.0 * inf` on scalar, SSE, and AVX.
         let inf = run(f32::INFINITY);
         assert!(
             inf.m[0][0].is_nan(),
@@ -1266,7 +1228,7 @@ mod autotest_generated {
         assert!(!t.m[3][3].is_nan());
     }
 
-    // ---------------------------------------------------- from_style_transform
+    // from_style_transform
 
     #[test]
     fn from_style_transform_matrix_2d_and_3d() {
@@ -1476,8 +1438,7 @@ mod autotest_generated {
             0.0,
             0.0,
         );
-        // A2-gpu-11: perspective(0) is perspective(1px) (CSS Transforms 2), a
-        // finite matrix. (Was pinned as -1/0 = -inf, "a poisoned matrix".)
+        // `perspective(0)` clamps to `perspective(1px)` per CSS Transforms 2.
         assert_eq!(p.m[2][3], -1.0);
         assert!(all_finite(&p));
 
@@ -1510,7 +1471,7 @@ mod autotest_generated {
 
     #[test]
     fn from_style_transform_rotate_angle_metrics_agree() {
-        // 90deg == 0.25turn == 100grad. (Radians are NOT compared exactly here:
+        // 90deg == 0.25turn == 100grad. (Radians are not compared exactly here:
         // FloatValue quantizes to 3 decimals, so PI/2 stores as 1.570 rad
         // = 89.95deg — hence the looser tolerance on the rad case below.)
         let deg = build(&StyleTransform::Rotate(AngleValue::const_deg(90)), 0.0, 0.0);
@@ -1597,7 +1558,7 @@ mod autotest_generated {
         assert!(all_finite(&huge), "huge angle produced inf/NaN: {huge:?}");
     }
 
-    // ----------------------------------------------------------- make_rotation
+    // make_rotation
 
     #[test]
     fn make_rotation_zero_degrees_is_identity_about_any_origin() {

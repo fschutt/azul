@@ -1,20 +1,11 @@
-//! Apple (iOS + macOS) audio playback via objc2 AVAudioEngine (cpal can't
-//! cross-compile to iOS/macOS without SDK headers). An `AVAudioPlayerNode`
-//! feeds the engine's main mixer; `play` deinterleaves each interleaved-f32
-//! frame into an `AVAudioPCMBuffer` and schedules it. Counterpart to
-//! `avfoundation_mic` (capture).
+//! Apple (iOS + macOS) audio playback via `objc2` `AVAudioEngine` (since `cpal` requires SDK
+//! headers when cross-compiling). Feeds an `AVAudioPlayerNode` into the engine's main mixer.
 //!
-//! Two correctness constraints this file upholds:
-//!
-//! * `AVAudioPlayerNode` requires the **standard** (deinterleaved float) format — scheduling
-//!   interleaved f32 buffers is a documented crash / silent-failure class, so `open` builds the
-//!   format with `initStandardFormatWithSampleRate:channels:` and `play` does the strided
-//!   interleaved→planar copy into `floatChannelData`.
-//! * Scheduled buffers must be **bounded**: `scheduleBuffer:completionHandler:` queues without
-//!   limit, so if frames arrive faster than realtime the backlog (and memory) grows forever. An
-//!   `Arc<AtomicUsize>` counts in-flight buffers (incremented before scheduling, decremented in the
-//!   block2 completion handler — same `RcBlock` pattern as `extra/biometric/apple.rs`); past
-//!   `MAX_IN_FLIGHT` the frame is dropped.
+//! Constraints:
+//! - `AVAudioPlayerNode` requires the standard (deinterleaved `f32`) format; scheduling interleaved
+//!   buffers can crash or fail silently, so `play` copies interleaved input into planar buffers.
+//! - `scheduleBuffer:completionHandler:` queues unboundedly, so `in_flight` tracks pending buffers
+//!   via completion callbacks and drops frames once `MAX_IN_FLIGHT` is reached.
 
 use std::sync::{
     atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -25,9 +16,8 @@ use block2::RcBlock;
 use objc2::{rc::Retained, AllocAnyThread};
 use objc2_avf_audio::{AVAudioEngine, AVAudioFormat, AVAudioPCMBuffer, AVAudioPlayerNode};
 
-/// Max scheduled-but-unplayed buffers before `play` starts dropping frames.
-/// ~8 × 20 ms UDP audio frames ≈ 160 ms of queued audio — enough slack to
-/// absorb jitter without letting a fast producer run away from realtime.
+/// Max scheduled-but-unplayed buffers (~160 ms at 20 ms frames) before `play` drops frames
+/// to keep playback bounded near realtime.
 const MAX_IN_FLIGHT: usize = 8;
 
 /// An open AVAudioEngine playback graph for `AudioSink::play`.
@@ -36,15 +26,12 @@ pub(super) struct AvfSink {
     player: Retained<AVAudioPlayerNode>,
     format: Retained<AVAudioFormat>,
     channels: u16,
-    /// Buffers scheduled on the player node whose completion handler hasn't
-    /// fired yet — the backpressure gauge for `play`.
+    /// Buffers scheduled on the player node whose completion handler has not fired yet.
     in_flight: Arc<AtomicUsize>,
     /// Sample frames in those buffers: what is queued and not heard yet
     /// (`OutputDevice::queued_frames`, a player's clock).
     frames_in_flight: Arc<AtomicU64>,
-    /// Bumped by `clear`: the completion of a buffer scheduled before it
-    /// (fired by the `stop` that dropped it) counts nothing, so the gauges
-    /// reset to zero stay right.
+    /// Incremented by `clear` so completion handlers from pre-clear buffers are ignored.
     generation: Arc<AtomicU64>,
 }
 
@@ -53,10 +40,8 @@ unsafe impl Send for AvfSink {}
 unsafe impl Sync for AvfSink {}
 
 impl AvfSink {
-    /// Build + start an engine with a player node connected to the main mixer,
-    /// using the standard (deinterleaved Float32) format the player node
-    /// requires, or a readable reason why not (note: the standard-format
-    /// initializer rejects more than 2 channels).
+    /// Build and start an engine with a player node connected to the main mixer in standard
+    /// deinterleaved `f32` format (rejects more than 2 channels).
     pub(super) fn open(rate: u32, channels: u16) -> Result<AvfSink, String> {
         // iOS: the default session is silenced by the Ring/Silent switch and the screen lock; the
         // playback category is what a sink that must be heard needs (a no-op on macOS).
@@ -109,10 +94,8 @@ impl AvfSink {
 }
 
 impl super::OutputDevice for AvfSink {
-    /// Deinterleave `samples` (interleaved f32) into a standard-format PCM
-    /// buffer + schedule it. Not taken (logged once) when more than
-    /// `MAX_IN_FLIGHT` buffers are already queued on the player node, or when
-    /// no buffer could be made for it.
+    /// Deinterleave `samples` into a standard-format PCM buffer and schedule it, dropping the
+    /// frame (logged once) if `MAX_IN_FLIGHT` buffers are already queued or allocation fails.
     fn play(&self, samples: &[f32]) -> bool {
         let ch = self.channels.max(1) as usize;
         let frames = samples.len() / ch;
@@ -155,10 +138,8 @@ impl super::OutputDevice for AvfSink {
             }
             buf.setFrameLength(frames as u32);
 
-            // Count the buffer in-flight until its completion block fires
-            // (AVFoundation copies the block, so the RcBlock ref we drop at
-            // the end of this scope isn't the last one). A buffer scheduled
-            // before a `clear` counts nothing when `stop` completes it.
+            // Track the buffer until its completion block fires (AVFoundation retains its own copy
+            // of the block); pre-`clear` buffers check `generation` and skip decrementing.
             self.in_flight.fetch_add(1, Ordering::AcqRel);
             self.frames_in_flight
                 .fetch_add(frames as u64, Ordering::AcqRel);
@@ -195,8 +176,7 @@ impl super::OutputDevice for AvfSink {
         true
     }
 
-    /// `stop` drops every scheduled buffer (their completions fire and count
-    /// nothing: the generation moved on), then `play` takes new ones.
+    /// Advance `generation`, stop the player node to drop queued buffers, and reset counters.
     fn clear(&self) -> bool {
         self.generation.fetch_add(1, Ordering::AcqRel);
         unsafe { self.player.stop() };

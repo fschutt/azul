@@ -1,10 +1,7 @@
-//! Unified `Db` handle. See [`crate::unified`].
+//! Unified [`Db`] handle (`desktop::extra::sqlite` on desktop, IndexedDB host bridge on wasm).
 //!
-//! Off-wasm this is the turso-backed store in `desktop::extra::sqlite`. On
-//! wasm the browser host serves the same surface from IndexedDB; the stub
-//! below only exists so the C-ABI exports have an identical `#[repr(C)]`
-//! layout to transmute through, and every request it receives resolves
-//! honestly (`DbErrorKind::NoEngine` / `Disconnected`) instead of hanging.
+//! The stub keeps an identical `#[repr(C)]` layout for C-ABI exports and completes requests
+//! with `DbErrorKind::NoEngine` / `Disconnected` instead of hanging.
 
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 use core::ffi::c_void;

@@ -1,47 +1,13 @@
-//! The built-in recognizer: a small speech model run in this process, for when the system's
-//! recognizer refuses (a bare binary the system will not let ask) or does not exist (Linux).
-//! Nothing of it is in the default build and nothing of it is bundled. Two parts:
+//! In-process built-in speech recognizer backed by Whistle (Cactus 4.1.4).
 //!
-//! * the ENGINE (`libcactus`, the Cactus runtime, 13 C functions): a shared library opened at run
-//!   time (`libcactus.{dylib,so,dll}` of the runtime wheel of Cactus 4.1.4, fetched and checked by
-//!   `scripts/fetch_whistle.sh`, looked for next to the executable, in a `speech` folder there and in
-//!   a bundle's `Resources` when the app names none, or registered with
-//!   `SpeechSession::set_builtin_files`), or, in a build of one's own with the cargo feature
-//!   `speech-engine-static`, the vendor's static library linked into the program (`LinkedEngine`; the
-//!   only way on iOS; no shipped build has it: see `dll/Cargo.toml`);
-//! * the MODEL (`whistle.cact`, 16.9 MB): a file next to the program or registered by the app, or else
-//!   the one the program fetches itself into the user's cache folder the first time it is needed,
-//!   when the app and the user allow it ([`ModelStore`]: the policy `Never | Ask | Automatic`, the
-//!   consent step, offline mode, progress, cancel, resume, the pinned SHA-256; `SpeechSession::
-//!   model_state` and `allow_model_download`).
+//! Loaded at runtime from `libcactus.{dylib,so,dll}` (or statically linked via
+//! `speech-engine-static`, required on iOS) and `whistle.cact` (16.9 MB, Apache-2.0,
+//! 7 languages: en, de, fr, es, it, nl, pl; 0.013-0.035 real-time factor, ~53-80 MB RSS).
 //!
-//! # The choice (measured on an Apple M2, 8 GB, one engine thread, 2026-11-25)
-//!
-//! | model | size | languages | licence | latency | streaming | links as |
-//! |-------|------|-----------|---------|---------|-----------|----------|
-//! | **Whistle** (Cactus 4.1.4), the default | 16.9 MB weights + 1.5 to 2.0 MB engine library | en de fr es it nl pl, detected | Apache-2.0 (weights and engine binaries) | 4 s clip 90 to 260 ms, 17.5 s 0.46 s, 21.6 s 0.74 s (real-time factor 0.013 to 0.035), load 6 ms, 53 to 80 MB RSS; vendor, M4 Pro: first token 11 ms at 10 s | windowed at 30 s, word times of 80 ms; its streaming call re-decodes (12 times dearer) | 13-function C ABI, `dlopen` |
-//! | Moonshine streaming tiny / small (en, de) | 34 M / 123 M parameters (vendor: tiny v2 41.9 MB) | en, de, es, ar, ja, zh, vi, ... | MIT (older non-English models: non-commercial community licence) | MacBook Pro 18 / 38 ms per response (vendor) | streaming | C++ core on ONNX Runtime, no Rust crate |
-//! | whisper.cpp tiny / base | f16 77.7 / 148 MB, q5_1 32.2 / 59.7 MB, 273 / 388 MB RAM | 99 | MIT | tiny 277 ms, small 1940 ms (vendor table, MacBook Pro) | 30 s windows | `whisper-rs` 0.16 builds the C++ with CMake |
-//! | Vosk small | en-us 40 MB, de 45 MB, ~300 MB RAM | one model per language | Apache-2.0 | real time, streaming | streaming (Kaldi) | `libvosk`, crate `vosk` 0.3.1 (2024) |
-//! | Parakeet TDT 0.6B v3 | 2.4 GB F32, 671 MB int8 ONNX | 25 European | CC-BY-4.0 | GPU class | offline | NeMo, or sherpa-onnx |
-//! | sherpa-onnx | a toolkit (Apache-2.0), models by task | per model | per model | per model | per model | crate `sherpa-onnx` 2.0.3, downloads libraries at build time |
-//!
-//! Word error rates, each in the vendor's own measure and so not comparable: Whistle 4.73 % on
-//! LibriSpeech (depth 8, no keywords); Moonshine tiny 12.00 % and small de 7.5 % (average of the
-//! open leaderboard's eight sets / 400 German clips); Whisper tiny 12.81 % (same average); Vosk
-//! small en 9.85 % (LibriSpeech clean), small de 13.75 % (Tuda); Parakeet v3 1.93 % (LibriSpeech
-//! clean), German FLEURS 5.04 %. Measured on this Mac (24 clips of real read speech, no number
-//! normalisation, so a spoken "zwei" against a written "2" counts as an error: indicative, not a
-//! benchmark): 12 German Multilingual LibriSpeech test clips (185.6 s, 309 words) Whistle 12.6 %,
-//! the system's recognizer 7.8 %; 12 English LibriSpeech clips (47.7 s, 120 words) Whistle 5.8 %,
-//! the system's 10.0 %. Whistle needed 0.022 of the audio's length on one thread (a 15 s clip
-//! 345 ms, 333 ms of CPU); the system's recognizer 0.9 to 1.5 s a clip with its set-up.
-//!
-//! The alternative is Moonshine streaming (German small: 7.5 %, MIT, streaming) when its C++ core
-//! gets a C ABI that does not carry ONNX Runtime; whisper.cpp base (q5_1, 59.7 MB, MIT) is the
-//! conservative third. Whistle's engine is binary only: the manifest names source commit
-//! a224d36 of a repository that is not public, the LICENSE (11,358 bytes, Apache-2.0 text, the
-//! copyright line unfilled) and the model card say Apache-2.0 for engine, binaries and weights.
+//! Files are resolved from paths registered via `SpeechSession::set_builtin_files`, searched
+//! beside the executable / bundle `Resources`, or downloaded on demand via [`ModelStore`]
+//! (with consent, offline mode, cancel/resume, and SHA-256 verification). Neither the engine
+//! nor the weights are bundled in default builds.
 
 mod audio;
 mod engine;
@@ -119,12 +85,10 @@ impl Default for Tuning {
 /// it open for the next call: the microphone indicator is on only while listening and for the time
 /// the app allows after it).
 pub trait MicrophoneSource: Send {
-    /// Opens the microphone, or says why not: `Denied` when the user (or an administrator) said
-    /// no, `Unavailable` when there is none or it cannot be asked for.
+    /// Opens the microphone, returning `Denied` on permission refusal or `Unavailable` if absent.
     ///
     /// # Errors
-    ///
-    /// The outcome and the sentence for the user.
+    /// Returns `(Outcome, message)` on failure.
     fn open(&mut self) -> Result<Box<dyn Microphone>, (Outcome, String)>;
 }
 
@@ -133,17 +97,15 @@ pub trait Microphone: Send {
     /// The rate the samples come at, Hz.
     fn rate(&self) -> u32;
 
-    /// Appends what was captured since the last call, mono; waits up to `wait_ms` for some. An
-    /// empty `out` after it is a stretch without sound.
+    /// Appends mono samples captured since the last call, waiting up to `wait_ms`; an empty `out` indicates silence.
     ///
     /// # Errors
-    ///
-    /// The device's message when it failed.
+    /// Returns an error message on device failure.
     fn read(&mut self, out: &mut Vec<f32>, wait_ms: u32) -> Result<(), String>;
 }
 
 impl From<Box<dyn MicrophoneSource>> for MicKeeper {
-    /// A keeper that keeps nothing: the microphone is opened for each call and closed at its end.
+    /// Creates a keeper that opens the microphone per call without retaining it across calls.
     fn from(source: Box<dyn MicrophoneSource>) -> Self {
         Self::new(source)
     }
@@ -157,7 +119,7 @@ impl<S: MicrophoneSource + 'static> From<Box<S>> for MicKeeper {
 
 /// How long one read waits for sound, ms.
 const READ_WAIT_MS: u32 = 100;
-/// How long a microphone may deliver nothing before it counts as broken, ms.
+/// Duration of empty reads before treating the microphone as stalled, in milliseconds.
 const STALL_MS: u64 = 3_000;
 
 /// The languages the model knows.
@@ -236,13 +198,12 @@ enum State {
     Ready(Box<dyn Engine>),
     /// Not usable, and why (a sentence for the user).
     Refused(String),
-    /// Nothing was registered: the files are looked for next to the executable (in `exe_dir`) the
-    /// first time they are needed, so a program that never falls back never reads them.
+    /// Uninitialized state; files are searched near `exe_dir` on first use.
     Discover(Option<PathBuf>),
 }
 
 impl Builtin {
-    /// A recognizer that has nothing registered: it refuses with how to set it up.
+    /// Creates a refused recognizer explaining how to register the built-in files.
     #[must_use]
     pub fn not_set_up(microphone: impl Into<MicKeeper>) -> Self {
         Self::refused(
@@ -290,11 +251,10 @@ impl Builtin {
         self
     }
 
-    /// A recognizer on `engine` with `model` loaded.
+    /// Creates a recognizer from `engine` and `model` bytes.
     ///
     /// # Errors
-    ///
-    /// [`Failure`] with `ModelRejected` when the model is too large or the engine does not take it.
+    /// Returns [`Failure`] (`ModelRejected`) if the model exceeds size limits or fails to load.
     pub fn with_engine(
         mut engine: Box<dyn Engine>,
         model: &[u8],
@@ -419,13 +379,10 @@ impl Builtin {
         })
     }
 
-    /// A recognizer on the engine library and the model file at the given paths (an empty path
-    /// is looked for in the default places of `exe_dir`; the engine library may also be in the
-    /// process already, when the app linked it).
+    /// Loads the engine library and model file from `engine_path` and `model_path` (falling back to `exe_dir` defaults or an already-linked engine when empty).
     ///
     /// # Errors
-    ///
-    /// [`Failure`] naming what is missing or wrong and where it was looked for.
+    /// Returns [`Failure`] describing missing or incompatible files.
     pub fn from_files(
         engine_path: &str,
         model_path: &str,
@@ -436,12 +393,10 @@ impl Builtin {
         Self::from_files_with_store(engine_path, model_path, exe_dir, None, microphone, tuning)
     }
 
-    /// The same, and an empty `model_path` is also looked for among the files of `store` (the model
-    /// the program fetched), after the default places.
+    /// Like [`Self::from_files`], also checking `store` when `model_path` is empty.
     ///
     /// # Errors
-    ///
-    /// [`Failure`] naming what is missing or wrong and where it was looked for.
+    /// Returns [`Failure`] describing missing or incompatible files.
     pub fn from_files_with_store(
         engine_path: &str,
         model_path: &str,
@@ -455,11 +410,10 @@ impl Builtin {
         Self::with_engine(engine, &bytes, microphone, tuning)
     }
 
-    /// The same with the model's bytes in memory.
+    /// Loads the engine from `engine_path` with in-memory `model` bytes.
     ///
     /// # Errors
-    ///
-    /// [`Failure`] naming what is missing or wrong.
+    /// Returns [`Failure`] describing missing or incompatible files.
     pub fn from_engine_and_bytes(
         engine_path: &str,
         model: &[u8],
@@ -471,10 +425,7 @@ impl Builtin {
         Self::with_engine(engine, model, microphone, tuning)
     }
 
-    /// Loads what [`Self::discover`] looked for, once: the state is `Ready` or `Refused` after it. The one
-    /// exception is a model that is only not there YET (it waits for the user's consent, is downloading, or
-    /// the program is offline: the store's states): that is no verdict, the state stays `Discover` so that the
-    /// next call asks again, and the sentence for this call is answered.
+    /// Attempts one-time discovery loading, transitioning to `Ready` or `Refused` (unless the model is pending consent/download in `store`, keeping `Discover` and returning its status message).
     fn load_discovered(&mut self) -> Option<String> {
         let State::Discover(exe_dir) = &self.state else {
             return None;
@@ -578,9 +529,7 @@ impl Recognizer for Builtin {
                 if engine && model {
                     return Readiness::Ready;
                 }
-                // The engine is there and the model is not next to the program: the store's file, or why
-                // there is none. Only a question: the status lines ask it too, and a status line starts no
-                // download (a call that needs the model does: `read_model`).
+                // Check store readiness without triggering a download during status queries.
                 if engine {
                     if let Some(store) = &self.store {
                         let state = store.state();
@@ -697,11 +646,7 @@ impl Builtin {
         Ok(Some(answer))
     }
 
-    /// The stream: reads the microphone, cuts utterances out of it as the end-pointer finds them,
-    /// reports a partial of the one that goes on and the final of each. `stop` finishes the
-    /// utterance that goes on at once (the speech so far is its final) and ends the stream, a
-    /// cancel of the call drops it; `keep_on_stop` is whether the microphone may be kept after a
-    /// stop (a stream: yes; the one utterance of a call that was cancelled: no).
+    /// Streams utterances using the end-pointer, emitting partials and finals until `stop`, `call.cancel`, timeout, or failure (`keep_on_stop` controls mic retention).
     fn run_stream(
         &mut self,
         call: &Listen<'_>,
@@ -881,12 +826,7 @@ impl Builtin {
                 emit(EventKind::Quiet, Answer::none(Outcome::NothingHeard, "nothing was said"));
             }
         }
-        // The end: what is said so far is the last utterance (unless the call was cancelled, or the
-        // microphone failed), and the microphone is given back (kept for the next call, unless the
-        // user cancelled: the indicator goes out).
-        // The words said before the microphone went away are still the user's: they come as the last
-        // final, then the stream ends with the failure. (Not after an engine failure: it would fail
-        // again.)
+        // Flush any remaining speech unless cancelled or the engine failed; retain the mic only when uncancelled and allowed.
         let tail = if cancelled || engine_failed { None } else { endpointer.finish() };
         self.floor = endpointer.noise_floor();
         if let Some(lease) = lease.take() {

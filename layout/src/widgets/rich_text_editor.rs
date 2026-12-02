@@ -89,10 +89,9 @@ pub const RICH_TEXT_HOST_CLASS: &str = "__azul-native-rich-text-editor-host";
 
 // ==== The state the app keeps ====
 
-/// The typing style: the formats and the font text typed at a caret takes
-/// after a format toggle or a font choice at that caret (Ctrl/Cmd+B, a font
-/// size picked with nothing selected). Kept while text is inserted where the
-/// last insertion ended, dropped by anything else.
+/// Pending character formats and font applied to text inserted at a collapsed caret (e.g. after toggling bold or picking a font size with an empty selection).
+///
+/// - Retained while typing continues at the last insertion end and cleared by any other action.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct RichTypingStyle {
@@ -100,6 +99,7 @@ pub struct RichTypingStyle {
     pub block: usize,
     /// The caret's byte in the block's text.
     pub at: usize,
+    /// Pending inline formatting toggled on for newly typed characters.
     pub formats: RichFormats,
     /// The family and size typed text takes (the run's own, unless picked).
     pub font: RichFont,
@@ -119,7 +119,7 @@ impl_option!(
 pub struct RichTextEditorState {
     /// The document.
     pub doc: RichTextDoc,
-    /// The ONE undo / redo history (typing, structure, formats).
+    /// The one undo / redo history (typing, structure, formats).
     pub history: RichTextHistory,
     /// The DOM id of the editing host (unique in its window).
     pub host_id: AzString,
@@ -158,22 +158,26 @@ pub enum RichTextCommand {
     Indent,
     /// List items one level up (out of the list at level 0).
     Outdent,
+    /// Changes horizontal alignment on blocks overlapping the current selection.
     SetAlign(RichAlign),
     /// A horizontal rule after the caret's block (and an empty paragraph
     /// for the caret).
     InsertRule,
     /// A page break after the caret's block.
     InsertPageBreak,
+    /// Inserts an inline/block image at the caret position.
     InsertImage(RichImage),
+    /// Inserts a table of dimensions `rows x columns` at the caret position.
     InsertTable(RichTableSize),
-    /// The selection becomes a link to this address; with nothing
-    /// selected, the address is inserted at the caret as a link.
+    /// Turns the current selection into a link to this URL, or inserts the URL at the caret as a link when the selection is empty.
     SetLink(AzString),
     /// The selection (or the link under the caret) is a link no more.
     RemoveLink,
     /// Ticks or unticks the caret's check item.
     ToggleCheck,
+    /// Undoes the most recent edit in history.
     Undo,
+    /// Re-applies the most recently undone edit.
     Redo,
     /// The selection takes this font family (`None`: the editor's own); at
     /// a caret, the text typed next.
@@ -194,18 +198,23 @@ pub enum RichTextCommand {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct RichTableSize {
+    /// Number of rows to insert (including header row).
     pub rows: usize,
+    /// Number of columns to insert.
     pub columns: usize,
 }
 
 /// A selected range of one block's text (bytes `start..end`): what
-/// [`RichTextEditorState::get_selection`] hands an app that acts on the
+/// `RichTextEditorState::get_selection` hands an app that acts on the
 /// selection after its own UI took the focus (a link sheet).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct RichTextSpan {
+    /// Zero-based block index inside `RichTextDoc::blocks`.
     pub block: usize,
+    /// Inclusive byte offset within the block's concatenated plain text.
     pub start: usize,
+    /// Exclusive byte offset within the block's concatenated plain text.
     pub end: usize,
 }
 
@@ -228,9 +237,9 @@ impl_vec_partialeq!(RichTextSpan, RichTextSpanVec);
 impl_vec_eq!(RichTextSpan, RichTextSpanVec);
 impl_vec_mut!(RichTextSpan, RichTextSpanVec);
 
-/// Where a page of a paginated document starts: a block, and the byte of
-/// its text the page starts at (0: the whole block). A page that starts
-/// inside a block shows its tail; the page before ends with its head.
+/// Start location of a paginated document page: a block index and starting byte offset (`0` for the start of the block).
+///
+/// - When starting mid-block, this page displays the tail while the preceding page ends with the head.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
 pub struct RichPageStart {
@@ -242,6 +251,15 @@ pub struct RichPageStart {
 
 impl RichPageStart {
     /// A page starting at byte `byte` of block `block`.
+    ///
+    /// # Arguments
+    ///
+    /// * `block` - Block value as `u32` (for example `0` or `1`).
+    /// * `byte` - Byte value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RichPageStart` instance ready for configuration or use.
     #[must_use]
     pub const fn create(block: u32, byte: u32) -> Self {
         Self { block, byte }
@@ -268,7 +286,7 @@ impl_vec_eq!(RichPageStart, RichPageStartVec);
 impl_vec_mut!(RichPageStart, RichPageStartVec);
 
 /// Which groups of buttons the built-in toolbar shows (none by default:
-/// apps with a ribbon or their own toolbar run [`RichTextCommand`]s).
+/// apps with a ribbon or their own toolbar run `RichTextCommand`s).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct RichTextToolbar {
@@ -290,6 +308,10 @@ pub struct RichTextToolbar {
 
 impl RichTextToolbar {
     /// No toolbar.
+    ///
+    /// # Returns
+    ///
+    /// A new `RichTextToolbar` instance initialized via `create_none` (for example `RichTextToolbar::create_none(...)`).
     #[must_use]
     pub const fn create_none() -> Self {
         Self {
@@ -304,6 +326,10 @@ impl RichTextToolbar {
     }
 
     /// Formats and lists: a notes field (a task's notes, a contact's).
+    ///
+    /// # Returns
+    ///
+    /// A new `RichTextToolbar` instance initialized via `create_minimal` (for example `RichTextToolbar::create_minimal(...)`).
     #[must_use]
     pub const fn create_minimal() -> Self {
         Self {
@@ -314,6 +340,10 @@ impl RichTextToolbar {
     }
 
     /// Every group.
+    ///
+    /// # Returns
+    ///
+    /// A new `RichTextToolbar` instance initialized via `create_full` (for example `RichTextToolbar::create_full(...)`).
     #[must_use]
     pub const fn create_full() -> Self {
         Self {
@@ -344,7 +374,9 @@ impl RichTextToolbar {
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct RichImageSource {
+    /// Source identifier matched against `RichImage::src`.
     pub src: AzString,
+    /// Decoded `ImageRef` rendered for matching `src` references.
     pub image: ImageRef,
 }
 
@@ -376,6 +408,16 @@ impl PartialEq for RichImageSourceVec {
 
 /// Invoked after every change of the document (typing, a structural edit,
 /// a command, an undo) with the editor's new state: the app stores it.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `RichTextEditorState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type RichTextEditorOnChangeCallbackType =
     extern "C" fn(RefAny, CallbackInfo, RichTextEditorState) -> Update;
 impl_widget_callback!(
@@ -401,6 +443,16 @@ azul_core::impl_managed_callback! {
 
 /// Invoked when a link in the text is opened (Ctrl/Cmd + click) with its
 /// address. Without one the editor opens it with the system's handler.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Target URL or link address activated by the user (for example `"https://example.com"`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type RichTextEditorOnLinkCallbackType =
     extern "C" fn(RefAny, CallbackInfo, AzString) -> Update;
 impl_widget_callback!(
@@ -427,16 +479,19 @@ azul_core::impl_managed_callback! {
 // ==== The widget ====
 
 /// The rich-text editor: built from the state the app keeps, rendered by
-/// [`Self::dom`].
+/// `dom`.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct RichTextEditor {
+    /// Retained editor document, caret, selection, and history state.
     pub state: RichTextEditorState,
     /// What the editing host is called for assistive technology.
     pub accessibility_name: AzString,
     /// The pictures the app resolved for image blocks.
     pub images: RichImageSourceVec,
+    /// Optional callback invoked when document content edits occur.
     pub on_change: OptionRichTextEditorOnChange,
+    /// Optional callback invoked when the user activates a hyperlink inside the editor.
     pub on_link: OptionRichTextEditorOnLink,
     /// The body text size in px.
     pub font_size: f32,
@@ -445,23 +500,29 @@ pub struct RichTextEditor {
     /// A line's height as a factor of the font size (a slide's 1.15);
     /// 0 is the editor's own 1.5.
     pub line_height: f32,
-    /// The widget theme the frame and toolbar are PINNED to, or `None` to
-    /// follow the app theme.
+    /// Explicit widget theme for the editor frame and toolbar, or `None` to follow the app theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
+    /// Toolbar layout configuration (hidden, inline, or floating controls).
     pub toolbar: RichTextToolbar,
     /// Markdown shortcuts typed at a block's start change the block.
     pub markdown_shortcuts: bool,
     /// A read-only view (a version, a print): no editing, no callbacks.
     pub read_only: bool,
-    /// The point size the body text stands for (a word processor's 11), so
-    /// a run's own size in points draws in proportion to `font_size` and
-    /// follows a zoom. 0 takes `font_size` at 96 dpi (`font_size * 0.75`).
+    /// Reference body font size in points (e.g. `11.0`) so run sizes scale proportionally to `font_size` and zoom; `0.0` derives it from `font_size` at 96 DPI (`font_size * 0.75`).
     pub body_points: f32,
 }
 
 impl RichTextEditor {
     /// An editor for `state` (14 px text, Markdown shortcuts on, no
     /// toolbar).
+    ///
+    /// # Arguments
+    ///
+    /// * `state` - State parameter (`RichTextEditorState`, passed as `RichTextEditorState`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RichTextEditor` instance ready for configuration or use.
     #[must_use]
     pub const fn create(state: RichTextEditorState) -> Self {
         Self {
@@ -481,13 +542,13 @@ impl RichTextEditor {
         }
     }
 
-    /// The editing host's DOM id (default [`DEFAULT_HOST_ID`]; unique in
+    /// The editing host's DOM id (default `DEFAULT_HOST_ID`; unique in
     /// its window).
     pub fn set_id(&mut self, id: AzString) {
         self.state.host_id = id;
     }
 
-    /// [`Self::set_id`] for the builder chain.
+    /// Builder method for `set_id`.
     #[must_use]
     pub fn with_id(mut self, id: AzString) -> Self {
         self.set_id(id);
@@ -499,7 +560,7 @@ impl RichTextEditor {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -511,7 +572,7 @@ impl RichTextEditor {
         self.images.push(RichImageSource { src, image });
     }
 
-    /// [`Self::add_image`] for the builder chain.
+    /// Builder method for `add_image`.
     #[must_use]
     pub fn with_image(mut self, src: AzString, image: ImageRef) -> Self {
         self.add_image(src, image);
@@ -519,6 +580,11 @@ impl RichTextEditor {
     }
 
     /// Called after every change of the document with the new state.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `RichTextEditorOnChangeCallback` invoked by `RichTextEditor::set_on_change` (`RichTextEditorOnChangeCallback` callback wrapper).
     pub fn set_on_change<C: Into<RichTextEditorOnChangeCallback>>(
         &mut self,
         data: RefAny,
@@ -530,7 +596,16 @@ impl RichTextEditor {
         });
     }
 
-    /// [`Self::set_on_change`] for the builder chain.
+    /// Builder method for `set_on_change`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `RichTextEditorOnChangeCallback` invoked by `RichTextEditor::with_on_change` (`RichTextEditorOnChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `RichTextEditor` with `on change` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_change<C: Into<RichTextEditorOnChangeCallback>>(
         mut self,
@@ -543,6 +618,11 @@ impl RichTextEditor {
 
     /// Called when a link is opened (Ctrl/Cmd + click) instead of the
     /// system's handler.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `RichTextEditorOnLinkCallback` invoked by `RichTextEditor::set_on_link` (`RichTextEditorOnLinkCallback` callback wrapper).
     pub fn set_on_link<C: Into<RichTextEditorOnLinkCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_link = OptionRichTextEditorOnLink::Some(RichTextEditorOnLink {
             refany: data,
@@ -550,7 +630,16 @@ impl RichTextEditor {
         });
     }
 
-    /// [`Self::set_on_link`] for the builder chain.
+    /// Builder method for `set_on_link`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `RichTextEditorOnLinkCallback` invoked by `RichTextEditor::with_on_link` (`RichTextEditorOnLinkCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `RichTextEditor` with `on link` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_link<C: Into<RichTextEditorOnLinkCallback>>(
         mut self,
@@ -566,7 +655,7 @@ impl RichTextEditor {
         self.font_size = px;
     }
 
-    /// [`Self::set_font_size`] for the builder chain.
+    /// Builder method for `set_font_size`.
     #[must_use]
     pub const fn with_font_size(mut self, px: f32) -> Self {
         self.set_font_size(px);
@@ -578,7 +667,7 @@ impl RichTextEditor {
         self.body_points = points;
     }
 
-    /// [`Self::set_body_points`] for the builder chain.
+    /// Builder method for `set_body_points`.
     #[must_use]
     pub const fn with_body_points(mut self, points: f32) -> Self {
         self.set_body_points(points);
@@ -590,20 +679,20 @@ impl RichTextEditor {
         self.paragraph_spacing = px;
     }
 
-    /// [`Self::set_paragraph_spacing`] for the builder chain.
+    /// Builder method for `set_paragraph_spacing`.
     #[must_use]
     pub const fn with_paragraph_spacing(mut self, px: f32) -> Self {
         self.set_paragraph_spacing(px);
         self
     }
 
-    /// A line's height as a factor of the font size (`PowerPoint`'s single
+    /// A line's height as a factor of the font size (PowerPoint's single
     /// spacing is 1.15); 0 (the default) is the editor's own 1.5.
     pub const fn set_line_height(&mut self, factor: f32) {
         self.line_height = factor;
     }
 
-    /// [`Self::set_line_height`] for the builder chain.
+    /// Builder method for `set_line_height`.
     #[must_use]
     pub const fn with_line_height(mut self, factor: f32) -> Self {
         self.set_line_height(factor);
@@ -615,7 +704,7 @@ impl RichTextEditor {
         self.toolbar = toolbar;
     }
 
-    /// [`Self::set_toolbar`] for the builder chain.
+    /// Builder method for `set_toolbar`.
     #[must_use]
     pub const fn with_toolbar(mut self, toolbar: RichTextToolbar) -> Self {
         self.set_toolbar(toolbar);
@@ -627,7 +716,7 @@ impl RichTextEditor {
         self.markdown_shortcuts = on;
     }
 
-    /// [`Self::set_markdown_shortcuts`] for the builder chain.
+    /// Builder method for `set_markdown_shortcuts`.
     #[must_use]
     pub const fn with_markdown_shortcuts(mut self, on: bool) -> Self {
         self.set_markdown_shortcuts(on);
@@ -639,7 +728,7 @@ impl RichTextEditor {
         self.read_only = read_only;
     }
 
-    /// [`Self::set_read_only`] for the builder chain.
+    /// Builder method for `set_read_only`.
     #[must_use]
     pub const fn with_read_only(mut self, read_only: bool) -> Self {
         self.set_read_only(read_only);
@@ -651,7 +740,7 @@ impl RichTextEditor {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -784,10 +873,11 @@ pub(crate) fn build_chrome(chrome: RichTextEditorChrome, look: &RichTextEditorLo
 }
 
 impl RichTextEditor {
-    /// The editor's DOM: the frame (the theme's: `themes::flat::
-    /// rich_text_editor` / `themes::flora::rich_text_editor`; unpinned, both
-    /// in their `@theme` blocks), the toolbar, and the editing host with the
-    /// document, built once.
+    /// Builds the rich text editor DOM with toolbar and editable document host.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `RichTextEditor::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks, UiTheme};
@@ -840,15 +930,7 @@ impl RichTextEditor {
         host_dom(&self, data.as_ref(), None)
     }
 
-    /// The editing hosts of pages `first_page..first_page + page_count` of
-    /// a paginated document (`AzWriter`'s A4 sheets). `page_starts` holds the
-    /// first block of every page, in order (page `k` is the blocks from
-    /// `page_starts[k]` to the next page's first). A page's blocks are named
-    /// by their index in the whole document (`<host id>-<index>`), its host
-    /// `<host id>-page-<first block>`. The pages share ONE editor state:
-    /// typing, structural edits and commands on any page land in the one
-    /// document and its one history. No frame and no toolbar (the app draws
-    /// the sheets and the ribbon).
+    /// Builds editing host DOMs for pages `first_page..first_page + page_count` partitioned at block indices `page_starts`, sharing one editor state and undo history.
     #[must_use]
     pub fn page_doms(
         self,
@@ -866,12 +948,7 @@ impl RichTextEditor {
         self.page_doms_at(starts, first_page, page_count)
     }
 
-    /// [`Self::page_doms`] with pages that may start inside a block
-    /// (`page_starts`, one per page, in order): a page starting at byte `b`
-    /// of a block shows the block's text from `b`, the page before ends
-    /// with the text up to `b`. Both parts are the one block of the
-    /// document: typing, a caret, a selection and an edit in either part
-    /// land at their place in the whole block.
+    /// Builds paginated editing host DOMs split at byte positions `page_starts`, sharing one editor state and undo history across all pages.
     #[must_use]
     pub fn page_doms_at(
         self,
@@ -1580,7 +1657,15 @@ fn toolbar_buttons(editor: &RichTextEditor, data: &RefAny) -> Vec<Dom> {
 
 impl RichTextEditorState {
     /// The state of an editor showing `doc` (an empty history, the host id
-    /// [`DEFAULT_HOST_ID`]).
+    /// `DEFAULT_HOST_ID`).
+    ///
+    /// # Arguments
+    ///
+    /// * `doc` - Doc parameter (`RichTextDoc`, passed as `RichTextDoc`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RichTextEditorState` instance ready for configuration or use.
     #[must_use]
     pub fn create(doc: RichTextDoc) -> Self {
         let mut doc = doc;
@@ -1602,10 +1687,7 @@ impl RichTextEditorState {
         self.doc.clone()
     }
 
-    /// Shows another document (another note was opened, a draft was
-    /// loaded): the history starts over. Call
-    /// `CallbackInfo::reset_editor_content` for a live editor (or use
-    /// [`Self::replace_doc`]).
+    /// Replaces the editor document and resets undo history (for a live editor callback, use `replace_doc` or `CallbackInfo::reset_editor_content`).
     pub fn set_doc(&mut self, doc: RichTextDoc) {
         let mut doc = doc;
         doc.normalize();
@@ -1617,9 +1699,16 @@ impl RichTextEditorState {
         self.revision += 1;
     }
 
-    /// Replaces the document of a LIVE editor from a callback as one undoable
-    /// step (a signature inserted, a template applied): the engine drops the
-    /// old content's editing state. Returns `RefreshDom`.
+    /// Replaces the live editor's document as a single undoable step and returns `Update::RefreshDom`.
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    /// * `doc` - Doc parameter (`RichTextDoc`, passed as `RichTextDoc`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Update` value from `RichTextEditorState::replace_doc`.
     pub fn replace_doc(&mut self, mut info: CallbackInfo, doc: RichTextDoc) -> Update {
         let host = self.host_node(&info);
         let _ = self.sync_text(&mut info, false);
@@ -1639,9 +1728,7 @@ impl RichTextEditorState {
         self.formats_at(self.caret_block, self.caret_byte)
     }
 
-    /// The font text typed at the caret takes: the typing style's when one
-    /// was set there, else the run before the caret's (a ribbon's font and
-    /// size boxes). An empty family or a size of 0 is the editor's own.
+    /// Returns the active font at the caret (from pending typing style or preceding run; empty family or `0` size indicates editor default).
     #[must_use]
     pub fn current_font(&self) -> RichFont {
         self.font_at(self.caret_block, self.caret_byte)
@@ -1691,9 +1778,15 @@ impl RichTextEditorState {
     }
 
     /// The editing host in the window `info` runs in (looked up by
-    /// [`Self::host_id`]), if the editor is there. A paged editor
-    /// ([`RichTextEditor::page_doms`]) has one host per page: the page the
-    /// callback runs on, else the page the caret is in.
+    /// `host_id`), if the editor is there.
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`*const CallbackInfo`, `*const CallbackInfo` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDomNodeId::Some(DomNodeId)` when available, or `OptionDomNodeId::None` if absent.
     #[must_use]
     pub fn host_node(&self, info: &CallbackInfo) -> Option<DomNodeId> {
         let id = self.host_id.as_str();
@@ -1713,22 +1806,38 @@ impl RichTextEditorState {
 
     /// Puts the keyboard focus into the editor (after a button of the app
     /// took it).
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
     pub fn focus(&self, mut info: CallbackInfo) {
         if let Some(host) = self.host_node(&info) {
             info.set_focus(FocusTarget::Id(host));
         }
     }
 
-    /// Folds what was typed and not reported yet into the document - call
-    /// it before reading [`Self::doc`] in a callback that is not the
-    /// editor's (Send, Save). Returns whether the document changed.
+    /// Flushes pending typed edits into `doc` (call before reading `doc` from external callbacks) and returns whether the document changed.
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `sync` succeeded or matched, or `false` otherwise.
     pub fn sync(&mut self, mut info: CallbackInfo) -> bool {
         self.sync_text(&mut info, false).0
     }
 
-    /// The selection in the editor now, as spans of block text (empty for a
-    /// caret) - for an app that acts on it after its own UI takes the focus:
-    /// [`Self::set_link_on`].
+    /// Returns the editor's active text selection spans (empty for a caret), suitable for toolbar commands such as `set_link_on`.
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// The requested selection as `RichTextSpanVec` (passed as `RichTextSpanVec`).
     #[must_use]
     pub fn get_selection(&self, info: CallbackInfo) -> RichTextSpanVec {
         let spans: Vec<RichTextSpan> = selection_in(&info, self.host_id.as_str())
@@ -1738,10 +1847,17 @@ impl RichTextEditorState {
         RichTextSpanVec::from_vec(spans)
     }
 
-    /// Links `spans` (taken earlier with [`Self::get_selection`]) to `url`,
-    /// or unlinks them when `url` is empty; with no span the address goes in
-    /// at the caret as its own linked text. Returns `RefreshDom` when the
-    /// document changed.
+    /// Applies link `url` to `spans` (or inserts a linked URL at the caret if `spans` is empty; empty `url` removes links) and returns `Update::RefreshDom` on change.
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    /// * `spans` - Spans parameter (`RichTextSpanVec`, passed as `RichTextSpanVec`).
+    /// * `url` - Target URL string (for example `"https://example.com/data.json"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Update` value from `RichTextEditorState::set_link_on`.
     pub fn set_link_on(
         &mut self,
         mut info: CallbackInfo,
@@ -1766,9 +1882,18 @@ impl RichTextEditorState {
         Update::RefreshDom
     }
 
-    /// Runs `command` (a ribbon's or a toolbar's) on the document, after
-    /// folding in what was typed; returns `RefreshDom` when the document
-    /// changed (the app rebuilds the editor from this state).
+    /// Applies a ribbon or toolbar `command` to the document after flushing pending typed text.
+    ///
+    /// - Returns `Update::RefreshDom` when the document changes so the editor rebuilds from this state.
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    /// * `command` - Command parameter (`RichTextCommand`, passed as `RichTextCommand`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Update` value from `RichTextEditorState::apply_command`.
     pub fn apply_command(&mut self, mut info: CallbackInfo, command: RichTextCommand) -> Update {
         let host = self.host_node(&info);
         let _ = self.sync_text(&mut info, false);

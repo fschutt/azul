@@ -1,56 +1,18 @@
-//! Native notifications  -  platform dispatch. The system tray's sibling
-//! (`desktop/tray/`), built the same way.
+//! Native notification dispatch across desktop and mobile platforms.
 //!
-//! The data model is `azul_core::notification`; the request queue, the event
-//! mailbox, the routing and the headless recorder are
-//! `azul_layout::managers::notification`. This module is the OS plumbing and
-//! the one service that owns it.
+//! Bridges `azul_core::notification` and `azul_layout::managers::notification` to platform
+//! backends: Apple (`UNUserNotificationCenter`), Linux (`org.freedesktop.Notifications` /
+//! Flatpak portal over D-Bus), Windows (WinRT toast with HKCU AUMID + COM activator, or
+//! `Shell_NotifyIconW` balloon fallback), and Android (`NotificationManager` via
+//! `AzulNotifications.java` JNI).
 //!
-//! | | macOS / iOS | Linux | Windows | Android |
-//! |---|---|---|---|---|
-//! | mechanism | `UNUserNotificationCenter` (UserNotifications.framework, dlopen'd) | `org.freedesktop.Notifications` over D-Bus (the tray's libdbus + session connection), `Notify` sent without waiting; inside Flatpak `org.freedesktop.portal.Notification` on the same connection | a WinRT toast under an AUMID registered in HKCU at first use, with a COM activator for clicks after exit; the `Shell_NotifyIconW` balloon when that fails | `NotificationManager` + a channel, through `AzulNotifications.java` over JNI |
-//! | buttons | a `UNNotificationCategory` per button set | the `actions` list, where the server advertises it | toast `<action>`s (none on the balloon) | up to three `Notification.Action`s |
-//! | events arrive | the center's delegate, on UN's own queue | `ActionInvoked` / `NotificationClosed` (+ `ActivationToken`), in a D-Bus filter | `ToastNotification.Activated/Dismissed/Failed` on a thread-pool thread | the launch / `onNewIntent` intent and a manifest receiver, forwarded by the Java helper |
-//! | can it be absent? | **yes** on macOS: an unbundled binary has no bundle identifier | **yes**: no server on the session bus | practically no | no (Android 13+ needs the permission) |
-//!
-//! # Flow - the tray's
-//!
-//! 1. A callback calls `CallbackInfo::post_notification`; the request is parked in the layout
-//!    queue (a `CallbackInfo` cannot reach an OS API). A post the queue has no room for becomes a
-//!    `Failed` delivery right there.
-//! 2. [`dispatch_queued_requests`] hands it to the backend, on the main thread: from the capability
-//!    pump at the top of every event pass (every target, mobile included), and from
-//!    [`pump_notifications`], which each run loop calls next to its tray pump (the iOS display
-//!    tick and the Android loop included).
-//! 3. The OS reports a click on whatever thread it likes; the backend queues a `NotificationEvent`
-//!    into the layout mailbox (the tray's `queue_tray_event`) and wakes the run loop where it has
-//!    to.
-//! 4. [`pump_notifications`] routes the mailbox to the callbacks of the notifications the events
-//!    name - or to the APP-LEVEL handler (`AppConfig::notification_handler`, installed by
-//!    [`set_app_handler`]) for events no live callback owns, such as the tap that launched the
-//!    app - and the run loop's app-event collector (`desktop::app_events`) runs them with
-//!    [`invoke_deliveries`] - through `invoke_menu_callback` against the most recently focused
-//!    window (else the oldest), exactly as it runs a tray menu item's callback, with the event
-//!    installed for `CallbackInfo::get_notification_event`.
-//! 5. A loop with no window parks the deliveries with [`defer_deliveries`]; the next pump that has
-//!    one runs them.
-//!
-//! # Scheduled notifications (`Notification::deliver_at`)
-//!
-//! A notification with a delivery time is SCHEDULED: macOS / iOS hand it to UN with a
-//! `UNTimeIntervalNotificationTrigger`, a Windows toast becomes a `ScheduledToastNotification`
-//! (`ToastNotifier::AddToSchedule`) - both show it also while the app is not running. The
-//! freedesktop server, the portal, Android (until its alarm receiver exists) and the Windows
-//! balloon cannot schedule; the service HOLDS such a notification
-//! (`azul_layout::managers::notification::ScheduledNotifications`), a deadline thread wakes the
-//! run loop (`loop_waker::wake`) when the earliest is due, and the pump posts it then - it shows
-//! only while the process runs. A withdraw cancels a scheduled notification on every backend.
-//!
-//! # Failures are events
-//!
-//! A backend that cannot start (an unbundled macOS binary, no freedesktop server, an Android build
-//! without JNI) turns every post into a `Failed` event carrying the reason, and logs it. Nothing is
-//! dropped in silence, and `PlatformCapability::notifications()` reports the same reason up front.
+//! `CallbackInfo::post_notification` queues requests; [`dispatch_queued_requests`] and
+//! [`pump_notifications`] submit on the main thread, drain OS callbacks into live
+//! handlers or `AppConfig::notification_handler` via [`invoke_deliveries`], and defer via
+//! [`defer_deliveries`] when no window exists. `deliver_at` uses native scheduling on Apple
+//! and WinRT toast, and `ScheduledNotifications` + the deadline wakeup thread elsewhere.
+//! Unavailable backends report their reason via `PlatformCapability::notifications()` and
+//! convert posts into `Failed` events.
 
 use core::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -68,17 +30,15 @@ use azul_layout::managers::{
 
 use crate::desktop::{extra::capability::PlatformCapability, process_app};
 
-/// Report an event the platform produced (a click, a dismissal, a failure) to the App's
-/// notification mailbox, from whatever thread the OS calls back on: its callbacks hold no
-/// context, so the App is the one [`process_app`] holds. `false` when the mailbox is full or no
-/// App runs (the event is dropped).
+/// Enqueues a platform notification event into [`process_app`]'s mailbox from any OS thread.
+/// Returns `false` if the mailbox is full or no `App` is running.
 pub(super) fn queue_notification_event(event: NotificationEvent) -> bool {
     process_app::services()
         .is_some_and(|services| services.notifications.queue_notification_event(event))
 }
 
-/// Park an answer about the notification permission in the App's async permission queue (the
-/// permission manager folds it); nothing when no App runs.
+/// Enqueues an async notification permission state update for [`process_app`]
+/// (no-op if no `App` is running).
 pub(super) fn push_async_result(capability: Capability, state: PermissionState) {
     if let Some(services) = process_app::services() {
         services.permission.push((capability, state));
@@ -101,8 +61,8 @@ mod platform_invariants;
 #[cfg(test)]
 mod sound_invariants;
 
-/// Set by `App::create` when `AZ_BACKEND=headless` asked for it, and by the headless run loop:
-/// no notification is shown, every post is RECORDED for tests and `assert_notification`.
+/// Enabled by `App::create` for `AZ_BACKEND=headless` or by the headless run loop;
+/// notifications are recorded for tests and `assert_notification` instead of shown.
 static HEADLESS: AtomicBool = AtomicBool::new(false);
 
 /// Why a target without a backend cannot show a notification.
@@ -122,25 +82,19 @@ pub fn use_headless_backend() {
     HEADLESS.store(true, Ordering::Relaxed);
 }
 
-/// Install the app-level handler (`AppConfig::notification_handler`) in the notification queues
-/// of `services`: where events go that no notification callback owns. Called by `App::run`
-/// before the run loop starts, so the tap that launched the app finds it.
+/// Registers `AppConfig::notification_handler` before the run loop starts so launch-time
+/// notification taps without a live callback are handled.
 pub fn set_app_handler(services: &AppServices, handler: OptionNotificationCallback) {
     services.notifications.set_app_notification_handler(handler);
 }
 
-/// What must happen before the app finishes launching, so a notification
-/// click that LAUNCHED the app is not lost:
+/// Registers launch-time notification hooks before the app finishes launching so
+/// launch activations are not lost:
 ///
-/// * macOS and iOS: the `UNUserNotificationCenter` delegate (the response is only delivered to a
-///   delegate set before launch completes) and a first read of the stored authorization. Called
-///   between the app delegate and `finishLaunching` on macOS and from
-///   `application:didFinishLaunchingWithOptions:` on iOS.
-/// * Windows: the toast activator's COM class object, when COM started the process for a toast
-///   click (`-ToastActivated`) or an earlier run registered it. Called by the Windows `run()`
-///   before its first window.
-///
-/// Android needs nothing here: its launch intent is forwarded by `AzulActivity`.
+/// * macOS/iOS: installs the `UNUserNotificationCenter` delegate before `finishLaunching`
+///   and reads initial authorization.
+/// * Windows: registers the COM toast activator before the first window opens.
+/// * Android: no setup required (`AzulActivity` forwards launch intents).
 pub fn install_launch_hooks() {
     if HEADLESS.load(Ordering::Relaxed) {
         return;
@@ -167,13 +121,9 @@ pub unsafe fn note_launch_notification(notification: *mut core::ffi::c_void) {
     unsafe { apple::note_launch_notification(notification.cast()) };
 }
 
-/// The app became active (`applicationDidBecomeActive:` on macOS and iOS).
-///
-/// * Re-read the notification permission the OS keeps for this app - the user may have changed
-///   it in System Settings while the app was in the background. Only macOS and iOS store a
-///   decision that can change behind the app's back and be read cheaply.
-/// * End the launch: on iOS the response that LAUNCHED the app arrives before the first
-///   activation, so one arriving later is a tap on a running app (`launched_app` stays false).
+/// Handles `applicationDidBecomeActive:` on macOS/iOS: refreshes notification permissions
+/// (which may have changed in Settings) and ends launch-response tracking on iOS so later
+/// activations do not set `launched_app`.
 pub fn app_became_active() {
     if HEADLESS.load(Ordering::Relaxed) {
         return;
@@ -200,10 +150,8 @@ pub fn apple_permission_state() -> PermissionState {
     apple::permission_state()
 }
 
-/// The `ActivationToken` a freedesktop server sent with the last click on one
-/// of this app's notifications, taken. On Wayland it is what lets the app
-/// raise its window (`xdg_activation_v1.activate`): a click on a notification
-/// carries no input serial, so nothing else may.
+/// Takes the `ActivationToken` sent by a freedesktop server with the last notification
+/// click so Wayland can raise the window (`xdg_activation_v1.activate`) without an input serial.
 #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
 #[must_use]
 pub fn take_activation_token() -> Option<String> {
@@ -277,11 +225,8 @@ fn platform_backend() -> Backend {
 }
 
 impl Backend {
-    /// Does this backend keep a notification's delivery time itself (the OS
-    /// shows it then), or must the process hold it until it is due? The
-    /// headless recorder records the time as it is; an unavailable backend
-    /// fails the post at once, which tells the app more than a failure at the
-    /// time it was due.
+    /// Returns whether this backend schedules `deliver_at` natively in the OS, or relies
+    /// on `ScheduledNotifications`. Unavailable backends fail posts immediately.
     fn schedules_itself(&self) -> bool {
         match self {
             Backend::Headless | Backend::Unavailable(_) => true,
@@ -304,11 +249,8 @@ fn wall_clock_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// The thread that wakes the run loop when a notification the process HOLDS
-/// is due (`ScheduledNotifications`): the loops park until an event comes,
-/// and nothing else would come at that time. It sleeps on the WALL clock,
-/// at most 30 s at a time, so a suspend or a clock change delays a
-/// notification by no more than that.
+/// Background timer thread waking the run loop when a held `ScheduledNotifications` entry
+/// is due (sleeps at most 30 s on the wall clock to limit suspend/clock-change drift).
 mod deadline {
     use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -317,7 +259,7 @@ mod deadline {
     static THREAD: OnceLock<Option<std::thread::Thread>> = OnceLock::new();
     const MAX_SLEEP_MS: u64 = 30_000;
 
-    /// The earliest due time changed (`None`: nothing is held).
+    /// Updates the earliest pending deadline (`None` when empty).
     pub(super) fn set(next: Option<u64>) {
         *NEXT.lock().unwrap_or_else(PoisonError::into_inner) = next;
         let thread = if next.is_some() {
@@ -499,9 +441,8 @@ impl NotificationService {
         }
     }
 
-    /// Let the backend read what the OS reported since the last call. macOS,
-    /// iOS and Android have nothing to read: their callbacks queue events as
-    /// they happen.
+    /// Polls synchronous OS notification sources (no-op on macOS, iOS, and Android,
+    /// where callbacks enqueue events directly).
     fn pump_platform(&mut self) {
         #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
         if let Backend::Linux(n) = &mut self.backend {
@@ -522,11 +463,8 @@ impl NotificationService {
 }
 
 thread_local! {
-    /// The live service, owned by the event-loop thread - a thread-local, like
-    /// the tray, because the macOS backend holds Objective-C objects and the
-    /// Windows one a window that belong to that thread. Started lazily by the
-    /// first request (or the first event, e.g. the tap that launched the
-    /// app), so an app that never posts pays nothing.
+    /// Thread-local notification service on the event-loop thread (holds Objective-C
+    /// objects on macOS and a window on Windows), initialized lazily on first use.
     static SERVICE: RefCell<Option<NotificationService>> = const { RefCell::new(None) };
 }
 
@@ -545,9 +483,8 @@ fn with_service<R>(f: impl FnOnce(&mut NotificationService) -> R) -> Option<R> {
         .flatten()
 }
 
-/// Hand every queued post / withdraw - and a pending permission request - to
-/// the backend. Main thread only; a no-op (the service is not even started)
-/// while nothing is queued.
+/// Dispatches queued posts, withdrawals, and permission requests on the main thread
+/// (no-op until an item is queued).
 pub fn dispatch_queued_requests(services: &AppServices) {
     if services.notifications.take_notification_permission_request() {
         request_permission();
@@ -575,10 +512,8 @@ pub fn dispatch_queued_requests(services: &AppServices) {
     }
 }
 
-/// `CallbackInfo::request_notification_permission`, on the main thread. The
-/// answer reaches the permission manager (`Capability::Notifications`) through
-/// its async channel - at once where there is nothing to ask, from the
-/// prompt's completion where there is.
+/// Handles `CallbackInfo::request_notification_permission` on the main thread and
+/// reports the result asynchronously to `Capability::Notifications`.
 pub(crate) fn request_permission() {
     if HEADLESS.load(Ordering::Relaxed) {
         // Every post is recorded: as granted as it gets.
@@ -634,12 +569,9 @@ fn platform_request_permission() {
     push_async_result(Capability::Notifications, PermissionState::Restricted);
 }
 
-/// Per-iteration run-loop work, next to the tray's `pump_tray`: dispatch
-/// queued requests, let the backend read the OS's reports, and route the
-/// mailbox. Returns the callbacks to run - deliveries that waited for a window
-/// first, oldest first - with [`invoke_deliveries`] against a window, because a
-/// `CallbackInfo` needs one and a notification has none. A loop with no window
-/// hands them to [`defer_deliveries`].
+/// Per-iteration run-loop pump: dispatches queued requests, polls OS events, and
+/// returns routed deliveries (deferred ones first) for [`invoke_deliveries`], or
+/// [`defer_deliveries`] if no window is open.
 #[must_use]
 pub fn pump_notifications() -> Vec<NotificationDelivery> {
     let Some(services) = process_app::services() else {
@@ -671,10 +603,8 @@ pub fn pump_notifications() -> Vec<NotificationDelivery> {
     out
 }
 
-/// Keep deliveries a loop could not run - it has no window right now (the
-/// last one closed, a tray-only phase) - until the next pump that has one.
-/// Bounded: beyond the queue's limit the oldest waiting ones stay and the
-/// newest are dropped, with a warning.
+/// Defers deliveries until a window is available (drops newest with a warning if bounded
+/// capacity is exceeded).
 pub fn defer_deliveries(deliveries: Vec<NotificationDelivery>) {
     let count = deliveries.len();
     let mut dropped = 0usize;
@@ -699,10 +629,8 @@ pub fn defer_deliveries(deliveries: Vec<NotificationDelivery>) {
     }
 }
 
-/// Is a notification outstanding, or a request / event waiting? (The Linux
-/// loops no longer bound their park on this: the server's signals arrive on
-/// the D-Bus socket, which is in their wait set through `desktop::loop_waker`,
-/// and `loop_waker::must_not_park` covers a queued request or event.)
+/// Returns `true` if notifications, requests, or events need polling (Linux run loops
+/// monitor the D-Bus socket and `loop_waker::must_not_park` instead).
 #[must_use]
 pub fn needs_polling() -> bool {
     let live = SERVICE
@@ -731,15 +659,9 @@ pub fn shutdown() {
     });
 }
 
-/// Run routed notification callbacks against `window`.
-///
-/// The SAME path a tray menu item's callback takes: `invoke_menu_callback`
-/// builds the `CallbackInfo`, hands over the notification's `RefAny`, applies
-/// whatever the callback changed and asks for a rebuild. The event is
-/// installed for the call so the callback can read it with
-/// `CallbackInfo::get_notification_event`. Returns whether anything asked for
-/// a repaint; the caller owns that decision (`request_redraw` is not on the
-/// `PlatformWindow` trait).
+/// Executes routed notification callbacks against `window` via `invoke_menu_callback`
+/// with `CallbackInfo::get_notification_event` populated; returns whether a repaint was
+/// requested (callers trigger redraw because `request_redraw` is outside `PlatformWindow`).
 pub(crate) fn invoke_deliveries<W: crate::desktop::shell2::common::event::PlatformWindow>(
     window: &mut W,
     deliveries: Vec<NotificationDelivery>,
@@ -787,10 +709,8 @@ fn cap(available: bool, backend: String, reason: String) -> PlatformCapability {
     }
 }
 
-/// Whether the process asks for the headless backend (`AZ_BACKEND=headless`), read now through the
-/// one process reader: the one question put to the process outside an app's settings, for an app
-/// that probes before `App::create` has read its environment. A probe after it is answered by the
-/// switch `App::create` set.
+/// Queries the process environment directly for `AZ_BACKEND=headless` when probing
+/// before `App::create` has initialized `HEADLESS`.
 fn headless_asked_of_the_process() -> bool {
     let shell = crate::desktop::shell_settings::ShellSettings::from_lookup(
         &crate::env::ProcessEnv::new(),
@@ -800,15 +720,11 @@ fn headless_asked_of_the_process() -> bool {
     )
 }
 
-/// `PlatformCapability::notifications()`: can this process show a native
-/// notification, through which backend, and if not, why. Non-destructive: it
-/// never starts the backend (on macOS it must not even touch
-/// `UNUserNotificationCenter` before the bundle check has passed).
+/// Probes `PlatformCapability::notifications()` non-destructively without starting any
+/// backend (on macOS, avoids touching `UNUserNotificationCenter` before bundle checks pass).
 #[must_use]
 pub fn probe() -> PlatformCapability {
-    // `AZ_BACKEND=headless`: `App::create` sets the switch from the app's settings. An app that
-    // probes while it builds its state - BEFORE `App::create`, when there are no settings yet
-    // (AzClock's `ClockApp::new`) - is told by the process itself (`headless_asked_of_the_process`).
+    // Check process env directly if probing before `App::create` initializes `HEADLESS`.
     if HEADLESS.load(Ordering::Relaxed) || headless_asked_of_the_process() {
         return cap(
             false,

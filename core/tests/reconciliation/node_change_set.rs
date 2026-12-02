@@ -1,7 +1,4 @@
-// Tests for NodeChangeSet bitflags and compute_node_changes()
-//
-// Verifies that field-by-field comparison of two NodeData instances
-// produces the correct NodeChangeSet flags.
+// Tests for NodeChangeSet bitflags and compute_node_changes() field-by-field diffs.
 
 use azul_core::{
     diff::{compute_node_changes, NodeChangeSet},
@@ -15,9 +12,7 @@ fn ncs(bits: u32) -> NodeChangeSet {
     NodeChangeSet { bits }
 }
 
-// =========================================================================
-// BASIC: empty / identity comparisons
-// =========================================================================
+// Basic empty / identity comparisons
 
 #[test]
 fn identical_divs_produce_empty_changeset() {
@@ -49,9 +44,7 @@ fn empty_changeset_is_visually_unchanged() {
     assert!(!cs.needs_paint());
 }
 
-// =========================================================================
 // TEXT_CONTENT flag
-// =========================================================================
 
 #[test]
 fn text_change_sets_text_content_flag() {
@@ -101,9 +94,7 @@ fn text_nonempty_to_empty_sets_flag() {
     assert!(cs.contains(NodeChangeSet::TEXT_CONTENT));
 }
 
-// =========================================================================
 // NODE_TYPE_CHANGED flag
-// =========================================================================
 
 #[test]
 fn div_to_span_sets_node_type_changed() {
@@ -137,9 +128,7 @@ fn node_type_changed_needs_layout() {
     assert!(ncs(NodeChangeSet::NODE_TYPE_CHANGED).needs_layout());
 }
 
-// =========================================================================
 // IDS_AND_CLASSES flag
-// =========================================================================
 
 #[test]
 fn adding_class_sets_ids_and_classes_flag() {
@@ -186,9 +175,7 @@ fn ids_and_classes_needs_layout() {
     assert!(ncs(NodeChangeSet::IDS_AND_CLASSES).needs_layout());
 }
 
-// =========================================================================
 // INLINE_STYLE_LAYOUT / INLINE_STYLE_PAINT flags
-// =========================================================================
 
 #[test]
 fn adding_layout_css_sets_inline_style_layout_flag() {
@@ -225,9 +212,7 @@ fn changing_width_sets_layout_flag() {
     );
 }
 
-// =========================================================================
 // STYLED_STATE flag
-// =========================================================================
 
 #[test]
 fn hover_change_sets_styled_state_flag() {
@@ -270,9 +255,7 @@ fn styled_state_is_paint_only() {
     );
 }
 
-// =========================================================================
-// CONTENTEDITABLE / TAB_INDEX flags
-// =========================================================================
+// `CONTENTEDITABLE` / `TAB_INDEX` flags
 
 #[test]
 fn contenteditable_change_sets_flag() {
@@ -296,9 +279,7 @@ fn tab_index_change_sets_flag() {
     assert!(cs.contains(NodeChangeSet::TAB_INDEX));
 }
 
-// =========================================================================
-// CALLBACKS flag
-// =========================================================================
+// `CALLBACKS` flag
 
 #[test]
 fn callbacks_flag_is_nonvisual() {
@@ -311,9 +292,7 @@ fn callbacks_flag_is_nonvisual() {
     assert!(!cs.needs_paint());
 }
 
-// =========================================================================
-// COMPOSITE mask tests
-// =========================================================================
+// Composite mask tests
 
 #[test]
 fn affects_layout_mask_includes_all_layout_flags() {
@@ -358,9 +337,7 @@ fn combined_flags_bitwise_or() {
     assert!(cs.needs_paint()); // STYLED_STATE is paint
 }
 
-// =========================================================================
-// MULTIPLE CHANGES: ensure compute_node_changes reports all diffs
-// =========================================================================
+// Multiple combined changes
 
 #[test]
 fn multiple_changes_combined() {
@@ -392,10 +369,7 @@ fn type_and_class_change_combined() {
     b.add_class(AzString::from("highlight"));
     let cs = compute_node_changes(&a, &b, None, None);
     assert!(cs.contains(NodeChangeSet::NODE_TYPE_CHANGED));
-    // Note: when NODE_TYPE_CHANGED is set, the implementation may
-    // skip further field comparisons (since the node type is different,
-    // a full relayout is needed anyway). So IDS_AND_CLASSES may or
-    // may not be set.
-    // Just verify that the overall changeset needs layout.
+    // When NODE_TYPE_CHANGED is set, remaining field checks may be skipped because a full
+    // relayout is already required; assert only that needs_layout() holds.
     assert!(cs.needs_layout());
 }

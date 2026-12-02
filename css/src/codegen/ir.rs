@@ -1,43 +1,9 @@
-//! The language-neutral IR every printer consumes.
+//! Language-neutral construction IR consumed by all codegen backends.
 //!
-//! An [`Expr`] describes *how to construct a value through the azul bindings*,
-//! in api.json vocabulary (class names without the `Az` prefix, `snake_case`
-//! method names). It is produced exactly once, by [`super::lower`], and each
-//! language printer only decides how to *spell* the six node kinds:
-//!
-//! | node | api.json concept | C spelling (for orientation) |
-//! |---|---|---|
-//! | [`Expr::Call`] | a static constructor (`PixelValue::px`) | `AzPixelValue_px(10.0f)` |
-//! | [`Expr::Variant`] | an enum variant (`LayoutWidth::Px(..)`) | `AzLayoutWidth_px(..)` |
-//! | [`Expr::Struct`] | a struct literal (`ColorU { r, g, b, a }`) | `(AzColorU){ .r = .. }` |
-//! | [`Expr::Vec`] | an `XxxVec` built from items | `AzXxxVec_copyFromPtr(..)` |
-//! | [`Expr::Str`] | an api.json `String` | `AzString_copyFromBytes(..)` |
-//! | [`Expr::Int`] / [`Expr::Float`] / [`Expr::Bool`] | primitives | `255`, `10.0f`, `true` |
-//!
-//! [`Expr::Unsupported`] marks a value the bindings cannot express (a
-//! `FontRef`, a `BoxOrStatic` payload without a constructor); printers emit it
-//! as a comment and the containing list skips the element.
-//!
-//! A [`Module`] is a list of named [`Item`]s (one per style / stylesheet); the
-//! printers turn each into a function (or the language's closest equivalent)
-//! returning the value.
-//!
-//! **DOM construction** (`AzBuilder`'s "Subtree → code" / "Component → code",
-//! lowered in `azul_core::codegen::dom`) adds four node kinds:
-//!
-//! | node | api.json concept | C spelling |
-//! |---|---|---|
-//! | [`Expr::Method`] | a by-value `self` method (`Dom.with_child`) | `AzDom_withChild(dom, child)` |
-//! | [`Expr::Param`] | a parameter of the item's function (a native string) | `AzString_copyFromBytes((const uint8_t*)text, 0, strlen(text))` |
-//! | [`Expr::Concat`] | a `String` joined from literals and parameters | a helper call |
-//! | [`Expr::ItemCall`] | a call of another item of the module (a component's render function) | `render_card("Hi", title)` |
-//!
-//! and an [`Item`] may take typed [`ItemParam`]s; a [`Module`] may describe an
-//! app ([`AppSpec`]: `emit_project_files` then writes a program that opens a
-//! window) or a component library ([`LibrarySpec`]: the printers that can
-//! write the registration append it). A printer that cannot spell these
-//! reports it through `ExprSyntax::dom_limitation` instead of printing wrong
-//! code.
+//! Represents value construction in `api.json` vocabulary (`Expr`: calls, variants, structs,
+//! vecs, strings, primitives, plus `Unsupported` holes) and DOM/app/component modules
+//! (`Module`, `Item`, `AppSpec`, `LibrarySpec`, with `Expr::Method` / `Param` / `Concat` /
+//! `ItemCall`). Printers report unsupported DOM features via `ExprSyntax::dom_limitation`.
 
 use alloc::{
     format,
@@ -130,15 +96,14 @@ pub enum EnumShape {
     /// function per variant: `Az<Enum>_<lowerCamelVariant>(payload)`
     /// (`AzLayoutWidth_px(AzPixelValue)`).
     Tagged,
-    /// A tagged union whose variant constructor is SHADOWED by a hand-written
-    /// api.json constructor of the same C name (only `CssProperty` has these:
+    /// A tagged union whose variant constructor is shadowed by a hand-written
+    /// api.json constructor of the same C name (`CssProperty` only: e.g.
     /// `AzCssProperty_width` takes a `LayoutWidth`, not a `LayoutWidthValue`).
-    /// The lowering avoids producing these where it can.
+    /// Lowering avoids producing this shape when possible.
     TaggedShadowed,
-    /// A monomorphized generic, e.g. `LayoutWidthValue` =
-    /// `CssPropertyValue<LayoutWidth>`: a tagged union with NO constructor
-    /// functions in the C ABI (C needs a compound literal). `base` is the
-    /// generic's api.json name, `arg` the type argument.
+    /// A monomorphized generic (e.g. `LayoutWidthValue` = `CssPropertyValue<LayoutWidth>`),
+    /// which has no constructor functions in the C ABI and requires a compound literal.
+    /// `base` is the generic's api.json name and `arg` is the type argument.
     Generic {
         base: &'static str,
         arg: &'static str,
@@ -205,17 +170,14 @@ pub enum Expr {
     /// An api.json `String` joined from its parts, each an [`Expr::Str`] or
     /// an [`Expr::Param`] (a template text like `"by {author}"`).
     Concat(Vec<Expr>),
-    /// A call of another item of the SAME module by its name, one argument
-    /// per parameter of that item, in order: a component instance calling
-    /// the component's render function (component boundaries stay calls,
-    /// nothing is inlined). Every argument is a `String` parameter's value,
-    /// passed as the language's NATIVE string (what the callee's parameter
-    /// takes): an [`Expr::Str`], a caller's [`Expr::Param`] or an
-    /// [`Expr::Concat`] of both. The callee returns the item's type.
+    /// Calls another item in the same module by name with one argument per
+    /// parameter (preserving component render boundaries). Each argument is
+    /// passed as the language's native string (`Expr::Str`, `Expr::Param`, or
+    /// `Expr::Concat`); returns the item's type.
     ItemCall {
         item: Ident,
-        /// The callee's parameter names, one per argument (the languages
-        /// with labelled / named arguments pass them by name).
+        /// The callee's parameter names, one per argument (for languages
+        /// with labeled / named arguments).
         params: Vec<Ident>,
         args: Vec<Expr>,
     },

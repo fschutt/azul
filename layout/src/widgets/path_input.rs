@@ -64,6 +64,16 @@ static FIELD_BOX_BASE: &[CssPropertyWithConditions] = &[
 ];
 
 /// Callback invoked with the new path: typed into the field, or picked.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated file system path string (for example `"/Users/demo/notes.txt"`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type PathInputOnChangeCallbackType = extern "C" fn(RefAny, CallbackInfo, AzString) -> Update;
 impl_widget_callback!(
     PathInputOnChange,
@@ -102,8 +112,7 @@ pub struct PathInput {
     pub accessibility_name: AzString,
     /// Hears the new path.
     pub on_change: OptionPathInputOnChange,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Explicit widget theme (`with_theme`), or `None` to follow the app theme.
     pub theme: OptionUiTheme,
     /// Whether Browse picks a folder (the default) or a file.
     pub directory: bool,
@@ -111,6 +120,14 @@ pub struct PathInput {
 
 impl PathInput {
     /// A folder field holding `path`, with "Browse..." beside it.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `PathInput` instance ready for configuration or use.
     #[must_use]
     pub fn create(path: AzString) -> Self {
         Self {
@@ -130,7 +147,7 @@ impl PathInput {
         self.placeholder = placeholder;
     }
 
-    /// [`Self::set_placeholder`] for the builder chain.
+    /// Builder method for `set_placeholder`.
     #[must_use]
     pub fn with_placeholder(mut self, placeholder: AzString) -> Self {
         self.set_placeholder(placeholder);
@@ -142,7 +159,7 @@ impl PathInput {
         self.browse_label = label;
     }
 
-    /// [`Self::set_browse_label`] for the builder chain.
+    /// Builder method for `set_browse_label`.
     #[must_use]
     pub fn with_browse_label(mut self, label: AzString) -> Self {
         self.set_browse_label(label);
@@ -154,7 +171,7 @@ impl PathInput {
         self.dialog_title = title;
     }
 
-    /// [`Self::set_dialog_title`] for the builder chain.
+    /// Builder method for `set_dialog_title`.
     #[must_use]
     pub fn with_dialog_title(mut self, title: AzString) -> Self {
         self.set_dialog_title(title);
@@ -166,7 +183,7 @@ impl PathInput {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -178,7 +195,7 @@ impl PathInput {
         self.directory = directory;
     }
 
-    /// [`Self::set_directory`] for the builder chain.
+    /// Builder method for `set_directory`.
     #[must_use]
     pub const fn with_directory(mut self, directory: bool) -> Self {
         self.set_directory(directory);
@@ -186,6 +203,11 @@ impl PathInput {
     }
 
     /// The callback that hears the new path.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `PathInputOnChangeCallback` invoked by `PathInput::set_on_change` (`PathInputOnChangeCallback` callback wrapper).
     pub fn set_on_change<C: Into<PathInputOnChangeCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_change = Some(PathInputOnChange {
             refany: data,
@@ -194,7 +216,16 @@ impl PathInput {
         .into();
     }
 
-    /// [`Self::set_on_change`] for the builder chain.
+    /// Builder method for `set_on_change`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `PathInputOnChangeCallback` invoked by `PathInput::with_on_change` (`PathInputOnChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `PathInput` with `on change` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_change<C: Into<PathInputOnChangeCallback>>(
         mut self,
@@ -210,7 +241,7 @@ impl PathInput {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -226,6 +257,10 @@ impl PathInput {
     }
 
     /// The widget's DOM.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `PathInput::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let look = dialog_kit::look_for(self.theme);

@@ -1,31 +1,14 @@
-//! macOS clipboard transport: `NSPasteboard` ⇄ [`ClipboardPayload`].
+//! macOS clipboard transport between `NSPasteboard` and [`ClipboardPayload`].
 //!
-//! Transport only — this module knows about pasteboard items, types and byte
-//! counts, and nothing about what any of those bytes mean. The formats live in
-//! `rich-clipboard`, reached through `shell2/common/clipboard.rs`.
+//! Reads and writes `pasteboardItems` (not the pasteboard-level `types` /
+//! `dataForType:` API, which only reaches the first item and drops additional
+//! items in multi-file copies). Format decoding/encoding lives in `rich-clipboard`
+//! via `shell2/common/clipboard.rs`.
 //!
-//! Written against `objc2-app-kit`, whose `generalPasteboard` / `types` /
-//! `pasteboardItems` / `dataForType:` bindings are all safe, so there is no
-//! `unsafe` here at all. (The `objc` 0.2 version this replaced needed a
-//! `transmute` of a `&Class` to get `readObjectsForClasses:` to typecheck.)
-//!
-//! # Four things about `NSPasteboard` that are easy to get wrong
-//!
-//! * **A pasteboard holds *items*, not formats.** `-[NSPasteboard types]` is the union of every
-//!   item's types and `-[NSPasteboard dataForType:]` only reaches the *first* item offering that
-//!   type. Copy three files in Finder and the pasteboard holds three items each carrying one
-//!   `public.file-url`; the pasteboard-level API shows one URL and silently drops the other two.
-//!   [`read_payload`] therefore walks `-pasteboardItems` and records which item each representation
-//!   came from.
-//! * **Types are promises.** `dataForType:` returns nil for a type that is genuinely on offer when
-//!   the owning application declared it lazily and then declined — Safari advertises
-//!   `com.apple.linkpresentation.metadata` and never provides it. Skipped, not an error.
-//! * **Every modern UTI has a byte-identical legacy twin** (`public.rtf` and `NeXT Rich Text Format
-//!   v1.0 pasteboard type`, and six more). The registry resolves both to one `Flavor`, so a payload
-//!   carrying both would decode everything twice — [`read_payload`] drops the second spelling.
-//! * **Ask the size before copying.** The bytes are already resident and owned by the pasteboard
-//!   server, so `-[NSData length]` costs nothing and happens *before* `to_vec()`. A flavor past the
-//!   cap is skipped and the decode falls through to the next-best one.
+//! Notable AppKit quirks handled here: lazy promises where `dataForType:`
+//! returns nil are skipped; modern UTIs and their legacy twins resolve to the
+//! same `Flavor` so per-item dedup drops duplicate spellings; and `-[NSData length]`
+//! is checked before copying bytes so oversized flavors are skipped cheaply.
 
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem};
@@ -35,19 +18,12 @@ use rich_clipboard::{ClipboardItem, ClipboardPayload, Flavor, Platform};
 use super::super::common::{clipboard::MAX_FLAVOR_BYTES, debug_server::LogCategory};
 use crate::log_warn;
 
-/// Read every flavor on the general pasteboard.
-///
-/// `None` for an empty or unreachable pasteboard. An empty payload is reported
-/// as `None` too: "the clipboard offered nothing we could read" and "there is
-/// no clipboard" are the same thing to a paste.
+/// Read every flavor on the general pasteboard, returning `None` if empty or unreachable.
 pub fn read_payload() -> Option<ClipboardPayload> {
     let pasteboard = NSPasteboard::generalPasteboard();
     let mut payload = ClipboardPayload::new(Platform::MacOs);
 
-    // Items, not the pasteboard-level API: see the module docs. Walked even
-    // for a single item, so a one-file copy and a three-file copy take the
-    // same code path rather than differing in a way only multi-select
-    // exercises.
+    // Walk `pasteboardItems` even for single-item copies to keep one code path.
     let items = pasteboard.pasteboardItems()?;
     for (index, item) in items.iter().enumerate() {
         read_item(&item, index, &mut payload);
@@ -58,10 +34,8 @@ pub fn read_payload() -> Option<ClipboardPayload> {
 
 /// Every representation of one pasteboard item, deduped by resolved flavor.
 fn read_item(item: &NSPasteboardItem, index: usize, payload: &mut ClipboardPayload) {
-    // Which flavors this ITEM has already contributed. Per-item, not
-    // per-payload: three Finder items each offering `public.file-url` are
-    // three files and all three must survive — it is one item offering the
-    // same flavor under two spellings that is the duplicate.
+    // Deduplicate per item rather than across the whole payload so multi-item
+    // copies (such as multiple `public.file-url` items) keep every item.
     let mut seen: Vec<String> = Vec::new();
 
     for ty in item.types().iter() {
@@ -96,13 +70,10 @@ fn flavor_key(flavor: Flavor<'_>, native: &str) -> String {
     }
 }
 
-/// Copy an `NSData` out, refusing one that is over the cap.
+/// Copy an `NSData` out unless its byte length exceeds the per-flavor cap.
 ///
-/// The length check is the whole point of doing this here rather than at
-/// `to_vec()`: on macOS the size is knowable exactly and for free before any
-/// copy happens, so an oversize flavor costs nothing at all. Skipping it lets
-/// the decode fall through to the next-best flavor — a 400 MB TIFF goes and
-/// the plain text alongside it stays.
+/// Checking `NSData::length` before `to_vec()` avoids allocating oversized
+/// representations and lets decoding fall through to smaller flavors.
 fn take_bytes(data: &NSData, native: &str) -> Option<Vec<u8>> {
     let len = data.len() as u64;
     if len > MAX_FLAVOR_BYTES {
@@ -116,24 +87,15 @@ fn take_bytes(data: &NSData, native: &str) -> Option<Vec<u8>> {
     Some(data.to_vec())
 }
 
-/// Publish a payload to the general pasteboard.
+/// Publish a payload to the general pasteboard, creating one `NSPasteboardItem` per item index.
 ///
-/// One `NSPasteboardItem` per [`ClipboardItem::item`] index, which is the only
-/// way to say "these four files" on a pasteboard — an item advertising
-/// `public.file-url` four times is one file advertised four times, and a reader
-/// using `-[NSPasteboard dataForType:]` would see the first.
-///
-/// `false` unless the pasteboard accepted at least one item: `CutToClipboard`
-/// gates the deletion of the user's selected text on this.
+/// Returns `false` if empty or rejected (`CutToClipboard` gates text deletion on this).
 pub fn write_payload(payload: &ClipboardPayload) -> bool {
     if payload.is_empty() {
         return false;
     }
-    // Build every item first, then publish them in ONE `writeObjects:`. That
-    // is the documented usage and it does not depend on whether repeated
-    // calls append to or replace the pasteboard's items — a distinction the
-    // bindings do not state and which decides whether a three-file copy ends
-    // up as three files or as one.
+    // Publish all items in a single `writeObjects:` call so multi-item payloads
+    // are written atomically as separate pasteboard items.
     let objects: Vec<_> = pasteboard_items(payload)
         .into_iter()
         .map(ProtocolObject::from_retained)
@@ -148,8 +110,7 @@ pub fn write_payload(payload: &ClipboardPayload) -> bool {
     }
 
     let pasteboard = NSPasteboard::generalPasteboard();
-    // `clearContents` invalidates the previous owner and bumps the change
-    // count; nothing may be written before it.
+    // `clearContents` invalidates the previous owner and bumps the change count.
     pasteboard.clearContents();
     let written = pasteboard.writeObjects(&NSArray::from_retained_slice(&objects));
     if !written {
@@ -162,12 +123,8 @@ pub fn write_payload(payload: &ClipboardPayload) -> bool {
     written
 }
 
-/// The pasteboard items of `payload`: one per [`ClipboardItem::item`] index,
-/// its representations in the payload's order (`encode` emits the best
-/// flavour first, and a reader may take the first type it recognises). What
-/// a copy writes to the general pasteboard and what a drag out of the window
-/// carries (`os_drag`). An item nothing could be set on is left out: it
-/// would advertise no types at all.
+/// Build `NSPasteboardItem` objects grouped by item index in representation order
+/// (`os_drag` shares this helper; items with zero representations are omitted).
 pub(super) fn pasteboard_items(
     payload: &ClipboardPayload,
 ) -> Vec<objc2::rc::Retained<NSPasteboardItem>> {
@@ -196,12 +153,7 @@ pub(super) fn pasteboard_items(
     items
 }
 
-/// Read the pasteboard as plain text.
-///
-/// Kept for the callers that only ever wanted a string (the debug server, the
-/// E2E harness). Goes through the payload path so a pasteboard offering only
-/// RTF or HTML still answers — the old `readObjectsForClasses:[NSString]`
-/// implementation returned nil for those.
+/// Read the pasteboard as plain text via [`read_payload`] (supports RTF/HTML fallbacks).
 pub fn get_clipboard_content() -> Option<String> {
     let payload = read_payload()?;
     rich_clipboard::decode_payload(&payload)
@@ -243,11 +195,7 @@ impl core::fmt::Display for ClipboardError {
 mod tests {
     use super::*;
 
-    /// Two spellings of ONE flavor on one item are one flavor. Every modern
-    /// UTI has a byte-identical legacy twin on a real pasteboard, and carrying
-    /// both means decoding the same bytes twice.
-    ///
-    /// NEGATIVE CONTROL: drop the `seen` check in `read_item`.
+    /// Modern UTIs and their legacy twins on the same item share one dedupe key.
     #[test]
     fn legacy_uti_twins_share_one_key() {
         let modern = Flavor::from_uti("public.rtf");
@@ -260,11 +208,7 @@ mod tests {
         );
     }
 
-    /// Two flavors nothing recognises must NOT dedupe against each other —
-    /// they are both `Flavor::Other`, and keying on the variant alone would
-    /// drop the second private format a source offered.
-    ///
-    /// NEGATIVE CONTROL: return `format!("{known:?}")` for `Other` too.
+    /// Distinct `Flavor::Other` UTIs retain their native type names so they do not collide.
     #[test]
     fn unrecognised_flavors_keep_their_own_identity() {
         let a = "com.example.private-one";
@@ -275,9 +219,7 @@ mod tests {
         );
     }
 
-    /// A multi-file selection is N pasteboard ITEMS, and the grouping in
-    /// `write_payload` is what preserves that. One item offering
-    /// `public.file-url` three times would be one file advertised three times.
+    /// Multi-item payloads group into one `NSPasteboardItem` per item index.
     #[test]
     fn a_file_list_encodes_to_one_item_per_file() {
         let files = rich_clipboard::FileList::of_paths(["/tmp/a.txt", "/tmp/b.txt", "/tmp/c.txt"]);

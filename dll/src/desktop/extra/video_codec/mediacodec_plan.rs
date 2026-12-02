@@ -106,10 +106,8 @@ pub(super) const fn describe_status(code: i32) -> &'static str {
     }
 }
 
-/// Whether a codec of this name runs on the CPU. Android's own rule (`MediaCodecInfo`'s
-/// `isSoftwareOnly`): the codecs Google ships (`c2.android.*`, `c2.google.*`, `OMX.google.*`) are
-/// software, and so is a name that is neither a Codec2 nor an OMX one; the vendors' software
-/// codecs say so in the name (`OMX.SEC.avc.sw.dec`, `...swdec`).
+/// Returns `true` if `name` identifies a software codec per Android's `MediaCodecInfo::isSoftwareOnly`
+/// rule (`c2.android.*`, `c2.google.*`, `OMX.google.*`, `.sw`/`swdec`/`swenc`, or non-OMX/C2).
 pub(super) fn is_software_codec(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     if lower.starts_with("arc.") {
@@ -125,9 +123,8 @@ pub(super) fn is_software_codec(name: &str) -> bool {
         || lower.contains("swenc")
 }
 
-/// How the engine names itself in a capability and a log line: the codec's name and whether it is
-/// hardware or software. Below Android 9 the NDK cannot say the name (`AMediaCodec_getName` is
-/// API 28), and then neither whether it is hardware.
+/// Formats the capability/log label (`MediaCodec (<name>, hardware|software)`); requires Android 9+
+/// (API 28) for `AMediaCodec_getName`.
 pub(super) fn engine_label(name: Option<&str>) -> String {
     match name {
         Some(name) => format!(
@@ -228,24 +225,20 @@ impl EncoderConfig {
     }
 }
 
-/// The input colour formats an encoder is tried with, in the order of preference: NV12
-/// (`COLOR_FormatYUV420SemiPlanar`), I420 (`COLOR_FormatYUV420Planar`), then the flexible format
-/// (read as I420, the layout most codecs give it).
+/// Encoder input color formats in preference order: NV12 (`COLOR_FormatYUV420SemiPlanar`), I420
+/// (`COLOR_FormatYUV420Planar`), then flexible format (read as I420).
 pub(super) const ENCODER_INPUT_FORMATS: [i32; 3] = [21, 19, 0x7F42_0888];
 
-/// The output colour formats a decoder is asked for, in the order of preference: NV12 (21), I420
-/// (19), then none (the codec's own, which is the flexible format that only an `image-data` can
-/// read). A Codec2 decoder gives the client the layout it asked for; a hardware decoder gives
-/// NV12; the old software decoders (`OMX.google.*`) only I420. The first the codec configures
-/// and starts with is used.
+/// Decoder output color formats in preference order: NV12 (21), I420 (19), then codec-default
+/// flexible format (`image-data` readable).
 pub(super) const DECODER_OUTPUT_HINTS: [Option<i32>; 3] = [Some(21), Some(19), None];
 
-/// What to do after a codec call failed.
+/// Recovery action after a codec call fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Recovery {
     /// Make the codec again: the next picture goes to a new one.
     Remake,
-    /// The codec failed too often in a row: stay closed, answer nothing.
+    /// Exceeded consecutive failures; remain closed without returning frames.
     GiveUp,
 }
 
@@ -265,8 +258,7 @@ pub(super) struct Said {
 }
 
 impl Said {
-    /// Whether `line` is new, and so is to be said now. After [`MAX_SAID`] different lines
-    /// nothing new is said.
+    /// Records `line` and returns `true` if unseen, capping distinct logged lines at [`MAX_SAID`].
     pub(super) fn is_new(&mut self, line: &str) -> bool {
         if self.lines.iter().any(|said| said == line) || self.lines.len() >= MAX_SAID {
             return false;

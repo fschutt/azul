@@ -1,17 +1,13 @@
-//! What the Android event loop does in a given lifecycle state.
+//! Android event loop frame-work state machine.
 //!
-//! `android-activity` delivers ONE event per `poll_events` call, and the loop body runs after every
-//! one of them. The first event of a launch is `Start`, then `Resume`, and only then `InitWindow`
-//! with the surface and its size. The body used to lay out as soon as a regeneration was queued,
-//! which is from the very first iteration on: the app's layout callback was first called at the
-//! default window size and 96 dpi, a first layout nobody ever saw (a second on the emulator), and
-//! the pixmap it rendered had the wrong size when the real one arrived. The state machine here is the
-//! one place that says when the loop may do frame work.
+//! `android-activity` emits one event per `poll_events` call (`Start`, `Resume`,
+//! then `InitWindow` with the surface). This module gates layout and rendering until
+//! a surface exists so initial frames use the real surface size and DPI.
 
 /// What an iteration of the loop does for the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameWork {
-    /// Nothing: no surface, or nothing changed.
+    /// Idle: no surface or no pending frame work.
     Nothing,
     /// Run the app's layout callback and the solve, and paint.
     Regenerate,
@@ -19,12 +15,9 @@ pub enum FrameWork {
     Repaint,
 }
 
-/// The frame work of one iteration.
+/// Determines frame work for a loop iteration.
 ///
-/// - No surface (before `InitWindow`, or after `TerminateWindow` while the activity is in the
-///   background): nothing, and the requests stay queued. The window's size and density are what the
-///   first pass has to see; a window nobody can see needs no layout.
-/// - A queued regeneration wins over a queued repaint: it paints on its way through.
+/// Defers queued work while no surface exists; a pending regeneration takes precedence over a repaint.
 #[must_use]
 pub const fn frame_work(has_surface: bool, regeneration_pending: bool, needs_rerender: bool) -> FrameWork {
     if !has_surface {
@@ -43,9 +36,7 @@ pub const TRIM_MEMORY_RUNNING_LOW: i32 = 10;
 /// `ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN`: the app's UI is no longer visible.
 pub const TRIM_MEMORY_UI_HIDDEN: i32 = 20;
 
-/// What to give back for an `onTrimMemory(level)` (NativeActivity forwards only `onLowMemory` to native
-/// code: `am send-trim-memory RUNNING_CRITICAL`, the UI going hidden and the system's background levels
-/// never reached the shell; `AzulActivity.onTrimMemory` now queues them).
+/// Memory cleanup actions for `onTrimMemory(level)` (forwarded via `AzulActivity.onTrimMemory`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrimPlan {
     /// What the CPU backend keeps only to make frames cheaper (kept group surfaces, halos, the layered
@@ -55,13 +46,8 @@ pub struct TrimPlan {
     pub purge_allocator: bool,
 }
 
-/// The plan for `level` (the `TRIM_MEMORY_*` of `ComponentCallbacks2`, 5 .. 80):
-///
-/// - below `RUNNING_LOW` (5, `RUNNING_MODERATE`): nothing, the system only notes that it is a little
-///   short;
-/// - from `RUNNING_LOW` (10) on: the caches go (the next frames make again what they need);
-/// - from `UI_HIDDEN` (20) on (the app is no longer visible, then the background levels 40, 60, 80): the
-///   allocator purges as well.
+/// Maps `ComponentCallbacks2::TRIM_MEMORY_*` levels (5..=80) to cleanup actions:
+/// below `RUNNING_LOW` (10) is a no-op; `>= 10` clears caches; `>= UI_HIDDEN` (20) also purges the allocator.
 #[must_use]
 pub const fn trim_plan(level: i32) -> TrimPlan {
     TrimPlan {
@@ -83,10 +69,8 @@ pub enum Tell {
     WillTerminate,
 }
 
-/// What of the activity's coming and going the app has been told, so that what it hears holds in pairs: `Paused` once
-/// when it leaves (`onPause`; a surface lost without one tells it too, since the loop has seen `TerminateWindow` before
-/// `Pause`), `Resumed` only after a `Paused` (the `Resume` of the launch is no return), a second `Pause` says nothing new,
-/// `WillTerminate` once. `LowMemory` is said at every trim: what to drop is the app's to decide.
+/// Tracks activity pause/resume/terminate transitions so lifecycle events fire in valid pairs
+/// (`Paused` once on pause or surface loss, `Resumed` only after `Paused`, `WillTerminate` once).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AppPhase {
     paused: bool,

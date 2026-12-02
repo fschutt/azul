@@ -1,21 +1,8 @@
-//! The vsync tick's way from the `CVDisplayLink` thread onto the main thread.
+//! Delivers `CVDisplayLink` vsync ticks onto the macOS main thread.
 //!
-//! The display link fires on a thread of its own, sixty (or more) times a
-//! second while a window wants frames. The tick it triggers - deliver the
-//! frame a window owes (`mark_views_dirty_on_main`) - has to run on the main
-//! thread, because AppKit and the window state live there. [`deliver`] hands
-//! one tick over; [`install`] prepares the hand-over once, on the main thread,
-//! before the first display link starts.
-//!
-//! The ticks travel through one version-0 source of the main run loop, in the
-//! common modes. The run loop performs a signalled version-0 source at the
-//! start of every turn, before it waits for its timers and ports, so a tick
-//! runs before the next timer callback whatever the timers do. A block on the
-//! main dispatch queue runs only when a turn happens to take the queue's
-//! port; a frame timer whose callback takes longer than its interval (an
-//! animation step that lays the window out) is due on every turn and wins
-//! that race, and the ticks wait until the animation is over: the window lays
-//! itself out frame after frame with nothing new on the screen.
+//! Uses a signaled version-0 `CFRunLoopSource` registered on the main run loop in
+//! `kCFRunLoopCommonModes` ([`install`] / [`deliver`]), running at the start of every turn
+//! ahead of timers and dispatch queues so long frame timers cannot starve frame presentation.
 
 use core::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
@@ -88,8 +75,7 @@ extern "C" fn perform(_info: *mut c_void) {
     }
 }
 
-/// Prepares the hand-over: the main run loop's tick source. Main thread,
-/// before the first [`deliver`]; once is enough, later calls do nothing.
+/// Installs the main run loop tick source once before the first [`deliver`] call; subsequent calls are no-ops.
 pub fn install() {
     TICKS.get_or_init(|| {
         let mut context = CFRunLoopSourceContext {

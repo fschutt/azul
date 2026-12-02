@@ -1,11 +1,8 @@
-//! The mouse a touch phase makes. No device.
+//! Unit tests mapping Android touch phases to mouse effects (no device required).
 
 use super::*;
 
-/// A cancelled gesture releases the button over nothing: no node is clicked.
-///
-/// Mutation: `Cancel` treated as `Up` (the button comes up over the node under the finger: a click on
-/// whatever the finger was on when the system took the gesture over).
+/// A cancelled gesture releases the mouse button with `HitTest::Nowhere` so no node is clicked.
 #[test]
 fn a_cancelled_gesture_is_not_a_click() {
     let cancel = mouse_effect(Phase::Cancel, false);
@@ -24,8 +21,8 @@ fn the_first_finger_presses_and_the_last_one_releases() {
     assert_eq!(mouse_effect(Phase::Up, true).left_down, Some(false));
 }
 
-/// A second finger changes nothing for the mouse, and lifting a secondary finger is nothing to it;
-/// the PRIMARY lifting while others stay is a release.
+/// Secondary finger down/up events leave mouse button state unchanged; lifting the primary
+/// finger while secondary fingers remain releases the mouse button.
 #[test]
 fn only_the_primary_finger_presses_and_releases_the_mouse() {
     assert_eq!(mouse_effect(Phase::PointerDown, false).left_down, None);

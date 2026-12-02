@@ -17,11 +17,8 @@ use crate::{log_debug, log_error, log_info, log_trace, log_warn};
 /// When a menu item is clicked, its tag is pushed here and can be retrieved by the event loop
 static PENDING_MENU_ACTIONS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
-/// Process-global menu tag allocator. Tags used to be allocated from a
-/// PER-WINDOW counter starting at 1, so two windows assigned IDENTICAL tags
-/// to different callbacks — and since the pending-action queue is global,
-/// whichever window polled first could invoke the OTHER window's callback.
-/// Globally unique tags + per-window selective draining fix both halves.
+/// Process-global menu tag allocator so distinct windows never assign duplicate tags into the
+/// shared `PENDING_MENU_ACTIONS` queue (paired with per-window selective draining).
 static NEXT_MENU_TAG: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(1);
 
 /// Allocate `count` globally-unique consecutive tags, returning the first.
@@ -30,14 +27,9 @@ pub(crate) fn alloc_menu_tags(count: isize) -> isize {
     NEXT_MENU_TAG.fetch_add(count.max(1), std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Ivars type required by `define_class!` for `AzulMenuTarget`.
+/// Empty ivars type required by `define_class!` for `AzulMenuTarget`.
 ///
-/// No actual instance data is needed — the struct exists solely to satisfy
-/// the `#[ivars = ...]` requirement of the `define_class!` macro.
-///
-/// Stays `pub`: `define_class!` names it in the generated class's public
-/// interface, so the `unreachable_pub` suggestion (`pub(crate)`) turns into
-/// E0446 "crate-private type in public interface".
+/// Kept `pub` because `define_class!` names it in the generated class signature (avoiding E0446).
 #[allow(unreachable_pub)]
 pub struct AzulMenuTargetIvars {
     _private: u8,
@@ -74,20 +66,10 @@ define_class!(
                     Err(e) => log_warn!(LogCategory::Input, "[AzulMenuTarget] Menu action mutex poisoned: {}", e),
                 }
 
-                // WAKE THE EVENT LOOP. This action fires on the unwind of the
-                // menu's nested tracking run loop, which CONSUMED the click that
-                // chose the item — no NSEvent follows it. In the manual event
-                // loop (AppTerminationBehavior::EndProcess / ReturnToMain, the
-                // default) the queued tag is only drained by `drain_loop_work`,
-                // which runs when the loop iterates — so without a wake the
-                // selection's callback (and the repaint it asks for) waits for
-                // the NEXT unrelated event: the classic "the dropdown label
-                // updates only when I move the mouse". Post an app-defined
-                // NSEvent: it wakes both `runMode:beforeDate:` and
-                // `nextEventMatchingMask:`, forcing one full loop iteration.
-                // `process_event` routes unknown event types to a no-op arm, and
-                // under `NSApplication.run()` the event is simply discarded (the
-                // 33ms drain timer covers that mode), so posting is always safe.
+                // Post an app-defined NSEvent to wake the event loop: `menuItemAction:` runs
+                // as the menu tracking loop unwinds after consuming the click, so without a
+                // wake manual event loops wait until the next unrelated event to drain the tag.
+                // Safe under `NSApplication.run()` too (unknown event types are discarded).
                 if let Some(mtm) = MainThreadMarker::new() {
                     use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
                     use objc2_foundation::NSPoint;
@@ -148,12 +130,8 @@ pub(crate) fn take_pending_menu_actions() -> Vec<isize> {
         .unwrap_or_default()
 }
 
-/// Take only the pending actions whose tag `owns` recognises, leaving the
-/// rest queued for the window that actually owns them. With globally-unique
-/// tags this routes every action to its owning window regardless of which
-/// window polls first (the global drain invoked callbacks on the WRONG
-/// window when tags collided). The queue is capped so tags whose window
-/// closed can't accumulate forever.
+/// Drains pending actions whose tags match `owns`, leaving other windows' tags queued.
+/// Queue is capped so closed windows cannot leak tags indefinitely.
 pub(crate) fn take_pending_menu_actions_matching(owns: impl Fn(isize) -> bool) -> Vec<isize> {
     PENDING_MENU_ACTIONS
         .lock()
@@ -207,8 +185,7 @@ impl MenuState {
         let new_hash = menu.get_hash();
 
         if new_hash != self.current_hash {
-            // Menu changed, rebuild it. Seed the tag cursor from the GLOBAL
-            // allocator so tags are unique across windows (blocks of 4096).
+            // Rebuild menu with a fresh block of globally unique tags (4096 per window).
             self.next_tag = alloc_menu_tags(4096);
             let (ns_menu, command_map) = create_nsmenu(menu, &mut self.next_tag, mtm);
             self.ns_menu = Some(ns_menu);
@@ -220,19 +197,9 @@ impl MenuState {
         }
     }
 
-    /// Update the application menu bar if the user menu changed, returns true if recreated.
-    ///
-    /// Unlike `update_if_changed`, this builds a top-level menu *bar*: the standard
-    /// macOS application submenu (app name + Quit) is prepended as the first item
-    /// (macOS requires the first submenu of the main menu to be the application
-    /// menu), followed by the user's `menu_bar` items. Item callbacks are allocated
-    /// through the same `next_tag` counter as context menus so tags never collide.
-    ///
-    /// Compared by what the bar SHOWS (`Menu::get_structure_hash`): an app
-    /// builds its bar again in every layout pass with fresh callback data,
-    /// and installing a new `NSMenu` for that on every DOM rebuild made the
-    /// bar flicker while a slider was dragged. Same structure: the new
-    /// callbacks take over the existing items' tags, the `NSMenu` stays.
+    /// Updates the application menu bar if its visible structure (`Menu::get_structure_hash`)
+    /// changed, prepending the macOS app submenu. When structure matches across layout passes,
+    /// refreshes callbacks in place under existing tags so the `NSMenu` does not flicker.
     pub(crate) fn update_menubar_if_changed(&mut self, menu: &Menu, mtm: MainThreadMarker) -> bool {
         let new_hash = menu.get_structure_hash();
 
@@ -273,14 +240,8 @@ impl MenuState {
         self.command_map.get(&tag)
     }
 
-    /// Every tag this menu owns.
-    ///
-    /// Menu clicks land in one process-wide queue shared by every window's menu
-    /// bar and by the tray, and `take_pending_menu_actions_matching` needs an
-    /// ownership predicate to route them. Callers build that predicate from
-    /// this — asking `get_callback_for_tag(t).is_some()` would work too, but
-    /// only for items that HAVE a callback, so a separator or a callback-less
-    /// parent would leak into another owner's drain.
+    /// All tags owned by this menu, used to route clicks out of the shared queue (including
+    /// separators and callback-less items that `get_callback_for_tag` would miss).
     pub(crate) fn known_tags(&self) -> impl Iterator<Item = isize> + '_ {
         self.command_map.keys().copied()
     }
@@ -319,11 +280,7 @@ fn create_nsmenu(
     HashMap<isize, azul_core::menu::CoreMenuCallback>,
 ) {
     let ns_menu = NSMenu::new(mtm);
-    // `setEnabled:` below is a no-op while this is YES (the default): AppKit
-    // re-validates every item as the menu opens and overwrites whatever we set,
-    // so `MenuItemState::Disabled` / `Greyed` were silently ignored. Turning
-    // auto-enabling off makes the model authoritative, which is what a caller
-    // setting an explicit state means.
+    // Disable AppKit auto-enabling so explicit `Disabled`/`Greyed` states are honored.
     ns_menu.setAutoenablesItems(false);
     let mut command_map = HashMap::new();
 
@@ -339,13 +296,7 @@ fn create_nsmenu(
     (ns_menu, command_map)
 }
 
-/// Build the standard macOS application submenu (app name + "Quit <App>") and
-/// add it as the first item of `menubar`.
-///
-/// macOS requires the first submenu of the application's main menu to be the
-/// application menu; the OS substitutes the real process name for the (empty)
-/// title and renders the bold app-name leftmost item. We add an explicit
-/// "Quit" item wired to `terminate:` (Cmd+Q) so the app is always quittable.
+/// Prepends the required macOS application submenu (app name + Cmd+Q `terminate:`) to `menubar`.
 pub(crate) fn build_app_submenu(menubar: &NSMenu, mtm: MainThreadMarker) {
     let app_item = NSMenuItem::new(mtm);
     let app_menu = NSMenu::new(mtm);
@@ -366,13 +317,8 @@ pub(crate) fn build_app_submenu(menubar: &NSMenu, mtm: MainThreadMarker) {
     menubar.addItem(&app_item);
 }
 
-/// MWA-B14: the standard Edit menu with Cmd key equivalents. Items use
-/// nil-target STANDARD selectors (cut:/copy:/paste:/selectAll:/undo:/redo:)
-/// so they travel the responder chain and land in the content view's
-/// selector implementations — the arrangement macOS Services, dictation and
-/// key-equivalent dispatch all expect. This is the belt-and-braces half of
-/// MWA-A2's primary-modifier fix (D4): Cmd shortcuts work even when the
-/// keyboard path is bypassed by the system.
+/// Adds the standard Edit menu using nil-targeted responder-chain selectors (`cut:`, `copy:`,
+/// `paste:`, `selectAll:`, `undo:`, `redo:`) so Cmd shortcuts, Services, and dictation work.
 pub(crate) fn build_edit_submenu(menubar: &NSMenu, mtm: MainThreadMarker) {
     let edit_item = NSMenuItem::new(mtm);
     let edit_menu = NSMenu::new(mtm);
@@ -421,7 +367,7 @@ fn create_menubar_nsmenu(
 
     // First item MUST be the application menu on macOS.
     build_app_submenu(&menubar, mtm);
-    // MWA-B14: standard Edit menu always present (user menus follow it).
+    // Standard Edit menu always precedes user menus.
     build_edit_submenu(&menubar, mtm);
 
     // Then the user's menu_bar items become the remaining top-level menus.
@@ -477,20 +423,9 @@ pub(crate) fn build_menu_items(
                     );
                     menu_item.setSubmenu(Some(&submenu));
                 } else {
-                    // EVERY leaf gets a tag, a target and an action - not just
-                    // the ones carrying a Rust callback.
-                    //
-                    // AppKit disables any item whose target/action pair does not
-                    // resolve, so gating this on `callback.is_some()` greyed out
-                    // every callback-less item. That is fatal for the TRAY, whose
-                    // items are identified purely by tag: the click comes back as
-                    // `TrayEvent::menu_item(tag)` through the shared queue, and an
-                    // item with no tag can neither be delivered nor recognised as
-                    // one this tray owns.
-                    //
-                    // The callback map stays optional - an item without one simply
-                    // has no entry, and `get_callback_for_tag` returns None - but
-                    // the item is now clickable and identifiable either way.
+                    // Assign every leaf a tag, target, and action even without a Rust callback:
+                    // AppKit disables items without target/action, and tray menus identify items
+                    // solely by tag via `TrayEvent::menu_item(tag)`.
                     let tag = *next_tag;
                     *next_tag += 1;
                     menu_item.setTag(tag);

@@ -1,24 +1,11 @@
-//! The screen eyedropper behind `CallbackInfo::pick_screen_color`.
+//! Screen eyedropper behind `CallbackInfo::pick_screen_color`.
 //!
-//! Two ways to pick a pixel, chosen per platform by what the OS allows:
-//!
-//! - **The system sampler** where one exists: macOS's `NSColorSampler` shows the familiar magnifier
-//!   loupe and needs no screen-recording permission (`macos.rs`). The OS owns the UI; we only get
-//!   the answer.
-//!
-//! - **A screenshot shown in a fullscreen loupe window** everywhere else ([`loupe_window`]). The
-//!   screen is read ONCE - freely on X11 (`XGetImage` of the root) and Windows (`BitBlt` of the
-//!   screen DC); on Wayland through the desktop portal's `Screenshot` call, which is where the user
-//!   is asked for permission (the compositor shows its dialog; a refusal cancels the pick). The
-//!   frozen frame fills a borderless fullscreen window that therefore receives every pointer move
-//!   and the click - the one way to track the pointer on a display server that never reports it
-//!   outside your own surfaces. A magnifier (`MAGNIFY`x, `LOUPE_CELLS`x`LOUPE_CELLS` source pixels)
-//!   follows the pointer with the hex value; a click picks the pixel under it, Escape / right-click
-//!   cancels.
-//!
-//! The answer travels back through `azul_layout::managers::eyedropper`
-//! (routed by request id to the window that asked) and surfaces there as
-//! `EventType::ScreenColorPicked`.
+//! - macOS uses the system `NSColorSampler` loupe (requires no screen-recording permission).
+//! - X11 (`XGetImage`), Windows (`BitBlt`), and Wayland (desktop portal `Screenshot`) capture a
+//!   single screenshot into a borderless fullscreen loupe window (`loupe_window`) so pointer
+//!   motion and clicks are received everywhere; `MAGNIFY`x zoom and hex value follow the cursor,
+//!   clicking picks, and Escape/right-click cancels. Results return via
+//!   `azul_layout::managers::eyedropper` as `EventType::ScreenColorPicked`.
 
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -65,7 +52,7 @@ pub struct Screenshot {
 }
 
 impl Screenshot {
-    /// The colour of the physical pixel at (`x`, `y`), or `None` off-image.
+    /// Color of the physical pixel at `(x, y)`, or `None` if out of bounds.
     #[must_use]
     pub fn pixel(&self, x: i64, y: i64) -> Option<ColorU> {
         if x < 0 || y < 0 || x >= i64::from(self.width) || y >= i64::from(self.height) {
@@ -191,9 +178,8 @@ pub fn finish(channel: &EyedropperChannel, request_id: u64, color: Option<ColorU
     channel.push_result(EyedropperResult { request_id, color });
 }
 
-/// The magnifier's content: `LOUPE_CELLS`² source pixels around the pointer,
-/// each blown up to `MAGNIFY`² with a one-pixel grid, the centre cell
-/// outlined. Nearest-neighbour on purpose - a loupe shows PIXELS.
+/// Renders the magnifier image (`LOUPE_CELLS`x`LOUPE_CELLS` source pixels scaled by `MAGNIFY`
+/// using nearest-neighbor sampling with a 1 px grid and an outlined center cell).
 fn magnifier_image(shot: &Screenshot, cursor: LogicalPosition) -> Option<ImageRef> {
     let half = i64::from(LOUPE_CELLS / 2);
     #[allow(clippy::cast_possible_truncation)] // pixel coordinates
@@ -222,10 +208,10 @@ fn magnifier_image(shot: &Screenshot, cursor: LogicalPosition) -> Option<ImageRe
                     let on_ring =
                         is_centre && (dx == 0 || dy == 0 || dx == MAGNIFY - 1 || dy == MAGNIFY - 1);
                     let (r, g, b) = if on_ring {
-                        // White ring with a dark inner edge reads on any colour.
+                        // White ring with a dark inner edge stays legible over any color.
                         (255, 255, 255)
                     } else if on_grid {
-                        // A faint grid: the cell's colour darkened a little.
+                        // Faint grid line using a darkened cell color.
                         (
                             c.r.saturating_sub(c.r / 6),
                             c.g.saturating_sub(c.g / 6),
@@ -500,8 +486,7 @@ pub fn raw_image_to_rgba(img: &RawImage) -> Option<Vec<u8>> {
     (out.len() == n * 4).then_some(out)
 }
 
-/// BGRX / BGRA (little-endian 0x00RRGGBB words, what X11 and GDI hand out)
-/// to straight RGBA with alpha forced opaque.
+/// Converts BGRX/BGRA (`0x00RRGGBB` words from X11/GDI) to opaque RGBA8.
 #[must_use]
 pub fn bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bgra.len());
@@ -569,12 +554,8 @@ mod tests {
         let RawImageData::U8(px) = &raw.pixels else {
             panic!("u8")
         };
-        // Centre cell interior (off its ring and grid lines): the source red.
-        // `ImageRef::new_rawimage` ENCODES to BGRA8 (its documented storage
-        // format — that is what the GPU wants), so the RGBA red source
-        // `[255,0,0,255]` reads back through `get_rawimage` as BGRA
-        // `[0,0,255,255]`. The loupe still DISPLAYS red; only the raw byte order
-        // is B,G,R,A here.
+        // Center cell interior (inside ring and grid): `ImageRef::new_rawimage` stores pixels
+        // as BGRA8 for the GPU, so RGBA red `[255, 0, 0, 255]` reads back as `[0, 0, 255, 255]`.
         let cell = (LOUPE_CELLS / 2) * MAGNIFY;
         let (x, y) = ((cell + MAGNIFY / 2) as usize, (cell + MAGNIFY / 2) as usize);
         let i = (y * LOUPE_PX as usize + x) * 4;

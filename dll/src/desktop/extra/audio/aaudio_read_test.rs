@@ -1,11 +1,8 @@
-//! What a read of an AAudio input stream means. No device.
+//! Unit tests for AAudio input stream read retry and reopen behavior (no device required).
 
 use super::*;
 
-/// A read that returned no frames is not the end of the microphone: the first buffer of a started stream takes
-/// longer than the 100 ms read. The reader retries for 5 s, then gives the stream up.
-///
-/// Mutation: `rc == 0` answering `Action::Stop` (the state of 46d6ad5ffd: a slow start ended the microphone for good).
+/// Empty reads (`rc == 0`) retry for 5 s before stopping, allowing slow stream startup past the 100 ms read timeout.
 #[test]
 fn an_empty_read_is_waited_out_for_a_while_not_the_end() {
     let mut patience = Patience::new();
@@ -29,10 +26,7 @@ fn data_restores_the_patience() {
     assert_eq!(patience.next(0), Action::Stop);
 }
 
-/// A stream the system took away (a headset plugged in, another app took the microphone) is opened again, a few
-/// times; any other error ends the microphone.
-///
-/// Mutation: `ERROR_DISCONNECTED` answering `Action::Stop` (a headset plug ended the microphone tile for good).
+/// Disconnected streams (`ERROR_DISCONNECTED`, e.g. headset plug or preempted mic) reopen up to `MAX_REOPENS` times before stopping.
 #[test]
 fn a_disconnected_stream_is_opened_again_a_few_times() {
     let mut patience = Patience::new();

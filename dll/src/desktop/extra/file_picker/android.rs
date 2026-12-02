@@ -1,24 +1,12 @@
-//! Android file picker via Storage Access Framework.
+//! Android file picker via Storage Access Framework (`Intent.ACTION_OPEN_DOCUMENT`).
 //!
-//! Flow:
+//! `dispatch_open_file` registers the [`FilePickerHandle`] in `PENDING_PICKERS` and invokes
+//! `com.azul.picker.AzulFilePicker.pickDocument` via JNI. `AzulActivity.onActivityResult`
+//! copies selected `content://` URIs to the app cache directory and delivers file paths back
+//! through [`Java_com_azul_picker_AzulFilePicker_nativeOnResult`].
 //!
-//! 1. `dispatch_open_file` registers the caller's `FilePickerHandle` in `PENDING_PICKERS` keyed by
-//!    a fresh request ID.
-//! 2. We use the `jni` crate to attach the current thread to the JavaVM* published by
-//!    `shell2::android::publish_jni_context`, find the `com.azul.picker.AzulFilePicker` class, and
-//!    invoke `pickDocument(activity, requestId, mimeTypes, allowMultiple)`. The Java side fires
-//!    `Intent.ACTION_OPEN_DOCUMENT`.
-//! 3. `AzulActivity.onActivityResult` routes the result back to
-//!    `AzulFilePicker.onActivityResultProxy`, which reads each
-//!    `content://` URI, copies it into the app's cache dir (so the
-//!    caller gets a regular `file://`-style path), and calls
-//!    `nativeOnResult(requestId, paths, errorOrNull)`.
-//! 4. The `nativeOnResult` JNI symbol below pops the handle out of `PENDING_PICKERS` and writes the
-//!    resulting status.
-//!
-//! Permissions: SAF intents grant per-URI read permission via the
-//! intent flags — no `READ_EXTERNAL_STORAGE` / `READ_MEDIA_*` is
-//! required for the picker itself.
+//! SAF grants per-URI read permissions via intent flags, so `READ_EXTERNAL_STORAGE` /
+//! `READ_MEDIA_*` permissions are not required.
 
 #![allow(non_snake_case)]
 
@@ -197,7 +185,7 @@ pub fn dispatch_open_file(
     handle.set_status(FilePickerStatus::Cancelled);
 }
 
-// ───────── JNI inbound: Java → Rust ─────────────────────────────────
+// JNI inbound: Java -> Rust
 
 /// Receives the activity-result paths from `AzulFilePicker.nativeOnResult`.
 /// Argument JNI signature: `(JLjava/lang/String;Ljava/lang/String;)V`

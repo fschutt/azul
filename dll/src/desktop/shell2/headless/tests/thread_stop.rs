@@ -1,12 +1,6 @@
-//! Stopping a background thread never waits for it on the UI thread.
-//!
-//! An app stops a worker with `CallbackInfo::remove_thread` (Cancel on a mail sync, a
-//! picture download for the mail the user just left). The worker is told
-//! `TerminateThread` and usually still has something to say: "stopped after 40 of 100
-//! messages". So the window keeps listening to it: the click that stopped it returns at
-//! once, the worker's last write-backs still run on the UI thread, and the thread leaves
-//! the window when it has finished. A worker stuck in a blocking call must never freeze
-//! the window while it is waited for.
+//! Verifies that stopping a background thread via `CallbackInfo::remove_thread`
+//! signals `TerminateThread` without blocking the UI thread, continues draining
+//! final write-backs until exit, and removes the thread once finished.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::{

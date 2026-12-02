@@ -1,21 +1,9 @@
-//! MIT-SHM upload for the X11 CPU present (WAYLAND8, 2026-10-03).
+//! MIT-SHM upload path for X11 CPU rendering.
 //!
-//! The CPU present used to pack + swizzle every damaged rect into a heap
-//! buffer and `XPutImage` it: the pixels travel INTO the X protocol stream
-//! (the socket), and the server copies them again into the window. With
-//! MIT-SHM the damaged rects are swizzled straight into a SysV shared memory
-//! segment the server has attached, and one `XShmPutImage` per rect tells the
-//! server where to read - no pixel crosses the socket.
-//!
-//! The decisions (local display? extension? attach? segment reuse? may the
-//! segment be written?) are the pure functions of `common::x11_host` (tested
-//! in every build). This file is the Xlib / SysV glue around them and needs
-//! an X server to run: it is verified by a Linux run, not by unit tests.
-//!
-//! Fallback: any failed check (`AZ_X11_SHM=0`, a remote `DISPLAY`, no
-//! libXext / no extension, a refused attach) makes the window use `XPutImage`
-//! for the rest of its life - the caller asks [`X11ShmUpload::probe`] once
-//! and keeps the answer.
+//! Swizzles damaged rectangles directly into a SysV shared-memory segment attached to the X
+//! server and submits `XShmPutImage`, avoiding pixel copies over the X socket. Pure policy
+//! decisions live in `common::x11_host`; any probe or attach failure permanently falls back to
+//! `XPutImage` for that window.
 
 use std::{
     ffi::{c_int, c_uint, c_void},
@@ -75,10 +63,7 @@ unsafe extern "C" fn shm_attach_error_trap(_d: *mut Display, _e: *mut XErrorEven
 }
 
 impl X11ShmUpload {
-    /// Everything that can be learned before a segment exists: the switch
-    /// (`AZ_X11_SHM=0`, [`LinuxSettings::x11_shm`]), the `DISPLAY` string
-    /// ([`PlatformEnv::display`]), libXext, the extension. The attach is tried
-    /// by the first [`Self::upload`].
+    /// Checks `AZ_X11_SHM`, local `DISPLAY`, `libXext`, and the XShm extension (attach is deferred to `upload`).
     pub(super) fn probe(
         display: *mut Display,
         settings: &LinuxSettings,
@@ -120,10 +105,8 @@ impl X11ShmUpload {
         self.pending.completed();
     }
 
-    /// Upload `rects` (x, y, w, h in frame px) of the renderer's R,G,B,A
-    /// `frame` (`frame_w` x `frame_h`, tight rows) to `window`. False when
-    /// MIT-SHM cannot be used (the segment could not be made or attached):
-    /// the caller uploads this frame with `XPutImage` and drops this state.
+    /// Uploads `rects` (x, y, w, h in frame px) of RGBA `frame` (`frame_w` x `frame_h`) to `window`.
+    /// Returns `false` if MIT-SHM fails so the caller falls back to `XPutImage`.
     ///
     /// # Safety
     /// `display`, `window`, `gc`, `visual` and `depth` are the live window's;
@@ -173,9 +156,8 @@ impl X11ShmUpload {
             rects,
             true, // the X visual's B,G,R,A
         );
-        // One put per rect, clipped like the copy; only the LAST asks for a
-        // ShmCompletion - requests are processed in order, so its completion
-        // covers every earlier put of the frame.
+        // Issue one put per clipped rect; request `ShmCompletion` only on the last put since X
+        // processes requests in order.
         let clipped: Vec<(u32, u32, u32, u32)> = rects
             .iter()
             .filter_map(|&(x, y, w, h)| {

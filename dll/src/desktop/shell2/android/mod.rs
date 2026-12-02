@@ -1,16 +1,9 @@
-//! Android backend using NativeActivity + the `android-activity` crate.
+//! Android backend using NativeActivity + `android-activity`.
 //!
-//! Mirrors the structure of `headless/mod.rs` — a `CpuBackend` does layout-driven
-//! CPU rendering into an `AzulPixmap`, then we blit those pixels into an
-//! `ANativeWindow` lock buffer (`ANativeWindow_lock` → memcpy → `unlockAndPost`).
-//!
-//! There is **no Java/Kotlin code on the build path** for Phase 1-4. The whole
-//! event loop, input handling, and rendering happens inside Rust via
-//! `android-activity` (which provides the `android_main` entry point and the
-//! `MainEvent`/`InputEvent` enums) plus `ndk` (for `NativeWindow_lock`).
-//!
-//! Soft-keyboard / IME support (Phase 5) needs a ~50-line Java JNI bridge that
-//! is compiled with plain `javac` + `d8` — still no Gradle.
+//! Mirrors `headless/mod.rs`: `CpuBackend` renders into an `AzulPixmap` and blits updated rows
+//! into an `ANativeWindow` lock buffer (`ANativeWindow_lock` -> `memcpy` -> `unlockAndPost`),
+//! with an optional WebRender/GLES path (`gpu.rs`). Soft-keyboard/IME support uses a small Java
+//! JNI bridge compiled with `javac` + `d8` (no Gradle).
 
 use std::{cell::RefCell, ffi::c_void, sync::Arc};
 
@@ -60,6 +53,8 @@ mod bridge;
 pub mod clipboard;
 /// The GPU path of the window: EGL and WebRender over the lifecycle executor of `common::gles_gpu`.
 mod gpu;
+/// The user's accessibility and display settings, read through JNI (the NDK has none of them).
+mod preferences;
 /// System sounds: `AudioManager` effects, the user's notification tone and the camera sounds,
 /// through the `AzulSounds` helper (`scripts/android/AzulSounds.java`).
 mod sounds;
@@ -82,8 +77,8 @@ pub enum AndroidEvent {
     Close,
 }
 
-/// Rendering backend selector: the CPU renderer (`ANativeWindow_lock`), or WebRender over EGL and OpenGL ES (`AZ_BACKEND=gpu|auto`,
-/// `hw_accel`; `gpu.rs`). A window that asked for the GPU and could not get it is a `Cpu` window again, with one diagnostic line.
+/// Rendering backend selector: CPU (`ANativeWindow_lock`) or WebRender over EGL/GLES (`gpu.rs`;
+/// falls back to CPU on initialization failure).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderBackend {
     Cpu,
@@ -122,82 +117,55 @@ pub struct AndroidWindow {
     first_frame_signalled: bool,
     /// `false` once `MainEvent::Destroy` arrives; breaks the outer loop.
     pub is_open: bool,
-    /// What the Java UI thread may touch (`bridge::UiBridge`): the queues it pushes events onto (the IME's
-    /// commits and compositions, the insets, the gestures, the selection toolbar, the night mode), the
-    /// mirror of the focused text the loop publishes for the IME, and TalkBack's snapshot. The loop
-    /// applies the events with this window; the UI thread never gets a reference to it.
+    /// Thread-safe bridge shared with the Java UI thread (`bridge::UiBridge`) for queued IME,
+    /// inset, gesture, toolbar, theme, and accessibility state.
     pub bridge: Arc<bridge::UiBridge>,
-    /// Shared icon provider — needed by `regenerate_layout()` so widgets
-    /// (notably button/icon containers) can resolve `IconReference`s.
+    /// When the user's accessibility settings are read again: once a second while the window is in
+    /// front (the animation scales, the colour filters and the like raise no event a native app
+    /// hears), and at every configuration change and resume.
+    preference_watch: crate::desktop::shell2::common::preference_watch::PreferenceWatch,
+    /// Shared icon provider used by `regenerate_layout()` to resolve `IconReference`s.
     pub icon_provider: SharedIconProvider,
     /// Shared font registry for async font discovery / loading.
     /// `None` means the registry was never installed; defaults to disabled.
     pub font_registry: Option<Arc<FcFontRegistry>>,
-    /// What was rendered and what was posted to the surface: the rows that changed between two
-    /// presents and what to tell `ANativeWindow_lock` about them (`android_core::present`). The system
-    /// keeps the rest of the last frame per buffer; the shell no longer guesses which buffer it got.
+    /// Tracks rendered dimensions and row damage for partial `ANativeWindow_lock` updates (`android_core::present`).
     present: PresentState,
 
-    /// What the system bars were last told about the colour behind them (`android_core::bars`): the
-    /// clock and the icons are white unless the window says its bars are light.
+    /// Last system bar appearance state (`android_core::bars`); defaults to light icons unless overridden.
     bars: BarsState,
     /// The system bars and cutout options last applied to the activity (`WindowFlags::system_bars`): applied again only on a change.
     applied_system_bars: Option<azul_core::display_features::SystemBarsOptions>,
-    /// The app fixed the colour of the bars' icons (`SystemBarIcons::Light` / `Dark`): the shell's own pick from what it draws behind
-    /// the bars stands down.
+    /// When true, `SystemBarIcons::Light`/`Dark` overrides automatic background luminance detection.
     bars_icons_fixed: bool,
-    /// The system insets as `View.onApplyWindowInsets` reported them, PHYSICAL pixels
-    /// `[top, bottom, left, right, ime]`: how many rows of the frame lie under the status and navigation
-    /// bars.
+    /// System insets (`[top, bottom, left, right, ime]`) in physical pixels from `View.onApplyWindowInsets`.
     inset_px: [i32; 5],
-    /// Whether the floating selection toolbar is up (U2), so it is started and
-    /// stopped on the TRANSITION rather than asked for every frame.
+    /// Whether the floating selection toolbar is currently visible (toggled on state transitions).
     selection_toolbar_shown: bool,
     /// Something happened that the IME's mirror of the focused text may show (an event applied, input
     /// processed, a frame laid out): the loop publishes a new mirror at the end of the iteration.
     ime_dirty: bool,
 
-    /// What the published accessibility snapshot has not seen: the frames repainted from the existing layout (a scroll
-    /// moves every node without a layout, and the snapshot carries the bounds). Rebuilt once the repaints settle
-    /// (`android_core::a11y_refresh`).
+    /// Tracks pending accessibility tree rebuilds after repaint-only frames such as scrolling (`android_core::a11y_refresh`).
     a11y_scroll: ScrollRefresh,
     /// The clock `a11y_scroll` counts on: the milliseconds since this window was made.
     clock_start: std::time::Instant,
-    /// The touch slop of the primary contact (`android_core::slop`): a finger is a tap candidate until it has moved more
-    /// than 8 dp from where it landed; only then does it pan (and it clicks nothing when it lifts).
+    /// Touch slop tracker for the primary finger (`android_core::slop`; 8 dp threshold before panning).
     tap: TapSlop,
 
-    /// A frame must be re-rastered and posted, but the layout is UNCHANGED.
-    ///
-    /// Android's `request_redraw()` equivalent, which it did not have: the only
-    /// route to a presented frame was `regeneration_pending()`, so every input
-    /// that changed a pixel had to claim it had changed the DOM.
+    /// Marks the frame for CPU re-rasterization and presentation without re-running layout.
     needs_rerender: bool,
 
-    /// `WindowCreateOptions::create_callback`, kept until the first `InitWindow` fires it (the shell used to
-    /// DROP it: an app that starts a timer or a worker there was dead on a phone). Taken out when it fires,
-    /// so it runs once per window lifetime.
+    /// `WindowCreateOptions::create_callback`, invoked once on the first `InitWindow`.
     create_callback: azul_layout::callbacks::OptionCallback,
 
-    /// Last touch position of an in-progress one-finger pan, in logical px.
-    ///
-    /// Android delivers absolute positions; the scroll funnel wants deltas, so
-    /// the previous sample has to be kept somewhere. `None` between gestures.
+    /// Last touch position (logical px) during an active one-finger pan, or `None` between gestures.
     touch_pan_last: Option<azul_core::geom::LogicalPosition>,
-    /// The pointer ID of the PRIMARY finger (U2-a-iii): the one whose position
-    /// and press the mouse pipe mirrors. Android's pointer INDEX 0 is not an
-    /// identity - when the first finger lifts the remaining one becomes index
-    /// 0, and a fresh finger reuses the lowest free ID - so mirroring index 0
-    /// handed the mouse, and with it a held selection handle, to whichever
-    /// finger was left. The W3C pointer rule: the first pointer down is
-    /// primary, no later pointer inherits that, and the next primary is born
-    /// only once every finger has lifted (`ACTION_DOWN`).
+    /// Pointer ID of the primary finger mirrored to the mouse pipeline (retained by ID until it
+    /// lifts; never reassigned mid-gesture).
     primary_pointer_id: Option<i32>,
-    /// The finger driving the one-finger PAN, which unlike the mouse pipe DOES
-    /// transfer: Android's own `ScrollView` re-picks an active pointer in
-    /// `onSecondaryPointerUp`, and browsers keep scrolling with the finger
-    /// that remains. `touch_pan_last` is re-seeded on a transfer so the
-    /// hand-over is not read as a jump.
+    /// Pointer ID driving the active one-finger pan (transfers to a remaining finger on
+    /// `ACTION_POINTER_UP` with `touch_pan_last` re-seeded).
     pan_pointer_id: Option<i32>,
     /// The window's `<webview>`s (`webview::AndroidWebViews`, through the
     /// `AzulWebView` bridge), made at the first one.
@@ -222,10 +190,9 @@ impl AndroidWindow {
             &config.system_style,
             app_shared.mode(),
         );
-        // What the GPU path makes its renderer from (the resolved background colour, the debug flags), kept before the state moves.
+        // Snapshot resolved background color and debug flags for optional GPU renderer initialization.
         let gpu_options = options.clone();
-        // The app's create callback, kept for the first InitWindow (every other shell fires it when its window
-        // exists; this one dropped it).
+        // Stash create_callback to invoke once on the first InitWindow.
         let create_callback = options.create_callback;
         // `WindowCreateOptions::window_state` is already a `FullWindowState`,
         // mirroring how `HeadlessWindow::new` consumes it. No constructor call.
@@ -252,11 +219,7 @@ impl AndroidWindow {
         layout_window
             .webviews
             .set_platform(azul_layout::managers::webview::WebViewPlatform::Backend);
-        // THE ENGINE DRAWS THE SELECTION HANDLES HERE (U2-a). Android has no
-        // handle API for a custom view: `TextView`'s `Editor` draws the
-        // teardrops for itself and for nobody else, and `NativeTextBridge`
-        // has said so since U2. So the engine paints them and drags them, and
-        // this window says so before its first frame.
+        // Enable engine-drawn selection teardrops (Android offers no handle API for custom views).
         layout_window.text_edit_manager.selection_handles = true;
 
         let mut common = CommonWindowState::new(
@@ -265,15 +228,8 @@ impl AndroidWindow {
             options.background_color_light,
             options.background_color_dark,
             fc_cache,
-            // The style AppConfig detected at startup, not `SystemStyle::default()`.
-            // `default()` carries `Platform::Unknown`, which
-            // `OsCondition::from_system_platform` maps to `Any` — and `Any`
-            // matches no `@os(...)` arm at all, so EVERY OS-conditional UA rule
-            // silently took the fallback branch: classic always-visible
-            // scrollbars instead of overlay, `scrollbar-width: auto` instead of
-            // thin, the wrong fade timings, and the Material palette replaced by
-            // generic defaults. AppConfig's doc comment already promised this is
-            // "passed to all windows"; the desktop backends did, mobile did not.
+            // Forward AppConfig's detected system_style (not SystemStyle::default() / Unknown)
+            // so @os(...) UA rules match Android.
             Arc::new(config.system_style.clone()),
             Arc::new(RefCell::new(app_data)),
             undo_manager,
@@ -299,6 +255,9 @@ impl AndroidWindow {
             icon_provider,
             font_registry,
             bridge: Arc::new(bridge::UiBridge::new()),
+            preference_watch: crate::desktop::shell2::common::preference_watch::PreferenceWatch::every(
+                core::time::Duration::from_millis(1000),
+            ),
             present: PresentState::new(),
             bars: BarsState::new(),
             applied_system_bars: None,
@@ -327,18 +286,9 @@ impl AndroidWindow {
         self.is_open
     }
 
-    /// Drain the accessibility actions TalkBack queued and apply them.
-    ///
-    /// Mirrors `Win32Window::process_accessibility_actions` /
-    /// `X11Window::process_accessibility_actions`: poll the adapter, route each
-    /// action through `LayoutWindow::process_accessibility_action`, dispatch the
-    /// callbacks it maps to, honour the `Update` they return. Android had NO
-    /// such method, so even once the provider existed a `performAction` would
-    /// have had nowhere to go.
-    ///
-    /// Runs on the loop thread, never in the JNI upcall: `performAction`
-    /// arrives on the Java UI thread, and mutating the `LayoutWindow` from
-    /// there would race the frame loop.
+    /// Drains queued TalkBack accessibility actions on the event-loop thread and dispatches them
+    /// through `LayoutWindow::process_accessibility_action` (Java UI thread `performAction` cannot
+    /// mutate `LayoutWindow` directly).
     #[cfg(feature = "a11y")]
     pub fn process_accessibility_actions(&mut self) {
         let mut actions = Vec::new();
@@ -356,23 +306,13 @@ impl AndroidWindow {
             .request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
     }
 
-    /// Rebuild the virtual-view tree the Java provider reads.
-    ///
-    /// Android's equivalent of the desktop backends' `adapter.update_tree()`.
-    /// The Java side is additionally told to invalidate, so TalkBack re-reads
-    /// instead of highlighting where things used to be.
+    /// Rebuilds the virtual-view tree snapshot and invalidates the Java accessibility provider.
     #[cfg(feature = "a11y")]
     fn refresh_accessibility_tree(&mut self) {
         let Some(lw) = self.common.layout_window.as_ref() else {
             return;
         };
-        // The layout tail's accessibility pass (`LayoutWindow::update_a11y_tree`)
-        // diffs the tree against what was published and publishes NOTHING
-        // when nothing a screen reader can see changed: then the element
-        // list built from the last snapshot is still right, and rebuilding
-        // the whole snapshot after every regenerate was a full walk for
-        // nothing (A11YPATCH8 left 3). The first pass publishes the whole
-        // tree; an explicit `a11y_dirty` still rebuilds.
+        // Skip rebuilding if the layout accessibility pass published no changes and a11y_dirty is unset.
         if !lw.a11y_manager.last_pass.published && !self.common.a11y_dirty {
             return;
         }
@@ -394,16 +334,8 @@ impl AndroidWindow {
         self.is_open = false;
     }
 
-    /// Re-raster the frame from the CURRENT layout — no layout callback, no
-    /// solve, no DOM work.
-    ///
-    /// This is what a scroll needs. It reads the live scroll offsets out of the
-    /// `LayoutWindow` and repaints, which is the whole of the work desktop does
-    /// for `ShouldReRenderCurrentWindow` / `ShouldUpdateDisplayListCurrentWindow`.
-    /// Android had no such entry point, so those results were escalated to
-    /// `RefreshDom` and re-ran the app's `layout()` — measured at 121-443 ms per
-    /// frame during a drag on AzWriter, against 6 ms for the same frame when the
-    /// callback is skipped.
+    /// Re-rasters the frame from the current layout without invoking the layout callback (used for
+    /// scroll and hover repaints).
     pub fn rerender_cpu(&mut self) {
         // The GPU path draws with WebRender (`gpu_submit` after the pass): no raster here.
         if self.backend == RenderBackend::Gpu {
@@ -411,20 +343,14 @@ impl AndroidWindow {
         }
         #[cfg(feature = "cpurender")]
         {
-            // VirtualViews whose content arrives later (the map's tiles, delivered by a background writeback that asked for a re-render) are
-            // re-invoked HERE, as on every other shell: the GPU path does it inside `generate_frame`, the CPU path has none, and without this the
-            // queue was never drained: AzMaps showed no tile on the CPU renderer of both phones (the controls and the attribution drew, the map did
-            // not). It also rebuilds the CPU hit tester when a view's content changed.
+            // Drain async VirtualView updates (e.g. map tiles) and rebuild the CPU hit tester on changes.
             self.common.drain_virtual_view_updates();
             let ws = self.common.current_window_state();
             let width = ws.size.dimensions.width;
             let height = ws.size.dimensions.height;
-            // THE factor of the window's frame (A10-17), not get_hidpi_factor().
+            // Frame DPI factor (not get_hidpi_factor()).
             let dpi = azul_layout::window::present_geometry::frame_dpi_factor(ws.size.dpi);
-            // Shared per-frame content preparation (journal clock, image
-            // callbacks through the content chokepoint, scrollbar cache).
-            // Before this, image callbacks were NEVER invoked on this host —
-            // every callback image rendered as the announced grey placeholder.
+            // Shared per-frame content preparation (journal clock, image callbacks, scrollbar cache).
             if let Some(lw) = self.common.layout_window.as_mut() {
                 lw.prepare_frame_cpu();
             }
@@ -446,9 +372,7 @@ impl AndroidWindow {
             if let Some(lw) = self.common.layout_window.as_mut() {
                 self.cpu_backend.record_last_frame_on(lw);
             }
-            // What this render changed joins what the renders since the last present changed: a
-            // regeneration renders several times before the shell posts (its bounded lifecycle loop),
-            // and the present has to carry all of it, not the last render's.
+            // Accumulate row damage across multiple render passes until the next present.
             if let Some(pixmap) = self.cpu_backend.last_frame.as_ref() {
                 let (frame_w, frame_h) = (pixmap.width() as u32, pixmap.height() as u32);
                 self.present.note_render(
@@ -472,16 +396,10 @@ impl AndroidWindow {
     pub fn regenerate_layout_inner(
         &mut self,
     ) -> Result<crate::desktop::shell2::common::layout::LayoutRegenerateResult, String> {
-        // Captured BEFORE the pass: `regenerate_layout` (the trait wrapper that
-        // calls this) drains lifecycle callbacks between passes, and one of
-        // those returning `Update::RefreshDom` raises a NEW request. Retiring
-        // by epoch at the end means this pass only retires the request it
-        // actually saw.
+        // Capture epoch before the pass so lifecycle callbacks raising RefreshDom are not cleared.
         let regen_epoch_seen = self.common.regen_epoch();
 
-        // Consume the reason tag BEFORE borrowing the layout window: this is
-        // the regeneration this window asked for, and the tag travels with
-        // the request (see CommonWindowState::request_regeneration).
+        // Consume relayout reason before borrowing layout_window.
         let relayout_reason = self.common.take_relayout_reason();
 
         let borrows = self.common.layout_borrows();
@@ -533,30 +451,12 @@ impl AndroidWindow {
                 .rebuild_from_layout_with_gpu(&lw.layout_results, Some(&lw.gpu_state_manager));
         }
 
-        // Also rebuild the SHARED hit-tester that the common event-dispatch path
-        // reads (perform_hit_test -> update_hit_test_at). The rebuild above only
-        // feeds the render path; POINTER EVENTS resolve their target node
-        // through `common.cpu_hit_tester`, which was constructed empty and never
-        // repopulated here — so every tap hit-tested to nothing and no widget
-        // callback ever fired. The UI rendered perfectly and was completely
-        // inert. `headless/mod.rs` already carries this exact fix and the same
-        // explanation; both mobile backends were missing the one line.
+        // Rebuild common.cpu_hit_tester used by pointer event dispatch (the render hit tester above
+        // only feeds rendering).
         self.common.rebuild_cpu_hit_tester();
 
-        // #27 native backbuffer: Android stays LEGACY by design.
-        // `ANativeWindow_lock` rotates double/triple buffers with NO content
-        // guarantee and no way to preserve a buffer's pixels across cycles
-        // (NDK-documented), so the renderer's incremental base would be
-        // garbage. Going native needs the Wayland slot model keyed by the
-        // returned bits pointer (per-buffer stale tracking + the in/out
-        // dirty-bounds contract); design when a device run exists to verify.
-        // The PRESENT does not need it: the renderer keeps its own pixmap as its
-        // base and `android_core::present` copies into the locked buffer exactly
-        // the rows the system returns as the dirty region (the in/out contract of
-        // `ANativeWindow_lock`), so no per-buffer bookkeeping exists any more.
-        //
-        // CPU-render the frame — populates `self.cpu_backend.last_frame`
-        // so the next `render_frame()` call can blit pixels.
+        // ANativeWindow_lock rotates double/triple buffers without preserving contents across cycles,
+        // so CpuBackend retains the base pixmap and android_core::present copies only dirty rows.
         self.rerender_cpu();
 
         // Republish the virtual-view tree. Bounds, labels and the focused node
@@ -571,8 +471,7 @@ impl AndroidWindow {
     }
 }
 
-/// The rows of a frame's PRESENT damage (what visually changed and must reach the surface): the
-/// engine's own conversion to device pixel rects (rounded outwards, clamped), as a band of rows.
+/// Converts [`FrameDamage`] into device-pixel row bands for partial `ANativeWindow_lock` updates.
 #[cfg(feature = "cpurender")]
 fn row_damage_of(
     damage: &azul_layout::window::FrameDamage,
@@ -593,16 +492,7 @@ fn row_damage_of(
 }
 
 impl PlatformWindow for AndroidWindow {
-    /// Android's pointer lock is pointer CAPTURE (`View.requestPointerCapture`,
-    /// API 26) on the input view; the JNI hop is `set_pointer_capture`. The
-    /// capture takes only if the window is focused, and the framework reports
-    /// that asynchronously (`onPointerCaptureChange`), which the loop applies
-    /// to the flag afterwards (9d-android-a) - so `true` here means
-    /// "requested on API 26+", the closest this backend can answer
-    /// synchronously, corrected by the framework's answer within a frame. A
-    /// release always leaves no lock held.
-    /// Mobile windows are managed by the system shell and are never dragged
-    /// by the application.
+    /// Mobile windows are managed by the system shell and are never dragged by the application.
     fn handle_begin_interactive_move(&mut self) {}
 
     /// `android.webkit.WebView`s (`webview::AndroidWebViews`), made at the
@@ -725,36 +615,24 @@ impl PlatformWindow for AndroidWindow {
 
     fn hide_tooltip_from_callback(&mut self) {}
 
-    /// The activity owns the window geometry outright, so there is nothing to
-    /// push and no OS-sync baseline to diff (`os_synced_state` stays `None`).
+    /// No-op for window geometry (activity owns it); only pushes system bar and cutout flags when changed.
     fn sync_window_state(&mut self) {
         // The one thing of the window state this shell pushes to the system: what the app asks of the bars and the cutout area.
         apply_system_bars_if_changed(self);
     }
 }
 
-// ---------------------------------------------------------------------------
 // android_main entry point (called by the NativeActivity glue thread)
-// ---------------------------------------------------------------------------
 
-/// `android_main` is the entry point that the `android-activity` crate's
-/// `ANativeActivity_onCreate` shim invokes on the Android UI thread.
-///
-/// The user's `azul_run(app_data, ...)` call stashes `INITIAL_OPTIONS` into a
-/// global static *before* the dylib hands control to `ANativeActivity_onCreate`,
-/// so by the time we get here the options are ready.
+/// Entry point invoked by `android-activity`'s `ANativeActivity_onCreate` shim using
+/// `INITIAL_OPTIONS` stashed by `azul_run`.
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 #[no_mangle]
 pub fn android_main(app: AndroidApp) {
     log_info!(LogCategory::EventLoop, "[Android] android_main entered");
     log_app_dirs();
 
-    // The AZ_* knobs are reachable on this platform through the process reader
-    // (`crate::env::ProcessEnv`): an activity cannot be handed environment variables (`am start`
-    // builds an Intent and the process inherits the ZYGOTE's environment, not the shell's), so it
-    // answers from the system properties too - `debug.az.<name>` is the variable `AZ_<NAME>`,
-    // `debug.az.env` carries `KEY=VALUE;KEY=VALUE` pairs - read once when `App::create` builds
-    // the app's settings. Nothing is written into the environment.
+    // ProcessEnv reads debug.az.<name> / debug.az.env properties since Intent launches inherit Zygote's environment.
     // Retrieve initial options stashed by `run()`
     let (app_data, undo_manager, app_shared, mut config, fc_cache, font_registry, root_window) = unsafe {
         match crate::desktop::shell2::run::ANDROID_INITIAL_OPTIONS.take() {
@@ -778,9 +656,20 @@ pub fn android_main(app: AndroidApp) {
     if let Some(language) = language_of(&app, config.localization.known_languages.as_slice()) {
         config.system_style.language = language;
     }
-    // The phone's own "Touch sounds" switch is not known yet (the JNI context is published below):
-    // the style assumes it is on, and the first Resume reads it (`adopt_touch_sounds`) and at every
-    // resume after it. `AudioManager.playSoundEffect` applies the switch live at the call anyway.
+    // The phone's own accessibility settings (the text size above all), before the window takes its
+    // style: the style `App::create` made of the platform defaults knows none of them, and the
+    // first picture would come at the default size. The environment's pins stay over them.
+    config
+        .system_style
+        .set_preferences(read_preferences(&app));
+    config
+        .system_style
+        .overlay_preferences(&app_shared.settings().css.accessibility);
+    // Seed dark/light mode from NDK configuration before creating the window (Java focus updates arrive after frame 1).
+    if let Some(mode) = night_mode_of(&app) {
+        config.system_style.mode = mode;
+    }
+    // Touch-sound setting is queried after JNI context setup on Resume; PlaySoundEffect checks it live anyway.
     config.system_style.audio.input_feedback_sounds_enabled = true;
 
     let mut window = match AndroidWindow::new(
@@ -805,23 +694,11 @@ pub fn android_main(app: AndroidApp) {
 
     window.common.app.startup().mark("android:window_created");
 
-    // Publish what the Java side may call into (`bridge::UiBridge`), NOT the window: the Java UI thread
-    // holds the address on every callback, so it must be something that is safe to touch from there and
-    // that never dangles (it is leaked, and CLOSED when this function ends, below). The window stays on
-    // this thread's stack and is touched by this thread only.
+    // Publish the thread-safe UiBridge (not AndroidWindow, which stays thread-local) and close it on exit.
     bridge::publish(&window.bridge);
     let _closing = CloseBridgeOnExit(Arc::clone(&window.bridge));
 
-    // Register the debug/E2E timer. `run()` stashed the receiver; the loop
-    // below already calls `process_timers_and_threads()`, which is what drives
-    // it — so this one registration is the whole difference between "AZ_E2E
-    // queued some tests" and "the ops actually dispatch".
-    //
-    // Set the scenario with `adb shell setprop debug.az.e2e <path>` (an
-    // activity cannot be given an env var). The runner writes its cargo-test
-    // style verdict to stderr, which on Android is logcat, and exits the
-    // process — so the harness watches for the process to die and reads the
-    // result out of the log.
+    // Register debug/E2E timer (reads scenario from `debug.az.e2e` system property and logs verdict to logcat).
     #[cfg(any(feature = "debug-server", feature = "e2e-scripting"))]
     unsafe {
         if let Some((rx, cm)) = crate::desktop::shell2::run::ANDROID_DEBUG_CHANNEL.take() {
@@ -866,32 +743,20 @@ pub fn android_main(app: AndroidApp) {
             handle_poll_event(&app, &mut window, event);
         });
 
-        // Timers, Thread writebacks and animations. This call had NO call site
-        // on Android at all, so nothing time-driven ever ran here: no Timer
-        // fired, no background Thread result was ever collected, and no
-        // animation advanced. The 16 ms poll above was already the right place
-        // to drive it; it simply was never wired.
-        // The bool means "needs REDRAW", not "needs regeneration" — and
-        // `process_timers_and_threads` has already called `request_regeneration`
-        // ITSELF for the cases that genuinely need a DOM rebuild, guarded by a
-        // comment saying exactly why the others must not get one: "we just need
-        // a repaint, NOT a full layout() call which would rebuild the DOM from
-        // stale application data."
-        //
-        // Forcing RefreshDom here overrode that decision on every tick. During a
-        // scroll the physics timer fires at 16 ms, so this alone re-ran the
-        // app's layout() ~60x/second for the whole gesture.
+        // Drive timers, Thread writebacks, and animations; returns true for redraw (layout regeneration
+        // is already requested internally where needed rather than forcing RefreshDom on every tick).
         if window.process_timers_and_threads() {
             window.needs_rerender = true;
         }
 
-        // Native notifications: queued posts out to the NotificationManager
-        // (through AzulNotifications.java), and the taps, buttons and
-        // dismissals the Java side forwarded - the launch intent, onNewIntent,
-        // the dismiss receiver - routed to their callbacks, or to the
-        // app-level handler when the process did not post the notification
-        // (the cold start a tap causes), and run against this window. The
-        // 16 ms poll above is Android's per-frame slot, so it is the pump.
+        // The accessibility settings no native app is told of (the animation scales, the colour
+        // filters, a quick-settings toggle): read again once a second while the window is in front.
+        #[cfg(feature = "ndk")]
+        if window.native_window.is_some() && window.preference_watch.due() {
+            adopt_preferences(&app, &mut window);
+        }
+
+        // Pump queued notifications and route user taps, actions, and dismissals to window callbacks.
         let deliveries = crate::desktop::notifications::pump_notifications();
         if !deliveries.is_empty()
             && crate::desktop::notifications::invoke_deliveries(&mut window, deliveries)
@@ -912,43 +777,20 @@ pub fn android_main(app: AndroidApp) {
             window.needs_rerender = true;
         }
 
-        // Accessibility actions arrive off-loop: TalkBack calls
-        // `AccessibilityNodeProvider.performAction` on the Java UI thread, which
-        // only QUEUES the action (mutating the LayoutWindow from there would
-        // race this loop). This is where they get applied — the same per-frame
-        // slot `run.rs` gives the four desktop backends.
+        // Apply TalkBack accessibility actions queued from the Java UI thread.
         #[cfg(feature = "a11y")]
         window.process_accessibility_actions();
 
-        // Regenerate layout when something invalidated the frame (init,
-        // resize, input). Populates cpu_backend.last_frame.
-        // Drain the Java-thread theme queue on the loop thread: snapshot →
-        // mutate → pass, like every other OS-state change.
+        // Drain queued Java-thread theme changes via snapshot -> mutate -> pass.
         drain_pending_theme(&mut window);
 
-        // NATIVE SELECTION TOOLBAR (U2). Android owns the floating
-        // Cut/Copy/Paste bar; the engine owns the selection. This is the join,
-        // and it did not exist - `startSelectionToolbar` had no caller at all,
-        // so the bar has never appeared however complete the Java looked.
-        //
-        // Driven off the ENGINE's selection rather than a gesture, because
-        // that is the thing that is actually true: a selection made by a
-        // double-tap, by Select All, or by a remote participant's edit all
-        // deserve the same bar.
+        // Sync the native Cut/Copy/Paste selection toolbar with the engine's active selection.
         {
             let lw = window.common.layout_window.as_ref();
             let has_selection = lw
                 .and_then(azul_layout::window::LayoutWindow::focused_selection_byte_range)
                 .is_some_and(|(start, end)| start != end);
-            // HIDDEN WHILE A HANDLE IS DRAGGED (U2-a-ii), shown again on release
-            // - what Android's own text fields do, and for the same reason: the
-            // bar floats over the selection, and a selection being resized under
-            // a finger has a bar in the way. This is a TRANSITION hook, so
-            // folding the drag into the "wanted" bit is the whole change: the
-            // press flips it off (stopSelectionToolbar), the release flips it
-            // back on (startSelectionToolbar, positioned by `onGetContentRect`
-            // against the new range). No Java change - the drag never has to
-            // be surfaced to the Java side after all.
+            // Hide the floating toolbar while dragging a selection handle so it does not cover the handle.
             let handle_dragging =
                 lw.is_some_and(azul_layout::window::LayoutWindow::selection_handle_drag_active);
             let has_selection = has_selection && !handle_dragging;
@@ -958,29 +800,16 @@ pub fn android_main(app: AndroidApp) {
             }
         }
 
-        // The soft-keyboard drain moved to `process_window_events` (10a-iv),
-        // where it now serves BOTH the app's explicit request and the
-        // focus-driven raise through one queue. A second drain here would race
-        // it: whichever ran first would consume the request and the other
-        // would see nothing.
+        // Soft keyboard requests are drained in process_window_events (shared queue for focus and explicit calls).
 
-        // WHAT THE JAVA UI THREAD QUEUED (`bridge::UiBridge`): the IME's commits and compositions, the
-        // insets, the gestures, the floating toolbar's actions, pointer capture and captured deltas,
-        // each applied here, on the thread that owns the window, in the order they happened. The
-        // callbacks used to apply them from the UI thread through `&mut AndroidWindow` (a data race:
-        // the IME replaced the preedit string while the layout read it).
+        // Drain and apply Java UI thread events (IME, insets, gestures, toolbar, pointer capture) on the loop thread.
         let (ui_events, ui_applied) = window.bridge.queues.drain();
         if !ui_events.is_empty() {
             window.ime_dirty = true;
             apply_ui_events(&mut window, ui_events);
         }
 
-        // Relayout-only, checked FIRST — the same order macOS and Wayland use.
-        // An incremental relayout (restyle, runtime text edit) already re-ran
-        // layout and rebuilt the display list; running `regenerate_layout` on
-        // top would discard it and re-invoke the app's layout_callback. The
-        // input arm raises BOTH flags, so this must be tested before the plain
-        // regeneration request or the skip never happens.
+        // Check relayout-only before regeneration so incremental relayouts/edits are not overwritten by layout_callback.
         let relayout_only = window.common.take_relayout_only();
         if relayout_only {
             log_info!(
@@ -996,10 +825,7 @@ pub fn android_main(app: AndroidApp) {
         let mut frame_dirty = false;
         // This iteration laid the window out (the GPU path sends a full frame then, a lightweight one for a repaint).
         let mut regenerated = false;
-        // No layout and no frame without a surface (`android_core::lifecycle`): android-activity
-        // delivers ONE event per poll and the first is `Start`, long before `InitWindow`, so the app's
-        // layout callback used to run at the default window size and 96 dpi, a first layout nobody
-        // saw. The request stays queued until the surface arrives.
+        // Defer layout and rendering until InitWindow attaches a real ANativeWindow surface.
         match frame_work(
             has_surface(&window),
             window.common.regeneration_pending(),
@@ -1038,14 +864,8 @@ pub fn android_main(app: AndroidApp) {
             }
         }
 
-        // Present ONLY when this iteration produced a frame. The loop wakes
-        // every 16 ms for timers, and presenting unconditionally locked,
-        // full-copied (~10 MB at 1080p RGBA) and unlockAndPost'ed an
-        // identical buffer on every wake — keeping SurfaceFlinger compositing
-        // at 60 Hz while the app sat idle. Everything that changes what is on
-        // screen funnels through request_regeneration (input, timers, thread
-        // writebacks, a11y, InitWindow, RedrawNeeded), so a clean iteration
-        // has nothing new to post.
+        // Present only when this iteration produced a new frame so idle 16 ms timer wakes do not
+        // re-upload unchanged buffers.
         if frame_dirty {
             window.ime_dirty = true;
             if window.backend == RenderBackend::Gpu {
@@ -1060,9 +880,7 @@ pub fn android_main(app: AndroidApp) {
         // The GPU path presents when WebRender has built a frame (it wakes this loop) or the system asked for the content again.
         window.gpu_present();
 
-        // THE ACCESSIBILITY SNAPSHOT after a scroll: TalkBack and uiautomator read the bounds of every node from the snapshot
-        // the last layout published, and a scroll moves the nodes without one (a dump after a scroll listed a key where it
-        // was drawn 96 px earlier). Rebuilt once the repaints have settled, and every half second while they go on.
+        // Rebuild the accessibility snapshot after scroll repaints settle so TalkBack/uiautomator bounds stay current.
         #[cfg(feature = "a11y")]
         {
             let now_ms = u64::try_from(window.clock_start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -1072,19 +890,13 @@ pub fn android_main(app: AndroidApp) {
             }
         }
 
-        // THE SOFT KEYBOARD the engine asked for while it handled this iteration's events (a text field took
-        // the focus) is raised AFTER the mirror below is published: the IME calls `onCreateInputConnection`
-        // within milliseconds of `showSoftInput` and asks the mirror which kind of field has the focus. Raised
-        // from inside the event handling it reached the UI thread first and read the PREVIOUS field's kind (a
-        // plain keyboard for an e-mail field, no phone pad for a phone number).
+        // Raise the soft keyboard after publishing the IME mirror so onCreateInputConnection reads the newly focused field.
         let keyboard_request = window.bridge.queues.take_keyboard_request();
         if keyboard_request.is_some() {
             window.ime_dirty = true;
         }
 
-        // THE IME'S VIEW OF THE FOCUSED TEXT: published when anything that can change it happened, and
-        // whenever the UI thread pushed an event this iteration's drain did not see (a reader waits for a
-        // mirror that has seen the events it pushed before it asked).
+        // Publish the updated IME mirror whenever dirty or when the UI thread pushed events since the last drain.
         if window.ime_dirty
             || window.bridge.queues.pushed() != window.bridge.queues.published_through()
         {
@@ -1103,10 +915,7 @@ pub fn android_main(app: AndroidApp) {
     );
 }
 
-/// Give memory back for an `onTrimMemory(level)` (`android_core::lifecycle::trim_plan`): what the CPU
-/// backend keeps only to make frames cheaper (kept group surfaces, halos, the layered compositor), the
-/// glyph cache's idle entries and the allocator's free arenas, as on macOS under memory pressure. The frame
-/// on screen stays and the next frames make again what they need.
+/// Releases renderer caches and allocator free arenas on `onTrimMemory(level)` (`android_core::lifecycle::trim_plan`).
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 fn trim_memory(window: &mut AndroidWindow, level: i32) {
     let plan = trim_plan(level);
@@ -1135,11 +944,8 @@ fn trim_memory(window: &mut AndroidWindow, level: i32) {
     }
 }
 
-/// One log line with the app's private folders as the app sees them (`FilePath::get_home_dir()`, `get_data_dir()`,
-/// `get_cache_dir()` and `get_temp_dir()`: what `AzulActivity.prepareAppDirs` set in the environment before the library
-/// loaded) and whether each can be written. An error line (visible at the default log level) when one is missing or not
-/// writable: an app that keeps a pairing or a cache through it keeps nothing. The shell reads no environment itself: the
-/// folders come from the facade every app uses (`azul_layout::file`), the one place that knows where they are.
+/// Logs writability of `FilePath`'s home, data, cache, and temp directories (`AzulActivity.prepareAppDirs`
+/// populates them before `System.loadLibrary`).
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 fn log_app_dirs() {
     use azul_layout::file::FilePath;
@@ -1176,9 +982,7 @@ fn log_app_dirs() {
     }
 }
 
-/// Closes the bridge when `android_main` ends, normally or by unwinding, and withdraws the activity
-/// object: everything the UI thread or another thread may still call after this finds a CLOSED bridge
-/// (answers its default, queues nothing) and no activity (the Java calls of the extras stop).
+/// Closes `UiBridge` queues and clears `ANDROID_ACTIVITY` when `android_main` exits.
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 struct CloseBridgeOnExit(Arc<bridge::UiBridge>);
 
@@ -1186,16 +990,14 @@ struct CloseBridgeOnExit(Arc<bridge::UiBridge>);
 impl Drop for CloseBridgeOnExit {
     fn drop(&mut self) {
         self.0.queues.close();
-        // The activity is android-activity's own global reference, valid until the `AndroidApp` is
-        // dropped, which is when this function returns: a thread that kept the pointer (the network
-        // monitor asked the dead object every ten seconds) made ART abort with "use of deleted global
-        // reference".
+        // Clear ANDROID_ACTIVITY before AndroidApp drops its global reference so background threads
+        // never dereference a deleted JNI ref.
         ANDROID_ACTIVITY.store(core::ptr::null_mut(), core::sync::atomic::Ordering::SeqCst);
     }
 }
 
-/// Tell the app what `android_core::lifecycle::AppPhase` says is to be told (the app's lifecycle handler:
-/// `CallbackInfo::set_lifecycle_handler`; an app without one hears nothing), and apply what the handler asked for.
+/// Dispatches a lifecycle event from `android_core::lifecycle::AppPhase` to the app's lifecycle handler
+/// (no-op if no handler is registered).
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 fn tell_app(window: &mut AndroidWindow, tell: Option<crate::desktop::shell2::android_core::lifecycle::Tell>) {
     use azul_core::lifecycle::LifecycleEvent;
@@ -1214,10 +1016,8 @@ fn tell_app(window: &mut AndroidWindow, tell: Option<crate::desktop::shell2::and
     follow_ui_result(window, result);
 }
 
-/// What the loop does with the result of a pass over a UI-thread event: the same ladder the input
-/// sites use. An incremental relayout is PERFORMED here, never escalated into a DOM rebuild that
-/// would throw it away (an IME commit landed in the engine's tree and was overwritten by the app's
-/// unchanged model: typing composed, committed and vanished).
+/// Applies a UI-thread event pass result (performing incremental relayout in place rather than
+/// discarding it via `RefreshDom`).
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 fn follow_ui_result(window: &mut AndroidWindow, r: azul_core::events::ProcessEventResult) {
     use azul_core::events::ProcessEventResult as PER;
@@ -1247,11 +1047,8 @@ fn follow_ui_result(window: &mut AndroidWindow, r: azul_core::events::ProcessEve
     }
 }
 
-/// Apply what the Java UI thread queued, in order, on the loop thread with the window this thread owns.
-///
-/// Each arm is the body of the JNI callback it replaces, which ran on the UI thread: staged edits
-/// (`record_text_input` only STAGES a changeset; the event pass after it applies it) and state changes
-/// both belong where the loop sees them.
+/// Applies queued Java UI thread events in order on the event-loop thread (`record_text_input`
+/// stages edits for the pass).
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 fn apply_ui_events(window: &mut AndroidWindow, events: Vec<UiEvent>) {
     use azul_core::events::SystemChange;
@@ -1309,9 +1106,8 @@ fn apply_ui_events(window: &mut AndroidWindow, events: Vec<UiEvent>) {
                     .request_regeneration(RelayoutReason::RefreshDom);
             }
             UiEvent::DeleteSurrounding { before, after } => {
-                // The IME counts UTF-16 units (`InputConnection.deleteSurroundingText`); the engine
-                // deletes chars, one `delete_selection` each, and its flag is `forward`: the text
-                // BEFORE the caret goes with `DELETE_BACKWARD` (= false, Backspace).
+                // InputConnection.deleteSurroundingText counts UTF-16 code units; convert to char counts
+                // for delete_selection (`DELETE_BACKWARD` deletes before the caret).
                 let (backward, forward) = window
                     .common
                     .layout_window
@@ -1342,8 +1138,7 @@ fn apply_ui_events(window: &mut AndroidWindow, events: Vec<UiEvent>) {
                     .request_regeneration(RelayoutReason::RefreshDom);
             }
             UiEvent::SelectionAction(action) => {
-                // Cut names the node it cuts FROM; the others operate on the current selection.
-                // Without a focused node there is nothing to cut, so skip rather than invent a target.
+                // Cut targets the focused node; skip if no node is focused.
                 let focused = window
                     .common
                     .layout_window
@@ -1369,10 +1164,7 @@ fn apply_ui_events(window: &mut AndroidWindow, events: Vec<UiEvent>) {
                 }
             }
             UiEvent::PointerCapture(has_capture) => {
-                // The framework's word on pointer capture (9d-android-a): the request in
-                // handle_set_pointer_lock answered "requested"; this is the truth, including a capture
-                // the system took away on focus loss. Applied through the OS-sourced state update so
-                // the diff emits PointerLockChange, and only when it differs from what is held.
+                // Sync OS pointer capture state (including loss on focus loss) so diffing emits PointerLockChange.
                 let held = window
                     .common
                     .current_window_state()
@@ -1432,19 +1224,13 @@ fn apply_ui_events(window: &mut AndroidWindow, events: Vec<UiEvent>) {
     }
 }
 
-/// `View.onApplyWindowInsets`: system bars, display cutout and the IME, PHYSICAL pixels
-/// `[top, bottom, left, right, ime]`, as logical `SafeAreaInsets` (everything downstream is logical).
-/// The keyboard stays apart from the bars: the navigation bar is fixed for the life of the window while
-/// the keyboard appears, animates and leaves.
+/// Converts physical-pixel insets (`[top, bottom, left, right, ime]`) from
+/// `View.onApplyWindowInsets` into logical `SafeAreaInsets`.
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 fn apply_insets(window: &mut AndroidWindow, px: [i32; 5]) {
     use azul_css::props::basic::pixel::{OptionPixelValue, PixelValue};
 
-    // Kept in pixels too: how many rows of the frame lie under the bars decides their icon colour.
-    window.inset_px = px;
-    window.bars.forget();
-
-    // THE factor of the window's frame, the one layout and the pixmap use.
+    // Frame DPI factor used by layout and the pixmap.
     let scale = azul_layout::window::present_geometry::frame_dpi_factor(
         window.common.current_window_state().size.dpi,
     );
@@ -1457,14 +1243,29 @@ fn apply_insets(window: &mut AndroidWindow, px: [i32; 5]) {
             OptionPixelValue::Some(PixelValue::px(v as f32 / scale))
         }
     };
+    let insets = azul_css::system::SafeAreaInsets {
+        top: to_logical(px[0]),
+        bottom: to_logical(px[1]),
+        left: to_logical(px[2]),
+        right: to_logical(px[3]),
+        keyboard: to_logical(px[4]),
+    };
+    // Skip relayout when both physical insets and logical SafeAreaInsets match current state.
+    if window.inset_px == px
+        && window
+            .common
+            .layout_window
+            .as_ref()
+            .is_some_and(|lw| lw.safe_area_insets == insets)
+    {
+        return;
+    }
+    // Retain physical pixel insets for sampling system bar background color.
+    window.inset_px = px;
+    window.bars.forget();
+
     if let Some(lw) = window.common.layout_window.as_mut() {
-        lw.safe_area_insets = azul_css::system::SafeAreaInsets {
-            top: to_logical(px[0]),
-            bottom: to_logical(px[1]),
-            left: to_logical(px[2]),
-            right: to_logical(px[3]),
-            keyboard: to_logical(px[4]),
-        };
+        lw.safe_area_insets = insets;
         log_info!(
             LogCategory::Window,
             "[Android] insets top={} bottom={} left={} right={} ime={} (physical px)",
@@ -1489,10 +1290,8 @@ fn apply_insets(window: &mut AndroidWindow, px: [i32; 5]) {
         .request_regeneration(RelayoutReason::RefreshDom);
 }
 
-/// The cutouts, rounded corners, system bars and fingerprint sensor of the window, as the Java bridge reported them (the array
-/// `android_core::display` reads, PHYSICAL px), handed to the engine in logical px next to the insets: an app draws into the gaps
-/// (a tab strip in the status bar's band that slides around the camera). A change relayouts: a rotation moves the cutout to
-/// another edge. The sensor's kind and place are not public API on Android: `Unknown` kind, no spot.
+/// Decodes physical-pixel display cutouts, corner radii, system bars, and fingerprint sensor presence
+/// into logical `DisplayFeatures` (triggers `Resize` relayout on change).
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 fn apply_display_features(window: &mut AndroidWindow, flat: &[i32]) {
     use crate::desktop::shell2::android_core::display::{decode, guess_shape, Bar, Px, ShapeGuess};
@@ -1557,29 +1356,28 @@ fn apply_display_features(window: &mut AndroidWindow, flat: &[i32]) {
             df::OptionFingerprintSensor::None
         },
     };
-    log_debug!(
-        LogCategory::Window,
-        "[Android] display features: {} cutout(s), corners {:?}, status bar {:?}, navigation bar {:?}, fingerprint sensor {}",
-        px.cutouts.len(),
-        px.corners,
-        px.status,
-        px.navigation,
-        px.fingerprint,
-    );
     let changed = window
         .common
         .layout_window
         .as_mut()
         .is_some_and(|lw| lw.report_display_features(features));
+    // Log and relayout only when display features actually change (keyboard animations resend per frame).
     if changed {
+        log_info!(
+            LogCategory::Window,
+            "[Android] display features changed: {} cutout(s), corners {:?}, status bar {:?}, navigation bar {:?}, fingerprint sensor {}",
+            px.cutouts.len(),
+            px.corners,
+            px.status,
+            px.navigation,
+            px.fingerprint,
+        );
         window.common.request_regeneration(RelayoutReason::Resize);
     }
 }
 
-/// A gesture Android's detectors recognised, in PHYSICAL pixels (View coordinates), as the engine's
-/// native gesture in logical px: every other position of this shell is divided by the scale, these were
-/// stored as they came (a long press and a pinch centre landed 2.6 times too far out on a 420 dpi
-/// phone). Processed in a pass of its own: snapshot, inject, pass, clear.
+/// Converts a native Android gesture from physical View pixels to logical pixels and dispatches it
+/// through `gesture_drag_manager`.
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 fn apply_gesture(window: &mut AndroidWindow, gesture: RawGesture) {
     use azul_core::geom::LogicalPosition;
@@ -1668,7 +1466,7 @@ fn ime_mirror_of(window: &mut AndroidWindow) -> ImeMirror {
         return ImeMirror::default();
     };
     let Some(focused) = lw.focus_manager.get_focused_node().copied() else {
-        // Nothing focused: the platform default, a plain single-line text field.
+        // No node focused: fall back to default single-line IME mirror.
         return ImeMirror::default();
     };
     let purpose = azul_layout::form::input_purpose(focused, &lw.layout_results) as i32;
@@ -1693,6 +1491,145 @@ fn ime_mirror_of(window: &mut AndroidWindow) -> ImeMirror {
     }
 }
 
+/// The phone's own night mode as the activity's NDK configuration says it (`AConfiguration_getUiModeNight`); `None` when the configuration
+/// does not say (the style keeps its mode).
+#[cfg(all(target_os = "android", feature = "android-activity"))]
+fn night_mode_of(app: &AndroidApp) -> Option<azul_core::window::DarkLightMode> {
+    use android_activity::ndk::configuration::UiModeNight;
+    match app.config().ui_mode_night() {
+        UiModeNight::Yes => Some(azul_core::window::DarkLightMode::Dark),
+        UiModeNight::No => Some(azul_core::window::DarkLightMode::Light),
+        _ => None,
+    }
+}
+
+/// How long the engine asks Java again for the window's first insets while the app's request of the system bars is not in them yet.
+#[cfg(all(target_os = "android", feature = "android-activity"))]
+const EARLY_INSETS_POLL: std::time::Duration = std::time::Duration::from_millis(5);
+/// How many times it asks again (80 ms in all: the dispatch that shows the request came 9 and 18 ms after the one before it in the lab).
+#[cfg(all(target_os = "android", feature = "android-activity"))]
+const EARLY_INSETS_POLLS: u32 = 16;
+
+/// Queries `NativeTextBridge.insetsSnapshot` before the first layout, polling briefly (up to 80 ms)
+/// if a `system_bars` hide or cutout request has not yet settled in the reported insets.
+#[cfg(all(target_os = "android", feature = "android-activity"))]
+fn apply_early_insets(window: &mut AndroidWindow) {
+    use crate::desktop::shell2::android_core::display::{bars_request_moves_insets, decode, split_snapshot};
+
+    let wanted = window.common.current_window_state().flags.system_bars;
+    let (status_hidden, navigation_hidden, draw_into_cutout) = (wanted.status as i32 != 0, wanted.navigation as i32 != 0, wanted.draw_into_cutout);
+    let mut asked_again = 0_u32;
+    let snapshot = loop {
+        let Some(snapshot) = early_insets() else {
+            log_info!(
+                LogCategory::Window,
+                "[Android] no insets yet at the surface: they come from the Java UI thread after the first picture"
+            );
+            return;
+        };
+        let Some((_, features)) = split_snapshot(&snapshot) else {
+            return;
+        };
+        if !bars_request_moves_insets(decode(features).as_ref(), status_hidden, navigation_hidden, draw_into_cutout) {
+            break snapshot;
+        }
+        if asked_again >= EARLY_INSETS_POLLS {
+            log_info!(
+                LogCategory::Window,
+                "[Android] the app's request of the system bars is not in the window's insets after {} ms: its insets come after the request, not at the surface",
+                u128::from(EARLY_INSETS_POLLS) * EARLY_INSETS_POLL.as_millis()
+            );
+            return;
+        }
+        asked_again += 1;
+        std::thread::sleep(EARLY_INSETS_POLL);
+    };
+    if asked_again > 0 {
+        log_info!(
+            LogCategory::Window,
+            "[Android] the app's request of the system bars is in the window's insets after {} ms",
+            u128::from(asked_again) * EARLY_INSETS_POLL.as_millis()
+        );
+    }
+    let Some((insets, features)) = split_snapshot(&snapshot) else {
+        return;
+    };
+    log_info!(
+        LogCategory::Window,
+        "[Android] the window's first insets are known at the surface: top={} bottom={} left={} right={}",
+        insets[0],
+        insets[1],
+        insets[2],
+        insets[3]
+    );
+    // Preserve RelayoutReason::Initial across inset/feature updates so the first layout sees Initial.
+    let first_layout = window.common.regeneration_pending()
+        && window.common.regeneration_reason() == RelayoutReason::Initial;
+    apply_insets(window, insets);
+    if !features.is_empty() {
+        apply_display_features(window, features);
+    }
+    if first_layout {
+        window.common.request_regeneration(RelayoutReason::Initial);
+    }
+}
+
+/// Fetches the initial window insets and display features via `NativeTextBridge.insetsSnapshot()`,
+/// returning `None` if unavailable or before the first dispatch.
+#[cfg(all(target_os = "android", feature = "jni"))]
+fn early_insets() -> Option<Vec<i32>> {
+    use jni::JavaVM;
+
+    let vm_ptr = java_vm_ptr();
+    let activity_ptr = activity_ptr();
+    if vm_ptr.is_null() || activity_ptr.is_null() {
+        return None;
+    }
+    let result = (|| -> Result<Option<Vec<i32>>, String> {
+        let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) }
+            .map_err(|e| format!("JavaVM::from_raw: {e:?}"))?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|e| format!("attach_current_thread: {e:?}"))?;
+        let _frame = crate::desktop::extra::LocalFrame::push(&env, crate::desktop::extra::LocalFrame::DEFAULT_CAPACITY);
+        let activity =
+            unsafe { jni::objects::JObject::from_raw(activity_ptr as jni::sys::jobject) };
+        let class = crate::desktop::extra::find_app_class(&mut env, &activity, "com/azul/text/NativeTextBridge")
+            .ok_or_else(|| "NativeTextBridge not in this APK".to_string())?;
+        let value = env
+            .call_static_method(&class, "insetsSnapshot", "()[I", &[])
+            .and_then(jni::objects::JValueGen::l)
+            .map_err(|e| {
+                drop(env.exception_clear());
+                format!("call insetsSnapshot: {e:?}")
+            })?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        let array = jni::objects::JIntArray::from(value);
+        let len = env
+            .get_array_length(&array)
+            .map_err(|e| format!("array length: {e:?}"))?;
+        let mut values = vec![0_i32; usize::try_from(len).unwrap_or(0)];
+        env.get_int_array_region(&array, 0, &mut values)
+            .map_err(|e| format!("array region: {e:?}"))?;
+        Ok(Some(values))
+    })();
+    match result {
+        Ok(values) => values,
+        Err(e) => {
+            log_debug!(LogCategory::Window, "[Android] early insets: {e}");
+            None
+        }
+    }
+}
+
+/// Without `jni` there is no activity to ask.
+#[cfg(all(target_os = "android", feature = "android-activity", not(feature = "jni")))]
+fn early_insets() -> Option<Vec<i32>> {
+    None
+}
+
 /// Whether the window has a surface to lay out for and paint to: false before `InitWindow` and
 /// between `TerminateWindow` and the next `InitWindow` (the activity is in the background).
 #[cfg(all(target_os = "android", feature = "android-activity"))]
@@ -1708,20 +1645,12 @@ fn has_surface(window: &AndroidWindow) -> bool {
     }
 }
 
-/// Writes the surface's logical size to the window state. A frame at a size that is not the one the
-/// last frame was painted at is painted IN FULL: across a size change the CPU backend keeps the corner
-/// the two sizes share and repaints what the relayout changed plus the strip a side gained
-/// (`CpuBackend::render_frame`, "a mixed resize"), and that is the one thing a rotation to landscape
-/// is. On the emulator run of AzWidgets the frame after the rotation had the page's white only up to
-/// the OLD width (x = 1080 px) and the canvas colour beyond it, while a render of the same display
-/// list from scratch (`take_screenshot`) was right and each of the three presents after the rotation
-/// wrote all 1080 rows: the picture was wrong in the retained frame, not in the present (QA run
-/// 45797870060, ledger A-36). A rotation, a split screen and a soft keyboard that resizes the window
-/// are each a relayout anyway, so the full frame costs next to nothing.
+/// Updates logical surface dimensions on `CommonWindowState` and forces a full CPU repaint when
+/// the size changes (retained partial tiles do not cover newly expanded edges).
 #[cfg(all(target_os = "android", feature = "android-activity", feature = "ndk"))]
-fn apply_surface_size(window: &mut AndroidWindow, (logical_w, logical_h): (f32, f32)) {
-    let now = window.common.current_window_state().size.dimensions;
-    if now.width.to_bits() != logical_w.to_bits() || now.height.to_bits() != logical_h.to_bits() {
+fn apply_surface_size(window: &mut AndroidWindow, logical: (f32, f32)) {
+    let (logical_w, logical_h) = logical;
+    if surface_size_differs(window, logical) {
         window.cpu_backend.force_full_repaint = true;
     }
     window
@@ -1732,19 +1661,16 @@ fn apply_surface_size(window: &mut AndroidWindow, (logical_w, logical_h): (f32, 
         });
 }
 
-/// The reason tag for a geometry/density-driven regeneration.
-///
-/// `Resize` is what every desktop backend tags window resizes with — it is the
-/// variant responsive layout callbacks branch on (see the enum's own doc) —
-/// and Android tagged them all `RefreshDom`, so a breakpoint-style layout
-/// could never distinguish a rotation from an app-state change. The one
-/// exception is the very first pass: `RegenerationState::pending_initial` is
-/// already queued as `Initial` and the user's layout callback must see THAT,
-/// so return the implicit `RefreshDom` (which `request_regeneration` never
-/// lets overwrite a more specific queued reason) while it is still pending.
-/// Apply a theme change queued by the Java UI thread (`UiQueues::set_theme`).
-/// Runs on the loop thread: contract shape (snapshot → mutate → pass), so
-/// `ThemeChanged` dispatches and no live delta is left behind.
+/// Whether `logical` is another size than the window has now (bit for bit: the size comes from the surface's pixels by one function, so the same
+/// surface gives the same bits).
+#[cfg(all(target_os = "android", feature = "android-activity", feature = "ndk"))]
+fn surface_size_differs(window: &AndroidWindow, (logical_w, logical_h): (f32, f32)) -> bool {
+    let now = window.common.current_window_state().size.dimensions;
+    now.width.to_bits() != logical_w.to_bits() || now.height.to_bits() != logical_h.to_bits()
+}
+
+/// Applies a theme change queued by the Java UI thread (`UiQueues::set_theme`) via snapshot ->
+/// mutate -> pass.
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 fn drain_pending_theme(window: &mut AndroidWindow) {
     let raw = window.bridge.queues.take_theme();
@@ -1753,9 +1679,7 @@ fn drain_pending_theme(window: &mut AndroidWindow) {
         2 => azul_core::window::DarkLightMode::Dark,
         _ => return,
     };
-    // The DEVICE's night mode: the window takes it only while the app follows
-    // it (`AppConfig::mode` / `CallbackInfo::set_mode` pin it otherwise);
-    // either way the device's is remembered.
+    // Track the device night mode (applied when the app follows system theme).
     let Some(theme) = window.common.adopt_desktop_theme(desktop) else {
         return;
     };
@@ -1778,54 +1702,64 @@ fn resize_reason(window: &AndroidWindow) -> RelayoutReason {
     }
 }
 
-/// The language the activity's configuration reports (the NDK's `AConfiguration_getLanguage` and
-/// `AConfiguration_getCountry`: two letters each, of the user's first language) as the BCP 47 tag the
-/// translation lookup finds a bundle for ([`SystemLanguage::from_platform_tag`]: the old Java codes
-/// `iw`, `in`, `ji` are Hebrew, Indonesian, Yiddish). `None` when the configuration names none: the
-/// style keeps the language it has.
+/// The BCP 47 tag of the phone's first language: the framework's own (`Configuration.getLocales()` through
+/// JNI, `de-DE`, `zh-Hans-CN`: what the system or the app's own language setting changed before it told the
+/// activity), else the NDK's `AConfiguration_getLanguage` and `AConfiguration_getCountry` (two letters each,
+/// no script). `None` when neither names one.
+#[cfg(all(target_os = "android", feature = "android-activity"))]
+fn language_tag(app: &AndroidApp) -> Option<String> {
+    if let Some(tag) = preferences::read_language_tag(app.vm_as_ptr(), app.activity_as_ptr()) {
+        if !tag.is_empty() {
+            return Some(tag);
+        }
+    }
+    let configuration = app.config();
+    let language = configuration.language()?;
+    Some(match configuration.country() {
+        Some(country) if !country.is_empty() => format!("{language}-{country}"),
+        _ => language,
+    })
+}
+
+/// Resolves the language the phone reports ([`language_tag`]) against the `known` languages, which lend the
+/// right-to-left-ness; legacy Java codes (`iw`, `in`, `ji`) become the current ones through
+/// [`SystemLanguage::from_platform_tag`]. `None` when the configuration names none: the style keeps the
+/// language it has.
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 fn language_of(
     app: &AndroidApp,
     known: &[azul_css::system::SystemLanguage],
 ) -> Option<azul_css::system::SystemLanguage> {
-    let configuration = app.config();
-    let language = configuration.language()?;
-    let tag = match configuration.country() {
-        Some(country) if !country.is_empty() => format!("{language}-{country}"),
-        _ => language,
-    };
-    azul_css::system::SystemLanguage::from_platform_tag(&tag, known)
+    azul_css::system::SystemLanguage::from_platform_tag(&language_tag(app)?, known)
 }
 
-/// The language of the configuration (`ConfigChanged`), when it is not the one the window's style
-/// carries: the style is replaced and the engine does the rest (`PlatformWindow::adopt_system_style`).
+/// What the phone's accessibility settings are now, as the typed preferences: every read is a JNI call
+/// (`preferences.rs`), the meaning of the answers is `RawAndroid::into_preferences`.
 #[cfg(all(target_os = "android", feature = "android-activity"))]
-fn adopt_language(app: &AndroidApp, window: &mut AndroidWindow) {
-    let known: Vec<azul_css::system::SystemLanguage> = window
-        .common
-        .layout_window
-        .as_ref()
-        .map(|lw| lw.known_languages.as_ref().to_vec())
-        .unwrap_or_default();
-    let Some(language) = language_of(app, &known) else {
-        return;
-    };
-    if window.common.system_style.language == language {
-        return;
-    }
-    let mut style = (*window.common.system_style).clone();
-    style.language = language;
-    // Contract shape (snapshot → mutate → pass): the adoption is the mutation and the pass.
-    window.snapshot_window_state_baseline("android.main_event.config_changed.language");
-    if window.adopt_system_style(Arc::new(style)) {
+fn read_preferences(app: &AndroidApp) -> azul_css::accessibility::AccessibilityPreferences {
+    preferences::read_raw(app.vm_as_ptr(), app.activity_as_ptr()).into_preferences()
+}
+
+/// Read the accessibility settings and the language again and, when they are not what was read last, adopt the
+/// style that carries them, ONE change and one `SystemStyleChanged` for both (the engine restyles, translates the
+/// laid-out text again in place, or builds `layout()` again where it read them or the locale).
+///
+/// The language the person changes in Settings (the system's, or this app's own since Android 13) reaches a
+/// running app here: at `ConfigChanged` (the manifest lists `locale`, so the activity is not recreated), at every
+/// resume, and in the once-a-second read of the preference watch, which does not depend on the activity having
+/// been told.
+#[cfg(all(target_os = "android", feature = "android-activity"))]
+fn adopt_preferences(app: &AndroidApp, window: &mut AndroidWindow) {
+    let reported = read_preferences(app);
+    let known = window.common.languages_known();
+    let language = language_of(app, &known);
+    if let Some(result) = window.adopt_reported_and_tell(reported, language) {
         window.needs_rerender = true;
+        follow_ui_result(window, result);
     }
 }
 
-/// "Touch sounds" may have been switched while the app was in the background (Settings is another
-/// activity): read it again at resume and, when it differs from what the window's style carries,
-/// adopt the style that carries it. `AudioManager.playSoundEffect` applies the switch live anyway;
-/// this keeps the route table and `get_sound_route` truthful.
+/// Re-reads the system "Touch sounds" setting on resume and updates `system_style` if it changed.
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 fn adopt_touch_sounds(window: &mut AndroidWindow) {
     let Some(enabled) = touch_sounds_enabled() else {
@@ -1834,7 +1768,7 @@ fn adopt_touch_sounds(window: &mut AndroidWindow) {
     if window.common.system_style.audio.input_feedback_sounds_enabled == enabled {
         return;
     }
-    let mut style = (*window.common.system_style).clone();
+    let mut style = window.common.platform_style();
     style.audio.input_feedback_sounds_enabled = enabled;
     window.snapshot_window_state_baseline("android.main_event.resume.touch_sounds");
     if window.adopt_system_style(Arc::new(style)) {
@@ -1865,22 +1799,10 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
             MainEvent::InitWindow { .. } => {
                 // The startup timeline (`AZ_STARTUP=1`): the surface exists (the first layout waits for it).
                 window.common.app.startup().mark("android:surface_created");
-                // Contract shape (snapshot → mutate → pass): Android never
-                // dispatched WindowResize/WindowDpiChanged — these arms wrote
-                // geometry with no snapshot and no pass, so the diff either
-                // never existed or tripped the validation check later.
+                // Snapshot baseline before updating geometry so diffing emits WindowResize/WindowDpiChanged.
                 window.snapshot_window_state_baseline("android.main_event.init_window");
-                // Sync the framework's window state to the native
-                // surface: physical dimensions + DPI. azul-layout uses
-                // 96 as the "1x" baseline (CSS pixel = 1/96 inch), so
-                // Android's density-dpi (160 = mdpi = 1x) must be
-                // scaled by 96/160 = 0.6 before we hand it over:
-                //   mdpi 160 -> 96, xhdpi 320 -> 192, xxhdpi 480 -> 288.
-                // The drain_input physical-to-logical scale below
-                // separately uses density / 160 directly (which is the
-                // Android-native scale factor, not the framework's).
-                // ONE factor for the size, the frame, the touches and the insets: the engine's own,
-                // `dpi / 96` (`android_core::metrics`).
+                // Map Android density-dpi (160 = 1x) to azul's 96-dpi baseline (dpi = density * 96 / 160),
+                // using `dpi / 96` (`android_core::metrics`) consistently for size, frame, touches, and insets.
                 let dpi = config_dpi(app);
                 if window.common.current_window_state().size.dpi != dpi.max(1) {
                     // A CPU frame at another scale is repainted in full
@@ -1895,9 +1817,7 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
                 #[cfg(feature = "ndk")]
                 {
                     if let Some(nw) = app.native_window() {
-                        // The logical size whose frame is EXACTLY the surface's size in pixels (a plain
-                        // division gave a frame one pixel too large for 63 of 440 density/size pairs, which
-                        // the compositor then resamples).
+                        // Compute exact integer-rounded logical dimensions matching surface pixels.
                         let (logical_w, logical_h) = logical_size(nw.width(), nw.height(), dpi);
                         log_debug!(
                             LogCategory::Window,
@@ -1916,14 +1836,10 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
                             u32::try_from(nw.height()).unwrap_or(0),
                         );
                         window.native_window = Some(nw);
-                        // A surface that is new to the shell: its buffers hold nothing of ours.
+                        // Mark new surface buffers dirty, initialize GPU path (falling back to CPU on failure),
+                        // and immediately blit any matching-size retained CPU frame to avoid a black gap.
                         window.present.surface_changed();
-                        // The GPU path takes the surface now, before any CPU frame is drawn on it (an ANativeWindow has one
-                        // producer): on a failure the window is a CPU window from here on, with one diagnostic line.
                         window.gpu_surface_created();
-                        // The CPU frame that was on the screen goes on the new surface AT ONCE, when it is the size of the
-                        // surface (home and back): the layout and the render below take about 130 ms, and the new surface
-                        // showed black until then (ledger E47). A rotation or any other size shows nothing early.
                         #[cfg(feature = "cpurender")]
                         {
                             let retained = window
@@ -1939,19 +1855,17 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
                         }
                         #[cfg(not(feature = "cpurender"))]
                         let _ = surface_px;
+                        // Apply early insets/display features before the first layout so content does not jump behind bars.
+                        apply_early_insets(window);
                         // On the launch InitWindow this preserves the queued
                         // `Initial`; on a re-attach (rotation recreates the
                         // surface with new dimensions and does NOT deliver
                         // WindowResized) it tags the pass `Resize`.
                         let reason = resize_reason(window);
                         window.common.request_regeneration(reason);
-                        // What the window asks of the system bars and the cutout area (`WindowFlags::system_bars`), at its
-                        // creation: `sync_window_state` follows the changes.
+                        // Apply initial WindowFlags::system_bars; sync_window_state tracks later updates.
                         apply_system_bars_if_changed(window);
-                        // The app's `WindowCreateOptions::create_callback`, ONCE per window lifetime, as the
-                        // desktop shells fire it: the window exists (the surface, its real size and density),
-                        // nothing is laid out yet. An app starts its timers, workers, locale and requests
-                        // here; the pass below applies what the callback asked for.
+                        // Invoke create_callback once per window lifetime after surface creation and before layout.
                         let callback = core::mem::replace(
                             &mut window.create_callback,
                             azul_layout::callbacks::OptionCallback::None,
@@ -1968,8 +1882,7 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
                 // The surface goes: the app is off the screen, even when `Pause` did not come first.
                 let tell = window.app_phase.on_surface_lost();
                 tell_app(window, tell);
-                // The EGL surface goes BEFORE the ANativeWindow is released below (NDK: do not touch the window after this
-                // callback returns); the GPU path's context and renderer stay.
+                // Destroy the EGL surface before releasing ANativeWindow (NDK forbids touching the window after TerminateWindow returns).
                 window.gpu_surface_destroyed();
                 #[cfg(feature = "ndk")]
                 {
@@ -1979,37 +1892,58 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
                 window.present.surface_changed();
             }
             MainEvent::WindowResized { .. } => {
-                // Contract shape (snapshot → mutate → pass) — see InitWindow.
-                window.snapshot_window_state_baseline("android.main_event.window_resized");
+                // Skip redundant WindowResized events whose physical dimensions match the current logical surface size.
                 #[cfg(feature = "ndk")]
-                {
-                    if let Some(nw) = window.native_window.as_ref() {
-                        let logical = logical_size(
-                            nw.width(),
-                            nw.height(),
-                            window.common.current_window_state().size.dpi,
+                let owed = match window.native_window.as_ref() {
+                    Some(nw) => {
+                        let (px_w, px_h) = (nw.width(), nw.height());
+                        let logical = logical_size(px_w, px_h, window.common.current_window_state().size.dpi);
+                        let differs = surface_size_differs(window, logical);
+                        log_info!(
+                            LogCategory::Window,
+                            "[Android] WindowResized: the surface is {}x{} px{}",
+                            px_w,
+                            px_h,
+                            if differs { "" } else { ", the size the window has: nothing to lay out" }
                         );
-                        apply_surface_size(window, logical);
+                        differs
                     }
-                    // The GPU path's frame follows the surface's size.
-                    window.gpu_resized();
+                    None => true,
+                };
+                #[cfg(not(feature = "ndk"))]
+                let owed = true;
+                if owed {
+                    // Contract shape (snapshot → mutate → pass) — see InitWindow.
+                    window.snapshot_window_state_baseline("android.main_event.window_resized");
+                    #[cfg(feature = "ndk")]
+                    {
+                        if let Some(nw) = window.native_window.as_ref() {
+                            let logical = logical_size(
+                                nw.width(),
+                                nw.height(),
+                                window.common.current_window_state().size.dpi,
+                            );
+                            apply_surface_size(window, logical);
+                        }
+                        // The GPU path's frame follows the surface's size.
+                        window.gpu_resized();
+                    }
+                    let reason = resize_reason(window);
+                    window.common.request_regeneration(reason);
+                    let _ = window.process_window_events(0);
                 }
-                let reason = resize_reason(window);
-                window.common.request_regeneration(reason);
-                let _ = window.process_window_events(0);
             }
             MainEvent::ConfigChanged { .. } => {
-                // The language can change while running (Settings > System > Languages; the
-                // manifest lists `locale`, so the activity is not recreated): the style carries it,
-                // and the engine translates the laid-out text again in place, or builds `layout()`
-                // again when it read the locale.
-                adopt_language(app, window);
-                // Density can change while running: fold/unfold, moving the
-                // app to an external display, the user's display-size setting.
-                // WindowResized alone misses pure-density changes (same
-                // surface size, different scale), which left every
-                // physical<->logical conversion — layout dpi, input scaling,
-                // a11y bounds — on the stale factor.
+                // The language can change while running (Settings > System > Languages, or the app's
+                // own language since Android 13; the manifest lists `locale`, so the activity is not
+                // recreated), and so can the font scale, the bold text and the rest of the
+                // accessibility settings (`fontScale` and `fontWeightAdjustment` are in the
+                // manifest's `configChanges`): one read, one adoption. The style carries the
+                // language, and the engine translates the laid-out text again in place, or builds
+                // `layout()` again when it read the locale.
+                adopt_preferences(app, window);
+                // Recompute DPI and surface size on ConfigChanged (WindowResized alone misses density-only
+                // changes such as external display moves or display-size setting updates).
                 let dpi = config_dpi(app);
                 if window.common.current_window_state().size.dpi != dpi {
                     // Contract shape (snapshot → mutate → pass) — the dpi
@@ -2073,13 +2007,13 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
                 tell_app(window, tell);
             }
             MainEvent::Resume { .. } => {
+                // Settings is another activity: whatever the user changed there is read now.
+                adopt_preferences(app, window);
                 adopt_touch_sounds(window);
                 let tell = window.app_phase.on_resume();
                 tell_app(window, tell);
-                // Back in front (HOME and back, recents, another app's dialog that covered this one): the
-                // surface may have lost what it showed without a `RedrawNeeded` (a black window until
-                // something redrew it, QA run 45776829730). The frame the shell holds is posted once,
-                // whole; a shell with no frame or no surface yet gets its first from InitWindow's request.
+                // Repost the retained CPU frame on Resume since backgrounding may discard surface
+                // buffers without sending RedrawNeeded.
                 if window.present.has_frame() && has_surface(window) {
                     window.present.redraw_needed();
                     window.needs_rerender = true;
@@ -2091,9 +2025,7 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
     }
 }
 
-/// Drain the input queue once. Maps the first pointer of every motion event
-/// to the mouse left button — enough for hover/click in the existing event
-/// system; multi-touch (`TouchStart`/`TouchMove`/`TouchEnd`) is deferred.
+/// Drains the input queue once and dispatches motion, key, pen, and rotary events.
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
     use azul_core::{geom::LogicalPosition, window::CursorPosition};
@@ -2116,53 +2048,33 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
         }
     };
 
-    // The factor of the window's FRAME (`dpi / 96`, `android_core::metrics`): device pixels per logical
-    // px, the one the layout and the pixmap use. It used to be `density / 160` here and `round(density *
-    // 96 / 160) / 96` in the layout, which differ for a density that is no multiple of 5.
+    // Frame DPI factor (`dpi / 96`, `android_core::metrics`), matching layout and pixmap.
     let dpi = metrics::frame_factor(window.common.current_window_state().size.dpi);
 
-    // Collect state-update tuples first; do the actual state diff +
-    // process_window_events outside the iterator's closure because the
-    // closure borrows `app` for the input queue and we need &mut window.
-    //
-    // Which finger the mouse pipe mirrors is decided in the apply loop below
-    // from `primary_pointer_id` (U2-a-iii), not here: `first_pos` is only the
-    // index-0 position, which is all a HOVER (a mouse, a hovering stylus)
-    // carries. Multi-finger state lives on `touch_points`.
+    // Buffer updates before mutating `&mut window` (the iterator borrows `app`); primary mouse
+    // pointer is selected by ID below.
     struct MotionUpdate {
         action: MotionAction,
         first_pos: LogicalPosition,
-        /// The pointer ID the action is ABOUT (`getActionIndex`): the finger
-        /// that landed or lifted, for the Down / Up family. `-1` otherwise.
+        /// Pointer ID targeted by the action (`getActionIndex` for Down/Up, `-1` otherwise).
         action_pointer_id: i32,
         /// Every pointer in the event BY ID, the lifting one included - the
         /// mouse pipe and the pan look their own finger up here.
         positions: Vec<(i32, LogicalPosition)>,
         touch_points: Vec<azul_core::window::TouchPoint>,
-        /// `MotionEvent.getDeviceId()`: which physical device produced this,
-        /// for `MouseState::pointer_device_id` (9b-ii). Android has ONE
-        /// cursor, so this names the device driving the primary seat and
-        /// never a second seat.
+        /// Input device ID (`MotionEvent.getDeviceId()`) for `MouseState::pointer_device_id`.
         device_id: u64,
     }
     let mut motion_updates: Vec<MotionUpdate> = Vec::new();
-    // (KeyAction, Option<VirtualKeyCode>) — None for unmapped keycodes.
-    // The third element is Android's SCAN CODE, which is the raw evdev code:
-    // Android input sits on evdev, so `PhysicalKey::from_evdev` reads it
-    // directly. It is 0 for a soft-keyboard/IME event, which has no physical
-    // key behind it — and evdev 0 is `KEY_RESERVED`, so the table already
-    // answers `Unidentified` for exactly that case.
+    // `(KeyAction, Option<VirtualKeyCode>, evdev scan_code, is_repeat)`; IME keys pass `scan_code = 0`
+    // -> `PhysicalKey::Unidentified`.
     let mut key_updates: Vec<(
         KeyAction,
         Option<azul_core::window::VirtualKeyCode>,
         i32,
         bool,
     )> = Vec::new();
-    // Pen / stylus samples — populated when any pointer in a MotionEvent
-    // reports `ToolType::Stylus` or `ToolType::Eraser`. tilt is decomposed
-    // into (x_tilt_deg, y_tilt_deg) so it matches the W3C
-    // `PointerEvent.tiltX/tiltY` shape that the desktop pen-tablet path
-    // uses too.
+    // Stylus/eraser samples decomposed into W3C PointerEvent-compatible (x_tilt_deg, y_tilt_deg).
     struct PenSample {
         action: MotionAction,
         pos: LogicalPosition,
@@ -2173,23 +2085,14 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
         barrel_button_pressed: bool,
     }
     let mut pen_updates: Vec<PenSample> = Vec::new();
-    /// Wear-crown rotation samples, in `AXIS_SCROLL` units (detents), with
-    /// the device that produced them - the resolution is per DEVICE.
+    /// Wear-crown rotation samples in `AXIS_SCROLL` detents paired with device ID.
     let mut rotary_deltas: Vec<(i32, f32)> = Vec::new();
 
     while iter.next(|event| {
         match event {
             InputEvent::MotionEvent(m) => {
-                // A WEAR CROWN is a MotionEvent too, and it is not a pointer:
-                // `SOURCE_ROTARY_ENCODER` reports rotation on `AXIS_SCROLL`
-                // with no coordinates at all. Handled first and returned
-                // early, because everything below treats a MotionEvent as
-                // touch/mouse input and would fabricate a pointer at (0, 0)
-                // from an event that has no position.
-                //
-                // `DialState` names this platform in its own docs as one of
-                // the four that converged on the dial primitive; it simply had
-                // no producer here.
+                // Handle Wear rotary crown (`SOURCE_ROTARY_ENCODER`) early because `AXIS_SCROLL`
+                // events carry no pointer coordinates.
                 if m.source() == android_activity::input::Source::RotaryEncoder {
                     let scroll = m
                         .pointers()
@@ -2204,9 +2107,7 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                     return InputStatus::Handled;
                 }
 
-                // A game pad's sticks, triggers and hat are MotionEvents too, and carry no position: collected
-                // below they became a finger at (0, 0). Left unhandled, they reach `AzulGamepad.onMotion`
-                // through the activity's `dispatchGenericMotionEvent`, which is the pad's path.
+                // Leave gamepad stick/trigger/hat MotionEvents unhandled so they route to `AzulGamepad.onMotion`.
                 if crate::desktop::shell2::android_core::touch::is_a_pad_stick(u32::from(m.source())) {
                     return InputStatus::Unhandled;
                 }
@@ -2217,12 +2118,8 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 let mut action_pointer_id: i32 = -1;
                 let mut positions: Vec<(i32, LogicalPosition)> = Vec::new();
 
-                // ACTION_POINTER_UP still lists the LIFTING finger in
-                // pointers() — the classic index-vs-id trap's sibling. Keep it
-                // out of touch_state or the lifted finger stays "touching"
-                // until the next MOVE happens to rebuild the list.
-                // MotionEvent::pointer_index() identifies which pointer the
-                // action is about (only meaningful for the Down/Up family).
+                // Exclude the lifting pointer on `ACTION_POINTER_UP` from `touch_points` (it still
+                // appears in `pointers()`).
                 let lifted_index = if matches!(m.action(), MotionAction::PointerUp) {
                     Some(m.pointer_index())
                 } else {
@@ -2230,13 +2127,8 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 };
 
                 for p in m.pointers() {
-                    // Window-relative coordinates (AMotionEvent_getX/getY), NOT
-                    // raw_x/raw_y: raw is DISPLAY-relative, so in split-screen /
-                    // freeform / pop-up multi-window the window's offset shifted
-                    // every touch and hit tests landed on the wrong node. The
-                    // surface we render into lives in window space; getX/getY is
-                    // the matching input space (they only coincide when the
-                    // window sits at the display origin).
+                    // Use window-relative `getX()`/`getY()` (not display-relative `raw_x`/`raw_y`)
+                    // so multi-window / split-screen offsets match the rendered surface.
                     let pos = LogicalPosition::new(p.x() / dpi, p.y() / dpi);
                     if first_pointer {
                         first_pos = pos;
@@ -2317,10 +2209,8 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
             }
             _ => {}
         }
-        // The characters of a hardware keyboard are not read here: the native queue has no character
-        // for a key. `AzulActivity.dispatchKeyEvent` reads `KeyEvent.getUnicodeChar()` for the keys that
-        // reach it after the IME and this queue (`android_core::keys`), and the key state below
-        // (VirtualKeyDown / VirtualKeyUp for Enter, Tab, the arrows) stays what it was.
+        // Hardware keyboard characters come from `AzulActivity.dispatchKeyEvent` (`KeyEvent.getUnicodeChar()`);
+        // native input handles virtual keycodes and scan codes.
         InputStatus::Unhandled
     }) {}
 
@@ -2336,13 +2226,8 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
         // Snapshot previous state — required by the state-diffing event system.
         window.snapshot_window_state_baseline("android.drain_input.motion");
 
-        // WHICH FINGER IS THE MOUSE (U2-a-iii). The primary is the finger the
-        // group started with, looked up BY ID in this event; it is never
-        // inherited by a later finger, and it is released - as a mouse
-        // release, which is what ends a held selection handle - the moment
-        // it lifts, even while other fingers stay down. Before this the
-        // mirror read pointer index 0, so lifting the finger that held a
-        // handle handed the handle to the finger that remained.
+        // Track the primary finger by pointer ID (index 0 changes when fingers lift) and release the
+        // mirrored mouse button as soon as that primary finger lifts.
         if matches!(update.action, MotionAction::Down) {
             window.primary_pointer_id = Some(update.action_pointer_id);
         }
@@ -2357,20 +2242,15 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
         let primary_pos = primary_id.and_then(position_of);
         let primary_lifting = matches!(update.action, MotionAction::PointerUp)
             && Some(update.action_pointer_id) == primary_id;
-        // A hover (mouse / hovering stylus) is one pointer with no finger
-        // group behind it; everything else is the primary's, or nothing.
+        // HoverMove uses the single hover pointer; touch events mirror the primary pointer.
         let mouse_pos = if matches!(update.action, MotionAction::HoverMove) {
             Some(update.first_pos)
         } else {
             primary_pos
         };
 
-        // THE TOUCH SLOP (`android_core::slop`). A finger (or a contact the platform did not name) that went down is a
-        // TAP CANDIDATE until it has moved more than 8 dp from where it landed: it scrolls nothing, the pointer stays where
-        // it landed and a lift inside the slop is a click THERE (a real finger jitters by a few pixels: the page scrolled by
-        // the jitter and the click was lost whenever the node under the finger changed). The move that crosses the slop
-        // makes it a pan for good, and the lift of a pan is no click: the mouse sees it as the end of an aborted gesture.
-        // A mouse, a stylus and an eraser have no slop.
+        // Apply 8 dp touch slop (`android_core::slop`) to fingers so tap jitter stays anchored at the
+        // landing point; mouse, stylus, and eraser input bypass slop.
         let slop_at = |p: LogicalPosition| (p.x, p.y);
         let mut slop_move: Option<SlopMove> = None;
         let mut mouse_action = update.action;
@@ -2411,8 +2291,7 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
 
         let hit_pos = {
             let ms = window.common.mouse_state_mut();
-            // The field existed with no writer on any platform, so
-            // `get_pointer_device_id()` answered 0 everywhere (9b-ii).
+            // Record active pointer device ID for `get_pointer_device_id()`.
             ms.pointer_device_id = update.device_id;
             match mouse_action {
                 MotionAction::Down => {
@@ -2429,9 +2308,7 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                     }
                 }
                 MotionAction::Move | MotionAction::HoverMove => {
-                    // `None` = the primary already lifted and only other
-                    // fingers are moving: the mouse does not follow them. Inside the touch slop the pointer stays where the
-                    // finger LANDED: a jitter is a click there.
+                    // Ignore non-primary fingers, and keep the cursor anchored at its landing point while inside slop.
                     if !matches!(slop_move, Some(SlopMove::Hold)) {
                         if let Some(p) = mouse_pos {
                             ms.cursor_position = CursorPosition::InWindow(p);
@@ -2442,27 +2319,22 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                     ms.left_down = false;
                 }
                 MotionAction::Cancel => {
-                    // ACTION_CANCEL: "The current gesture has been aborted ... You should treat this
-                    // as an up event, but not perform any action that you normally would." The button
-                    // comes up and the pointer LEAVES (the hit test below is empty), so no node is
-                    // clicked: a finger the system took over (the shade, the back gesture, a parent
-                    // that intercepted) is not a tap on what it was on.
+                    // On ACTION_CANCEL, release left_down and move cursor OutOfWindow so intercepted
+                    // gestures do not trigger clicks.
                     ms.left_down = false;
                     if let CursorPosition::InWindow(p) = ms.cursor_position {
                         ms.cursor_position = CursorPosition::OutOfWindow(p);
                     }
                 }
                 MotionAction::PointerUp => {
-                    // The PRIMARY lifting while others stay is a mouse
-                    // release; a secondary lifting is nothing to the mouse.
+                    // Only the primary pointer's lift releases the mirrored mouse button.
                     if primary_lifting {
                         ms.left_down = false;
                     }
                 }
                 _ => {}
             }
-            // The hit test runs where the MOUSE is, which after the primary
-            // lifted is where it was left, not where the other fingers are.
+            // Hit-test at the cursor position (retained after primary lift).
             let hit_pos = match ms.cursor_position {
                 CursorPosition::InWindow(p) => p,
                 _ => update.first_pos,
@@ -2489,9 +2361,7 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
             window.primary_pointer_id = None;
         }
 
-        // Update CPU hit-tester at the new cursor; dispatch callbacks. A cancelled gesture hit-tests
-        // NOWHERE and clears the hover chain, as a mouse leaving the window does on every desktop
-        // shell (`android_core::touch`).
+        // Hit-test at cursor, or nowhere on cancel so hover state clears (`android_core::touch`).
         match mouse_effect(phase_of(mouse_action), primary_lifting).hit_test {
             HitTest::AtCursor => window.update_hit_test_at(hit_pos),
             HitTest::Nowhere => {
@@ -2504,26 +2374,8 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
             }
         }
 
-        // ONE-FINGER PAN -> SCROLL.
-        //
-        // Neither mobile backend translated touch drags into scrolling at all:
-        // a drag only moved `cursor_position` and set `left_down`, which the
-        // engine reads as a mouse drag. Nothing produced
-        // `ScrollInputDevice::Touchscreen`, even though the variant has existed
-        // (documented "Direct touchscreen panning") the whole time — so the
-        // single most basic mobile gesture did nothing.
-        //
-        // Funnelled through `record_scroll_from_hit_test` like every desktop
-        // backend, so the gesture latch, nested-container handoff and
-        // rubber-band physics are the same code. It must run AFTER
-        // `update_hit_test_at` (it reads the hover manager) and BEFORE
-        // `process_window_events`, which is where the shared site arms the
-        // physics timer.
-        //
-        // `TrackpadContinuous` is the processing model — a finger sets the
-        // position directly, exactly like a precise trackpad, rather than the
-        // velocity impulse a ratcheting wheel gets. `TrackpadEnd` on lift is
-        // what hands an overshoot to the spring.
+        // One-finger pan -> scroll (`ScrollInputDevice::Touchscreen`, `TrackpadContinuous`/`TrackpadEnd`);
+        // runs after `update_hit_test_at` and before `process_window_events`.
         {
             use azul_core::task::Instant;
             use azul_layout::managers::{
@@ -2531,10 +2383,7 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 scroll_state::{ScrollInputDevice, ScrollInputSource},
             };
 
-            // The pan has its OWN active finger (U2-a-iii), and unlike the
-            // mouse pipe it transfers: when the panning finger lifts while
-            // another is down, the remaining one takes over, re-seeded so the
-            // hand-over is not a jump - `ScrollView.onSecondaryPointerUp`.
+            // Pan control transfers to a remaining finger on `ACTION_POINTER_UP` (re-seeding `touch_pan_last`).
             let (delta, source) = match update.action {
                 MotionAction::Down => {
                     window.pan_pointer_id = Some(update.action_pointer_id);
@@ -2548,12 +2397,11 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 MotionAction::Move => {
                     let current = window.pan_pointer_id.and_then(position_of);
                     match current {
-                        // Inside the touch slop nothing scrolls and `touch_pan_last` stays where the finger landed.
+                        // Inside touch slop: suppress scroll delta and keep `touch_pan_last` at landing.
                         Some(_) if matches!(slop_move, Some(SlopMove::Hold)) => {
                             (None, ScrollInputSource::TrackpadContinuous)
                         }
-                        // The move that crossed it: the pan starts with the displacement BEYOND the slop, so the page
-                        // does not jump by the slop (Android's ScrollView: `deltaY -= mTouchSlop`).
+                        // Crossing slop: start pan with displacement beyond slop to avoid a jump.
                         Some(current) if matches!(slop_move, Some(SlopMove::Start { .. })) => {
                             window.touch_pan_last = Some(current);
                             let delta = match slop_move {
@@ -2564,15 +2412,7 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                         }
                         Some(current) => {
                             let d = window.touch_pan_last.map(|last| {
-                                // Finger delta, NOT the inverse. Dragging UP
-                                // must move the content up (revealing what is
-                                // below), i.e. the scroll offset INCREASES —
-                                // and `record_scroll_input` already applies
-                                // the natural-scroll sign centrally, so
-                                // inverting here too cancels out: measured on
-                                // device, `last - current` drove the offset
-                                // negative and rubber-banded against the top
-                                // edge instead of scrolling.
+                                // Pass raw finger delta; `record_scroll_input` applies natural-scroll inversion centrally.
                                 (current.x - last.x, current.y - last.y)
                             });
                             window.touch_pan_last = Some(current);
@@ -2583,11 +2423,7 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 }
                 MotionAction::PointerUp => {
                     if Some(update.action_pointer_id) == window.pan_pointer_id {
-                        // The panning finger lifted with others still down:
-                        // the first remaining one carries on, from where it is.
-                        // Read from the touch state, which the block above
-                        // refreshed from this very event (`update.touch_points`
-                        // was moved into it).
+                        // Panning finger lifted with others down: transfer pan tracking to next active touch point.
                         let next = window
                             .common
                             .touch_state_mut()
@@ -2637,16 +2473,7 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
             hit_pos,
             r,
         );
-        // HONOUR THE ESCALATION LADDER. Collapsing every non-DoNothing result
-        // into `RefreshDom` re-ran the APP's `layout()` callback for a scroll —
-        // the heaviest level (5) for an event the engine classified as level
-        // 1-2. `common/event.rs` documents the same trap on the autoscroll
-        // timer: "Returning RefreshDom re-invoked the APP's layout() callback
-        // every 16ms for the entire duration of a drag-autoscroll." Measured on
-        // AzWriter: 121-443 ms per scroll frame escalated, ~6 ms honoured.
-        //
-        // Same split the four desktop backends use — heavy reasons regenerate,
-        // light ones only repaint.
+        // Route heavy results to layout regeneration and lightweight results to repaint/display-list updates.
         use azul_core::events::ProcessEventResult as PER;
         match r {
             PER::ShouldRegenerateDomCurrentWindow | PER::ShouldRegenerateDomAllWindows => {
@@ -2654,21 +2481,8 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                     .common
                     .request_regeneration(RelayoutReason::RefreshDom);
             }
-            // NOT a DOM rebuild. The pass has ALREADY re-run layout on the
-            // existing StyledDom and refreshed the per-DOM display list — that
-            // is what "incremental" means. Calling `regenerate_layout` here
-            // would throw that work away and re-invoke the app's
-            // `layout_callback`, rebuilding the DOM from application data that
-            // has not caught up yet: an IME commit landed in the engine's
-            // StyledDom and was then overwritten by the app's unchanged model,
-            // so typing composed, committed, and vanished.
-            // The pass CLASSIFIED this as incremental; it did not perform it.
-            // Somebody has to run `incremental_relayout` on the existing
-            // StyledDom and then declare relayout-only so the frame path skips
-            // `regenerate_layout`. macOS does exactly this in
-            // `apply_incremental_relayout_result`; Android did neither, so a
-            // committed IME string was re-laid-out from the app's unchanged
-            // model and vanished.
+            // Run incremental relayout in place (avoiding RefreshDom, which would overwrite StyledDom
+            // edits with stale app state).
             PER::ShouldIncrementalRelayout => {
                 let mut dbg = None;
                 if let Err(e) = window.incremental_relayout_dispatching(
@@ -2693,18 +2507,8 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
         }
     }
 
-    // Apply Wear-crown rotation. A crown is a dial, not a pointer:
-    // `SOURCE_ROTARY_ENCODER` reports on `AXIS_SCROLL` with no coordinates,
-    // which is why the collector above returns before the touch/mouse path
-    // rather than letting it fabricate a pointer at (0, 0).
-    //
-    // `DialState` names Android's rotary encoder in its own docs as one of the
-    // four platforms that converged on the dial primitive - it simply had no
-    // producer here, so a crown turned and nothing in the engine heard it.
-    //
-    // Samples are SUMMED rather than applied one at a time: several arrive per
-    // frame on a fast spin, and `update_dial_state` arms one `DialRotate` per
-    // call, so applying each would fire a burst of events for one gesture.
+    // Sum Wear rotary encoder deltas into a single DialRotate update per frame (returns early from
+    // pointer collection above because rotary events have no coordinates).
     let rotary_total: f32 = rotary_deltas.iter().map(|(_, d)| *d).sum();
     // The device is the same for every sample in one frame; the last one's is
     // as good as any and avoids a lookup per sample.
@@ -2715,26 +2519,12 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 .update_dial_state(azul_layout::managers::gesture::DialState {
                     // Wear has one crown, and Android gives it no id.
                     device_id: 0,
-                    // RADIANS, WHEN THE DEVICE SAYS SO (9c-i-a). The old
-                    // note here claimed Android documents no
-                    // radians-per-detent constant. It documents exactly that,
-                    // just not where a rotary-input guide would look:
-                    // `InputDevice.MotionRange.getResolution()` is "units per
-                    // millimeter, or units per RADIAN for rotational axes",
-                    // and `AXIS_SCROLL` on a rotary encoder is rotational.
-                    //
-                    // So the constant comes from the DEVICE rather than from a
-                    // guess, which is what makes it honest on hardware nobody
-                    // here has. A device that does not report one returns 0
-                    // and `delta_rad` stays 0.0 - the previous behaviour, now
-                    // the fallback rather than the rule.
+                    // Convert detents to radians using `InputDevice.MotionRange.getResolution()` (`0.0` if unreported).
                     delta_rad: rotary_scroll_to_radians(rotary_device, rotary_total),
                     // Fractional on a high-resolution crown, which is exactly
                     // what the field documents.
                     detent_count: rotary_total,
-                    // A crown PRESS is not deliverable to an app on Wear -
-                    // see 9c-i-b, which settles that with Google's own docs
-                    // rather than leaving it looking unfinished.
+                    // Wear crown press events are not delivered to apps.
                     pressed: false,
                     // Never on-screen; that is a Surface Studio property.
                     contact_position: azul_core::geom::OptionLogicalPosition::None,
@@ -2798,17 +2588,10 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 _ => {}
             }
 
-            // Whether THIS event is an auto-repeat. `repeat_count` is 0 for
-            // the initial press and counts up while the key is held, so any
-            // nonzero value is a repeat. A release always reports 0, which is
-            // correct — a release is never a repeat.
+            // `repeat_count > 0` indicates an auto-repeat on key down (releases report 0).
             ks.is_repeat = is_repeat && matches!(action, KeyAction::Down);
 
-            // The PHYSICAL position, which the Android keycode cannot answer:
-            // that is the LOGICAL key, so binding a game's "forward" to it
-            // gives the wrong physical key on every non-US layout — the exact
-            // failure `PhysicalKey` exists to prevent, which is why this reads
-            // the scan code rather than deriving a position from `vkc`.
+            // Derive `PhysicalKey` from evdev `scan_code` so layout-independent bindings match physical keys.
             ks.current_physical_key = if matches!(action, KeyAction::Down) {
                 azul_core::window::OptionPhysicalKey::Some(
                     azul_core::window::PhysicalKey::from_evdev(scan_code.max(0) as u32),
@@ -2817,10 +2600,7 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 azul_core::window::OptionPhysicalKey::None
             };
 
-            // `pressed_scancodes` was never filled on Android either, for the
-            // same reason: the scan code was not carried this far. It is the
-            // same datum, so it is filled here rather than left as a second
-            // gap behind the one being closed.
+            // Track pressed evdev scan codes alongside virtual keycodes.
             if scan_code > 0 {
                 let sc = scan_code as u32;
                 if matches!(action, KeyAction::Down) {
@@ -2833,16 +2613,7 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
             ks.sync_modifiers();
         }
         let r = window.process_window_events(0);
-        // HONOUR THE ESCALATION LADDER. Collapsing every non-DoNothing result
-        // into `RefreshDom` re-ran the APP's `layout()` callback for a scroll —
-        // the heaviest level (5) for an event the engine classified as level
-        // 1-2. `common/event.rs` documents the same trap on the autoscroll
-        // timer: "Returning RefreshDom re-invoked the APP's layout() callback
-        // every 16ms for the entire duration of a drag-autoscroll." Measured on
-        // AzWriter: 121-443 ms per scroll frame escalated, ~6 ms honoured.
-        //
-        // Same split the four desktop backends use — heavy reasons regenerate,
-        // light ones only repaint.
+        // Route heavy results to layout regeneration and lightweight results to repaint/display-list updates.
         use azul_core::events::ProcessEventResult as PER;
         match r {
             PER::ShouldRegenerateDomCurrentWindow | PER::ShouldRegenerateDomAllWindows => {
@@ -2850,21 +2621,8 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                     .common
                     .request_regeneration(RelayoutReason::RefreshDom);
             }
-            // NOT a DOM rebuild. The pass has ALREADY re-run layout on the
-            // existing StyledDom and refreshed the per-DOM display list — that
-            // is what "incremental" means. Calling `regenerate_layout` here
-            // would throw that work away and re-invoke the app's
-            // `layout_callback`, rebuilding the DOM from application data that
-            // has not caught up yet: an IME commit landed in the engine's
-            // StyledDom and was then overwritten by the app's unchanged model,
-            // so typing composed, committed, and vanished.
-            // The pass CLASSIFIED this as incremental; it did not perform it.
-            // Somebody has to run `incremental_relayout` on the existing
-            // StyledDom and then declare relayout-only so the frame path skips
-            // `regenerate_layout`. macOS does exactly this in
-            // `apply_incremental_relayout_result`; Android did neither, so a
-            // committed IME string was re-laid-out from the app's unchanged
-            // model and vanished.
+            // Run incremental relayout in place (avoiding RefreshDom, which would overwrite StyledDom
+            // edits with stale app state).
             PER::ShouldIncrementalRelayout => {
                 let mut dbg = None;
                 if let Err(e) = window.incremental_relayout_dispatching(
@@ -2927,12 +2685,8 @@ fn phase_of(action: MotionAction) -> TouchPhase {
     }
 }
 
-/// Map the Android `Keycode` enum to Azul's `VirtualKeyCode` for the
-/// most common navigation / editing keys. Letters and digits arrive via
-/// the soft keyboard's text-input path (Sprint H follow-up — wires
-/// `KeyEvent.getUnicodeChar`, `android_core::keys`), so this map only handles the
-/// non-character keys that callbacks query through
-/// `KeyboardState::is_key_down` / `current_virtual_keycode`.
+/// Maps Android `Keycode` values for non-character navigation/editing keys to [`VirtualKeyCode`].
+/// Printable characters arrive via `KeyEvent.getUnicodeChar` (`android_core::keys`).
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 fn map_keycode(k: Keycode) -> Option<azul_core::window::VirtualKeyCode> {
     use azul_core::window::VirtualKeyCode as V;
@@ -2973,24 +2727,18 @@ fn render_frame(window: &mut AndroidWindow) -> Result<(), WindowError> {
         return Ok(()); // background - surface released
     };
     let Some(pixmap) = window.cpu_backend.last_frame.as_ref() else {
-        return Ok(()); // nothing to present yet
+        return Ok(()); // no frame rendered yet
     };
     let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
     if pw <= 0 || ph <= 0 {
         return Ok(());
     }
-    // What this present has to do (`android_core::present`): nothing when no row changed since the
-    // frame on the surface; otherwise the rows to hand to the lock as the dirty region (or none:
-    // the whole buffer), and whether the surface still has to be told the frame's size.
+    // Plan buffer geometry setup and partial dirty row region via android_core::present.
     let Some(plan) = window.present.plan() else {
         return Ok(());
     };
 
-    // Tell the surface we want RGBA8 of this exact size. If Android can't
-    // satisfy (surface gone, surfaceflinger rejected the format) SKIP the
-    // frame: locking anyway hands us a buffer whose format/geometry does not
-    // match the bytes we are about to write, and the old `let _ =` swallow
-    // then blitted RGBA rows into it regardless.
+    // Request RGBA8 geometry; skip the frame if unsupported rather than blitting into a mismatched buffer.
     if plan.set_geometry {
         if let Err(e) = nw.set_buffers_geometry(
             pw,
@@ -3009,12 +2757,7 @@ fn render_frame(window: &mut AndroidWindow) -> Result<(), WindowError> {
         }
     }
 
-    // The NDK's own partial-present contract (`ANativeWindow_lock`): "inOutDirtyBounds is used as an
-    // in/out parameter, upon entering the function, it contains the dirty region, that is, the
-    // region the caller intends to redraw. When the function returns, inOutDirtyBounds is updated
-    // with the actual area the caller needs to redraw -- this region is often extended". The
-    // surface carries everything outside it over from the buffer it posted last, per buffer. With no
-    // region the whole buffer is dirty and nothing is carried over, so every row is written.
+    // ANativeWindow_lock may extend inOutDirtyBounds; rows outside it are preserved per buffer.
     let mut region = plan.dirty.map(|(top, bottom)| ndk::native_window::Rect {
         left: 0,
         top: top as i32,
@@ -3033,13 +2776,8 @@ fn render_frame(window: &mut AndroidWindow) -> Result<(), WindowError> {
         }
     };
 
-    // The locked buffer's REAL format. `lines()` derives its bytes-per-pixel
-    // from this, so a producer that ignored the RGBA8 request (legacy fixed-
-    // format surfaces) would make the copy below reinterpret RGBA bytes as
-    // 565/etc. - garbage on every pixel. There is no "unlock without post"
-    // in the NDK (ANativeWindow_unlockAndPost is the only unlock), so on a
-    // mismatch present a deterministic cleared frame instead of the buffer's
-    // undefined contents.
+    // Verify the locked buffer is RGBA8/RGBX8 (ANativeWindow_unlockAndPost is the only unlock,
+    // so clear mismatched buffers rather than presenting uninitialized bytes).
     {
         use ndk::hardware_buffer_format::HardwareBufferFormat as Hbf;
         let format = guard.format();
@@ -3061,10 +2799,7 @@ fn render_frame(window: &mut AndroidWindow) -> Result<(), WindowError> {
         }
     }
 
-    // Per-row blit into a buffer whose rows are `stride` PIXELS apart (stride >= width): the
-    // destination offset of row y is y * stride * 4, the source's y * width * 4. Any part of the buffer
-    // the pixmap does not cover is cleared, never left as it was (undefined contents). Normally the
-    // geometry matches the pixmap exactly and the clears are no-ops.
+    // Blit pixmap rows into the stride-aligned lock buffer, zero-filling any trailing padding.
     let src = pixmap.data();
     let src_stride = (pw as usize) * 4;
     let dst_stride = guard.stride() * 4;
@@ -3083,7 +2818,7 @@ fn render_frame(window: &mut AndroidWindow) -> Result<(), WindowError> {
     let dst_len = dst.len();
 
     // SAFETY: `dst` is `&mut [MaybeUninit<u8>]` of `dst_len` bytes; every write below is
-    // bounds-checked against it and writes initialised bytes. Nothing reads `dst` before writing it.
+    // bounds-checked against it and writes initialized bytes (`dst` is write-only here).
     let copy_row = |y: usize| {
         let dst_off = y * dst_stride;
         if dst_off >= dst_len {
@@ -3110,9 +2845,7 @@ fn render_frame(window: &mut AndroidWindow) -> Result<(), WindowError> {
         copy_row(y);
     }
 
-    // THE COLOUR BEHIND THE SYSTEM BARS: the status bar draws its clock over the top rows of this frame and
-    // the navigation bar its buttons over the bottom rows, white unless the window says its bars are
-    // light. Sampled from what was just written, only when those rows changed.
+    // Sample system bar background luminance over changed top/bottom rows to pick light or dark icons.
     let frame_rows = ph as usize;
     let scale = azul_layout::window::present_geometry::frame_dpi_factor(
         window.common.current_window_state().size.dpi,
@@ -3163,10 +2896,11 @@ fn render_frame(window: &mut AndroidWindow) -> Result<(), WindowError> {
         .app
         .startup()
         .mark_first_present(|| format!("android cpu {}", if plan.dirty.is_some() { "partial" } else { "full" }));
-    window.first_frame_posted();
+    // Apply bar icon color before signaling firstFramePresented so bars match the frame when the splash clears.
     if let Some((status_light, navigation_light)) = bars_to_tell.filter(|_| !window.bars_icons_fixed) {
         set_system_bars_appearance(status_light, navigation_light);
     }
+    window.first_frame_posted();
     Ok(())
 }
 
@@ -3186,16 +2920,8 @@ fn render_frame(_window: &mut AndroidWindow) -> Result<(), WindowError> {
 #[cfg(not(all(target_os = "android", feature = "android-activity")))]
 pub fn android_main_stub() {}
 
-// JavaVM* + Activity-instance pointers, published by `android_main`. The
-// dll/extra/file_picker/android.rs path needs both: attach the current
-// thread to the VM (so we get a JNIEnv*), find the AzulFilePicker class,
-// and call its static dispatch method with the activity reference.
-//
-// Stored as `AtomicPtr<c_void>` so dispatch_open_file can read them
-// without locking. The values come from `AndroidApp::vm_as_ptr()` /
-// `AndroidApp::activity_as_ptr()`, both of which are stable for the
-// lifetime of the activity (android-activity 0.6 holds them in a
-// `&'static`-equivalent slot).
+// JavaVM* and Activity pointers published by `android_main` as `AtomicPtr`s for JNI callers
+// (stable for the activity's lifetime).
 
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 static ANDROID_JAVA_VM: core::sync::atomic::AtomicPtr<core::ffi::c_void> =
@@ -3219,10 +2945,7 @@ pub fn activity_ptr() -> *mut core::ffi::c_void {
     ANDROID_ACTIVITY.load(core::sync::atomic::Ordering::SeqCst)
 }
 
-/// Cross-target stubs so dll/extra/file_picker/android.rs can call these
-/// regardless of whether the android-activity feature is on (it isn't on
-/// non-Android targets, but the file_picker submodule is cfg-gated on
-/// `target_os = "android"` anyway — defensive double-gate).
+/// Cross-target stubs for `dll/extra/file_picker/android.rs` when `android-activity` is disabled.
 #[cfg(not(all(target_os = "android", feature = "android-activity")))]
 pub fn java_vm_ptr() -> *mut core::ffi::c_void {
     core::ptr::null_mut()
@@ -3247,28 +2970,19 @@ fn publish_jni_context(app: &AndroidApp) {
     ANDROID_ACTIVITY.store(app.activity_as_ptr(), core::sync::atomic::Ordering::SeqCst);
 }
 
-/// The engine asks for the on-screen keyboard to be shown or hidden (called from inside the event handling,
-/// where the focus has just changed). Only recorded: the loop raises it after it has published the mirror of
-/// the focused text the IME reads (`UiQueues::take_keyboard_request`, `raise_soft_keyboard`).
+/// Queues a request to show or hide the soft keyboard after the next IME mirror publication
+/// (`UiQueues::request_keyboard`, `raise_soft_keyboard`).
 #[cfg(all(target_os = "android", feature = "jni"))]
 pub fn set_soft_keyboard_visible(visible: bool) {
     match bridge::published() {
         Some(bridge) => bridge.queues.request_keyboard(visible),
-        // before `android_main` published its bridge nothing is focused: nothing to wait for
+        // Before android_main publishes its bridge, no field is focused so no mirror update is pending.
         None => raise_soft_keyboard(visible),
     }
 }
 
-/// Ask Android to show or hide the on-screen keyboard.
-///
-/// Rust -> Java, the opposite direction from every other bridge in this file.
-/// `InputMethodManager` is a Java-only API: there is no NDK entry point for it,
-/// so raising the keyboard REQUIRES a JNI call out. Until this existed there
-/// was no way to bring up a keyboard on Android at all — not a missing caller,
-/// a missing capability.
-///
-/// Best-effort by design: a failure here means the user gets no keyboard, which
-/// is bad, but it is not a reason to take the app down mid-layout.
+/// Calls `NativeTextBridge.showKeyboard` / `hideKeyboard` via JNI (`InputMethodManager` has no
+/// NDK API); failures log at debug level rather than aborting layout.
 #[cfg(all(target_os = "android", feature = "jni"))]
 fn raise_soft_keyboard(visible: bool) {
     use jni::JavaVM;
@@ -3292,12 +3006,7 @@ fn raise_soft_keyboard(visible: bool) {
         let _frame = crate::desktop::extra::LocalFrame::push(&env, crate::desktop::extra::LocalFrame::DEFAULT_CAPACITY);
         let activity =
             unsafe { jni::objects::JObject::from_raw(activity_ptr as jni::sys::jobject) };
-        // Static helper on the Java side rather than open-coding the
-        // InputMethodManager dance (getSystemService -> showSoftInput with the
-        // right view and flags) through reflection from here.
-        // Through the ACTIVITY's class loader: this thread has no Java frame,
-        // so a bare `find_class` would resolve against the system loader and
-        // never see an APK class. See `extra::find_app_class`.
+        // Call static Java helper via activity class loader (native threads lack an app frame for bare find_class).
         let class = crate::desktop::extra::find_app_class(
             &mut env,
             &activity,
@@ -3325,9 +3034,8 @@ fn raise_soft_keyboard(visible: bool) {
     }
 }
 
-/// Tell the activity which icon colour the system bars need: `true` when what the shell draws behind a
-/// bar is LIGHT (dark icons), `false` when it is dark (light icons). `AzulActivity.setSystemBarsAppearance`
-/// does it on the UI thread (`WindowInsetsController`, API 30; the system UI flags below).
+/// Updates system bar icon appearance (`AzulActivity.setSystemBarsAppearance`) based on whether
+/// the background behind each bar is light.
 #[cfg(all(target_os = "android", feature = "jni"))]
 pub fn set_system_bars_appearance(status_light: bool, navigation_light: bool) {
     use jni::{objects::JValue, JavaVM};
@@ -3373,9 +3081,8 @@ pub fn set_system_bars_appearance(status_light: bool, navigation_light: bool) {
 #[cfg(all(target_os = "android", not(feature = "jni")))]
 pub fn set_system_bars_appearance(_status_light: bool, _navigation_light: bool) {}
 
-/// Apply what the window asks of the system bars and the cutout area (`WindowFlags::system_bars`) when it is new or changed:
-/// `AzulActivity.applySystemBars` on the UI thread (hide / show with the swipe behaviour, the icon colour, the window drawing into
-/// the cutout and edge to edge). The `extend_into_safe_area` flag is the layout's: it never changes the cutout mode.
+/// Applies `WindowFlags::system_bars` via `AzulActivity.applySystemBars` when changed
+/// (`extend_into_safe_area` is layout-only).
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 fn apply_system_bars_if_changed(window: &mut AndroidWindow) {
     let wanted = window.common.current_window_state().flags.system_bars;
@@ -3439,8 +3146,7 @@ fn apply_system_bars(status: i32, navigation: i32, icons: i32, draw_into_cutout:
 #[cfg(all(target_os = "android", not(feature = "jni")))]
 fn apply_system_bars(_status: i32, _navigation: i32, _icons: i32, _draw_into_cutout: bool) {}
 
-/// Tell the activity that the engine posted its first picture: `AzulActivity.firstFramePresented` lets the system's starting
-/// window go (Android 12+; it was held so that the empty window of the surface that has no buffer yet is never seen).
+/// Signals `AzulActivity.firstFramePresented` so Android 12+ dismisses the launch splash window.
 #[cfg(all(target_os = "android", feature = "jni"))]
 fn signal_first_frame() {
     use jni::{objects::JValue, JavaVM};
@@ -3474,7 +3180,8 @@ fn signal_first_frame() {
         })
     })();
     if let Err(e) = result {
-        log_debug!(LogCategory::Window, "[Android] first frame: {e}");
+        // The starting window is held until this call arrives (or the hold's limit): a failure costs the person seconds of a held splash.
+        log_warn!(LogCategory::Window, "[Android] the first picture could not be announced to the activity: {e}");
     }
 }
 
@@ -3482,18 +3189,9 @@ fn signal_first_frame() {
 #[cfg(all(target_os = "android", not(feature = "jni")))]
 fn signal_first_frame() {}
 
-/// Show or hide Android's floating Cut/Copy/Paste toolbar (U2).
-///
-/// ⚠ `NativeTextBridge.startSelectionToolbar` HAD NO CALLER. The Java side -
-/// the `ActionMode.Callback2`, the menu items, the content rect that follows a
-/// moving selection - has been complete for a while, and nothing on the Rust
-/// side ever started it, so Android's selection toolbar has never once
-/// appeared. That is the "live in Java, dead in the product" shape: the code
-/// reads as finished and does nothing.
-///
-/// Called on the TRANSITION only, not per frame: `startActionMode` is a UI
-/// thread hop and the bar is already self-refreshing through
-/// `onGetContentRect`.
+/// Shows or hides Android's floating Cut/Copy/Paste toolbar
+/// (`NativeTextBridge.startSelectionToolbar` / `stopSelectionToolbar`) on selection transitions
+/// (`onGetContentRect` tracks selection changes automatically).
 #[cfg(all(target_os = "android", feature = "jni"))]
 pub fn set_selection_toolbar_visible(visible: bool, native_ptr: i64) {
     use jni::{objects::JValue, JavaVM};
@@ -3549,8 +3247,7 @@ pub fn set_selection_toolbar_visible(visible: bool, native_ptr: i64) {
 #[cfg(all(target_os = "android", not(feature = "jni")))]
 pub fn set_selection_toolbar_visible(_visible: bool, _native_ptr: i64) {}
 
-/// No-op when the `jni` feature is out: the keyboard simply never appears,
-/// which is what happened before this function existed at all.
+/// No-op without the `jni` feature.
 #[cfg(all(target_os = "android", not(feature = "jni")))]
 pub fn set_soft_keyboard_visible(_visible: bool) {}
 
@@ -3558,10 +3255,8 @@ pub fn set_soft_keyboard_visible(_visible: bool) {}
 #[cfg(all(target_os = "android", not(feature = "jni")))]
 fn raise_soft_keyboard(_visible: bool) {}
 
-/// Pointer capture on the input view (9d-android, the grab behind
-/// `CallbackInfo::set_pointer_lock`; it is also what makes a pad's touch
-/// surface readable, 8f-i-a-ii). Returns whether the request was dispatched
-/// to `NativeTextBridge.setPointerCapture` (API 26+ with the view installed).
+/// Requests or releases pointer capture on the input view via `NativeTextBridge.setPointerCapture`
+/// (API 26+); returns whether the JNI request was dispatched.
 #[cfg(all(target_os = "android", feature = "jni"))]
 pub fn set_pointer_capture(captured: bool) -> bool {
     use jni::JavaVM;
@@ -3621,14 +3316,8 @@ pub fn set_pointer_capture(_captured: bool) -> bool {
     false
 }
 
-/// The `android.view.HapticFeedbackConstants` field name this pattern is
-/// rendered as, or `None` if Android has no constant for it.
-///
-/// `None` is not a failure — it is the signal to walk
-/// [`HapticPattern::fallback`] and ask again. The chirp patterns (`Rise`,
-/// `Fall`, `Spin`) genuinely have no `performHapticFeedback` constant: they
-/// exist only as `VibrationEffect.Composition` primitives, which need the
-/// `VIBRATE` permission (see the note on `play_haptic`).
+/// Maps `HapticPattern` to `android.view.HapticFeedbackConstants` field names (`None` walks
+/// [`HapticPattern::fallback`] or uses `VibrationEffect.Composition` for `Rise`/`Fall`/`Spin`).
 #[cfg(all(target_os = "android", feature = "jni"))]
 const fn haptic_constant_name(pattern: azul_core::haptics::HapticPattern) -> Option<&'static str> {
     use azul_core::haptics::HapticPattern::*;
@@ -3651,40 +3340,8 @@ const fn haptic_constant_name(pattern: azul_core::haptics::HapticPattern) -> Opt
     })
 }
 
-/// Play one haptic request through the decor view's `performHapticFeedback`.
-///
-/// # Why `performHapticFeedback` and not `Vibrator`/`VibrationEffect`
-///
-/// `Vibrator` is the richer API — it is the only way to reach the composition
-/// primitives, amplitude scaling and arbitrary waveforms — but it requires the
-/// `android.permission.VIBRATE` manifest entry, which is the APP's decision
-/// and not something a UI toolkit can declare on its behalf. An app that has
-/// not declared it gets a `SecurityException`, not a silent no-op.
-/// `performHapticFeedback` needs no permission, and it respects the user's
-/// system-wide "touch feedback" setting, which the `Vibrator` path bypasses.
-///
-/// So `HapticRequest::intensity` and `duration_ms` are IGNORED here: this API
-/// has neither axis. Wiring the `Vibrator` path is logged as 9g-i-a rather
-/// than guessed at, because it needs a permission decision from the app.
-///
-/// # Why the constants are looked up reflectively
-///
-/// `HapticFeedbackConstants` gained values over many API levels (`CONFIRM` and
-/// `REJECT` in 30, `GESTURE_START`/`GESTURE_END` in 30, `TEXT_HANDLE_MOVE` in
-/// 27). Hard-coding the ints would fire a WRONG effect on an older device
-/// rather than none, because the framework happily accepts an unknown int and
-/// picks something. Reading the field by name means an absent constant raises
-/// `NoSuchFieldError`, which is caught and degraded through
-/// [`HapticPattern::fallback`] to something the device does have.
-/// The `VibrationEffect.Composition` primitive for this pattern, by NAME.
-///
-/// `None` means the pattern has no composition primitive and belongs on the
-/// `performHapticFeedback` path instead.
-///
-/// Named rather than numbered for the same reason `haptic_constant_name` is:
-/// the primitives arrived across API levels (SPIN and the chirps in 31), and a
-/// hard-coded int fires the WRONG effect on a device that predates it, because
-/// the framework accepts an unknown id and picks something.
+/// Maps `HapticPattern` to `VibrationEffect.Composition` primitive names (looked up reflectively by
+/// name to avoid mismatched IDs across API levels), or `None` for `performHapticFeedback`.
 #[cfg(all(target_os = "android", feature = "jni"))]
 const fn composition_primitive_name(
     pattern: azul_core::haptics::HapticPattern,
@@ -3703,27 +3360,11 @@ const fn composition_primitive_name(
     })
 }
 
-/// Play through `Vibrator`/`VibrationEffect.Composition`.
+/// Plays a haptic request via `Vibrator` / `VibrationEffect.Composition` (used for scaled
+/// intensities or chirp primitives unsupported by `performHapticFeedback`).
 ///
-/// # Why this exists next to `performHapticFeedback`
-///
-/// `performHapticFeedback` needs no permission and honours the user's
-/// touch-feedback setting, which is why it stays the default. What it CANNOT
-/// do is scale intensity or reach the chirp primitives - there is no
-/// `HapticFeedbackConstants` for a rise, a fall or a spin, and no way to ask
-/// for a half-strength tap. Those are the only cases routed here.
-///
-/// # The permission
-///
-/// `Vibrator.vibrate` requires `android.permission.VIBRATE`. Azul's own
-/// manifest (`scripts/android/AndroidManifest.xml`) declares it, so an app
-/// built from that template is fine - but an app supplying its OWN manifest
-/// may not, and Android answers that with a `SecurityException` rather than a
-/// silent no-op. Every call here is therefore fallible and the exception is
-/// CLEARED: a pending JNI exception aborts the process at the next boundary,
-/// which would turn a missing permission into a crash far from its cause.
-///
-/// Returns whether the effect was actually played, so the caller can fall back.
+/// Requires `android.permission.VIBRATE`; clears any `SecurityException` or missing-API JNI
+/// exception and returns `false` so callers can fall back.
 #[cfg(all(target_os = "android", feature = "jni"))]
 fn play_via_vibrator(
     env: &mut jni::JNIEnv,
@@ -3752,8 +3393,7 @@ fn play_via_vibrator(
         {
             Ok(v) => v,
             Err(_) => {
-                // This API level predates the primitive (SPIN and the chirps
-                // are 31+). Fall back rather than fire a wrong id.
+                // API level predates this primitive (SPIN/chirps require API 31+); fall back cleanly.
                 let _ = env.exception_clear();
                 return Ok(false);
             }
@@ -3803,9 +3443,7 @@ fn play_via_vibrator(
         if vibrator.is_null() {
             return Ok(false);
         }
-        // A device with no actuator: asking it to vibrate is not an error, it
-        // just does nothing, and falling back to performHapticFeedback there
-        // is pointless too.
+        // No vibrator hardware: treat as handled without falling back to performHapticFeedback.
         let has = env
             .call_method(&vibrator, "hasVibrator", "()Z", &[])
             .and_then(|v| v.z())
@@ -3814,10 +3452,8 @@ fn play_via_vibrator(
             return Ok(true);
         }
 
-        // The hardware may not play this primitive (an eccentric-motor phone plays none of them; the chirps need a
-        // linear resonant actuator): `vibrate` of an unsupported primitive is NOT an error, it plays nothing, and
-        // the caller answered Ok(true) and never fell back to `performHapticFeedback`. Ask first
-        // (`Vibrator.areAllPrimitivesSupported`, API 30), and let the caller fall back when the answer is no.
+        // Verify primitive support via Vibrator.areAllPrimitivesSupported (API 30+) since
+        // vibrate() silently ignores unsupported primitives without throwing.
         let ids = env
             .new_int_array(1)
             .map_err(|e| format!("new_int_array: {e:?}"))?;
@@ -3853,8 +3489,7 @@ fn play_via_vibrator(
                 let _ = env.exception_clear();
                 format!("startComposition: {e:?}")
             })?;
-        // THE POINT OF THIS PATH: a real scale, which
-        // `performHapticFeedback` has no way to express.
+        // Apply requested intensity scale (unsupported by performHapticFeedback).
         let scale = request.intensity_clamped();
         let composition = env
             .call_method(
@@ -3889,9 +3524,7 @@ fn play_via_vibrator(
         )
         .map(|_| true)
         .map_err(|e| {
-            // A missing VIBRATE permission lands HERE as a SecurityException.
-            // Clearing it is what keeps a permission problem from aborting the
-            // process at the next JNI boundary.
+            // Missing android.permission.VIBRATE raises SecurityException; clear it before crossing JNI.
             let _ = env.exception_clear();
             format!("vibrate: {e:?} (is android.permission.VIBRATE declared?)")
         })
@@ -3906,49 +3539,8 @@ fn play_via_vibrator(
     }
 }
 
-/// Rumble ONE CONTROLLER's motor (9g-i-d-a).
-///
-/// Android reaches a pad's actuator through the same `Vibrator` interface as
-/// the phone's own - a different device, one API - which is why this lives
-/// beside `play_via_vibrator` rather than in the gamepad backend. The gilrs
-/// path the desktop uses does not exist here.
-///
-/// `pad` is the Android INPUT DEVICE ID, which is exactly what
-/// `gamepad::android` publishes as the `GamepadId`, so no mapping table is
-/// needed - and a stale id from a pad that has since unplugged simply yields
-/// a null device.
-///
-/// # Not the composition API
-///
-/// `play_via_vibrator` above builds a composition PRIMITIVE, which is a tap.
-/// A rumble is a sustained buzz of a given strength, which is
-/// `createOneShot(ms, amplitude)` - and that call is API 26, so unlike the
-/// primitives it needs no version fallback.
-/// `AXIS_SCROLL` units to RADIANS for one rotary device (9c-i-a).
-///
-/// # Where the constant comes from
-///
-/// `InputDevice.MotionRange.getResolution()` is documented as "the number of
-/// units per millimeter, or per RADIAN for rotational axes", and `AXIS_SCROLL`
-/// on a `SOURCE_ROTARY_ENCODER` is a rotational axis. So the conversion is the
-/// DEVICE's own, not a constant invented here - which is what makes it right on
-/// watches nobody in this project owns, where crowns differ by detent count and
-/// gearing.
-///
-/// It is not in the rotary-input guide, which is why this was logged as
-/// "Android does not document it": the guide talks about `getScaledScrollFactor`
-/// (units to PIXELS, for scrolling) and never mentions the angular one.
-///
-/// # Zero means unknown, and unknown means 0.0
-///
-/// `getResolution` returns 0 when the driver did not report one, and a great
-/// many devices do not. Dividing by it would give an infinity; guessing a
-/// substitute would put a fabricated angle in a field whose whole value is
-/// being trustworthy. `0.0` continues to say "this platform did not measure
-/// that", exactly as before - it is now the fallback rather than the rule.
-///
-/// Cached per device: the resolution is a property of the hardware, and a JNI
-/// round trip per sample at crown-spin rates would cost more than the value.
+/// Converts `AXIS_SCROLL` detents from rotary device `device_id` to radians using cached
+/// `InputDevice.MotionRange.getResolution()` (`0.0` when unreported).
 #[cfg(all(target_os = "android", feature = "jni"))]
 fn rotary_scroll_to_radians(device_id: i32, scroll: f32) -> f32 {
     azul_layout::managers::gesture::rotary_units_to_radians(scroll, rotary_resolution(device_id))
@@ -3992,8 +3584,7 @@ fn rotary_resolution(device_id: i32) -> f32 {
             .map_err(|e| format!("attach_current_thread: {e:?}"))?;
         // Released when this helper returns: this thread never returns to Java (see `LocalFrame`).
         let _frame = crate::desktop::extra::LocalFrame::push(&env, crate::desktop::extra::LocalFrame::DEFAULT_CAPACITY);
-        // `android.view.InputDevice` is on the BOOT classpath, so a bare
-        // `find_class` resolves it from a Rust thread with no Java frame.
+        // android.view.InputDevice is on the boot classpath, so bare find_class succeeds from native threads.
         let device = env
             .call_static_method(
                 "android/view/InputDevice",
@@ -4009,10 +3600,8 @@ fn rotary_resolution(device_id: i32) -> f32 {
         if device.is_null() {
             return Ok(0.0);
         }
-        // THE SOURCE-QUALIFIED overload, not `getMotionRange(int)`: a device
-        // can report the same axis on several sources, and the unqualified
-        // form answers for whichever the platform picks - which on a watch
-        // that also has a touchscreen is not the crown.
+        // Use the source-qualified getMotionRange(axis, source) so multi-source devices do not
+        // return ranges for the wrong source (e.g. touchscreen instead of rotary crown).
         let range = env
             .call_method(
                 &device,
@@ -4067,9 +3656,7 @@ fn play_gamepad_rumble(
     }
 
     let mut attempt = || -> Result<bool, String> {
-        // `android.view.InputDevice` is on the BOOT classpath, so a bare
-        // `find_class` resolves it from a Rust thread - the same reason
-        // `HapticFeedbackConstants` does not need `find_app_class`.
+        // android.view.InputDevice is on the boot classpath, so bare find_class resolves it.
         let device = env
             .call_static_method(
                 "android/view/InputDevice",
@@ -4121,9 +3708,7 @@ fn play_gamepad_rumble(
         if vibrator.is_null() {
             return Ok(false);
         }
-        // MOST CONTROLLERS HAVE NO MOTOR, and `getVibrator` still hands back a
-        // non-null stub for them. `hasVibrator` is the real test; without it
-        // every rumble would look like it worked.
+        // Many controllers lack rumble actuators and return a stub; check hasVibrator() first.
         let has = env
             .call_method(&vibrator, "hasVibrator", "()Z", &[])
             .and_then(|v| v.z())
@@ -4132,8 +3717,7 @@ fn play_gamepad_rumble(
             return Ok(false);
         }
 
-        // `createOneShot(long, int)` - a sustained buzz, not a tap. Amplitude
-        // is 1..=255 and 0 THROWS, which is what `amplitude_u8` floors.
+        // createOneShot(ms, amplitude) requires API 26+ and non-zero amplitude (1..=255).
         let effect = env
             .call_static_method(
                 "android/os/VibrationEffect",
@@ -4158,9 +3742,7 @@ fn play_gamepad_rumble(
         )
         .map(|_| true)
         .map_err(|e| {
-            // A missing VIBRATE permission arrives here as a SecurityException;
-            // clearing it is what stops a permission problem from aborting the
-            // process at the next JNI boundary.
+            // Clear SecurityException if android.permission.VIBRATE is absent.
             let _ = env.exception_clear();
             format!("pad vibrate: {e:?} (is android.permission.VIBRATE declared?)")
         })
@@ -4184,7 +3766,7 @@ pub fn play_haptic(request: &azul_core::haptics::HapticRequest) {
     // no actuator on any Android device - so only these two targets play.
     let pad = match request.target {
         HapticTarget::System => None,
-        // 9g-i-d-a: the pad's own motor, reached through `InputDevice`.
+        // Route gamepad rumble to the controller's own InputDevice vibrator.
         HapticTarget::Gamepad(pad) => Some(pad),
         _ => return,
     };
@@ -4206,33 +3788,21 @@ pub fn play_haptic(request: &azul_core::haptics::HapticRequest) {
         let activity =
             unsafe { jni::objects::JObject::from_raw(activity_ptr as jni::sys::jobject) };
 
-        // A GAMEPAD is a different device entirely: its motor is reached
-        // through `InputDevice`, and `performHapticFeedback` below would
-        // buzz the PHONE instead - which is the wrong body.
+        // Gamepad haptics target InputDevice rather than the phone body.
         if let Some(pad) = pad {
             play_gamepad_rumble(&mut env, request, pad);
             return Ok(());
         }
 
-        // THE VIBRATOR PATH FIRST, but only for the two things
-        // `performHapticFeedback` cannot express: a scaled intensity, and the
-        // chirp primitives (rise / fall / spin) that have no
-        // `HapticFeedbackConstants` at all.
-        //
-        // Everything else deliberately stays on `performHapticFeedback`, which
-        // needs no permission and HONOURS THE USER'S touch-feedback setting -
-        // the `Vibrator` path bypasses that setting, so routing ordinary taps
-        // through it would make an app ignore "turn off haptics".
+        // Try Vibrator first only for scaled intensity or chirp primitives without constants;
+        // standard patterns stay on performHapticFeedback so user touch-feedback settings apply.
         let wants_scaling = (request.intensity_clamped() - 1.0).abs() > f32::EPSILON;
         let has_no_constant = haptic_constant_name(request.pattern).is_none();
         if (wants_scaling || has_no_constant) && play_via_vibrator(&mut env, &activity, request) {
             return Ok(());
         }
 
-        // `android.view.*` is on the BOOT classpath, so a bare `find_class`
-        // resolves it even from a Rust thread with no Java frame. This is the
-        // one case where `find_app_class` is NOT needed — that helper exists
-        // for APK classes, which the system loader cannot see.
+        // android.view.* is on the boot classpath so bare find_class resolves without find_app_class.
         let constants = env
             .find_class("android/view/HapticFeedbackConstants")
             .map_err(|e| {
@@ -4240,7 +3810,7 @@ pub fn play_haptic(request: &azul_core::haptics::HapticRequest) {
                 format!("HapticFeedbackConstants: {e:?}")
             })?;
 
-        // Walk the degradation chain until a constant exists on THIS device.
+        // Walk fallback chain until a constant exists on this API level.
         let mut current = Some(request.pattern);
         let mut effect = None;
         while let Some(pattern) = current {
@@ -4285,9 +3855,7 @@ pub fn play_haptic(request: &azul_core::haptics::HapticRequest) {
                 format!("getDecorView: {e:?}")
             })?;
 
-        // The one-argument form, deliberately: the two-argument overload takes
-        // flags that OVERRIDE the user's system haptics setting, and an app
-        // silently ignoring "turn off touch feedback" is a bug, not a feature.
+        // Use the 1-arg performHapticFeedback overload so user touch-feedback settings are honored.
         env.call_method(
             &view,
             "performHapticFeedback",
@@ -4306,6 +3874,6 @@ pub fn play_haptic(request: &azul_core::haptics::HapticRequest) {
     }
 }
 
-/// No-op without the `jni` feature — there is no way to reach the actuator.
+/// No-op without the `jni` feature -- no actuator access.
 #[cfg(all(target_os = "android", not(feature = "jni")))]
 pub fn play_haptic(_request: &azul_core::haptics::HapticRequest) {}

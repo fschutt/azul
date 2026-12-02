@@ -1,28 +1,11 @@
-//! iOS permission backend.
+//! iOS permission backend (iOS 14+ baseline).
 //!
-//! Request path ([`request`], called by the permission manager when a probe node
-//! subscribes to a NotDetermined capability after a user gesture - never at
-//! launch, never from a render or timer loop, one capability at a time) →
-//! `AVCaptureDevice.requestAccess(for:)` for camera/mic,
-//! `CLLocationManager.requestWhenInUse/AlwaysAuthorization` for geo,
-//! `UNUserNotificationCenter.requestAuthorization` for notifications. Each
-//! requires the corresponding `Info.plist` key (`NSCameraUsageDescription`,
-//! …) - a missing key SIGABRTs the app on the first prompt; the backends check
-//! it first and say so instead. A capability with no request path on iOS (photos:
-//! Photos.framework is not loaded, Motion: its prompt is the first read of the
-//! barometer or the step counter, Local Network: the first Bonjour use, Face ID: the
-//! first biometric evaluation) is logged, never silently skipped.
-//!
-//! Probe path (`probe_status`) → the synchronous class/instance status
-//! getters, collapsed onto `PermissionState` per research/08 §2. This is
-//! implemented: it issues the real Objective-C calls and never prompts.
-//! Classes are looked up with `Class::get` (not `class!`) so a missing
-//! framework degrades to `NotDetermined` instead of panicking.
-//!
-//! iOS 14+ is assumed throughout (same baseline as the file picker's
-//! `initForOpeningContentTypes:`), so the iOS 14 status APIs
-//! (`authorizationStatusForAccessLevel:`, `accuracyAuthorization`) are
-//! called directly without a `respondsToSelector:` guard.
+//! - Request path (`request`): called after a user gesture for `NotDetermined` capabilities one
+//!   at a time (`AVCaptureDevice` for camera/mic, `CLLocationManager` for location,
+//!   `UNUserNotificationCenter` for notifications). Backends validate required `Info.plist` usage
+//!   keys beforehand to avoid iOS `SIGABRT`; capabilities triggered only on first use are logged.
+//! - Probe path (`probe_status`): queries synchronous Objective-C status getters without prompting,
+//!   using `Class::get` so unlinked frameworks degrade cleanly to `NotDetermined`.
 
 use azul_layout::managers::permission::{
     Capability, PermissionDiffEvent, PermissionQuality, PermissionState,
@@ -33,12 +16,8 @@ use objc::{
     sel, sel_impl,
 };
 
-/// The permission manager's diff events. The manager holds a Subscribe until a user gesture has been seen and passes
-/// it on only for a capability whose state is still undecided (one request per capability, a refusal is never asked
-/// again): the Subscribe that arrives here IS the moment to ask, so it asks, for THAT capability only. Location is asked
-/// by the geolocation backend's own Subscribe (it starts its manager with the request: two asks would be one prompt
-/// and a second code path). A Release has nothing to give back here: the capture sessions belong to the camera /
-/// microphone workers and the location manager to the geolocation backend.
+/// Handles permission manager diff events for a single undecided capability after a user gesture.
+/// Location is requested by the geolocation backend's own `Subscribe`, and `Release` is a no-op.
 pub fn handle_event(event: &PermissionDiffEvent) {
     if let PermissionDiffEvent::Subscribe { capability, .. } = event {
         match capability {
@@ -48,9 +27,8 @@ pub fn handle_event(event: &PermissionDiffEvent) {
     }
 }
 
-/// Ask the system for `capability`: the prompt of THAT capability only (one request, never a bundle), from the main
-/// thread, on behalf of a user action (the caller holds the request until the shell has seen a gesture). The answer
-/// reaches the manager through the app's queue (`AppServices::permission`) when the system gives it.
+/// Prompts the system for `capability` on the main thread after a user gesture and posts the
+/// response to `AppServices::permission`.
 pub fn request(capability: Capability) {
     let Some(services) = crate::desktop::process_app::services() else {
         return;
@@ -92,16 +70,13 @@ pub fn probe_status(capability: Capability) -> PermissionState {
         // UN's getter is async-only; the notification backend reads it at
         // launch (did_finish_launching) and keeps the answer.
         Capability::Notifications => crate::desktop::notifications::apple_permission_state(),
-        // The remaining capabilities (Motion, Contacts, Calendars,
-        // Reminders, Bluetooth*, NearbyWifi, LocalNetwork, Biometric,
-        // ScreenCapture) expose async-only or per-framework status APIs and
-        // stay NotDetermined until their backend lands.
+        // Capabilities with async-only or per-framework status APIs (Motion, Contacts, Calendars,
+        // Reminders, Bluetooth*, NearbyWifi, LocalNetwork, Biometric, ScreenCapture) stay NotDetermined.
         _ => PermissionState::NotDetermined,
     }
 }
 
-/// Non-panicking class lookup — returns `None` (→ `NotDetermined`) when the
-/// owning framework isn't linked, rather than aborting like `class!`.
+/// Non-panicking class lookup returning `None` (`NotDetermined`) when a framework is not linked.
 fn lookup(name: &str) -> Option<&'static Class> {
     Class::get(name)
 }
@@ -120,7 +95,7 @@ unsafe fn ns_string(s: &str) -> *mut Object {
     msg_send![cls, stringWithUTF8String: cstr.as_ptr()]
 }
 
-/// `[AVCaptureDevice authorizationStatusForMediaType:]` → `PermissionState`.
+/// Queries `[AVCaptureDevice authorizationStatusForMediaType:]` as `PermissionState`.
 fn av_media_status(media_four_cc: &str) -> PermissionState {
     let cls = match lookup("AVCaptureDevice") {
         Some(c) => c,
@@ -136,12 +111,8 @@ fn av_media_status(media_four_cc: &str) -> PermissionState {
     }
 }
 
-/// `CLLocationManager.authorizationStatus` (+ `accuracyAuthorization` to
-/// distinguish precise vs reduced). `background` capabilities are only
-/// satisfied by `authorizedAlways`; `authorizedWhenInUse` is foreground-only.
-///
-/// The status is the CLASS method (no manager is made per probe: the permission manager polls this); only the
-/// accuracy of a grant needs an instance (iOS 14+), made at that moment.
+/// Queries `CLLocationManager.authorizationStatus` (class method, avoiding per-probe allocation)
+/// and `accuracyAuthorization` on grant (iOS 14+). Background requires `authorizedAlways`.
 fn cl_status(background: bool) -> PermissionState {
     let cls = match lookup("CLLocationManager") {
         Some(c) => c,
@@ -186,8 +157,7 @@ unsafe fn cl_quality(cls: &Class) -> PermissionQuality {
     }
 }
 
-/// `[PHPhotoLibrary authorizationStatusForAccessLevel:]` → `PermissionState`.
-/// `limited` (Selected Photos) maps to `Granted { Reduced }`.
+/// Queries `[PHPhotoLibrary authorizationStatusForAccessLevel:]` (`limited` maps to `Reduced`).
 fn ph_status(access_level: isize) -> PermissionState {
     let cls = match lookup("PHPhotoLibrary") {
         Some(c) => c,
@@ -208,7 +178,7 @@ fn ph_status(access_level: isize) -> PermissionState {
     }
 }
 
-/// `[ATTrackingManager trackingAuthorizationStatus]` → `PermissionState`.
+/// Queries `[ATTrackingManager trackingAuthorizationStatus]` as `PermissionState`.
 fn att_status() -> PermissionState {
     let cls = match lookup("ATTrackingManager") {
         Some(c) => c,

@@ -1,41 +1,12 @@
-//! GeoJSON `Feature` → SVG string conversion for `MapWidget` tiles.
+//! Pure GeoJSON `Feature` -> SVG conversion for `MapWidget` tiles (`256x256` px).
 //!
-//! Step 4 of the MVT pipeline (per `MOBILE_SESSION_LOG.md`):
+//! Projects WGS-84 coordinates into tile-local pixels via inline Web Mercator math matching
+//! `MapWidget::map_widget_render`, styles geometry using MapCSS rules or a built-in layer
+//! palette, and emits named points and lines into `<g id="labels">...</g>` (`TILE_LABELS_OPEN`).
 //!
-//! ```text
-//! 1. fetch     → bytes      (HTTP)
-//! 2. decode    → Vec<Feature>  (td::parse_mvt_tile — landed in P3.2e)
-//! 3. style     → SVG attrs  (MapCSS — future)
-//! 4. emit SVG  → String     (THIS MODULE)
-//! 5. svg→DOM   → child Dom  (framework's existing svg-to-dom path)
-//! ```
-//!
-//! This module is the pure-data half — no I/O, no async. Given a tile
-//! id and the `geojson::Feature`s the decoder returned for it, produce
-//! a self-contained `<svg>` document sized to the tile's 256 × 256
-//! pixel bounding box, with one SVG primitive per feature.
-//!
-//! WGS-84 → tile-local pixel projection is done inline via the Web
-//! Mercator forward equations — no `proj4rs` call needed since both
-//! source and target use the same Mercator family. Conversion fits in
-//! ~10 lines and matches the formula `MapWidget::map_widget_render`
-//! already uses for the tile-grid math.
-//!
-//! Styling is intentionally minimal in this tick: a small per-layer
-//! lookup picks fill/stroke colours based on the GeoJSON property
-//! `"layer"` (the MVT layer name — e.g. `"water"`, `"buildings"`,
-//! `"roads"`). MapCSS-driven styling lands in the next tick.
-//!
-//! LABELS. A point feature with a name (a place, a POI, a lake, a peak, a
-//! house number) and a named road / river line become `<text>` elements in
-//! one block at the end of the document, `<g id="labels">…</g>` (the
-//! widget's `TILE_LABELS_OPEN`). The tile rasteriser draws no text, so the
-//! widget cuts that block out again (`azul_layout::widgets::map::
-//! split_tile_svg`), rasterises the geometry and lays the labels out as real
-//! text over the tiles - upright, at a constant size, decluttered across
-//! tiles. Each label is emitted by the ONE tile its anchor lies in (MVT
-//! tiles repeat their neighbours' features in a buffer), so a label is never
-//! doubled at a tile seam.
+//! The widget extracts the label block via `azul_layout::widgets::map::split_tile_svg` to
+//! rasterize geometry separately and render upright, decluttered labels. Each label is emitted
+//! only by the tile containing its anchor so buffered MVT features do not duplicate across seams.
 
 #![cfg(feature = "map-tiles")]
 
@@ -54,8 +25,7 @@ const TILE_PX: f64 = 256.0;
 /// in all.
 const MAX_TILE_LABELS: usize = 160;
 
-/// Resolved per-layer styling — owned so it can hold either a built-in
-/// default or a MapCSS-parsed value.
+/// Resolved per-layer styling from built-in defaults or parsed MapCSS rules.
 #[derive(Clone)]
 struct LayerStyle {
     fill: String,
@@ -130,33 +100,20 @@ impl LabelStyle {
     }
 }
 
-/// A parsed MapCSS stylesheet: trailing-selector-token → style.
+/// Parsed MapCSS stylesheet mapping trailing selector tokens to geometry and label styles.
 ///
-/// MapCSS is its own CSS dialect (`way`, `area`, `node` selectors,
-/// `fill-color` / `casing-width` properties) that doesn't map onto the
-/// framework's CSS property enum — so this is a focused subset parser
-/// rather than a reuse of `azul_css::Css::from_string`. It accepts
-/// rules of the form `selector { fill: <color>; stroke: <color>;
-/// stroke-width: <num>; }` (also accepting MapCSS-isms `fill-color`,
-/// `color`, `width`). The selector's trailing whitespace/`.`-stripped
-/// token is the lookup key, matched against the MVT layer name.
-///
-/// Labels: `text-color` (or `text-fill`), `text-halo-color`, `font-size`
-/// (or `text-size`) in a rule style the labels of that layer / class. A
-/// rule that declares ONLY label properties styles no geometry, so
-/// `place { text-color: … }` cannot paint anything but the place names.
+/// Accepts `selector { fill; stroke; stroke-width; }` (plus `fill-color`, `color`, `width`) and
+/// label properties (`text-color`/`text-fill`, `text-halo-color`, `font-size`/`text-size`). Rules
+/// declaring only label properties do not style geometry.
 struct MapCss {
     rules: BTreeMap<String, LayerStyle>,
     /// The label rules, by the same keys as `rules`.
     labels: BTreeMap<String, LabelRule>,
-    /// `canvas { fill: … }` — the tile's base (land) colour. Themes set it
-    /// (a dark theme needs a dark base under the water holes); absent, the
-    /// built-in light land colour.
+    /// Base land color from `canvas { fill: ... }`, falling back to the built-in light color.
     canvas_fill: Option<String>,
 }
 
-/// The built-in base (land) colour behind every tile: the same colour the
-/// widget grounds its view in when a sheet declares none.
+/// Default base land color matching the widget background when no canvas rule is set.
 const DEFAULT_CANVAS_FILL: &str = azul_layout::widgets::map_themes::DEFAULT_CANVAS;
 
 impl MapCss {
@@ -261,11 +218,8 @@ impl MapCss {
         }
     }
 
-    /// Resolve a feature's style. Lookup order: `layer.class` (a rule like
-    /// `transportation.motorway { … }`), then the layer name exactly, then
-    /// a rule whose key is a substring of the layer name, then the built-in
-    /// palette. A rule with a `.class` key never matches by substring, so
-    /// `transportation.motorway` cannot capture a minor road.
+    /// Resolves feature style in order: exact `layer.class`, exact `layer`, non-class substring
+    /// match on `layer`, then the built-in palette.
     fn resolve(&self, layer_name: &str, class: Option<&str>) -> LayerStyle {
         if !self.rules.is_empty() {
             let lower = layer_name.to_ascii_lowercase();
@@ -298,10 +252,8 @@ impl MapCss {
             .is_some_and(|rgb| azul_layout::widgets::map_themes::luma(rgb) < 0.5)
     }
 
-    /// A label's paint: the built-in one for its layer / class, then the
-    /// sheet's `layer` rule, then its `layer.class` rule, each overriding
-    /// only what it declares. A river (`waterway`) takes the `water_name`
-    /// rule first, so a theme colours every water label in one place.
+    /// Resolves label paint by layering built-in defaults, `layer` rule (checking `water_name`
+    /// first for `waterway`), and `layer.class` overrides.
     fn label_style(&self, layer_name: &str, class: Option<&str>) -> LabelStyle {
         let lower = layer_name.to_ascii_lowercase();
         let mut style = default_label_style(&lower, class, self.is_dark());
@@ -323,11 +275,7 @@ impl MapCss {
     }
 }
 
-/// The `OpenMapTiles` layers that only carry LABELS: their points are label
-/// anchors, their lines (road names, lake centre lines) the paths labels
-/// follow. None of them is drawn as geometry - `transportation_name` used to
-/// be, as a thin line of the generic road colour painted down the middle of
-/// every styled motorway.
+/// `OpenMapTiles` label-only layers whose anchors or paths emit labels without geometry.
 fn is_label_layer(layer_lower: &str) -> bool {
     layer_lower.ends_with("_name")
         || matches!(
@@ -336,8 +284,7 @@ fn is_label_layer(layer_lower: &str) -> bool {
         )
 }
 
-/// The layers whose named LINES carry a label along them (road names,
-/// rivers, the centre lines of large lakes).
+/// Layers whose named line features emit a label along their path.
 fn is_line_label_layer(layer_lower: &str) -> bool {
     matches!(
         layer_lower,
@@ -420,12 +367,8 @@ fn label_priority(layer_lower: &str, class: Option<&str>, rank: Option<f64>) -> 
     base * 100 + within as i32
 }
 
-/// A feature's label text: a house number's number, otherwise its name -
-/// in the user's `language` when the feature names itself in it
-/// (`name:de`), else in Latin script (so every font can draw it) - without
-/// control characters, at most 48 characters. OpenStreetMap writes a name in
-/// several languages as one `;`-separated value ("América do Sul;América del
-/// Sur"): the first of them is the label.
+/// Picks the display label for a feature (preferring `name:{lang}` then Latin script), taking the
+/// first `;`-delimited OSM value, stripping control chars, and capping at 48 characters.
 fn label_text(feature: &geojson::Feature, layer_lower: &str, language: &str) -> Option<String> {
     let prop = |key: &str| {
         feature
@@ -515,13 +458,9 @@ fn in_tile(x: f64, y: f64) -> bool {
     (0.0..TILE_PX).contains(&x) && (0.0..TILE_PX).contains(&y)
 }
 
-/// Convert one tile's worth of GeoJSON features into a self-contained
-/// `<svg>` string. The SVG's viewBox is the tile's `0 0 256 256`
-/// pixel space; user-side widget code wraps it with the inherited
-/// `position: absolute; transform: translate(x, y)` styling.
+/// Converts one tile's GeoJSON features into a `256x256` `<svg>` string.
 ///
-/// `mapcss` is the layer's `MapTileLayer::style_css` (empty = built-in
-/// palette). It drives per-MVT-layer fill / stroke / stroke-width.
+/// `mapcss` overrides the built-in per-layer palette when non-empty.
 pub fn features_to_svg(features: &[geojson::Feature], tile: MapTileId, mapcss: &str) -> String {
     features_to_svg_in(features, tile, mapcss, "")
 }
@@ -540,15 +479,8 @@ pub fn features_to_svg_in(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 256 256\" width=\"256\" \
          height=\"256\">",
     );
-    // Opaque base layer covering the whole tile. MVT encodes islands/lakes as
-    // EVEN-ODD HOLES in a larger polygon (e.g. arctic islands are holes in the
-    // ocean `water` polygon) — without a base, those holes are transparent and
-    // show whatever is behind the tile (a dark parent → solid-black islands once
-    // the placeholder tile background was removed). The base = the land colour,
-    // so holes read as land and ocean is painted over it by the `water` polygons.
-    // A theme's `canvas { fill: … }` rule drives this base colour (a dark
-    // theme needs a dark land under the water holes); the built-in light
-    // land colour otherwise.
+    // Base rect covers the tile so even-odd island/lake holes in `water` polygons show the
+    // theme's land color instead of leaking whatever sits behind the tile.
     let _ = core::fmt::Write::write_fmt(
         &mut out,
         format_args!(
@@ -562,15 +494,8 @@ pub fn features_to_svg_in(
     let tile_count = 1u32 << tile.z;
     let tile_count_f = tile_count as f64;
     let lon_west = tile.x as f64 / tile_count_f * 360.0 - 180.0;
-    // Use Web-Mercator forward transform for lat → world y, then
-    // localise. Avoids a separate lat_north/south computation.
-    // Clamp to the Web-Mercator latitude limit (±85.0511°, where the projection
-    // is square). Beyond it tan(lat) explodes: a polygon vertex at the pole
-    // (lat 90°) projects to local_y ≈ -5685 px — ~22 tiles off-tile — and such
-    // extreme off-tile coordinates overflow the CPU SVG rasteriser's edge math
-    // into solid-black fills (the user-reported high-arctic black polygons).
-    // Clamping pins near-pole vertices to the tile's top/bottom edge, which is
-    // the correct Web-Mercator behaviour anyway (the poles are at infinity).
+    // Web-Mercator forward transform clamped to +-85.0511 deg so pole vertices (90 deg)
+    // do not project thousands of pixels off-tile and overflow the CPU SVG rasterizer.
     let mercator_y = |lat: f64| -> f64 {
         const MAX_MERCATOR_LAT: f64 = 85.051_128_779_806_59;
         let r = lat.clamp(-MAX_MERCATOR_LAT, MAX_MERCATOR_LAT).to_radians();
@@ -594,9 +519,7 @@ pub fn features_to_svg_in(
             .and_then(|v| v.as_str())
             .unwrap_or("");
         let layer_lower = layer_name.to_ascii_lowercase();
-        // OpenMapTiles puts the road / land kind in `class`
-        // (`motorway`, `minor`, `grass`, `wood`, …): what lets a theme colour
-        // a motorway differently from a lane.
+        // OpenMapTiles `class` (motorway, minor, grass, wood, ...) refines per-layer colors.
         let class = feature.property("class").and_then(|v| v.as_str());
         let style = style_sheet.resolve(layer_name, class);
         let draws_geometry = !is_label_layer(&layer_lower);
@@ -652,11 +575,8 @@ pub fn features_to_svg_in(
         };
 
         match &geom.value {
-            // Point / MultiPoint features in an MVT tile are LABEL ANCHORS and POI
-            // markers (place names, mountain peaks, POIs, housenumbers …) — not
-            // shapes meant to be drawn (drawn as circles they scattered little grey
-            // dots across every country). A named one becomes a label, in the ONE
-            // tile its anchor lies in.
+            // Point/MultiPoint features are label anchors only (never drawn as circles),
+            // emitted once in the tile containing the anchor.
             geojson::Value::Point(pos) => {
                 if pos.len() >= 2 {
                     let (x, y) = project(pos[0], pos[1]);
@@ -719,11 +639,7 @@ pub fn features_to_svg_in(
     out
 }
 
-/// The tile's labels, most important first and at most
-/// [`MAX_TILE_LABELS`], as `<text>` elements in the block the widget cuts
-/// out (`TILE_LABELS_OPEN` … `</g>`). Standard SVG text - anchored at its
-/// middle, the halo a stroke painted under the fill - so any other consumer
-/// of the document draws them too.
+/// Emits up to [`MAX_TILE_LABELS`] prioritized `<text>` elements inside `TILE_LABELS_OPEN`..`</g>`.
 fn emit_labels(out: &mut String, mut labels: Vec<TileLabelOut>) {
     use core::fmt::Write;
     if labels.is_empty() {
@@ -1003,12 +919,8 @@ mod tests {
 
     #[test]
     fn high_latitude_polygon_coords_stay_bounded() {
-        // A polygon ring reaching the North Pole (lat 90°). Without the
-        // Web-Mercator latitude clamp in `mercator_y`, the pole vertex projects
-        // to local_y ≈ -5685 px (~22 tiles above this tile); such extreme
-        // off-tile coordinates overflow the CPU SVG rasteriser into solid-black
-        // fills (reported high-arctic black polygons). The clamp pins near-pole
-        // vertices to the tile edge, so every projected coordinate stays sane.
+        // Ring reaching the North Pole (lat 90 deg) verifies the Mercator latitude clamp keeps
+        // projected path coordinates bounded.
         let ring = vec![
             vec![-100.0, 80.0],
             vec![-60.0, 83.0],
@@ -1059,7 +971,7 @@ mod tests {
         );
     }
 
-    // ---- labels ----
+    // Labels
 
     /// The z11 tile San Francisco (-122.4194, 37.7749) lies in, at about
     /// (146, 102) of its 256 pixels.
@@ -1137,9 +1049,7 @@ mod tests {
         assert!(!svg.contains("transform="), "a point label is upright: {svg}");
     }
 
-    /// OpenStreetMap writes a name in several languages as one value, the
-    /// alternatives separated by `;` (South America is "América do
-    /// Sul;América del Sur"): the map shows one of them, not the list.
+    /// Verifies `;`-separated multi-language OSM names pick the first alternative.
     #[test]
     fn a_name_with_alternatives_shows_one_of_them() {
         let svg = features_to_svg(

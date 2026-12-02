@@ -10,7 +10,7 @@ mod autotest_generated {
         CameraFacing::External,
     ];
 
-    // ---- CameraConfig::new — constructor: no_panic + invariants_hold ----
+    // CameraConfig::new constructor invariants
 
     #[test]
     fn new_does_not_panic_for_any_facing() {
@@ -87,7 +87,7 @@ mod autotest_generated {
         assert_eq!(front, back);
     }
 
-    // ---- CameraConfig field storage: no clamping / no overflow on extremes ----
+    // CameraConfig field storage (no clamping or overflow on extremes)
 
     #[test]
     fn camera_config_stores_extreme_dimensions_verbatim() {
@@ -115,7 +115,7 @@ mod autotest_generated {
         assert_ne!(cfg.output_format, RawImageFormat::BGRA8);
     }
 
-    // ---- Default invariants ----
+    // Default invariants
 
     #[test]
     fn camera_config_default_is_back_bgra8_zeroed() {
@@ -140,7 +140,7 @@ mod autotest_generated {
         assert_eq!(s.frames_dropped, 0);
     }
 
-    // ---- CaptureStats numeric / NaN adversarial (PartialEq over f32, NOT Eq) ----
+    // CaptureStats numeric and NaN handling (PartialEq over f32, not Eq)
 
     #[test]
     fn capture_stats_nan_fps_breaks_eq_reflexivity() {
@@ -183,7 +183,7 @@ mod autotest_generated {
         assert_eq!(s, CaptureStats::default());
     }
 
-    // ---- CaptureStreamId round-trips its id over boundary values ----
+    // CaptureStreamId boundary round-trips
 
     #[test]
     fn capture_stream_id_roundtrips_boundary_ids() {
@@ -202,7 +202,7 @@ mod autotest_generated {
         assert!(lo < hi, "Ord must follow the inner u64");
     }
 
-    // ---- Enum ordering / total-order / hash-eq contract (derived, but assert it) ----
+    // Derived enum ordering and Hash/Eq consistency
 
     #[test]
     fn enum_ord_matches_declaration_order() {
@@ -259,13 +259,7 @@ mod autotest_generated {
         assert!(set.contains(&CameraFacing::Back));
     }
 
-    // =====================================================================
-    // Appended adversarial tests.
-    //
-    // NOTE: the module docs mention an `Nv12` output format, but it is an
-    // explicitly deferred `RawImageFormat` addition and does not exist yet -
-    // it is therefore un-constructible and deliberately NOT tested here.
-    // =====================================================================
+    // Note: `Nv12` is deferred and not yet part of `RawImageFormat`, so it is omitted below.
 
     const ALL_STATES: [StreamState; 5] = [
         StreamState::Starting,
@@ -291,8 +285,7 @@ mod autotest_generated {
         CaptureErrorCode::Internal,
     ];
 
-    /// Every `RawImageFormat` a `CameraConfig` could carry. `Nv12` is absent
-    /// on purpose (see the note above).
+    /// Every `RawImageFormat` currently constructible (excluding deferred `Nv12`).
     const ALL_FORMATS: [RawImageFormat; 12] = [
         RawImageFormat::R8,
         RawImageFormat::RG8,
@@ -308,13 +301,8 @@ mod autotest_generated {
         RawImageFormat::RGBAF32,
     ];
 
-    // ---- Round-trip: enum -> FFI discriminant -> enum (encode == decode) ----
-    //
-    // These are `#[repr(C)]` fieldless enums that cross the FFI boundary, so
-    // their discriminants ARE the wire format. A reordered / inserted variant
-    // silently re-numbers the C ABI; these round-trips pin it down. The
-    // `match` arms are exhaustive, so adding a variant fails to compile rather
-    // than silently shipping an untested value.
+    // FFI enum discriminant round-trips: #[repr(C)] discriminants form the C ABI
+    // wire format, and exhaustive match arms ensure new variants fail to compile until covered.
 
     fn facing_from_discriminant(i: i32) -> Option<CameraFacing> {
         match i {
@@ -403,8 +391,7 @@ mod autotest_generated {
 
     #[test]
     fn enum_decode_rejects_out_of_range_discriminants() {
-        // A hostile / buggy FFI caller can hand over ANY i32. Decoding must
-        // yield None, never a bogus variant (and never wrap around).
+        // Out-of-range i32 discriminants from FFI callers must decode to None without wrapping.
         for bad in [-1i32, 3, 5, 99, i32::MIN, i32::MAX] {
             assert_eq!(facing_from_discriminant(bad), None, "facing {bad}");
         }
@@ -435,7 +422,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- Round-trip: struct -> fields -> struct (decompose == recompose) ----
+    // Struct field round-trips
 
     #[test]
     fn camera_config_field_roundtrip_is_identity_over_full_cross_product() {
@@ -478,8 +465,7 @@ mod autotest_generated {
 
     #[test]
     fn camera_config_does_not_confuse_width_and_height() {
-        // Guards against a transposed-field bug in any future manual PartialEq
-        // or FFI struct layout: a config is NOT equal to its transpose.
+        // Guard against transposed width/height fields in PartialEq or FFI layout.
         let a = CameraConfig {
             width: 1920,
             height: 1080,
@@ -590,7 +576,7 @@ mod autotest_generated {
         assert_eq!(cloned.frames_dropped, u64::MAX);
     }
 
-    // ---- Numeric: NaN ordering, saturation, overflow, precision limits ----
+    // Numeric edge cases (NaN ordering, saturation, overflow, precision limits)
 
     #[test]
     fn capture_stats_nan_fps_makes_partial_cmp_none() {
@@ -674,10 +660,7 @@ mod autotest_generated {
 
     #[test]
     fn drop_rate_over_zeroed_stats_must_be_guarded() {
-        // Default stats have delivered == dropped == 0, so the natural drop
-        // rate `dropped / (delivered + dropped)` divides by zero: integer
-        // division would PANIC, float division yields NaN. Assert both, so the
-        // hazard is pinned rather than discovered in a HUD at runtime.
+        // With zeroed stats, delivered + dropped == 0: checked_div returns None and float division yields NaN.
         let s = CaptureStats::default();
         let total = s.frames_delivered + s.frames_dropped;
         assert_eq!(total, 0);
@@ -773,7 +756,7 @@ mod autotest_generated {
         );
     }
 
-    // ---- Predicates / invariants over the whole variant space ----
+    // Variant uniqueness and layout invariants
 
     #[test]
     fn all_enum_variants_are_pairwise_distinct_and_hash_consistently() {
@@ -918,10 +901,8 @@ mod autotest_generated {
         assert_eq!(size_of::<CaptureStreamId>(), size_of::<u64>());
         assert_eq!(align_of::<CaptureStreamId>(), align_of::<u64>());
 
-        // No exact byte sizes asserted for the aggregates: u64 alignment (and
-        // therefore trailing padding) differs on 32-bit targets. Assert the
-        // portable invariants instead - big enough for the payload, and a
-        // whole number of alignment units (a valid array element).
+        // Assert portable FFI aggregate invariants (minimum payload size and alignment divisibility)
+        // rather than 64-bit-specific padding.
         assert!(size_of::<CaptureStats>() >= size_of::<f32>() + 2 * size_of::<u64>());
         assert_eq!(size_of::<CaptureStats>() % align_of::<CaptureStats>(), 0);
 

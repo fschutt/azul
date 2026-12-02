@@ -1,49 +1,17 @@
-//! Whether a pass of the GPU path waits for the renderer's threads: the ONE
-//! decision behind "send the scene, draw it when it is built" (audit A4-31).
+//! Pure per-pass synchronization schedule for GPU frame submission.
 //!
-//! A shell used to wait after every send (`RenderApi::flush_scene_builder`)
-//! until the scene builder had built the scene and the render backend the
-//! frame: the UI thread sat out every scene build (10-30 ms est. for a map
-//! view's list) with nothing to do. The wait bought two things: the frame was
-//! drawn in the pass that sent its transaction, and no transaction could
-//! overtake another. [`FrameSchedule`] keeps both where they matter and drops
-//! the wait where it costs most:
-//!
-//! 1. Nothing sent before is still on its way and the transaction carries no
-//!    display list (a zoom step, a pan, a hover, an image update): as before -
-//!    send, wait, draw. The frames of a gesture stay in step with their
-//!    transactions.
-//! 2. It carries a display list (a scene build) and the pass is not forced to
-//!    be in step: sent WITHOUT the wait. The window keeps the frame it shows;
-//!    the renderer's notifier wakes the shell when the frame is built and
-//!    that pass draws it. The scene is "in flight" until the renderer reports
-//!    its epoch ([`FrameSchedule::on_published`]).
-//! 3. While a scene is in flight every later transaction takes the scene
-//!    builder's queue too and is not waited for: it arrives behind the scene,
-//!    never before it. That keeps the order of everything azul relies on -
-//!    an image's add before its update (they travel with different
-//!    transactions), a set of bound values before the newer set, scroll
-//!    offsets after the swap that resets them.
-//! 4. At most ONE scene is in flight: a second display list while one is in
-//!    flight is sent with the wait (the pass sits out both). The frame on
-//!    screen is then never more than one list epoch behind, which is what the
-//!    GL texture cache keeps textures for.
-//! 5. A pass that must be in step waits whatever it sends: a window's first
-//!    frame, a pass at a new size, a live resize, and every pass with
-//!    `AZ_WR_SYNC_SCENE=1` (`WebRenderSettings::sync_scene`, read once at the app's start).
-//! 6. Anything sent without a wait leaves the queue "not known empty"
-//!    ([`FrameSchedule`]'s `queued`) until a pass waits again: the scene may
-//!    be published while a transaction sent after it is still queued, and
-//!    the next one must not pass that one either. So the first transaction
-//!    after the scene landed takes the queue once more (and is waited for,
-//!    rule 1); the one after it goes straight again.
-//! 7. A valve: a scene in flight for [`FrameSchedule::VALVE`] ends the next
-//!    pass's patience - it waits, as before. A wake that got lost costs one
-//!    late frame, never a window that stays on its old picture.
-//!
-//! Pure and platform-free, like the frame pacer next door: no window, no
-//! renderer. The shell says what its transaction is ([`FrameShape`]) and
-//! what the pass is ([`FramePass`]) and does what [`FrameSend`] says.
+//! [`FrameSchedule`] tracks at most one in-flight display-list scene build and pending
+//! scene-builder queue traffic so the UI thread avoids blocking on `flush_scene_builder` during
+//! normal scene rebuilds while preserving strict transaction ordering:
+//! 1. Idle non-display-list transactions send, flush, and render synchronously.
+//! 2. Unforced display-list transactions send through the scene builder without waiting, waking
+//!    when [`FrameSchedule::on_published`] observes the rendered epoch.
+//! 3. Transactions sent while a scene is in flight route through the scene builder without
+//!    flushing so image updates, bindings, and scroll offsets never overtake the scene.
+//! 4. A second display list while one is in flight flushes both (bounds epoch lag to 1).
+//! 5. Forced passes (first frame, resize, `AZ_WR_SYNC_SCENE=1`) always flush.
+//! 6. Async sends mark the queue `queued` until the next flush.
+//! 7. [`FrameSchedule::VALVE`] forces a flush on the next pass if an in-flight scene stalls.
 
 use std::time::{Duration, Instant};
 
@@ -52,7 +20,7 @@ use webrender::api::{Epoch, PipelineId};
 /// What a pass is about to hand the renderer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameShape {
-    /// Nothing: the pass only shows a frame the renderer published.
+    /// True when the pass only presents an already-published frame without sending a transaction.
     pub empty: bool,
     /// The transaction carries a display list - the first one's pipeline and
     /// epoch (`Transaction::first_display_list`) - so the scene is built again.
@@ -60,7 +28,7 @@ pub struct FrameShape {
 }
 
 impl FrameShape {
-    /// The shape of `txn`, or of nothing when the pass does not send it.
+    /// Derives the [`FrameShape`] for `txn`, or an empty shape when `only_shows_a_published_frame` is true.
     #[must_use]
     pub fn of(txn: &webrender::Transaction, only_shows_a_published_frame: bool) -> Self {
         Self {
@@ -88,7 +56,7 @@ pub struct FramePass {
 /// What the shell does with the pass's transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameSend {
-    /// Send the transaction (`false` only for a pass with nothing to send).
+    /// Whether to submit a transaction (`false` on present-only passes).
     pub send: bool,
     /// Before the send: `Transaction::use_scene_builder_thread`, whatever the
     /// builder decided ([`Self::route`]).
@@ -139,7 +107,7 @@ impl FrameSchedule {
     /// How long a scene may be in flight before a pass waits for it (rule 7).
     pub const VALVE: Duration = Duration::from_secs(2);
 
-    /// Nothing in flight, nothing queued.
+    /// Creates a settled schedule with no in-flight scene or queued transactions.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -161,39 +129,28 @@ impl FrameSchedule {
         self.in_flight.is_some() || self.queued
     }
 
-    /// Whether the scene in flight has been so for [`Self::VALVE`]: the shell
-    /// then makes a pass by itself, and that pass waits (rule 7). Never true
-    /// with nothing in flight: an idle window asks for nothing.
+    /// Returns `true` if the in-flight scene has exceeded [`Self::VALVE`], requiring the next
+    /// pass to flush (always `false` when idle).
     #[must_use]
     pub fn valve_due(&self, now: Instant) -> bool {
         self.in_flight
             .is_some_and(|scene| now.saturating_duration_since(scene.sent_at) >= Self::VALVE)
     }
 
-    /// The shell waited for the renderer's threads OUTSIDE a pass (it sent a
-    /// transaction of its own and flushed: a hidden window giving its halo
-    /// pictures back, audit A5-20): everything sent so far has been taken, so
-    /// nothing is in flight and the queue is empty. Such a transaction must
-    /// take the scene builder's queue (one with a display list or a delete
-    /// does by itself; never `skip_scene_builder` there), or it could pass
-    /// what a pass sent without the wait.
-    ///
-    /// Not calling this is safe - the schedule then goes on believing in a
-    /// scene in flight, routes through the queue and waits a little more than
-    /// it has to, until a pass waits - but it is not what is true.
+    /// Resets the schedule after the shell submitted and flushed a transaction outside a normal
+    /// pass (such transactions must route through the scene builder). Omitting this call is safe
+    /// and only causes conservative extra synchronization until the next flush.
     pub fn waited_outside_a_pass(&mut self) {
         *self = Self::new();
     }
 
-    /// The pass is about to send a transaction of `shape` (or nothing): what
-    /// it does, and what is in flight afterwards.
+    /// Computes the send/flush/render decision for `shape` and `pass`, updating in-flight state.
     pub fn on_send(&mut self, shape: FrameShape, pass: FramePass) -> FrameSend {
         let unsettled = self.unsettled();
         let valve = self.valve_due(pass.now);
 
         if shape.empty {
-            // Nothing to send. Only a pass that must be in step, or whose
-            // patience ended, waits for what is still on its way.
+            // Present-only pass: flush pending work only if forced_sync or the valve elapsed.
             let flush = unsettled && (pass.forced_sync || valve);
             if flush {
                 *self = Self::new();
@@ -247,17 +204,9 @@ impl FrameSchedule {
         }
     }
 
-    /// The renderer took in the frames published so far
-    /// (`Renderer::update`); `epoch_of` is its `current_epoch` of a pipeline.
-    /// Returns `true` when the scene in flight is in the renderer's frame now:
-    /// it is in flight no more, and the shell forgets what it believes the
-    /// renderer holds of values and scroll offsets
-    /// (`GpuStateManager::invalidate_submitted_digests`), so that the next
-    /// pass sends the current ones whatever travelled with or behind the
-    /// scene - the second line behind rule 3.
-    ///
-    /// The queue stays "not known empty" (rule 6): a transaction sent behind
-    /// the scene may still be in it.
+    /// Updates in-flight state from `Renderer::update` pipeline epochs. Returns `true` when the
+    /// in-flight scene lands so the caller can invalidate submitted digests
+    /// (`GpuStateManager::invalidate_submitted_digests`); keeps `queued` set for trailing traffic.
     pub fn on_published(&mut self, epoch_of: impl Fn(PipelineId) -> Option<Epoch>) -> bool {
         let Some(scene) = self.in_flight else {
             return false;
@@ -270,12 +219,8 @@ impl FrameSchedule {
     }
 }
 
-/// The renderer's two queues, as far as order goes, for the tests of the
-/// schedule: a transaction either waits in the scene builder's queue or is
-/// applied by the render backend at once. The scene builder is as slow as it
-/// can be - nothing leaves its queue before a test says so or a pass waits -
-/// and the direct way as fast: the worst case for one transaction overtaking
-/// another.
+/// Two-wire test model of the renderer (slow scene-builder queue vs. immediate backend) for
+/// verifying transaction ordering.
 #[cfg(test)]
 pub(crate) struct Wires<T> {
     /// In the scene builder's queue, in the order sent: number, whether it
@@ -363,7 +308,7 @@ mod tests {
         scene: None,
     };
 
-    /// Nothing to send.
+    /// Present-only pass (no transaction to send).
     const NOTHING: FrameShape = FrameShape {
         empty: true,
         scene: None,
@@ -418,9 +363,8 @@ mod tests {
         }
     }
 
-    /// Rule 2. A display list goes out without the wait and without a draw;
-    /// the scene is in flight and the valve is armed.
-    /// Mutation: `(false, true) => true` waits (the old path) and fails it.
+    /// Rule 2: a display list goes out without flushing and arms the valve.
+    /// Mutation: `(false, true) => true` waits and fails.
     #[test]
     fn a_display_list_is_sent_without_the_wait_and_drawn_when_it_is_published() {
         let t = Instant::now();
@@ -431,7 +375,7 @@ mod tests {
         );
         assert_eq!(schedule.scene_in_flight(), Some((VIEW, Epoch(5))));
 
-        // The woken pass has nothing to send: it draws, and does not wait.
+        // Woken pass with no transaction draws without flushing.
         assert_eq!(
             said(schedule.on_send(NOTHING, woken(t))),
             (false, false, false, true, false)
@@ -446,11 +390,9 @@ mod tests {
         assert!(!schedule.on_published(|_| Some(Epoch(9))), "reported once");
     }
 
-    /// Rule 3. While a scene is in flight a transaction without a list takes
-    /// the scene builder's queue, is not waited for, and its pass draws only
-    /// when a published frame waits.
-    /// Mutation: `through_scene_builder = shape.scene.is_some()` sends it
-    /// straight to the render backend, ahead of the scene.
+    /// Rule 3: transactions sent while a scene is in flight route through the scene builder
+    /// without flushing, drawing only when a published frame is waiting.
+    /// Mutation: `through_scene_builder = shape.scene.is_some()` overtakes the scene.
     #[test]
     fn while_a_scene_is_in_flight_everything_queues_behind_it() {
         let t = Instant::now();
@@ -482,10 +424,8 @@ mod tests {
         assert_eq!(schedule, FrameSchedule::new());
     }
 
-    /// Rule 5. A pass that must be in step waits whatever it sends, and
-    /// whatever is in flight.
-    /// Mutation: dropping `pass.forced_sync` from the `(false, true)` arm
-    /// sends a resize's list without the wait.
+    /// Rule 5: `forced_sync` passes flush regardless of payload or in-flight state.
+    /// Mutation: dropping `pass.forced_sync` from `(false, true)` omits the flush.
     #[test]
     fn a_forced_pass_waits_whatever_it_sends() {
         let t = Instant::now();
@@ -512,11 +452,9 @@ mod tests {
         assert_eq!(schedule, FrameSchedule::new());
     }
 
-    /// Rule 6. The scene landed, but something sent behind it may still be
-    /// queued: the next transaction takes the queue once more and is waited
-    /// for; the one after it goes the way the builder routed it.
-    /// Mutation: `self.queued = false` in `on_published` sends the next one
-    /// straight, ahead of what is queued.
+    /// Rule 6: the first transaction after an in-flight scene lands still routes through the
+    /// scene builder and flushes; subsequent ones route directly.
+    /// Mutation: clearing `self.queued` in `on_published` lets it overtake queued work.
     #[test]
     fn after_the_scene_landed_the_next_transaction_still_takes_the_queue() {
         let t = Instant::now();
@@ -535,13 +473,9 @@ mod tests {
         );
     }
 
-    /// Rule 7. A scene in flight for the valve's time: the next pass waits,
-    /// whatever it sends; before that time it does not. And an idle window
-    /// asks for nothing: the valve is never due with nothing in flight, and
-    /// one pass closes it.
-    /// Mutation: `>= Self::VALVE` -> `> Self::VALVE` in `valve_due` fails
-    /// `valve_due(after)`; `|| valve` dropped from the `(true, false)` arm of
-    /// `on_send` fails the pass with a transaction.
+    /// Rule 7: stalled scenes past `VALVE` force a flush on the next pass; idle schedules never
+    /// trigger the valve.
+    /// Mutation: `>=` -> `>` or dropping `|| valve` in `(true, false)` breaks stalled flush handling.
     #[test]
     fn a_scene_in_flight_too_long_is_waited_for_and_an_idle_window_asks_nothing() {
         let t = Instant::now();
@@ -560,7 +494,7 @@ mod tests {
             said(schedule.on_send(NOTHING, woken(just_before))),
             (false, false, false, true, false)
         );
-        // ... the valve's pass does, with nothing to send,
+        // ... the valve pass flushes even with an empty shape,
         assert_eq!(
             said(schedule.on_send(NOTHING, woken(after))),
             (false, false, true, true, false)
@@ -576,22 +510,16 @@ mod tests {
         );
         assert_eq!(schedule, FrameSchedule::new());
 
-        // A scene that was waited for arms nothing; neither does a
-        // transaction without a list.
+        // Synchronous scenes and unqueued transactions do not arm the valve.
         let mut schedule = FrameSchedule::new();
         assert!(!schedule.on_send(scene(5), forced(t)).arm_valve);
         assert!(!schedule.on_send(VALUES, pass(t)).arm_valve);
         assert!(!schedule.valve_due(t + Duration::from_secs(3600)));
     }
 
-    /// A wait outside a pass (a hidden window's release, A5-20) while a scene
-    /// is in flight: told of it, the schedule is settled and the next
-    /// transaction goes as its builder routed it; NOT told, it errs to the
-    /// safe side only - it still believes in the scene, so the next
-    /// transaction takes the queue and a second list waits - and the first
-    /// pass that waits (the return pass is forced) puts it right.
-    /// Mutation: `waited_outside_a_pass` leaving `queued` set fails the first
-    /// block; `forced_sync` no longer resetting the state fails the second.
+    /// Calling `waited_outside_a_pass` resets in-flight state; omitting it safely over-routes
+    /// through the scene builder until the next forced flush.
+    /// Mutation: leaving `queued` set or breaking `forced_sync` reset fails.
     #[test]
     fn a_wait_outside_a_pass_settles_the_schedule_and_without_the_word_it_errs_safely() {
         let t = Instant::now();
@@ -657,10 +585,8 @@ mod tests {
         schedule
     }
 
-    /// EVERY decision: 4 states x 3 shapes x forced x a frame waiting = 48
-    /// cases, each against the rule written out here a second time, as a
-    /// table and not as the code under test.
-    /// Mutation: any changed arm of `on_send` differs from a row.
+    /// Exhaustive 48-case truth-table check of `on_send` across all states, shapes, `forced_sync`,
+    /// and `frame_waiting`. Mutation: any changed `on_send` arm mismatches a case.
     #[test]
     fn every_decision_is_the_one_the_rules_name() {
         // Some time after the process started, so that `now - VALVE` exists.
@@ -733,25 +659,15 @@ mod tests {
         Scene,
         /// A pass with a display list that must be in step (a resize).
         ForcedScene,
-        /// The scene builder got as far as the scene in its queue, the
-        /// renderer's wake brought a pass with nothing to send, and the
-        /// renderer took the frame in.
+        /// Scene builder finishes the queued scene and the renderer publishes the frame on a woken pass.
         SceneLands,
         /// The valve's time goes by.
         TwoSeconds,
     }
 
-    /// The order is kept BY CONSTRUCTION: every sequence of six steps (5^6 =
-    /// 15,625), with the scene builder as slow as it can be and the direct
-    /// way as fast. After every step: no transaction went straight to the
-    /// render backend while another waited in the scene builder's queue (it
-    /// would be applied first: an image updated before it is added, a set of
-    /// values replaced by an older one), the render backend applied
-    /// everything in the order sent, at most one display list is in flight,
-    /// and a pass that waited left nothing queued.
-    /// Mutations: `through_scene_builder = shape.scene.is_some()` (rule 3),
-    /// `self.queued = false` in `on_published` (rule 6), `(true, true) =>
-    /// false` (rule 4) each fail a sequence.
+    /// Exhaustively checks all `5^6 = 15,625` 6-step execution sequences for in-order application,
+    /// single in-flight scene bound, and queue settlement on flush.
+    /// Mutations: breaking rule 3, rule 4, or rule 6 fails a sequence.
     #[test]
     fn nothing_overtakes_and_one_scene_flies_in_every_sequence_of_six_steps() {
         const STEPS: [Step; 5] = [
