@@ -788,6 +788,7 @@ impl IOSWindow {
                 gpu.layer_hidden = false;
                 if let Some(drawable) = gpu.drawable.as_ref() {
                     drawable.set_hidden(false);
+                    drawable.clear_superlayer_contents();
                 }
             }
         }
