@@ -17,6 +17,7 @@ dependencies = [
  "azul-appkit",
  "azul-dll",
  "bigdecimal",
+ "ctor",
  "serde",
  "serde_json",
 ]
