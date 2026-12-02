@@ -811,7 +811,12 @@ impl Button {
     /// Resulting `Dom` value from `Button::dom`.
     #[inline]
     #[must_use]
-    pub fn dom(mut self) -> Dom {
+    pub fn dom(self) -> Dom {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(self.dom_with_defaults())
+    }
+
+    /// [`Self::dom`] before the layout defaults of its root move below the app's css.
+    fn dom_with_defaults(mut self) -> Dom {
         // Rendering lives in the theme modules, where the palette is in scope:
         // the dark-mode colours, the interactive states and (for flora) the
         // raised face are all appended there. This used to build its own copy of

@@ -1214,6 +1214,11 @@ impl NodeGraph {
     /// Resulting `Dom` value from `NodeGraph::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(self.dom_with_defaults())
+    }
+
+    /// [`Self::dom`] before the layout defaults of its root move below the app's css.
+    fn dom_with_defaults(self) -> Dom {
         self.dom_in_view(LogicalSize::zero())
     }
 

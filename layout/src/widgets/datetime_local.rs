@@ -287,6 +287,11 @@ impl DateTimeLocalPicker {
     /// Resulting `Dom` value from `DateTimeLocalPicker::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(self.dom_with_defaults())
+    }
+
+    /// [`Self::dom`] before the layout defaults of its root move below the app's css.
+    fn dom_with_defaults(self) -> Dom {
         use crate::widgets::themes::{flat, flora, UiTheme};
 
         let inner = self.state.inner;

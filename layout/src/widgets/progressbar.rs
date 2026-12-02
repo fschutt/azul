@@ -411,11 +411,11 @@ impl ProgressBar {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, UiTheme};
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flat) => flat::progressbar(self),
             Some(UiTheme::Flora) => flora::progressbar(self),
             None => mount(self, render_virtual_view_following),
-        }
+        })
     }
 
     /// Updates the progress percentage (clamped to `0.0..=100.0`) of the progress bar at `node_id` in place without rebuilding the parent DOM.
