@@ -309,9 +309,10 @@ fn comparison(term: &str, value_of: &dyn Fn(&str) -> String) -> Option<bool> {
 /// Whether `field` shows with the form's `values`.
 #[must_use]
 pub fn visible(field: &FieldSpec, values: &BTreeMap<String, String>) -> bool {
-    field.condition.as_deref().map_or(true, |c| {
-        eval_condition(c, &|name| values.get(name).cloned().unwrap_or_default())
-    })
+    field
+        .condition
+        .as_deref()
+        .is_none_or(|c| eval_condition(c, &|name| values.get(name).cloned().unwrap_or_default()))
 }
 
 /// What is wrong with a form's `values`, field by field: `(field name,
