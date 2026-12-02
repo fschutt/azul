@@ -2338,8 +2338,10 @@ impl StyledDom {
     /// A node `n` reuses rows from `o = old_of_new[n]` when its node fields (`NodeField::reads_alike`),
     /// attached sheet hash (`new_sheets` vs. `old_sheets`), and pseudo-state match `o`, its parent
     /// (and, if sibling/child-index selectors exist, previous sibling and `CascadeInfo`) also reuse
-    /// matching predecessors, and `o` carries no runtime user overrides or drag state under identical
-    /// window context, host inheritance, and non-`var()` rules.
+    /// matching predecessors, and `o` carries no runtime user overrides or drag state under an alike
+    /// window context (equal, or different only in what no node of `old` reads: the safe area and
+    /// the keyboard where no `env()` reads them, a resize across no breakpoint), the same host
+    /// inheritance, and non-`var()` rules.
     // large but cohesive: one pass over one structure
     #[allow(clippy::too_many_lines)]
     pub fn cascade_reusing(
