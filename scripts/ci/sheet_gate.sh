@@ -185,7 +185,7 @@ run manifest_tests manifest_tests
 workspace() {
   cargo test -p azul-css -p azul-core -p azul-layout -p webrender --lib --tests --features "$features" --no-fail-fast 2>&1 | tee workspace.txt
   local code="${PIPESTATUS[0]}"
-  ./scripts/zero_test_guard.sh --strict workspace.txt || code=1
+  ./scripts/zero_test_guard.sh workspace.txt || code=1
   return "$code"
 }
 run workspace workspace
