@@ -1,12 +1,7 @@
-//! FXAA (Fast Approximate Anti-Aliasing) shader implementation.
+//! FXAA (Fast Approximate Anti-Aliasing) shader configuration and GLSL sources.
 //!
-//! Post-processing AA that detects edges via luminance and selectively blurs them.
-//! Faster than supersampling and works without hardware MSAA support.
-//!
-//! Shader compilation: `GlContextPtrInner.fxaa_shader` (see `core/src/gl.rs`).
-//! FXAA pass: `apply_fxaa` / `apply_fxaa_with_config` (see `layout/src/xml/svg.rs`).
-//!
-//! Presets: `FxaaConfig::enabled()`, `::high_quality()`, `::balanced()`, `::performance()`
+//! Post-processing pass that detects luminance edges and selectively blurs them without MSAA.
+//! Compiled via `GlContextPtrInner.fxaa_shader` and executed via `apply_fxaa`.
 
 /// FXAA shader configuration
 #[derive(Debug, Clone, Copy)]

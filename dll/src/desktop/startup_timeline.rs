@@ -1,30 +1,9 @@
-//! The startup timeline: where the first milliseconds of an app go, from the moment the OS created
-//! the process to the first frame on screen and the first input handled.
+//! Startup performance timeline enabled by `AZ_STARTUP=1` (or `debug.az.startup` on Android).
 //!
-//! Default OFF and free when off: `AZ_STARTUP=1` (on Android `adb shell setprop debug.az.startup
-//! 1`, or `debug.az.env` with the pair) turns it on. The app owns ONE [`StartupTimeline`] (an
-//! `Arc` made by `App::create` and kept in the `AppShared` every window and worker receives; no
-//! static, no thread-local) and every layer marks named points on it:
-//!
-//! ```text
-//! [startup] #   at_ms     +ms thread        mark
-//! [startup] 0    0.000   0.000 -             process_start
-//! [startup] 1   38.412  38.412 main          library_entered
-//! [startup] 2   38.801   0.389 main          app_create:settings_and_rice
-//! ```
-//!
-//! `at_ms` counts from the process creation the OS recorded (macOS and iOS `sysctl kern.proc.pid`,
-//! Linux and Android `/proc/self/stat` against `/proc/uptime`, Windows `GetProcessTimes`), `+ms` is
-//! the time since the previous mark OF THE SAME THREAD, so a worker thread's mark does not
-//! shorten a main-thread step. When the first frame is presented the whole table is printed
-//! through the engine's own log (stderr and the log file: on Android that is logcat, on iOS the
-//! console), followed by the same data as one `[startup-json]` line, later marks print as single
-//! lines, and
-//! `GET /startup` of the debug server answers the same data as JSON ([`StartupTimeline::to_json`]).
-//!
-//! The parts that read the OS are small; what they parse is pure ([`proc_stat_start_ticks`],
-//! [`proc_uptime_us`], [`age_from_proc_us`], [`kinfo_proc_start_unix_us`],
-//! [`filetime_to_unix_us`]) and has its tests.
+//! Owned as `Arc<StartupTimeline>` in `AppShared`. Each mark records elapsed microseconds from
+//! process creation (via OS process-start APIs when available, else library entry) and per-thread
+//! deltas. On first frame presentation, prints `[startup]` table lines plus `[startup-json]` and
+//! `[startup-marks]` diagnostics; also served as JSON via `GET /startup` on the debug server.
 
 use std::{
     sync::{
@@ -43,7 +22,7 @@ pub const MAX_MARKS: usize = 4096;
 pub struct Mark {
     /// What happened (`window_created`, `app_create:system_style`).
     pub name: &'static str,
-    /// More about it (`#2 reason=Resize`); empty when there is nothing to add.
+    /// Optional extra context (for example `#2 reason=Resize`), empty if none.
     pub detail: String,
     /// Microseconds since the origin, the first line of the library (`App::create`).
     pub at_us: u64,
@@ -89,7 +68,7 @@ impl core::fmt::Debug for StartupTimeline {
 }
 
 impl StartupTimeline {
-    /// A timeline that records nothing: the one of an app (a test, a tool) that did not ask.
+    /// Returns an inactive timeline that drops all marks.
     #[must_use]
     pub fn disabled() -> Self {
         Self {
@@ -138,8 +117,7 @@ impl StartupTimeline {
             .and_then(|d| u64::try_from(d.as_micros()).ok());
         let before = wall_us.and_then(process_age_at);
         let timeline = Self::new(true, origin, before);
-        // The origin IS the library's first line: its mark is at 0, whatever time reading the
-        // environment took since.
+        // Pin `library_entered` at 0 us regardless of process-age query duration.
         timeline.lock().push(Mark {
             name: "library_entered",
             detail: String::new(),
@@ -168,7 +146,7 @@ impl StartupTimeline {
         self.lock().len()
     }
 
-    /// Whether nothing was marked.
+    /// Returns `true` if no marks have been recorded.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -178,7 +156,7 @@ impl StartupTimeline {
         self.marks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Records `name` now. Nothing when the timeline is off.
+    /// Records `name` if the timeline is enabled (no-op otherwise).
     pub fn mark(&self, name: &'static str) {
         if self.enabled {
             self.record(name, String::new(), false);
@@ -192,9 +170,7 @@ impl StartupTimeline {
         }
     }
 
-    /// Records `name` now unless a mark of that name exists: true when THIS call made it (the
-    /// first present, the first event, the first a11y tree are marked by whoever gets there
-    /// first).
+    /// Records `name` at most once; returns `true` if this call inserted the mark.
     pub fn mark_once(&self, name: &'static str) -> bool {
         self.enabled && self.record(name, String::new(), true)
     }
@@ -363,9 +339,7 @@ impl StartupTimeline {
         render_table(&marks, before, self.layout_count())
     }
 
-    /// The same data as JSON, for `GET /startup`. Marks are in the order they were made;
-    /// `at_ms` counts from the process start where the OS told it (`process_start_known`),
-    /// else from the origin.
+    /// Serializes the timeline to JSON for `GET /startup`, using OS process start as the epoch when known.
     #[must_use]
     pub fn to_json(&self) -> String {
         render_json(
@@ -505,9 +479,7 @@ pub fn json_escape(text: &str) -> String {
     out
 }
 
-/// The headline numbers of a timeline as the inside of a JSON object (no braces): short enough for one
-/// log line (logcat cuts an entry at 4 KB), the numbers a script wants first. [`render_json`] adds the
-/// marks to it; [`render_headline_json`] is it alone.
+/// Formats headline startup metrics as JSON object fields (compact enough for Android logcat's 4 KB limit).
 fn headline_fields(
     enabled: bool,
     marks: &[Mark],
@@ -566,8 +538,7 @@ pub fn render_headline_json(
     format!("{{{}}}", headline_fields(enabled, marks, before, layouts))
 }
 
-/// The marks alone, as a JSON array (the `[startup-marks]` line): each with its number, name,
-/// time from the process start, time from the library entry, thread and detail.
+/// Serializes all recorded marks as a JSON array (`[startup-marks]`).
 #[must_use]
 pub fn render_marks_json(marks: &[Mark], before: Option<ProcessAge>) -> String {
     let before_us = before.map_or(0, |a| a.micros);
@@ -607,13 +578,9 @@ pub fn render_json(
     )
 }
 
-// -- what the OS says of the process start (pure parts first) ------------------------------------
+// OS process-start parsing helpers
 
-/// Field 22 of a `/proc/<pid>/stat` line: the process's start time in clock ticks since boot.
-///
-/// The command (field 2) sits in parentheses and may hold spaces and parentheses of its own, so
-/// the fields are counted from the LAST `)`: `state` is field 3, `starttime` field 22, the 20th
-/// after the parenthesis.
+/// Extracts field 22 (`starttime`, ticks since boot) from `/proc/<pid>/stat`, indexing past the last `)` in `comm`.
 #[must_use]
 pub fn proc_stat_start_ticks(stat: &str) -> Option<u64> {
     let rest = stat.get(stat.rfind(')')? + 1..)?;
@@ -635,9 +602,7 @@ pub fn proc_uptime_us(uptime: &str) -> Option<u64> {
     secs.checked_mul(1_000_000)?.checked_add(frac_us)
 }
 
-/// How long the process has run, from its start ticks, the tick rate and the uptime read after
-/// it: the clock ticks are 1/100 s, so the answer is as coarse (the process cannot have started
-/// after the uptime was read: a smaller uptime means 0).
+/// Computes process age in microseconds from `/proc/<pid>/stat` start ticks, tick rate, and `/proc/uptime`.
 #[must_use]
 pub fn age_from_proc_us(start_ticks: u64, ticks_per_second: u64, uptime_us: u64) -> Option<u64> {
     if ticks_per_second == 0 {
@@ -647,11 +612,7 @@ pub fn age_from_proc_us(start_ticks: u64, ticks_per_second: u64, uptime_us: u64)
     Some(uptime_us.saturating_sub(start_us))
 }
 
-/// The process start of a `kinfo_proc` (what `sysctl kern.proc.pid.<pid>` returns on macOS and
-/// iOS) as microseconds since the Unix epoch.
-///
-/// `struct kinfo_proc` begins with `struct extern_proc`, whose first member is a union that holds
-/// `__p_starttime`, a `struct timeval`: `tv_sec` (8 bytes) then `tv_usec` (4 bytes, 4 of padding).
+/// Extracts process start time (microseconds since Unix epoch) from a macOS/iOS `kinfo_proc` buffer.
 #[must_use]
 pub fn kinfo_proc_start_unix_us(bytes: &[u8]) -> Option<u64> {
     let sec = i64::from_ne_bytes(bytes.get(0..8)?.try_into().ok()?);
@@ -672,8 +633,7 @@ pub fn filetime_to_unix_us(low: u32, high: u32) -> Option<u64> {
     Some(ticks.checked_sub(UNIX_EPOCH_IN_FILETIME)? / 10)
 }
 
-/// How long the process had run at `now_unix_us`, as the OS records its start. `None` where the
-/// platform does not say (or the read failed): the table then counts from the library entry.
+/// Queries OS process start time and computes age at `now_unix_us`; returns `None` if unavailable.
 #[must_use]
 pub fn process_age_at(now_unix_us: u64) -> Option<ProcessAge> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -690,7 +650,7 @@ pub fn process_age_at(now_unix_us: u64) -> Option<ProcessAge> {
         let _ = now_unix_us;
         let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
         let ticks = proc_stat_start_ticks(&stat)?;
-        // The uptime is read AFTER the stat, so the age is never negative.
+        // Read uptime after stat so age never underflows.
         let uptime = proc_uptime_us(&std::fs::read_to_string("/proc/uptime").ok()?)?;
         let hz = clock_ticks_per_second();
         return Some(ProcessAge {

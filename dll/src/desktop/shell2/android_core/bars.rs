@@ -1,27 +1,18 @@
-//! Which icon colour the system bars need over what the shell draws behind them.
+//! Determines Android system bar icon appearance (light vs. dark) from rendered edge luma.
 //!
-//! A NativeActivity's window is the app's own surface and it reaches under the status and navigation
-//! bars. The bars draw their icons and the clock on top, in WHITE unless the window says its bars have a
-//! light background (`WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS` / `..._LIGHT_NAVIGATION_BARS`,
-//! API 30; `View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR`, API 23, and `..._LIGHT_NAVIGATION_BAR`, API 26). The
-//! shell never said: on an app with a light page the clock, the battery and the navigation buttons were
-//! white on white, and the first emulator screenshot of AzWidgets showed no status bar at all.
-//!
-//! What is behind a bar is what the shell RENDERED there, so that is what decides: the average luma of the
-//! top rows of the frame (behind the status bar) and of the bottom rows (behind the navigation bar). A
-//! change is told to the activity, once, with a hysteresis so a page whose top edge is mid grey does not
-//! make the icons flicker between frames.
+//! Because `NativeActivity` draws underneath status and navigation bars, light pages require
+//! `WindowInsetsController.APPEARANCE_LIGHT_*` (API 30) or `View.SYSTEM_UI_FLAG_LIGHT_*`
+//! (API 23/26) so icons remain visible. Samples top/bottom frame rows with hysteresis so
+//! mid-gray backgrounds do not flicker between frames.
 
-/// Rec. 601 luma of an opaque colour, 0 (black) to 255 (white), in integers.
+/// Rec. 601 integer luma of an opaque color, 0 (black) to 255 (white).
 #[must_use]
 pub const fn luma(r: u8, g: u8, b: u8) -> u8 {
     ((299 * r as u32 + 587 * g as u32 + 114 * b as u32) / 1000) as u8
 }
 
-/// The average luma of the rows `rows` of an RGBA8 frame `width` pixels wide whose rows are `stride`
-/// bytes apart, from every `STEP`-th pixel of every other row (a band of a 1080 x 2400 frame is a few
-/// hundred thousand pixels: a sample is plenty to tell light from dark). `None` when the band has no
-/// pixel in `pixels`.
+/// Samples average luma over `rows` of an RGBA8 frame (`STEP`-th pixel of every other row);
+/// returns `None` if the band contains no pixels.
 #[must_use]
 pub fn band_luma(pixels: &[u8], stride: usize, width: usize, rows: (usize, usize)) -> Option<u8> {
     const STEP: usize = 8;
@@ -45,14 +36,13 @@ pub fn band_luma(pixels: &[u8], stride: usize, width: usize, rows: (usize, usize
     (count > 0).then(|| (sum / count) as u8)
 }
 
-/// Above this a bar is over a LIGHT background (dark icons); below [`DARK_BELOW`] over a dark one.
+/// Above this luma a bar uses dark icons (light background); below [`DARK_BELOW`] it uses light icons.
 pub const LIGHT_ABOVE: u8 = 150;
 /// See [`LIGHT_ABOVE`].
 pub const DARK_BELOW: u8 = 105;
 
-/// Whether the bar is over a light background, given the luma behind it and what was told last: between
-/// the two thresholds the last answer stands (a mid grey does not flip the icons every frame); with no
-/// last answer the middle of the range decides.
+/// Returns whether a bar sits over a light background using hysteresis (`LIGHT_ABOVE` /
+/// `DARK_BELOW`), preserving `previous` in the deadband and splitting at 128 if unset.
 #[must_use]
 pub const fn light_background(previous: Option<bool>, luma: u8) -> bool {
     if luma > LIGHT_ABOVE {
@@ -75,7 +65,7 @@ pub struct BarsState {
 }
 
 impl BarsState {
-    /// Nothing told yet.
+    /// Initial state with no bar appearance sent yet.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -84,9 +74,8 @@ impl BarsState {
         }
     }
 
-    /// The luma behind the status bar and the navigation bar of the frame just posted (`None` for a bar
-    /// that has no rows or no pixels: it keeps what it had). Returns what to tell the activity, or `None`
-    /// when neither bar changed.
+    /// Updates status and navigation bar states from sampled lumas (`None` preserves the prior
+    /// state); returns `Some((status_light, nav_light))` only when either bar changes.
     pub fn update(&mut self, status_luma: Option<u8>, navigation_luma: Option<u8>) -> Option<(bool, bool)> {
         let status = status_luma.map_or(self.status_light, |l| Some(light_background(self.status_light, l)));
         let navigation =

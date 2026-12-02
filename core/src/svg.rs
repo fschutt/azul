@@ -1,15 +1,7 @@
-//! SVG rendering and path tessellation.
+//! SVG path types, transforms, and Lyon-based geometric tessellation.
 //!
-//! This module provides functionality for parsing, manipulating, and rendering SVG paths.
-//! It includes:
-//!
-//! - **Path tessellation**: Converts SVG paths into triangle meshes for GPU rendering
-//! - **Stroke generation**: Creates stroked paths with various line join and cap styles
-//! - **Transform support**: Applies CSS transforms to SVG elements
-//! - **Style parsing**: Handles SVG fill, stroke, opacity, and other attributes
-//!
-//! The module uses Lyon for geometric tessellation and generates vertex/index buffers
-//! that can be uploaded to WebRender for hardware-accelerated rendering.
+//! Provides SVG fill/stroke styles, `viewBox` and `transform` helpers, and vertex/index buffer
+//! generation for WebRender upload.
 
 #[cfg(not(feature = "std"))]
 use crate::float_math::FloatMath as _;
@@ -119,7 +111,7 @@ impl SvgLine {
         self.end
     }
 
-    /// Returns the parametric `t` value (0.0–1.0) at the given arc-length offset.
+    /// Returns the parametric `t` value (0.0-1.0) at the given arc-length offset.
     #[must_use]
     pub fn get_t_at_offset(&self, offset: f64) -> f64 {
         offset / self.get_length()
@@ -186,11 +178,15 @@ impl SvgLine {
     }
 }
 
+/// Single geometric segment (`Line`, `QuadraticCurve`, or `CubicCurve`) inside an `SvgPath`.
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C, u8)]
 pub enum SvgPathElement {
+    /// Straight line segment between two points.
     Line(SvgLine),
+    /// Quadratic Bezier curve segment with one control point.
     QuadraticCurve(SvgQuadraticCurve),
+    /// Cubic Bezier curve segment with two control points.
     CubicCurve(SvgCubicCurve),
 }
 
@@ -201,21 +197,45 @@ impl_option!(
 );
 
 impl SvgPathElement {
-    /// Creates a line path element from a `SvgLine`
+    /// Creates a line path element from a SvgLine
+    ///
+    /// # Arguments
+    ///
+    /// * `l` - L parameter (`SvgLine`, passed as `SvgLine`).
+    ///
+    /// # Returns
+    ///
+    /// A new `SvgPathElement` instance initialized via `line` (for example `SvgPathElement::line(...)`).
     #[inline]
     #[must_use]
     pub const fn line(l: SvgLine) -> Self {
         Self::Line(l)
     }
 
-    /// Creates a quadratic curve path element from a `SvgQuadraticCurve`
+    /// Creates a quadratic curve path element from a SvgQuadraticCurve
+    ///
+    /// # Arguments
+    ///
+    /// * `qc` - Qc parameter (`SvgQuadraticCurve`, passed as `SvgQuadraticCurve`).
+    ///
+    /// # Returns
+    ///
+    /// A new `SvgPathElement` instance initialized via `quadratic_curve` (for example `SvgPathElement::quadratic_curve(...)`).
     #[inline]
     #[must_use]
     pub const fn quadratic_curve(qc: SvgQuadraticCurve) -> Self {
         Self::QuadraticCurve(qc)
     }
 
-    /// Creates a cubic curve path element from a `SvgCubicCurve`
+    /// Creates a cubic curve path element from a SvgCubicCurve
+    ///
+    /// # Arguments
+    ///
+    /// * `cc` - Cc parameter (`SvgCubicCurve`, passed as `SvgCubicCurve`).
+    ///
+    /// # Returns
+    ///
+    /// A new `SvgPathElement` instance initialized via `cubic_curve` (for example `SvgPathElement::cubic_curve(...)`).
     #[inline]
     #[must_use]
     pub const fn cubic_curve(cc: SvgCubicCurve) -> Self {
@@ -223,6 +243,10 @@ impl SvgPathElement {
     }
 
     /// Sets the end point of this path element.
+    ///
+    /// # Arguments
+    ///
+    /// * `point` - Point parameter (`SvgPoint`, passed as `SvgPoint`).
     pub const fn set_last(&mut self, point: SvgPoint) {
         match self {
             Self::Line(l) => l.end = point,
@@ -232,6 +256,10 @@ impl SvgPathElement {
     }
 
     /// Sets the start point of this path element.
+    ///
+    /// # Arguments
+    ///
+    /// * `point` - Point parameter (`SvgPoint`, passed as `SvgPoint`).
     pub const fn set_first(&mut self, point: SvgPoint) {
         match self {
             Self::Line(l) => l.start = point,
@@ -249,6 +277,10 @@ impl SvgPathElement {
         }
     }
     /// Returns the start point of this path element.
+    ///
+    /// # Returns
+    ///
+    /// The requested start as `SvgPoint` (passed as `SvgPoint`).
     #[must_use]
     pub const fn get_start(&self) -> SvgPoint {
         match self {
@@ -258,6 +290,10 @@ impl SvgPathElement {
         }
     }
     /// Returns the end point of this path element.
+    ///
+    /// # Returns
+    ///
+    /// The requested end as `SvgPoint` (passed as `SvgPoint`).
     #[must_use]
     pub const fn get_end(&self) -> SvgPoint {
         match self {
@@ -267,6 +303,10 @@ impl SvgPathElement {
         }
     }
     /// Returns the axis-aligned bounding rectangle of this path element.
+    ///
+    /// # Returns
+    ///
+    /// The requested bounds as `SvgRect` (passed as `SvgRect`).
     #[must_use]
     pub fn get_bounds(&self) -> SvgRect {
         match self {
@@ -276,6 +316,10 @@ impl SvgPathElement {
         }
     }
     /// Returns the arc length of this path element.
+    ///
+    /// # Returns
+    ///
+    /// The requested length as `f64` (for example `1.0`).
     #[must_use]
     pub fn get_length(&self) -> f64 {
         match self {
@@ -285,6 +329,14 @@ impl SvgPathElement {
         }
     }
     /// Returns the parametric `t` value at the given arc-length offset.
+    ///
+    /// # Arguments
+    ///
+    /// * `offset` - Offset value as `f64` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// The requested t at offset as `f64` (for example `1.0`).
     #[must_use]
     pub fn get_t_at_offset(&self, offset: f64) -> f64 {
         match self {
@@ -294,6 +346,14 @@ impl SvgPathElement {
         }
     }
     /// Returns the normalized tangent vector at parametric position `t`.
+    ///
+    /// # Arguments
+    ///
+    /// * `t` - T value as `f64` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// The requested tangent vector at t as `SvgVector` (passed as `SvgVector`).
     #[must_use]
     pub fn get_tangent_vector_at_t(&self, t: f64) -> SvgVector {
         match self {
@@ -303,6 +363,14 @@ impl SvgPathElement {
         }
     }
     /// Returns the X coordinate at parametric position `t`.
+    ///
+    /// # Arguments
+    ///
+    /// * `t` - T value as `f64` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// The requested x at t as `f64` (for example `1.0`).
     #[must_use]
     pub fn get_x_at_t(&self, t: f64) -> f64 {
         match self {
@@ -312,6 +380,14 @@ impl SvgPathElement {
         }
     }
     /// Returns the Y coordinate at parametric position `t`.
+    ///
+    /// # Arguments
+    ///
+    /// * `t` - T value as `f64` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// The requested y at t as `f64` (for example `1.0`).
     #[must_use]
     pub fn get_y_at_t(&self, t: f64) -> f64 {
         match self {
@@ -339,9 +415,11 @@ impl_vec_clone!(
 impl_vec_partialeq!(SvgPathElement, SvgPathElementVec);
 impl_vec_partialord!(SvgPathElement, SvgPathElementVec);
 
+/// Closed or open sequence of `SvgPathElement` segments.
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct SvgPath {
+    /// Ordered path segments composing this contour.
     pub items: SvgPathElementVec,
 }
 
@@ -353,7 +431,15 @@ impl_option!(
 );
 
 impl SvgPath {
-    /// Creates a new `SvgPath` from a vector of path elements
+    /// Creates a new SvgPath from a vector of path elements
+    ///
+    /// # Arguments
+    ///
+    /// * `items` - Items parameter (`SvgPathElementVec`, passed as `SvgPathElementVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `SvgPath` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub const fn create(items: SvgPathElementVec) -> Self {
@@ -361,12 +447,20 @@ impl SvgPath {
     }
 
     /// Returns the start point of the first element, or `None` if the path is empty.
+    ///
+    /// # Returns
+    ///
+    /// `OptionSvgPoint::Some(SvgPoint)` when available, or `OptionSvgPoint::None` if absent.
     #[must_use]
     pub fn get_start(&self) -> Option<SvgPoint> {
         self.items.as_ref().first().map(SvgPathElement::get_start)
     }
 
     /// Returns the end point of the last element, or `None` if the path is empty.
+    ///
+    /// # Returns
+    ///
+    /// `OptionSvgPoint::Some(SvgPoint)` when available, or `OptionSvgPoint::None` if absent.
     #[must_use]
     pub fn get_end(&self) -> Option<SvgPoint> {
         self.items.as_ref().last().map(SvgPathElement::get_end)
@@ -391,6 +485,10 @@ impl SvgPath {
     }
 
     /// Returns `true` if the path's first start point equals its last end point.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_closed(&self) -> bool {
         let first = self.items.as_ref().first();
@@ -423,6 +521,14 @@ impl SvgPath {
     }
 
     /// Joins another path onto the end of this one, interpolating the join point.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Vector path geometry (`SvgPath`) (passed as `SvgPath`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `join_with` succeeded or matched, or `false` otherwise.
     pub fn join_with(&mut self, mut path: Self) -> Option<()> {
         let self_last_point = self.items.as_ref().last()?.get_end();
         let other_start_point = path.items.as_ref().first()?.get_start();
@@ -452,6 +558,10 @@ impl SvgPath {
         Some(())
     }
     /// Returns the axis-aligned bounding rectangle of the entire path.
+    ///
+    /// # Returns
+    ///
+    /// The requested bounds as `SvgRect` (passed as `SvgRect`).
     #[must_use]
     pub fn get_bounds(&self) -> SvgRect {
         let mut first_bounds = match self.items.as_ref().first() {
@@ -468,10 +578,11 @@ impl SvgPath {
     }
 }
 
+/// Collection of SVG path contours supporting multi-ring shapes and holes.
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct SvgMultiPolygon {
-    /// NOTE: If a ring represents a hole, simply reverse the order of points
+    /// Note: If a ring represents a hole, simply reverse the order of points
     pub rings: SvgPathVec,
 }
 
@@ -543,10 +654,9 @@ impl SvgAffine {
         *self == Self::IDENTITY
     }
 
-    /// An `<svg>`'s user space -> its box: the viewBox `(min_x, min_y,
-    /// width, height)` scaled onto a box `box_width` x `box_height` (each
-    /// axis on its own, as the clip masks map it), the box's origin at 0.
-    /// Identity for an empty viewBox.
+    /// Maps `<svg>` user space from `viewBox` (`min_x`, `min_y`, `width`, `height`) onto a
+    /// `box_width` x `box_height` rectangle at origin `(0, 0)` with independent per-axis scaling,
+    /// returning the identity transform for an empty `viewBox`.
     #[must_use]
     pub fn view_box_mapping(
         view_box: (f32, f32, f32, f32),
@@ -576,20 +686,17 @@ impl SvgAffine {
     }
 }
 
-/// Parse an SVG `transform` attribute: a LIST of transform functions, separated
-/// by whitespace and / or commas.
+/// Parses an SVG `transform` attribute as a list of transform functions separated by
+/// whitespace or commas.
 ///
-/// The functions are `matrix(a b c d e f)`, `translate(tx [ty])`,
-/// `scale(sx [sy])`, `rotate(angle [cx cy])`, `skewX(angle)` and
-/// `skewY(angle)`. The list applies RIGHT TO LEFT (SVG 1.1 7.6:
-/// `translate(8) scale(2)` scales first, then moves). An empty list, or one
-/// with an unknown function or junk, is no transform (identity). The result
-/// maps the element's user space into its parent's.
+/// Supports `matrix`, `translate`, `scale`, `rotate`, `skewX`, and `skewY`, applied
+/// right-to-left (SVG 1.1 section 7.6) to map element user space into parent space.
+/// Empty or malformed inputs return the identity transform.
 #[must_use]
 pub fn parse_svg_transform(s: &str) -> SvgAffine {
     let is_separator = |c: char| c == ',' || c.is_ascii_whitespace();
-    // `None` until the first function: a one-function list is that function
-    // EXACTLY (no multiply by identity, which turns +-inf into NaN).
+    // `None` until the first function so a single-function list skips identity multiplication
+    // (which would turn +-inf into NaN).
     let mut result: Option<SvgAffine> = None;
     let mut rest = s;
     loop {
@@ -615,7 +722,7 @@ pub fn parse_svg_transform(s: &str) -> SvgAffine {
         let Some(function) = svg_transform_function(rest[..open].trim(), &args) else {
             return SvgAffine::IDENTITY;
         };
-        // Each later function applies BEFORE the ones already read.
+        // Each later function applies before the accumulated transform.
         result = Some(result.map_or(function, |so_far| function.then(&so_far)));
         rest = &rest[close + 1..];
     }
@@ -723,24 +830,14 @@ impl SvgMultiPolygon {
 }
 
 impl SvgMultiPolygon {
-    /// How finely a curve is subdivided when the path is treated as an area.
-    ///
-    /// Sixteen segments per curve keeps the error under a tenth of a pixel for
-    /// any curve small enough to be clicked on, and the cost is a handful of
-    /// multiplies on a path that is already bounded by the shape it draws.
+    /// Curve subdivision count when flattening a path for area hit-testing (keeps curve error
+    /// below 0.1 px for interactive shapes).
     const FLATTEN_STEPS: usize = 16;
 
-    /// Is `(x, y)` inside this path, by the NONZERO winding rule?
+    /// Returns `true` if `(x, y)` lies inside this path under the nonzero winding rule.
     ///
-    /// What a shape's own geometry means for input: an SVG element occupies a
-    /// rectangular BOX in layout, but the thing the user sees and aims at is
-    /// the path. Hit-testing the box makes the transparent corners of a
-    /// circular button clickable and, worse, makes them SHADOW whatever is
-    /// behind them - which is exactly the complaint a clip-path is supposed to
-    /// answer.
-    ///
-    /// Coordinates are in the path's own space; the caller maps the pointer
-    /// into it. Open subpaths are treated as closed, as SVG does when filling.
+    /// Coordinates are in the path's own space; open subpaths are implicitly closed.
+    /// Used for SVG hit-testing so transparent corners outside the shape do not intercept hits.
     #[must_use]
     pub fn contains_point(&self, x: f32, y: f32) -> bool {
         let mut winding = 0i32;
@@ -766,8 +863,15 @@ impl SvgMultiPolygon {
         winding != 0
     }
 
-    /// Creates a new `SvgMultiPolygon` from a vector of paths (rings)
-    /// NOTE: If a ring represents a hole, simply reverse the order of points
+    /// Creates an `SvgMultiPolygon` from a list of ring paths. Reverse a ring's point order to represent a hole.
+    ///
+    /// # Arguments
+    ///
+    /// * `rings` - Rings parameter (`SvgPathVec`, passed as `SvgPathVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `SvgMultiPolygon` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub const fn create(rings: SvgPathVec) -> Self {
@@ -775,11 +879,13 @@ impl SvgMultiPolygon {
     }
 
     /// Returns the axis-aligned bounding rectangle of all rings in this multi-polygon.
+    ///
+    /// # Returns
+    ///
+    /// The requested bounds as `SvgRect` (passed as `SvgRect`).
     #[must_use]
     pub fn get_bounds(&self) -> SvgRect {
-        // Seed from the FIRST item found in ANY ring, not specifically rings[0].items[0]:
-        // an empty first ring used to make the old seed-or-bail return SvgRect::default()
-        // and silently drop every later ring's geometry.
+        // Seed from the first item found in any ring so an empty first ring does not drop later rings.
         let mut bounds: Option<SvgRect> = None;
         for ring in &self.rings {
             for item in &ring.items {
@@ -980,7 +1086,9 @@ pub struct SvgStyledNode {
 #[derive(Debug, Copy, Clone, PartialOrd, PartialEq)]
 #[repr(C)]
 pub struct SvgVertex {
+    /// Horizontal vertex position.
     pub x: f32,
+    /// Vertical vertex position.
     pub y: f32,
 }
 
@@ -1054,23 +1162,18 @@ pub struct SvgCircle {
     pub radius: f32,
 }
 
-/// Which side of the segment `a -> b` the point `(x, y)` is on.
-///
-/// Positive = left. Used by the winding test; a separate function because the
-/// sign convention is the whole subtlety and naming it makes the two branches
-/// above readable.
+/// Returns the signed 2D cross product of `a -> b` against `(x, y)` (positive when left of
+/// the segment), used by the winding test.
 #[allow(clippy::suboptimal_flops)] // mul_add not guaranteed faster/available without target +fma
 fn cross_sign(a: SvgPoint, b: SvgPoint, x: f32, y: f32) -> f32 {
     (b.x - a.x) * (y - a.y) - (x - a.x) * (b.y - a.y)
 }
 
 impl SvgPath {
-    /// Flatten this ring into a polyline, subdividing every curve into
-    /// `steps` segments.
+    /// Flatten this ring into a polyline, subdividing every curve into `steps` segments.
     ///
-    /// Deliberately not de-duplicating shared endpoints: the winding test
-    /// walks the list cyclically and a repeated point contributes a
-    /// zero-length segment, which crosses nothing.
+    /// Shared endpoints are kept as zero-length segments, which add zero crossings in the
+    /// cyclic winding test.
     #[must_use]
     // The curve arms bind a/b/cc/d and the parameter t: those single letters
     // ARE the notation the Bezier basis formulas below are read in.
@@ -1166,10 +1269,13 @@ impl SvgCircle {
     }
 }
 
+/// CPU-side indexed triangle mesh (`vertices` + `indices`) produced by SVG path tessellation.
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct TessellatedSvgNode {
+    /// 2D vertex coordinates forming the tessellated mesh.
     pub vertices: SvgVertexVec,
+    /// Triangle index buffer (triplets indexing into `vertices`).
     pub indices: U32Vec,
 }
 
@@ -1207,6 +1313,11 @@ impl_vec_clone!(
 impl_vec_partialeq!(TessellatedSvgNode, TessellatedSvgNodeVec);
 
 impl TessellatedSvgNode {
+    /// Creates an empty `TessellatedSvgNode` with no vertices or indices.
+    ///
+    /// # Returns
+    ///
+    /// A new `TessellatedSvgNode` instance initialized via `empty` (for example `TessellatedSvgNode::empty(...)`).
     #[must_use]
     pub fn empty() -> Self {
         Self::default()
@@ -1395,8 +1506,7 @@ fn compute_svg_transform_uniforms(
         RotationMode::ForWebRender,
     );
 
-    // NOTE: OpenGL draws are column-major, while ComputedTransform3D
-    // is row-major! Need to transpose the matrix!
+    // OpenGL uniforms are column-major while `ComputedTransform3D` is row-major, so transpose.
     let m = computed_transform.get_column_major().m;
     let matrix: [f32; 16] = core::array::from_fn(|i| m[i / 4][i % 4]);
 
@@ -1416,14 +1526,25 @@ fn compute_svg_transform_uniforms(
     (bbox_uniform, transform_uniform)
 }
 
+/// GPU-uploaded monochrome SVG mesh backed by a WebRender/OpenGL vertex and index buffer.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd)]
 #[repr(C)]
 pub struct TessellatedGPUSvgNode {
+    /// Uploaded GPU vertex and index buffer containing tessellated geometry.
     pub vertex_index_buffer: VertexBuffer,
 }
 
 impl TessellatedGPUSvgNode {
     /// Uploads the tesselated SVG node to GPU memory
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`TessellatedSvgNode`, passed as `TessellatedSvgNode`).
+    /// * `gl` - Gl parameter (`GlContextPtr`, passed as `GlContextPtr`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TessellatedGPUSvgNode` instance ready for configuration or use.
     #[must_use]
     pub fn new(node: &TessellatedSvgNode, gl: GlContextPtr) -> Self {
         let svg_shader_id = gl.ptr.svg_shader;
@@ -1439,6 +1560,17 @@ impl TessellatedGPUSvgNode {
     }
 
     /// Draw the vertex buffer to the texture with the given color and transform
+    ///
+    /// # Arguments
+    ///
+    /// * `texture` - Texture parameter (`*mut Texture`, passed as `*mut Texture`).
+    /// * `target_size` - Target size parameter (`PhysicalSizeU32`, passed as `PhysicalSizeU32`).
+    /// * `color` - RGBA color value (for example `ColorU::rgb(52, 120, 246)`).
+    /// * `transforms` - Transforms parameter (`StyleTransformVec`, passed as `StyleTransformVec`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `draw` succeeded or matched, or `false` otherwise.
     #[allow(clippy::needless_pass_by_value)] // owned azul value taken by value (public API /
                                              // ownership-transfer convention)
     pub fn draw(
@@ -1472,9 +1604,11 @@ impl TessellatedGPUSvgNode {
     }
 }
 
+/// GPU-uploaded multi-colored SVG mesh backed by a vertex and index buffer.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd)]
 #[repr(C)]
 pub struct TessellatedColoredGPUSvgNode {
+    /// Uploaded GPU vertex and index buffer containing per-vertex colored geometry.
     pub vertex_index_buffer: VertexBuffer,
 }
 
@@ -1556,22 +1690,32 @@ impl SvgStyle {
 #[repr(C)]
 #[derive(Default)]
 pub enum SvgFillRule {
+    /// Non-zero winding number rule determining interior regions by signed contour crossings.
     #[default]
     Winding,
+    /// Alternating ray-crossing parity rule determining interior regions.
     EvenOdd,
 }
 
+/// 2D affine transformation matrix (`sx`, `kx`, `ky`, `sy`, `tx`, `ty`) applied to SVG path geometry.
 #[derive(Default, Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct SvgTransform {
+    /// Horizontal scaling factor (`m11` matrix element).
     pub sx: f32,
+    /// Horizontal skew factor (`m12` matrix element).
     pub kx: f32,
+    /// Vertical skew factor (`m21` matrix element).
     pub ky: f32,
+    /// Vertical scaling factor (`m22` matrix element).
     pub sy: f32,
+    /// Horizontal translation offset (`dx` / `m31` matrix element).
     pub tx: f32,
+    /// Vertical translation offset (`dy` / `m32` matrix element).
     pub ty: f32,
 }
 
+/// Fill tessellation parameters (fill rule, miter limit, anti-aliasing, transform, and flatness tolerance).
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct SvgFillStyle {
@@ -1584,10 +1728,7 @@ pub struct SvgFillStyle {
     /// Must be greater than or equal to 1.0.
     /// Default value: `StrokeOptions::DEFAULT_MITER_LIMIT`.
     pub miter_limit: f32,
-    /// Maximum allowed distance to the path when building an approximation.
-    ///
-    /// See [Flattening and tolerance](index.html#flattening-and-tolerance).
-    /// Default value: `StrokeOptions::DEFAULT_TOLERANCE`.
+    /// Maximum curve approximation error distance during path flattening (defaults to `StrokeOptions::DEFAULT_TOLERANCE`).
     pub tolerance: f32,
     /// Whether to use the "winding" or "even / odd" fill rule when tesselating the path
     pub fill_rule: SvgFillRule,
@@ -1614,6 +1755,7 @@ impl Default for SvgFillStyle {
     }
 }
 
+/// Stroke tessellation parameters (line width, caps, joins, miter limit, dash pattern, and tolerance).
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct SvgStrokeStyle {
@@ -1643,18 +1785,11 @@ pub struct SvgStrokeStyle {
     /// Must be greater than or equal to 1.0.
     /// Default value: `StrokeOptions::DEFAULT_MITER_LIMIT`.
     pub miter_limit: f32,
-    /// Maximum allowed distance to the path when building an approximation.
-    ///
-    /// See [Flattening and tolerance](index.html#flattening-and-tolerance).
-    /// Default value: `StrokeOptions::DEFAULT_TOLERANCE`.
+    /// Maximum curve approximation error distance during path flattening (defaults to `StrokeOptions::DEFAULT_TOLERANCE`).
     pub tolerance: f32,
-    /// Apply line width
+    /// Whether to bake line width into generated stroke vertices (defaults to `true`; currently unused).
     ///
-    /// When set to false, the generated vertices will all be positioned in the centre
-    /// of the line. The width can be applied later on (eg in a vertex shader) by adding
-    /// the vertex normal multiplied by the line with to each vertex position.
-    ///
-    /// Default value: `true`. NOTE: currently unused!
+    /// When `false`, vertices lie on the centerline so width can be applied in a vertex shader using vertex normals.
     pub apply_line_width: bool,
     /// Whether the fill is intended to be anti-aliased (default: true)
     pub anti_alias: bool,
@@ -1680,15 +1815,23 @@ impl Default for SvgStrokeStyle {
     }
 }
 
+/// Dash and gap array controlling dashed stroke rendering on SVG paths.
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct SvgDashPattern {
+    /// Initial phase offset along the path where the dash pattern starts.
     pub offset: f32,
+    /// Length of the first dash segment.
     pub length_1: f32,
+    /// Length of the first gap segment.
     pub gap_1: f32,
+    /// Length of the second dash segment (`0.0` if unused).
     pub length_2: f32,
+    /// Length of the second gap segment (`0.0` if unused).
     pub gap_2: f32,
+    /// Length of the third dash segment (`0.0` if unused).
     pub length_3: f32,
+    /// Length of the third gap segment (`0.0` if unused).
     pub gap_3: f32,
 }
 
@@ -1703,9 +1846,12 @@ impl_option!(
 #[repr(C)]
 #[derive(Default)]
 pub enum SvgLineCap {
+    /// Square off stroke ends cleanly right at the endpoint.
     #[default]
     Butt,
+    /// Extend stroke ends past the endpoint by half the line width with a square cap.
     Square,
+    /// Extend stroke ends with a semicircular arc of radius half the line width.
     Round,
 }
 
@@ -1714,10 +1860,14 @@ pub enum SvgLineCap {
 #[repr(C)]
 #[derive(Default)]
 pub enum SvgLineJoin {
+    /// Extend outer edges until they meet at a sharp corner, falling back to bevel above the miter limit.
     #[default]
     Miter,
+    /// Clip mitered corners at the miter limit distance instead of switching to bevel.
     MiterClip,
+    /// Join path segments with a circular arc of radius half the stroke width.
     Round,
+    /// Connect outer corners with a flat straight line.
     Bevel,
 }
 
@@ -1730,10 +1880,13 @@ pub struct SvgXmlNode {
     pub run_destructor: bool,
 }
 
+/// Parsed vector SVG document ready for tessellation or rasterization.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct Svg {
+    /// Opaque pointer to the underlying parsed `usvg::Tree`.
     pub tree: *const c_void, // *mut usvg::Tree,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -1741,8 +1894,11 @@ pub struct Svg {
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[repr(C)]
 pub enum ShapeRendering {
+    /// SVG `shape-rendering: optimize-speed`.
     OptimizeSpeed,
+    /// SVG `shape-rendering: crisp-edges`.
     CrispEdges,
+    /// SVG `shape-rendering: geometric-precision`.
     GeometricPrecision,
 }
 
@@ -1750,7 +1906,9 @@ pub enum ShapeRendering {
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[repr(C)]
 pub enum ImageRendering {
+    /// Prioritize smooth high-quality resampling over rendering speed.
     OptimizeQuality,
+    /// Prioritize fast nearest/low-overhead image sampling over quality.
     OptimizeSpeed,
 }
 
@@ -1758,8 +1916,11 @@ pub enum ImageRendering {
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[repr(C)]
 pub enum TextRendering {
+    /// SVG `text-rendering: optimize-speed`.
     OptimizeSpeed,
+    /// SVG `text-rendering: optimize-legibility`.
     OptimizeLegibility,
+    /// SVG `text-rendering: geometric-precision`.
     GeometricPrecision,
 }
 
@@ -1767,41 +1928,61 @@ pub enum TextRendering {
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[repr(C)]
 pub enum FontDatabase {
+    /// Do not load operating system fonts during SVG text rendering.
     Empty,
+    /// Discover and load fonts installed on the operating system.
     System,
 }
 
+/// Options controlling SVG rasterization target size, background fill, fit policy, and 2D transform.
 #[derive(Debug, Default, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct SvgRenderOptions {
+    /// Optional explicit output bitmap dimensions (`None` derives size from the SVG and `fit`).
     pub target_size: OptionLayoutSize,
+    /// Optional solid background fill color (`None` keeps transparent background).
     pub background_color: OptionColorU,
+    /// Scaling rule fitting the SVG document to the output surface.
     pub fit: SvgFitTo,
+    /// Affine transform applied to the rendered SVG scene.
     pub transform: SvgRenderTransform,
 }
 
+/// 2D affine transformation matrix (`sx`, `kx`, `ky`, `sy`, `tx`, `ty`) applied during SVG rasterization.
 #[derive(Debug, Default, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct SvgRenderTransform {
+    /// Horizontal scaling factor (`m11` matrix element).
     pub sx: f32,
+    /// Horizontal skew factor (`m12` matrix element).
     pub kx: f32,
+    /// Vertical skew factor (`m21` matrix element).
     pub ky: f32,
+    /// Vertical scaling factor (`m22` matrix element).
     pub sy: f32,
+    /// Horizontal translation offset (`dx` / `m31` matrix element).
     pub tx: f32,
+    /// Vertical translation offset (`dy` / `m32` matrix element).
     pub ty: f32,
 }
 
+/// Scaling mode applied when rasterizing an SVG to a target image.
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C, u8)]
 #[derive(Default)]
 pub enum SvgFitTo {
+    /// Render at the SVG document's intrinsic viewBox or pixel size.
     #[default]
     Original,
+    /// Scale uniformly to match the given pixel width.
     Width(u32),
+    /// Scale uniformly to match the given pixel height.
     Height(u32),
+    /// Multiply intrinsic SVG dimensions by the given scale factor.
     Zoom(f32),
 }
 
+/// Configuration options for SVG parsing (base path, default font, language filter, and target DPI).
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct SvgParseOptions {
@@ -1818,8 +1999,7 @@ pub struct SvgParseOptions {
     /// A default font size. Will be used when no font-size attribute is set in the SVG. Default:
     /// 12
     pub font_size: f32,
-    /// Specifies the default shape rendering method. Will be used when an SVG element's
-    /// shape-rendering property is set to auto. Default: `GeometricPrecision`
+    /// Default SVG `shape-rendering` mode used when an element specifies `auto` (defaults to `GeometricPrecision`).
     pub shape_rendering: ShapeRendering,
     /// Specifies the default text rendering method. Will be used when an SVG element's
     /// text-rendering property is set to auto. Default: `OptimizeLegibility`

@@ -1,33 +1,11 @@
-//! Windows motion-sensor backend — `Windows.Devices.Sensors` (WinRT).
+//! Windows motion-sensor backend using `Windows.Devices.Sensors` (WinRT).
 //!
-//! Polls `GetCurrentReading()` each [`poll`] (the MS-documented preferred mode
-//! for frame-rate UIs) and pushes into azul-layout's channel — the same one the
-//! CoreMotion / Android / iio backends feed. Graceful no-op on the many
-//! desktops with no IMU (`GetDefault()` -> `None`, guarded reads). Units ->
-//! azul-core: accelerometer g -> m/s² (×9.80665), gyrometer deg/s -> rad/s
-//! (×π/180), magnetometer µT -> µT (pass-through).
-//!
-//! # The fused kinds (8e-i-a), and why two of them are not polled
-//!
-//! The ledger's note said "Linux and Windows have no fused-sensor concept at
-//! all outside of tablets". That is true about the HARDWARE and wrong about
-//! the API: `Windows.Devices.Sensors` has a full fused set, and a machine
-//! without the hardware simply returns no default - the same no-op the raw
-//! three already get.
-//!
-//! Most of them are synchronous and join the poll: `OrientationSensor` gives
-//! the fused quaternion, and gravity and linear acceleration are the SAME
-//! `Accelerometer` class opened with a different `AccelerometerReadingType`
-//! rather than separate classes, which is easy to miss.
-//!
-//! TWO ARE ASYNC-ONLY and cannot be polled. `Pedometer` and `HingeAngleSensor`
-//! have no `GetDefault()`, only `GetDefaultAsync()`, and blocking the layout
-//! thread on a WinRT async call once per frame is not an option. They are
-//! resolved ONCE on a background thread; after that the pedometer's
-//! `GetCurrentReadings()` is synchronous and joins the poll, while the hinge
-//! has no synchronous read at all and is driven by its `ReadingChanged` event
-//! instead - which suits it anyway, since a hinge angle changes when someone
-//! folds the machine and not at 60 Hz.
+//! Polls `GetCurrentReading()` on synchronous sensors (accelerometer, gyrometer, magnetometer,
+//! orientation, light, barometer, plus gravity and linear acceleration via
+//! `AccelerometerReadingType`) and initializes async-only sensors (`Pedometer`, `ProximitySensor`,
+//! `HingeAngleSensor`) on a background thread. Converts readings to azul-core units
+//! (accelerometer `g` -> `m/s^2`, gyrometer `deg/s` -> `rad/s`, magnetometer `uT` pass-through) and
+//! gracefully no-ops when hardware is absent.
 
 use std::{
     sync::OnceLock,
@@ -48,9 +26,8 @@ struct Sensors {
     accel: Option<Accelerometer>,
     gyro: Option<Gyrometer>,
     mag: Option<Magnetometer>,
-    /// The SAME class as `accel`, opened with a different reading type - not a
-    /// separate sensor class, which is the part of this API that is easy to
-    /// miss and would otherwise leave gravity permanently unfilled.
+    /// Shares the `Accelerometer` WinRT class with `accel`, distinguished only by
+    /// `AccelerometerReadingType`.
     gravity: Option<Accelerometer>,
     linear: Option<Accelerometer>,
     orientation: Option<OrientationSensor>,
@@ -62,11 +39,7 @@ unsafe impl Send for Sensors {}
 unsafe impl Sync for Sensors {}
 static SENSORS: OnceLock<Sensors> = OnceLock::new();
 
-/// A WinRT object parked in a static.
-///
-/// WinRT objects are agile - callable from any apartment - which is what makes
-/// this sound; the existing `Sensors` above asserts the same thing for the
-/// same reason.
+/// Wrapper allowing agile WinRT objects to be stored in a `OnceLock` across threads.
 struct Agile<T>(T);
 unsafe impl<T> Send for Agile<T> {}
 unsafe impl<T> Sync for Agile<T> {}
@@ -76,14 +49,10 @@ unsafe impl<T> Sync for Agile<T> {}
 static PEDOMETER: OnceLock<Agile<Pedometer>> = OnceLock::new();
 /// Held only to keep the `ReadingChanged` subscription alive.
 static HINGE: OnceLock<Agile<HingeAngleSensor>> = OnceLock::new();
-/// The proximity sensor (8e-i-a-ii). No `GetDefault()` on this one: it is
-/// found through device enumeration over its own selector and opened by id.
+/// Proximity sensor resolved via `DeviceInformation` selector enumeration and `FromId`.
 static PROXIMITY: OnceLock<Agile<ProximitySensor>> = OnceLock::new();
 
-/// MWA-C-sensors: non-destructive IMU presence probe for AzCapability —
-/// the capability report used to hardcode available=false on Windows
-/// while GetDefault() is exactly the real check. Reuses the started
-/// sensor set when available.
+/// Non-destructive probe for IMU hardware presence (`GetDefault()` or active `SENSORS`).
 pub fn has_motion_hardware() -> bool {
     if let Some(s) = SENSORS.get() {
         return s.accel.is_some() || s.gyro.is_some() || s.mag.is_some();
@@ -112,9 +81,7 @@ pub fn start(channel: &std::sync::Arc<SensorChannel>) {
         light: LightSensor::GetDefault().ok(),
         barometer: Barometer::GetDefault().ok(),
     };
-    // Polling requires a report interval to be allocated (use the device
-    // floor). WITHOUT THIS `GetCurrentReading` returns a stale or empty
-    // reading - allocating the interval is what starts the sensor.
+    // Polling requires setting a report interval (device minimum) to start sensor updates.
     if let Some(a) = &s.accel {
         if let Ok(m) = a.MinimumReportInterval() {
             let _ = a.SetReportInterval(m);
@@ -158,12 +125,8 @@ pub fn start(channel: &std::sync::Arc<SensorChannel>) {
     start_async_sensors(std::sync::Arc::clone(channel));
 }
 
-/// The pedometer and the hinge sensor, which have no synchronous `GetDefault`.
-///
-/// On a thread of its own, because `pollster::block_on` on a WinRT
-/// `IAsyncOperation` blocks until the platform answers and this is called from
-/// the layout pass. On the overwhelmingly common machine that has neither, the
-/// operation completes with an error almost immediately and the thread exits.
+/// Resolves async-only sensors (`Pedometer`, `ProximitySensor`, `HingeAngleSensor`) on a
+/// background thread so `pollster::block_on` never blocks the layout pass.
 fn start_async_sensors(channel: std::sync::Arc<SensorChannel>) {
     std::thread::Builder::new()
         .name("azul-sensors-winrt".into())
@@ -188,10 +151,7 @@ fn start_async_sensors(channel: std::sync::Arc<SensorChannel>) {
                 let _ = PEDOMETER.set(Agile(p));
             }
 
-            // PROXIMITY (8e-i-a-ii): `ProximitySensor` has no `GetDefault()`;
-            // the documented route is `DeviceInformation` enumeration over
-            // its selector, then `FromId`, which is synchronous. The first
-            // device is the built-in one on every machine that has any.
+            // ProximitySensor lacks GetDefault(); enumerate via DeviceInformation selector and open the first device.
             if let Ok(selector) = ProximitySensor::GetDeviceSelector() {
                 if let Ok(devices) =
                     windows::Devices::Enumeration::DeviceInformation::FindAllAsyncAqsFilter(
@@ -212,10 +172,7 @@ fn start_async_sensors(channel: std::sync::Arc<SensorChannel>) {
             if let Ok(h) = HingeAngleSensor::GetDefaultAsync()
                 .and_then(|op| pollster::block_on(op.into_future()))
             {
-                // EVENT-DRIVEN, not polled: the only read is
-                // `GetCurrentReadingAsync`, and a hinge angle changes when
-                // someone folds the machine rather than at frame rate. The
-                // threshold is the device's own floor so no motion is missed.
+                // Event-driven via ReadingChanged (no synchronous poll); minimum threshold avoids missing folds.
                 if let Ok(t) = h.MinReportThresholdInDegrees() {
                     let _ = h.SetReportThresholdInDegrees(t);
                 }
@@ -239,8 +196,7 @@ fn start_async_sensors(channel: std::sync::Arc<SensorChannel>) {
                     Ok(())
                 });
                 let _ = h.ReadingChanged(&handler);
-                // The sensor must OUTLIVE this thread or the subscription is
-                // torn down the moment it exits and no fold is ever reported.
+                // Keep the HingeAngleSensor alive in HINGE so ReadingChanged stays subscribed after this thread exits.
                 let _ = HINGE.set(Agile(h));
             }
         })
@@ -248,10 +204,7 @@ fn start_async_sensors(channel: std::sync::Arc<SensorChannel>) {
 }
 
 pub fn poll(channel: &SensorChannel) {
-    // The typed proximity answer (8e-i-a-ii), before the IMU gate below: a
-    // machine can have the one without the other. `DistanceInMillimeters` is
-    // OPTIONAL (an `IReference`) - present only on a ranging sensor - and
-    // `IsDetected` is the whole answer of a binary one.
+    // Poll proximity independently of IMUs; DistanceInMillimeters is optional (present only on ranging sensors).
     if let Some(p) = PROXIMITY.get() {
         if let Ok(r) = p.0.GetCurrentReading() {
             use azul_core::sensors::{DistanceUnit, Proximity, ProximityDistance};
@@ -321,9 +274,7 @@ pub fn poll(channel: &SensorChannel) {
         }
     }
 
-    // The two fused accelerometer views. Same class, same reading accessors -
-    // only the reading TYPE the object was opened with differs, so the values
-    // arrive in G exactly like the raw one.
+    // Fused accelerometer views share the same class and report values in g.
     for (sensor, kind) in [
         (s.gravity.as_ref(), SensorKind::Gravity),
         (s.linear.as_ref(), SensorKind::LinearAcceleration),
@@ -347,9 +298,7 @@ pub fn poll(channel: &SensorChannel) {
         if let Ok(r) = o.GetCurrentReading() {
             if let Ok(q) = r.Quaternion() {
                 if let (Ok(x), Ok(y), Ok(z)) = (q.X(), q.Y(), q.Z()) {
-                    // `SensorKind::RotationVector` carries the VECTOR PART and
-                    // drops `w`, matching Android's `TYPE_ROTATION_VECTOR`.
-                    // `w` is recoverable for a unit quaternion.
+                    // RotationVector stores the quaternion vector part (x, y, z), matching Android TYPE_ROTATION_VECTOR.
                     channel.push_reading(SensorReading {
                         kind: SensorKind::RotationVector,
                         x,
@@ -379,8 +328,7 @@ pub fn poll(channel: &SensorChannel) {
     if let Some(b) = &s.barometer {
         if let Ok(r) = b.GetCurrentReading() {
             if let Ok(hpa) = r.StationPressureInHectopascals() {
-                // ALREADY hectopascals - the one platform that needs no
-                // pressure conversion, unlike iio's kilopascals.
+                // Reported directly in hectopascals (unlike iio's kilopascals).
                 channel.push_reading(SensorReading {
                     kind: SensorKind::Barometer,
                     x: hpa as f32,
@@ -394,11 +342,7 @@ pub fn poll(channel: &SensorChannel) {
 
     if let Some(p) = PEDOMETER.get() {
         if let Ok(readings) = p.0.GetCurrentReadings() {
-            // ONE ENTRY PER STEP KIND, and the total is their sum: a device
-            // that distinguishes walking from running reports two counters and
-            // neither one alone is "steps since boot". A kind the device does
-            // not report is simply absent, so a failed lookup is skipped
-            // rather than treated as zero.
+            // Sum across all step kinds (walking, running, unknown); absent kinds return Err and are skipped.
             let total: i32 = [
                 PedometerStepKind::Unknown,
                 PedometerStepKind::Walking,

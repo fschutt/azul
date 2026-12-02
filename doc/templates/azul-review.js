@@ -433,7 +433,7 @@
       if (n.nodeValue && n.nodeValue.indexOf(quote.slice(0, 40)) !== -1) {
         var el = n.parentElement;
         if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          el.scrollIntoView({ behavior: 'auto', block: 'center' });
           var old = el.style.transition;
           el.style.transition = 'background .3s';
           el.style.background = '#fff3a3';

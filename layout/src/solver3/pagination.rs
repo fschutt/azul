@@ -48,15 +48,11 @@ pub enum MarginBoxContent {
     Combined(MarginBoxContentVec),
     /// Literal text
     Text(AzString),
-    /// Custom callback for dynamic content generation (9g-ii-f): the ordinary
-    /// azul callback shape - a C function pointer plus the app's `RefAny`,
-    /// which the callback downcasts - so a margin box's text can come from
-    /// any binding language, not only a Rust closure.
+    /// Custom callback for dynamic margin-box content generation using a C function pointer and `RefAny` state so any language binding can supply text.
     Custom(MarginBoxCustom),
 }
 
-/// A margin box's custom generator with its data (9g-ii-f): one struct so the
-/// enum variant carries exactly one field, as the C API requires.
+/// Custom margin-box content generator callback paired with its `RefAny` user data.
 #[derive(Clone, PartialEq)]
 #[repr(C)]
 pub struct MarginBoxCustom {
@@ -73,14 +69,23 @@ impl core::fmt::Debug for MarginBoxCustom {
     }
 }
 
-/// The C shape of a margin-box content generator (9g-ii-f): the app's data
-/// and the page, out comes the text.
+/// C ABI callback signature for generating dynamic margin-box text from application data and page metadata.
+///
+/// # Arguments
+///
+/// * Mutable `RefAny` application state passed to pagination layout (for example page-counter formatters or chapter titles).
+/// * `PageInfo` for the current printed page (1-based `page_number`, `total_pages`, and running header state).
+///
+/// # Returns
+///
+/// Rendered header or footer text `String` for this margin box (for example `"Page 3 of 12"`).
 pub type MarginBoxCallbackType = extern "C" fn(&mut RefAny, PageInfo) -> AzString;
 
 /// A margin-box content generator plus the foreign callable a binding
 /// language stores in `ctx` (native Rust and C leave it `None`).
 #[repr(C)]
 pub struct MarginBoxCallback {
+    /// C function pointer invoked to supply header/footer DOM content for a paged margin box.
     pub cb: MarginBoxCallbackType,
     /// For FFI: stores the foreign callable (e.g., `PyFunction`)
     pub ctx: OptionRefAny,
@@ -173,13 +178,20 @@ impl std::fmt::Debug for MarginBoxContent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(C)] // in the C API (9g-ii-f-i)
 pub enum CounterFormat {
+    /// Standard decimal numerals (`1, 2, 3, ...`).
     #[default]
     Decimal,
+    /// Zero-padded decimal numerals (`01, 02, ...`).
     DecimalLeadingZero,
+    /// Lowercase Roman numerals (`i, ii, iii, iv, ...`).
     LowerRoman,
+    /// Uppercase Roman numerals (`I, II, III, IV, ...`).
     UpperRoman,
+    /// Lowercase ASCII Latin letters (`a, b, c, ...`).
     LowerAlpha,
+    /// Uppercase ASCII Latin letters (`A, B, C, ...`).
     UpperAlpha,
+    /// Lowercase classical Greek letters.
     LowerGreek,
 }
 
@@ -259,12 +271,9 @@ pub struct HeaderFooterConfig {
     pub header_content: MarginBoxContent,
     /// Content generator for the footer
     pub footer_content: MarginBoxContent,
-    /// The font family of the header and footer text: a CSS `font-family` list
-    /// (`"Georgia, serif"`). Unset - the default - the text is set in the font
-    /// of the document's ROOT element (`<html>` of an HTML document), not in
-    /// that of `<body>`: `font-family` is inherited downward only, so one set
-    /// on `<body>` does not reach the header. Set the family here, or on the
-    /// root element.
+    /// CSS `font-family` list for header and footer text (e.g. `"Georgia, serif"`).
+    ///
+    /// - When unset (default), inherits from the document root element (`<html>`) rather than `<body>` because `font-family` only inherits downward.
     pub font_family: OptionString,
     /// Height of the header area (if shown)
     pub header_height: f32,
@@ -432,10 +441,7 @@ impl HeaderFooterConfig {
     }
 }
 
-/// Temporary configuration for page headers/footers without CSS `@page` parsing.
-///
-/// Provides programmatic control over page decoration until full CSS `@page`
-/// rule support is implemented.
+/// Programmatic configuration for page headers and footers when CSS `@page` rules are not supplied.
 ///
 /// ## Supported Features
 ///
@@ -451,9 +457,9 @@ impl HeaderFooterConfig {
 /// use azul_layout::solver3::pagination::FakePageConfig;
 ///
 /// let config = FakePageConfig::new()
-///     .with_footer_page_numbers()
-///     .with_header_text("My Document")
-///     .skip_first_page(true);
+///  .with_footer_page_numbers()
+///  .with_header_text("My Document")
+///  .skip_first_page(true);
 ///
 /// let header_footer = config.to_header_footer_config();
 /// ```
@@ -468,14 +474,9 @@ pub struct FakePageConfig {
     pub header_text: OptionString,
     /// Footer text (static text, or None for page numbers only)
     pub footer_text: OptionString,
-    /// The font family of the header, the footer and the page numbers: a CSS
-    /// `font-family` list (`"Georgia, 'Times New Roman', serif"`), resolved
-    /// through the same font manager and fontconfig chains as the text of the
-    /// document, so a family the system lacks falls back as it does there.
-    /// Unset - the default - the text is set in the font of the document's ROOT
-    /// element (`<html>` of an HTML document), not in that of `<body>`:
-    /// `font-family` is inherited downward only, so one set on `<body>` does
-    /// not reach the header. Set the family here, or on the root element.
+    /// CSS `font-family` list for headers, footers, and page numbers (e.g. `"Georgia, 'Times New Roman', serif"`), resolved via the document font manager and fontconfig.
+    ///
+    /// - When unset (default), inherits from the document root element (`<html>`) rather than `<body>` because `font-family` only inherits downward.
     pub font_family: OptionString,
     /// Header height in points
     pub header_height: f32,
@@ -483,12 +484,9 @@ pub struct FakePageConfig {
     pub footer_height: f32,
     /// Font size for header/footer text
     pub font_size: f32,
-    /// The most pages the layout produces ([`DEFAULT_MAX_PAGES`] by default;
-    /// `0` = no limit). A document that needs more is cut after this many
-    /// pages: the pages after them are not made, the layout says so in its debug
-    /// messages (a warning) and sets `truncated` in its result. Empty pages count:
-    /// the limit is what keeps one box of an absurd height (`height: 1e12px`,
-    /// `font-size: 1e30px`) from costing a billion of them.
+    /// Maximum number of pages produced by layout (`DEFAULT_MAX_PAGES` by default; `0` means unlimited).
+    ///
+    /// - Documents exceeding this limit are truncated (including empty pages), emit a debug warning, and set `truncated` in the layout result.
     pub max_pages: u32,
     /// Number format for page counters
     pub number_format: CounterFormat,
@@ -827,15 +825,14 @@ impl TableHeaderTracker {
     }
 }
 
-/// ONE page's complete setup — size (orientation = which side is longer),
-/// margins, and header/footer decoration. The classic office suites "page setup" unit.
+/// Complete setup for a single page: page size (orientation determined by the longer side), margins, and header/footer decoration.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)] // in the C API through `PageSequence` (9g-ii-f-i); the 8-aligned config first
 pub struct PageSetup {
     /// Header/footer decoration for pages using this setup (heights count
     /// against the content area; text/numbering render per page).
     pub header_footer: HeaderFooterConfig,
-    /// Full page size INCLUDING margins (swap the sides for landscape).
+    /// Full page size including margins (swap width and height for landscape).
     pub page_size: azul_core::geom::LogicalSize,
     /// Page margins in logical px (CSS order).
     pub margins: PageMargins,
@@ -848,13 +845,13 @@ azul_css::impl_option!(
     [Debug, Clone, PartialEq]
 );
 
-/// One page's explicit setup in a [`PageSequence`] (9g-ii-f-i): the C shape
-/// of what was a `BTreeMap<usize, PageSetup>` entry.
+/// Explicit per-page setup entry in a `PageSequence` (C-ABI representation of a sparse page-index override).
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct PageSetupOverride {
     /// Zero-based page index.
     pub page: usize,
+    /// Override page configuration applied for matching pages.
     pub setup: PageSetup,
 }
 
@@ -904,34 +901,23 @@ impl PageSetup {
     }
 }
 
-/// The document's page-setup SEQUENCE: one default + sparse overrides.
+/// Document page-setup sequence combining a default setup with parity, first-page, and per-page overrides.
 ///
-/// The classic office suites model ("default = A4 portrait, 2cm footer, 1.5cm margins;
-/// page 345 is landscape"). Resolution precedence per page:
-/// explicit override > first-page setup > odd/even parity > default.
-///
-/// pdf2html maps its HTML dataset annotations (e.g. `data-az-page-*` on
-/// section elements) + CSS onto this structure and hands it to the paged
-/// pipeline.
-///
-/// FRAGMENTAINER-FLOW STAGING: per-page HEIGHT differences are fully live
-/// (the break forward-pass consumes per-index content heights — same
-/// mechanism as the repeated-thead reserve). Per-page WIDTH differences
-/// (true landscape re-wrap) require laying out INTO the fragmentainer
-/// sequence with re-measure at boundaries — an engine stage; until then a
-/// non-uniform width falls back to the default width and says so once.
+/// - Resolution precedence per page: explicit override > first-page setup > odd/even parity > default.
+/// - Populated from CSS and `data-az-page-*` HTML annotations by `pdf2html`.
+/// - Per-page height differences are honored during pagination; non-uniform page widths currently fall back to the default width with a warning.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)] // in the C API through `FakePageConfig::page_sequence` (9g-ii-f-i)
 pub struct PageSequence {
+    /// Default `PageSetup` applied when no page-index or first/odd/even override matches.
     pub default: PageSetup,
     /// Explicit per-page overrides (0-based page index). Strongest.
     pub overrides: PageSetupOverrideVec,
     /// the classic office-suite "different first page".
     pub first_page: OptionPageSetup,
-    /// the classic office-suite "different odd & even": odd = 0-based EVEN indices (page 1,
-    /// 3, … in 1-based speech) — stored by the 1-based convention users
-    /// think in: `odd_pages` applies to 1-based odd page numbers.
+    /// Setup for 1-based odd page numbers (pages 1, 3, ...; corresponding to 0-based even indices).
     pub odd_pages: OptionPageSetup,
+    /// Optional `PageSetup` override applied to even-numbered pages (`2, 4, ...`, CSS `:left`).
     pub even_pages: OptionPageSetup,
 }
 

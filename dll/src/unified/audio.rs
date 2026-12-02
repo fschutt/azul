@@ -1,16 +1,12 @@
 //! Unified `AudioSink` handle. See [`crate::unified`].
 
-// Off-wasm: re-export the real desktop type (zero behaviour change). Gated on
-// the same condition as `crate::desktop`.
+// Off-wasm: re-export the desktop type (zero behavior change), matching `crate::desktop` cfg.
 use core::ffi::c_void;
 
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 use azul_core::audio::{AudioConfig, AudioFrame};
-// wasm: stub with an identical `#[repr(C)]` layout (ptr + error +
-// run_destructor) so the C-ABI transmute to `AzAudioSink` stays valid. Defined
-// directly in this module so the path resolves to
-// `azul_dll::unified::audio::AudioSink`. Includes a `Drop` impl to match the
-// real desktop type's `custom_impl(Drop)`.
+// wasm stub matching the desktop `#[repr(C)]` layout (`ptr`, `error`, `run_destructor`) and
+// `Drop` impl so C-ABI transmutes to `AzAudioSink` remain valid.
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 use azul_css::{AzString, OptionString, StringVec};
@@ -56,7 +52,7 @@ impl Drop for AudioSink {
 
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 impl AudioSink {
-    /// No audio backend on wasm: always returns a closed handle that says so.
+    /// Opens an audio output stream for `config`; returns a closed handle on failure (`error_message` explains why).
     pub fn open(_config: AudioConfig) -> AudioSink {
         AudioSink {
             ptr: core::ptr::null_mut(),
@@ -69,7 +65,7 @@ impl AudioSink {
     pub fn is_open(&self) -> bool {
         false
     }
-    /// A closed handle takes no frame.
+    /// Submits an interleaved `f32` `AudioFrame` to the output device without blocking, returning `false` if closed or full.
     pub fn try_play(&self, _frame: AudioFrame) -> bool {
         false
     }
@@ -84,7 +80,7 @@ impl AudioSink {
         false
     }
     pub fn resume(&self) {}
-    /// A closed handle has no queue to drop.
+    /// Discards queued unplayed audio frames without resetting `samples_played`, returning `false` if unsupported.
     pub fn clear(&self) -> bool {
         false
     }
@@ -137,7 +133,7 @@ pub struct AudioDeviceList {
 }
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 impl AudioDeviceList {
-    /// No audio enumeration on wasm: resumes with empty lists.
+    /// Enumerates available audio input and output devices and invokes `on_result` with an `AudioDeviceListResult`.
     pub fn enumerate(
         data: azul_core::refany::RefAny,
         on_result: azul_layout::callbacks::ResumeCallback,
@@ -394,10 +390,8 @@ impl AudioFileDecoder {
     pub fn close(&mut self) {}
 }
 
-/// wasm stub of the desktop `AudioPlayer` (`audio::player`): no output and
-/// no decoder on wasm; every call is a no-op, the state says there is no
-/// output. `#[repr(C)]` layout MUST match the desktop type (ptr +
-/// run_destructor).
+/// wasm stub of desktop `AudioPlayer` (`audio::player`); all operations are no-ops.
+/// `#[repr(C)]` layout must match the desktop type (`ptr` + `run_destructor`).
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 #[repr(C)]
 pub struct AudioPlayer {

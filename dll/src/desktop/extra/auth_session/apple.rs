@@ -1,21 +1,9 @@
-//! macOS and iOS: `ASWebAuthenticationSession` (`AuthenticationServices.framework`; macOS
-//! 10.15 and iOS 12, the presentation context provider macOS 10.15 / iOS 13) for a
-//! custom-scheme redirect.
+//! macOS (10.15+) and iOS (12+) OAuth redirect flow via `ASWebAuthenticationSession`.
 //!
-//! The framework is dlopen'd at the first sign-in and every class is looked up at runtime
-//! (`AnyClass::get`), the way the `<webview>` loads WebKit (`shell2::macos::webview`): an app
-//! that never signs in never loads it, and nothing links it. The presentation anchor
-//! ([`AnchorProvider`], `define_class!`; the `ASWebAuthenticationPresentationContextProviding`
-//! protocol attached once the framework is loaded) is the calling window - the app's key
-//! window when the callback has none.
-//!
-//! The session is created, configured and started on the main thread (the callback that asks
-//! for it) and kept in a main-thread registry until it ends: the system does not retain it. Its
-//! completion handler parks the answer in a slot the request pump polls
-//! (`super::poll_slot`) and wakes the run loop; a session whose time is up is cancelled from
-//! that poll. A cancelled session (`ASWebAuthenticationSessionErrorCodeCanceledLogin`) is
-//! `Cancelled`, every other error `Failed`; a callback URL goes through
-//! `auth_session::finish` like every platform's.
+//! Dynamically opens `AuthenticationServices.framework` on first sign-in so apps that never
+//! authenticate do not load it, presenting over the calling window (or key window) via
+//! [`AnchorProvider`]. Sessions are retained in a main-thread registry until completion or timeout,
+//! waking the run loop and forwarding redirect URLs through `auth_session::finish`.
 
 use std::{
     cell::RefCell,
@@ -128,15 +116,9 @@ impl AnchorProvider {
         unsafe { msg_send![super(this), init] }
     }
 
-    /// Attach the (runtime-only) presentation-context protocol to the class, for the
-    /// session's `conformsToProtocol:` check. Once, after the framework is loaded. `false` when the runtime has
-    /// no such protocol and none could be made: the caller answers "unavailable" instead of starting a sheet that
-    /// cannot be presented.
-    ///
-    /// The runtime finds a protocol only when some loaded image emits its metadata, and a protocol that apps adopt
-    /// and Apple's own classes do not has none: `UIApplicationDelegate` was nil on the iOS 26.2 Simulator and
-    /// aborted the launch of every app. Conformance is compared by NAME, so when the lookup comes back empty an empty
-    /// protocol of the right name is registered.
+    /// Attaches `ASWebAuthenticationPresentationContextProviding` to the class once after loading
+    /// the framework, registering an empty protocol by name if no loaded image emitted its metadata
+    /// (as on iOS 26.2 Simulator); returns `false` if neither lookup nor registration succeeds.
     fn attach_protocol() -> bool {
         static ATTACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ATTACHED.get_or_init(|| unsafe {

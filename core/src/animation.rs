@@ -1,24 +1,8 @@
-//! DOM-morph animation: interpolation core, FLIP geometry, and the keyed
-//! animation store.
+//! DOM-morph animation: curve/spring interpolation, FLIP geometry, and keyed animation state.
 //!
-//! # Model
-//!
-//! Animation compiles to keyed timer callbacks writing into the top cascade layer
-//! (`user_overridden_properties`). This module handles the math and bookkeeping
-//! across frames:
-//!
-//! * [`Spring`] / [`AnimChannel`]: How a single value transitions from `from` to `to`, with
-//!   interruption as a first-class operation ([`AnimChannel::retarget`]).
-//! * [`flip`]: The First/Last inversion that turns a layout change into a composited transform,
-//!   saving relayouts.
-//! * [`AnimationManager`]: The keyed store - keys are reconciliation identities so that retargeting
-//!   finds the in-flight state instead of overlapping.
-//!
-//! # Curve vs. Spring
-//!
-//! Easing curves are functions of normalized time. Interrupting them discards velocity,
-//! causing snapping. Springs integrate from the current `(value, velocity)`, allowing
-//! smooth retargeting.
+//! - [`Spring`] and [`AnimChannel`] interpolate scalar values with velocity-preserving retargeting.
+//! - [`flip`] converts layout rect deltas into composited transforms without relayouts.
+//! - [`AnimationManager`] stores active animations by reconciliation key (`AnimKey`).
 
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
@@ -83,7 +67,7 @@ impl Default for InterpolationMode {
 }
 
 impl AnimChannel {
-    /// A channel that eases `from → to` over `duration_secs`.
+    /// A channel that eases `from -> to` over `duration_secs`.
     #[must_use]
     pub const fn curve(
         from: f32,
@@ -105,7 +89,7 @@ impl AnimChannel {
         }
     }
 
-    /// A channel that springs `from → to`.
+    /// A channel that springs `from -> to`.
     #[must_use]
     pub const fn spring(from: f32, to: f32, spring: Spring) -> Self {
         Self {
@@ -190,10 +174,9 @@ impl AnimChannel {
     }
 }
 
-/// Evaluate a CSS easing curve at `t ∈ [0, 1]`.
+/// Evaluates a CSS easing curve at `t in [0, 1]`.
 ///
-/// `Ease` and the cubic-beziers use the same evaluator; the named curves are
-/// their standard control points.
+/// `Ease` and the cubic-bezier variants share the same evaluator using standard control points.
 #[must_use]
 pub fn ease(function: AnimationInterpolationFunction, t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -223,14 +206,8 @@ pub fn ease(function: AnimationInterpolationFunction, t: f32) -> f32 {
     }
 }
 
-/// Calculates the y value of a CSS timing bezier given an x (time progress).
-///
-/// Unlike a standard bezier evaluation that calculates `(x, y)` from a curve parameter `t`,
-/// CSS easing requires finding `y` (eased progress) for a specific `x` (linear time).
-/// To do this, we must first reverse-engineer `t` from `x`.
-///
-/// We try a fast math shortcut to find `t`. If the curve is too flat, we fall back
-/// to a slower, safer method to find the exact `t`, which is then used to calculate `y`.
+/// Evaluates the `y` output of a CSS cubic-bezier timing curve at linear time progress `x`,
+/// solving for parameter `t` using Newton-Raphson with bisection fallback on flat slopes.
 fn cubic_bezier_y(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
     const NEWTON_ITERATIONS: usize = 4;
     const BISECTION_ITERATIONS: usize = 12;
@@ -285,13 +262,9 @@ fn cubic_bezier_y(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
     bezier(y1, y2, t)
 }
 
-/// The inverted transform of a FLIP move.
+/// Inverted FLIP transform from a node's previous ("First") rect to its laid-out ("Last") rect.
 ///
-/// "First" is the element's original position. "Last" is its new position after layout.
-/// FLIP animation works by placing the element at Last, then applying a transform to
-/// make it look like it's at First, and finally animating that transform down to zero.
-/// This allows elements to move smoothly on the GPU without triggering expensive layout
-/// recalculations on every frame.
+/// Applied as a GPU transform and animated back to identity to avoid per-frame relayouts.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct FlipTransform {
@@ -590,13 +563,10 @@ impl AnimationManager {
         self.active.remove(&key)
     }
 
-    /// Drop every move and enter whose node is not in the current tree
-    /// (`placed(key)` is false). Returns the dropped keys.
+    /// Drop every move and enter whose node is absent from the current tree (`!placed(key)`).
     ///
-    /// Such an animation has nothing to composite against - nothing writes
-    /// its transform anywhere - and it only kept the window asking for
-    /// frames. Exits are kept: a departing node is retained by its zombie
-    /// under the old identity, and a remount may still catch it.
+    /// Unplaced moves/enters have no node to composite against and would only keep requesting
+    /// frames. Exit animations are preserved so exit-retention or remounts can still catch them.
     pub fn drop_unplaced<F: Fn(AnimKey) -> bool>(&mut self, placed: F) -> Vec<AnimKey> {
         let gone: Vec<AnimKey> = self
             .active
@@ -674,10 +644,7 @@ pub(crate) fn anim_keys_for_moves_metered(
     if node_moves.is_empty() {
         return Vec::new();
     }
-    // The keys of the whole tree in one pass. One `calculate_reconciliation_key` per move walks
-    // every earlier sibling of the node at each level of its chain: over all the moves of a
-    // rebuild that is quadratic in the children of one parent (12,470 children: 78 million
-    // steps), on every rebuild of the root.
+    // Precompute reconciliation keys in one pass to avoid O(n^2) ancestor-sibling walks per move.
     let keys = precompute_reconciliation_keys_metered(
         new_node_data,
         new_hierarchy,

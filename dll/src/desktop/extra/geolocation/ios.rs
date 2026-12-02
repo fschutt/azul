@@ -1,22 +1,12 @@
-//! iOS geolocation backend.
+//! iOS geolocation backend using a singleton `CLLocationManager` and an
+//! `AzulLocationDelegate` (`ClassDecl`) stored via `process_app`.
 //!
-//! `handle_event` drives a singleton `CLLocationManager` + an
-//! `AzulLocationDelegate` NSObject (registered via `ClassDecl`, same
-//! pattern as the file picker's delegate). `Subscribe` sets the accuracy,
-//! requests authorization (`requestWhenInUseAuthorization`, or
-//! `requestAlwaysAuthorization` for `config.background`), and
-//! `startUpdatingLocation`; `Reconfigure` just adjusts `desiredAccuracy`;
-//! `Release` calls `stopUpdatingLocation` (the manager is kept retained
-//! for reuse). The delegate's `locationManager:didUpdateLocations:`
-//! converts the newest `CLLocation` to a `LocationFix` and parks it in the
-//! app's `GeolocationChannel` (reached through `process_app`: the delegate's
-//! methods carry no context), which the layout pass folds into the manager.
-//!
-//! `Info.plist` must carry `NSLocationWhenInUseUsageDescription` (and
-//! `NSLocationAlwaysAndWhenInUseUsageDescription` for background) or the
-//! authorization request silently no-ops. The `didChangeAuthorization`
-//! delegate (routing status into the PermissionManager) is a follow-up;
-//! the permission backend already probes location status synchronously.
+//! `Subscribe` sets accuracy, requests `WhenInUse` (or `Always` for background)
+//! authorization, and starts location updates; `Reconfigure` updates `desiredAccuracy`;
+//! `Release` stops updates while keeping the manager retained. Delegate callbacks park
+//! fixes in `GeolocationChannel` and fold authorization updates into `PermissionManager`.
+//! `Info.plist` must include `NSLocationWhenInUseUsageDescription` (and
+//! `NSLocationAlwaysAndWhenInUseUsageDescription` for background) or requests no-op.
 
 #[cfg(target_os = "ios")]
 use std::ptr;
@@ -35,10 +25,8 @@ use objc::runtime::{Class, Object, Sel};
 #[cfg(target_os = "ios")]
 use objc::{class, msg_send, sel, sel_impl, Encode, Encoding};
 
-/// `CLLocationCoordinate2D` — `{ latitude: double, longitude: double }`.
-/// Defined locally (like `CGPoint` in the iOS shell) so `msg_send!` can do
-/// the struct-return for `[CLLocation coordinate]` with no CoreLocation-sys
-/// dependency.
+/// Local `CLLocationCoordinate2D` (`{ latitude: f64, longitude: f64 }`) layout so
+/// `msg_send!` can handle `[CLLocation coordinate]` struct returns without CoreLocation-sys.
 #[cfg(target_os = "ios")]
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
@@ -53,12 +41,8 @@ unsafe impl Encode for CLLocationCoordinate2D {
     }
 }
 
-// Retained CLLocationManager + its delegate. `CLLocationManager.delegate`
-// is weak, so we must own the delegate too. Stored as usize because
-// `*mut Object` isn't Send/Sync; `0` = not yet created. One subscription
-// at a time (the manager is refcount-driven). All access is on the main
-// thread (handle_event runs in the layout pass; CLLocationManager delivers
-// on the thread it was started on).
+// Retained CLLocationManager + delegate (`delegate` property is weak; `0` = uninitialized).
+// Stored as `usize` for `Send + Sync`; accessed on the main thread (single active subscription).
 #[cfg(target_os = "ios")]
 static MANAGER: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_os = "ios")]
@@ -126,9 +110,8 @@ unsafe fn subscribe(high_accuracy: bool, background: bool) {
     let _: () = msg_send![mgr, startUpdatingLocation];
 }
 
-/// The request for the location grant, made only when the system can show it: without the purpose string it shows
-/// NOTHING and the status never leaves "not determined" - a silent no-op, which this says out loud (the app is not
-/// stopped, as it is for a camera or a motion request). One request, for the grant asked for.
+/// Requests location authorization when the required `Info.plist` purpose string is present
+/// (otherwise iOS silently leaves status undetermined).
 #[cfg(target_os = "ios")]
 unsafe fn request_authorization_on(mgr: *mut Object, background: bool) {
     use crate::desktop::extra::info_plist::{has_key, is_bundled, keys, missing_key_message};
@@ -215,10 +198,9 @@ fn get_or_create_delegate_class() -> &'static Class {
     }
 }
 
-/// `locationManager:didUpdateLocations:` — convert the newest `CLLocation`
-/// to a `LocationFix` and park it. iOS sentinels: negative accuracy =
-/// invalid; `course`/`speed` < 0 = unknown; altitude is valid only when
-/// `verticalAccuracy > 0`.
+/// `locationManager:didUpdateLocations:` -- converts the newest `CLLocation` into a
+/// `LocationFix` (negative accuracy = invalid, negative `course`/`speed` = unknown,
+/// altitude valid only when `verticalAccuracy > 0`).
 #[cfg(target_os = "ios")]
 extern "C" fn location_manager_did_update(
     _this: &Object,
@@ -282,12 +264,8 @@ extern "C" fn location_manager_did_update(
     }
 }
 
-/// `locationManagerDidChangeAuthorization:` (iOS 14+) — the user changed
-/// the location grant (in-app prompt or Settings). Route the new
-/// `CLAuthorizationStatus` into the permission channel so the
-/// `PermissionManager` stays live, mirroring Android's
-/// `onRequestPermissionsResult`. (The location *session* is unaffected;
-/// this only updates the permission view of `Capability::Geolocation`.)
+/// `locationManagerDidChangeAuthorization:` (iOS 14+) -- forwards updated
+/// `CLAuthorizationStatus` to `PermissionManager` for `Capability::Geolocation`.
 #[cfg(target_os = "ios")]
 extern "C" fn location_manager_did_change_auth(_this: &Object, _cmd: Sel, manager: *mut Object) {
     unsafe {
@@ -303,9 +281,8 @@ extern "C" fn location_manager_did_change_auth(_this: &Object, _cmd: Sel, manage
     }
 }
 
-/// `locationManager:didFailWithError:`. `kCLErrorLocationUnknown` (0) is "no fix yet, still trying": not an error. Every
-/// other code is delivered to the app through the manager's error channel, and `kCLErrorDenied` (1: the user refused,
-/// or Location Services are off) also tells the permission manager.
+/// `locationManager:didFailWithError:`: ignores `kCLErrorLocationUnknown` (0), forwards
+/// other errors to the manager, and notifies `PermissionManager` on `kCLErrorDenied` (1).
 #[cfg(target_os = "ios")]
 extern "C" fn location_manager_did_fail(_this: &Object, _cmd: Sel, _manager: *mut Object, error: *mut Object) {
     unsafe {
@@ -345,8 +322,8 @@ extern "C" fn location_manager_did_fail(_this: &Object, _cmd: Sel, _manager: *mu
     }
 }
 
-/// CLAuthorizationStatus → PermissionState. Both `authorizedAlways` (3) and
-/// `authorizedWhenInUse` (4) are foreground-usable, so both map to Granted.
+/// Maps `CLAuthorizationStatus` to `PermissionState` (both `authorizedAlways` (3) and
+/// `authorizedWhenInUse` (4) map to `Granted`).
 #[cfg(target_os = "ios")]
 fn auth_status_to_state(status: isize) -> PermissionState {
     match status {

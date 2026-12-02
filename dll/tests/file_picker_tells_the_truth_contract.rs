@@ -1,14 +1,7 @@
-//! What the phones' file dialogs may and may not answer, pinned in source (the Android and iOS code cannot run where the
-//! tests run). Ledger WP-F, rows FP-1 .. FP-6 of 2026-11-28.
-//!
-//! A call must never say `true` (or hand back a path) when the user's file is not where the user chose:
-//!
-//! * `FileDialog::save_bytes` on a phone wrote the app's PRIVATE folder and answered `true`: every Export button of every
-//!   app said "saved" and the user could not find the file;
-//! * Android's save request created an EMPTY document in the user's folder and handed the app a cache copy of it (the
-//!   data never reached the document); its folder request opened a tree URI as a file and answered "cancelled" for every
-//!   pick; iOS's save request answered "cancelled" to every request;
-//! * an error and a cancel were the same answer (`path: None`).
+//! Source-level contract tests for mobile file-dialog truthfulness on Android and iOS:
+//! `FileDialog::save_bytes` must not write to private app storage, unsupported mobile
+//! dispatchers must report an error instead of returning cancelled or fake paths, and
+//! errors must remain distinct from cancellations (`error: OptionString`).
 //!
 //!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/file_picker_tells_the_truth_contract.rs -o /tmp/t && /tmp/t
 
@@ -56,9 +49,9 @@ fn mobile_arm(fn_body: &str) -> &str {
     &fn_body[at..]
 }
 
-/// `FileDialog::save_bytes` on a phone writes nothing and answers `false`.
+/// `FileDialog::save_bytes` on a phone performs no writes and returns `false`.
 ///
-/// Mutation: the old arm (`FilePath::get_document_dir()` + `file_write(...).is_ok()`) put back.
+/// Mutation: restoring the `FilePath::get_document_dir()` + `file_write(...).is_ok()` arm.
 #[test]
 fn save_bytes_on_a_phone_never_writes_a_folder_the_user_did_not_choose() {
     let src = code("layout/src/desktop/dialogs.rs");
@@ -75,10 +68,10 @@ fn save_bytes_on_a_phone_never_writes_a_folder_the_user_did_not_choose() {
     );
 }
 
-/// The two phone dispatchers that cannot be served answer with an ERROR that carries the reason, and show no dialog.
+/// Unsupported phone dispatchers return an error with the reason and show no dialog.
 ///
-/// Mutation: `android::dispatch_save_file(...)` / `android::dispatch_open_directory(...)` / `ios::dispatch_save_file(...)`
-/// back in `mod.rs` (the state of 96d83ae2e0).
+/// Mutation: restoring `android::dispatch_save_file`, `android::dispatch_open_directory`, or
+/// `ios::dispatch_save_file` in `mod.rs`.
 #[test]
 fn a_request_the_phone_cannot_serve_fails_with_its_reason_and_shows_no_dialog() {
     let src = code("dll/src/desktop/extra/file_picker/mod.rs");

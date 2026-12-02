@@ -5,7 +5,7 @@ pub use super::*;
 mod autotest_generated {
     use super::*;
 
-    // ---------------------------------------------------------------- helpers
+    // Helpers
 
     fn pt(x: f32, y: f32) -> SvgPoint {
         SvgPoint { x, y }
@@ -36,7 +36,7 @@ mod autotest_generated {
         }
     }
 
-    /// `true` if `outer` fully contains `inner` (used to check bounding-box invariants).
+    /// Returns `true` if `outer` fully contains `inner`.
     fn rect_contains(outer: &SvgRect, inner: &SvgRect) -> bool {
         outer.x <= inner.x
             && outer.y <= inner.y
@@ -44,7 +44,7 @@ mod autotest_generated {
             && outer.y + outer.height >= inner.y + inner.height
     }
 
-    // ------------------------------------------------------- SvgLine :: basic
+    // SvgLine::basic
 
     #[test]
     fn svgline_new_keeps_fields_including_extreme_values() {
@@ -81,7 +81,7 @@ mod autotest_generated {
         assert!(l.get_end().y.is_nan());
     }
 
-    // ----------------------------------------------------- SvgLine :: normals
+    // SvgLine::normals
 
     #[test]
     fn svgline_inwards_normal_is_unit_length_and_90deg_right() {
@@ -143,7 +143,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------- SvgLine :: numerics
+    // SvgLine::numerics
 
     #[test]
     fn svgline_get_x_y_at_t_hit_the_endpoints_exactly() {
@@ -158,7 +158,7 @@ mod autotest_generated {
 
     #[test]
     fn svgline_get_x_at_t_extrapolates_for_out_of_range_t() {
-        // t is NOT clamped to [0, 1] - document the extrapolating behaviour
+        // t is not clamped to [0, 1]; line evaluation extrapolates outside the segment.
         let l = SvgLine::new(pt(0.0, 0.0), pt(10.0, 10.0));
         assert!((l.get_x_at_t(-1.0) - -10.0).abs() < 1e-9);
         assert!((l.get_y_at_t(2.0) - 20.0).abs() < 1e-9);
@@ -249,7 +249,7 @@ mod autotest_generated {
         assert_eq!(t, SvgVector { x: 0.0, y: 0.0 });
     }
 
-    // ------------------------------------------------------ SvgLine :: bounds
+    // SvgLine::bounds
 
     #[test]
     fn svgline_get_bounds_is_orientation_independent() {
@@ -281,7 +281,7 @@ mod autotest_generated {
         assert_eq!(b.height, 1.0);
     }
 
-    // ------------------------------------------------- SvgPathElement :: ctors
+    // SvgPathElement::ctors
 
     #[test]
     fn svgpathelement_constructors_wrap_the_right_variant() {
@@ -305,7 +305,7 @@ mod autotest_generated {
         assert_eq!(el.get_end().x, f32::MIN);
     }
 
-    // ------------------------------------------- SvgPathElement :: set / get
+    // SvgPathElement::set / get
 
     #[test]
     fn svgpathelement_set_first_last_round_trip_for_every_variant() {
@@ -359,7 +359,7 @@ mod autotest_generated {
         }
     }
 
-    // --------------------------------------------- SvgPathElement :: numerics
+    // SvgPathElement::numerics
 
     #[test]
     fn svgpathelement_get_length_is_non_negative_for_every_variant() {
@@ -491,7 +491,7 @@ mod autotest_generated {
         }
     }
 
-    // -------------------------------------------------------------- SvgPath
+    // SvgPath
 
     #[test]
     fn svgpath_empty_getters_are_none_and_bounds_are_default() {
@@ -647,7 +647,7 @@ mod autotest_generated {
         }
     }
 
-    // ------------------------------------------------------ SvgMultiPolygon
+    // SvgMultiPolygon
 
     #[test]
     fn svgmultipolygon_empty_has_default_bounds() {
@@ -670,9 +670,7 @@ mod autotest_generated {
 
     #[test]
     fn svgmultipolygon_bounds_must_contain_geometry_after_an_empty_first_ring() {
-        // BUG: get_bounds() seeds from rings[0].items[0]; when the FIRST ring is
-        // empty it bails out to SvgRect::default() and silently drops every
-        // later ring's geometry.
+        // Regression check: an empty first ring must not skip bounds of subsequent rings.
         let mp = SvgMultiPolygon::create(SvgPathVec::from_vec(vec![
             make_path(Vec::new()),
             make_path(vec![line_el(100.0, 100.0, 200.0, 200.0)]),
@@ -691,7 +689,7 @@ mod autotest_generated {
         );
     }
 
-    // ------------------------------------------------------- SvgSimpleNode
+    // SvgSimpleNode
 
     #[test]
     fn svgsimplenode_is_closed_per_variant() {
@@ -739,7 +737,7 @@ mod autotest_generated {
         );
     }
 
-    // ------------------------------------------------------------- SvgNode
+    // SvgNode
 
     #[test]
     fn svgnode_get_bounds_of_empty_collections_is_default() {
@@ -838,7 +836,7 @@ mod autotest_generated {
         assert!(SvgNode::Circle(circle).is_closed());
     }
 
-    // ----------------------------------------------------------- SvgCircle
+    // SvgCircle
 
     #[test]
     fn svgcircle_contains_point_is_strict_and_correct() {
@@ -929,9 +927,7 @@ mod autotest_generated {
         };
         let b = c.get_bounds();
         assert_eq!((b.x, b.y, b.width, b.height), (2.5, -7.5, 5.0, 5.0));
-        // A bbox CORNER is outside the inscribed circle. (Mid-edge is not: the
-        // previous probe sat on the horizontal diameter, 2.4 from the centre, i.e.
-        // strictly inside the radius-2.5 circle.)
+        // Bounding-box corner lies outside the inscribed circle (radius 2.5).
         assert!(!c.contains_point(b.x + 0.1, b.y + 0.1));
         assert!(c.contains_point(c.center_x, c.center_y));
     }
@@ -957,7 +953,7 @@ mod autotest_generated {
         assert_eq!(b.x, -f32::MAX);
     }
 
-    // ------------------------------------------------ Tessellated* wrappers
+    // Tessellated* wrappers
 
     #[test]
     fn tessellated_svg_node_empty_is_a_neutral_value() {
@@ -1032,7 +1028,7 @@ mod autotest_generated {
         assert!(!r.ptr.is_null(), "raw ptr must never be null");
     }
 
-    // ------------------------------------- compute_svg_transform_uniforms
+    // compute_svg_transform_uniforms
 
     fn matrix_of(u: &Uniform) -> [f32; 16] {
         match u.uniform_type {
@@ -1134,7 +1130,7 @@ mod autotest_generated {
         let _ = matrix_of(&tf);
     }
 
-    // ------------------------------------------------------------ SvgStyle
+    // SvgStyle
 
     #[test]
     fn svgstyle_getters_read_through_to_both_variants() {
@@ -1180,7 +1176,7 @@ mod autotest_generated {
         assert_eq!(stroke.get_transform(), transform);
     }
 
-    // ------------------------------------------------------ SvgParseError
+    // SvgParseError
 
     #[test]
     fn svgparseerror_display_is_non_empty_for_every_variant() {
@@ -1215,8 +1211,7 @@ mod autotest_generated {
     }
 }
 
-/// `SvgMultiPolygon::contains_point` — the primitive behind clip-path hit
-/// testing. A shape's box is not its target; its geometry is.
+/// Geometry-based hit-testing via `SvgMultiPolygon::contains_point`.
 #[cfg(test)]
 mod contains_point_tests {
     use azul_css::props::basic::{SvgPoint, SvgVector};
@@ -1239,9 +1234,7 @@ mod contains_point_tests {
         }]))
     }
 
-    /// The triangle filling the lower-left half of a 16x16 box: the corner the
-    /// clip removes must read as OUTSIDE, or a clipped shape keeps shadowing
-    /// whatever is behind it.
+    /// Lower-left triangle in a 16x16 box: points in the clipped corner must read as outside.
     #[test]
     fn a_triangle_contains_its_own_half_and_not_the_other() {
         let t = polygon(&[(0.0, 0.0), (0.0, 16.0), (16.0, 16.0)]);
@@ -1250,8 +1243,7 @@ mod contains_point_tests {
         assert!(!t.contains_point(20.0, 20.0), "outside the box entirely");
     }
 
-    /// A hole is a reversed ring, and the NONZERO rule is what makes it a
-    /// hole: a point inside both rings must read as outside the shape.
+    /// Reversed inner rings act as holes under the nonzero winding rule.
     #[test]
     fn a_reversed_inner_ring_is_a_hole() {
         let outer = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
@@ -1264,9 +1256,7 @@ mod contains_point_tests {
         assert!(!donut.contains_point(5.0, 5.0), "the hole is not");
     }
 
-    /// An EMPTY path contains nothing - the degenerate case a clip path hits
-    /// when a shape failed to parse, and the one where "contains everything"
-    /// would silently make the bug invisible.
+    /// An empty path contains no points (handles unparsed/degenerate clip paths).
     #[test]
     fn an_empty_path_contains_nothing() {
         let empty = SvgMultiPolygon::create(SvgPathVec::from_vec(Vec::new()));
@@ -1278,13 +1268,12 @@ mod contains_point_tests {
         assert!(!degenerate.contains_point(1.0, 1.0));
     }
 
-    /// A curve is FLATTENED for the test, and the flattening has to be fine
-    /// enough that a point well inside a circle reads as inside.
+    /// Curve flattening preserves containment for points well inside a circle.
     #[test]
     fn a_curved_path_is_flattened_finely_enough_to_test() {
         use crate::svg::SvgCubicCurve;
 
-        // A circle of radius 8 centred at (8, 8), as four cubic arcs.
+        // A circle of radius 8 centered at (8, 8), as four cubic arcs.
         const K: f32 = 4.418_278; // 8 * 0.5522847
         let arcs = [
             (p(8.0, 0.0), p(8.0 + K, 0.0), p(16.0, 8.0 - K), p(16.0, 8.0)),

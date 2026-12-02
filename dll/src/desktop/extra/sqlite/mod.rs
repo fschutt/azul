@@ -1,33 +1,15 @@
-//! The `Db` handle: a local-first key/value + index store with working-set
-//! replication (SUPER_PLAN_2 §4 P4.3, remodeled for the single-surface API).
+//! `Db`: local-first key/value and index store with working-set replication (no raw SQL API).
 //!
-//! The surface is identical on every target and raw SQL is not part of it:
-//!
-//! * `Db::open(config, data, on_open)` resumes with a `DbOpenResult`.
-//! * `get` / `iterate` / `query_index` are requests that resume with a `DbValueResult` /
-//!   `DbRowsResult`; `set` / `remove` are fire-and-forget writes that land in the local store
-//!   immediately and mark the row dirty in the oplog.
-//! * `subscribe` delivers a `DbChangeResult` for every change inside a scope, local or pulled;
-//!   `sync_now` pushes the dirty oplog rows to the backup endpoint and pulls the remote changes
-//!   back, resuming with a `DbSyncStatusResult`. Offline is `Queued`, never an error.
-//!
-//! Desktop engine: **turso** (pure-Rust SQLite, no C dependency), hidden
-//! behind the `db-sqlite` feature. Every store is one table
-//! `(k, v, dirty, modified, deleted)`, every declared index a side table
-//! `<store>__idx__<name>(ik, k)`, and the oplog / cursor live in two `__az_*`
-//! tables. turso's futures complete without a reactor, so they are driven
-//! by an in-crate `block_on`. On web the same surface is served by IndexedDB
-//! from the host; no engine is ever shipped to the browser.
-//!
-//! Sync speaks a row-level oplog over HTTPS (JSON, `POST <url>/push`,
-//! `GET <url>/pull?db=..&since=..`), the same protocol the web host uses via
-//! `fetch()`; conflicts are resolved per store (`DbConflictPolicy`).
-//! The engine gate in this file is `cfg(az_db_engine)`, emitted by
-//! dll/build.rs as `feature = "db-sqlite"` AND not 32-bit Linux: turso's
-//! turso_sync_engine 0.7.2 does not compile for i686/armv7 glibc (`pos as
-//! i64` into a 32-bit `off_t`), so those two targets ship with the feature
-//! on and the engine off — `open` fails there, which is the documented
-//! no-engine behaviour, not a crash.
+//! - Request/resume ops (`Db::open`, `get`, `iterate`, `query_index`) and immediate local writes
+//!   (`set`, `remove`) recorded in a dirty oplog; `subscribe` delivers scoped `DbChangeResult`s and
+//!   `sync_now` pushes/pulls over HTTPS (`POST <url>/push`, `GET <url>/pull`) with `DbConflictPolicy`
+//!   (`Queued` when offline).
+//! - Desktop engine: pure-Rust `turso` (`db-sqlite`), storing `(k, v, dirty, modified, deleted)` per
+//!   store, `<store>__idx__<name>(ik, k)` per index, and `__az_*` metadata tables, polled via an
+//!   in-crate `block_on`. Web builds delegate to IndexedDB on the host.
+//! - Engine gate `cfg(az_db_engine)` (`dll/build.rs`): `db-sqlite` excluding 32-bit Linux
+//!   (`i686`/`armv7` glibc), where `turso_sync_engine` 0.7.2 fails to compile (`off_t` width) and
+//!   `open` returns the documented unsupported-engine behavior.
 
 use core::ffi::c_void;
 use std::sync::{Arc, Mutex};
@@ -186,10 +168,8 @@ fn free_bytes_at(path: &str) -> u64 {
     azul_layout::file::disk_space(&dir.to_string_lossy()).map_or(0, |space| space.free)
 }
 
-/// Run the automatic syncs that are due (`DbAutoSync::interval` elapsed, or
-/// `on_idle` with unpushed writes older than `IDLE_SYNC_MS`). Called by the
-/// shells' per-frame pump before completed requests are delivered, so the
-/// sync's status callbacks resume in the same frame.
+/// Runs due automatic syncs (`DbAutoSync::interval` elapsed or stale `on_idle` writes) before
+/// frame results are delivered, so status callbacks resume in the same frame.
 pub fn tick_auto_sync() {
     let now = now_ms();
     let live: Vec<Arc<Inner>> = {
@@ -247,13 +227,14 @@ struct Inner {
     state: Mutex<DbState>,
 }
 
-/// A handle to an open local-first database. Reference counted: clones
-/// share the store, and the store closes when the last clone is dropped or
-/// `close` is called.
+/// Reference-counted handle to a local-first key/value and secondary-index store with optional remote backup sync.
+/// Clones share the underlying store until the last handle is dropped or `close` is called.
 #[repr(C)]
 #[derive(Debug)]
 pub struct Db {
+    /// Opaque pointer to the underlying `Db` state.
     pub ptr: *mut c_void,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -305,10 +286,11 @@ azul_css::impl_result!(
     [Debug, Clone]
 );
 
-/// Result of [`Db::open`].
+/// Result of `Db::open`.
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct DbOpenResult {
+    /// Opened `Db` handle on success, or a `DbError` if opening failed.
     pub result: ResultDbDbError,
 }
 
@@ -320,7 +302,15 @@ impl_option!(
 );
 
 impl DbOpenResult {
-    /// Downcast the `result` RefAny delivered to a `ResumeCallback`.
+    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDbOpenResult::Some(DbOpenResult)` when available, or `OptionDbOpenResult::None` if absent.
     pub fn downcast(mut result: RefAny) -> OptionDbOpenResult {
         result.downcast_ref::<Self>().map(|r| r.clone()).into()
     }
@@ -406,10 +396,17 @@ impl Db {
         Some(f(&mut guard))
     }
 
-    /// Open (or create) the local store described by `config` and resume
-    /// `on_open` with a `DbOpenResult`. Local-only unless the config names a
-    /// `backup_sync_url`; the stores declared in the schema are created
-    /// (idempotently) before the callback runs.
+    /// Opens or creates the local database described by `config` and invokes `on_open` with a `DbOpenResult`.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - Config parameter (`DbConfig`, passed as `DbConfig`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_open` - Callback of type `ResumeCallback` invoked by `Db::open` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `Db::open`.
     pub fn open(config: DbConfig, data: RefAny, on_open: ResumeCallback) -> RequestId {
         let result = match Self::open_blocking(config) {
             Ok(db) => ResultDbDbError::Ok(db),
@@ -490,14 +487,27 @@ impl Db {
         }
     }
 
-    /// `true` while the handle is open (the engine is present and `close`
-    /// has not been called).
+    /// `true` while the handle is open (the engine is present and `close` has not been called).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     pub fn is_open(&self) -> bool {
         self.with_state(|s| !s.closed).unwrap_or(false)
     }
 
-    /// Read `key` from `store`, resuming `on_result` with a `DbValueResult`
-    /// (`value: None` when the key is absent).
+    /// Reads `key` from `store` and invokes `on_result` with a `DbValueResult` (`value` is `None` if absent).
+    ///
+    /// # Arguments
+    ///
+    /// * `store` - Store string (for example `"Hello"`).
+    /// * `key` - Database key value (`DbValue`) (passed as `DbValue`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `Db::get` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `Db::get`.
     pub fn get(
         &self,
         store: AzString,
@@ -539,10 +549,17 @@ impl Db {
         .unwrap_or_else(|| value_error("the database is not open"))
     }
 
-    /// Write `value` under `key` in `store`. Fire-and-forget: the row lands in
-    /// the local store immediately (read-your-writes) and is marked dirty in
-    /// the oplog until the next successful push. Returns `false` for an
-    /// invalid store / key or a closed handle.
+    /// Writes `value` under `key` in `store` locally and queues it for sync. Returns `false` if the store, key, or handle is invalid.
+    ///
+    /// # Arguments
+    ///
+    /// * `store` - Store string (for example `"Hello"`).
+    /// * `key` - Database key value (`DbValue`) (passed as `DbValue`).
+    /// * `value` - Value parameter (`DbValue`, passed as `DbValue`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `set` succeeded or matched, or `false` otherwise.
     pub fn set(&self, store: AzString, key: DbValue, value: DbValue) -> bool {
         if !valid_store(store.as_str()) || key.is_null() {
             return false;
@@ -578,8 +595,17 @@ impl Db {
         ok
     }
 
-    /// Delete `key` from `store` (a tombstone that syncs like any other
-    /// write). Returns `false` for an invalid store / key or a closed handle.
+    /// Delete `key` from `store` (a tombstone that syncs like any other write). `false`
+    /// for an invalid store / key or a closed handle.
+    ///
+    /// # Arguments
+    ///
+    /// * `store` - Store string (for example `"Hello"`).
+    /// * `key` - Database key value (`DbValue`) (passed as `DbValue`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `remove` succeeded or matched, or `false` otherwise.
     pub fn remove(&self, store: AzString, key: DbValue) -> bool {
         if !valid_store(store.as_str()) || key.is_null() {
             return false;
@@ -615,9 +641,19 @@ impl Db {
         ok
     }
 
-    /// The rows of `store` whose key falls in `range`, in key order, at most
-    /// `limit` of them (`0` = no limit), resuming `on_result` with a
-    /// `DbRowsResult` whose grid has the two columns `key` and `value`.
+    /// Iterates up to `limit` rows (`0` for unlimited) in `store` within `range` in key order, invoking `on_result` with a `DbRowsResult`.
+    ///
+    /// # Arguments
+    ///
+    /// * `store` - Store string (for example `"Hello"`).
+    /// * `range` - Range parameter (`DbKeyRange`, passed as `DbKeyRange`).
+    /// * `limit` - Limit value as `u32` (for example `0` or `1`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `Db::iterate` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `Db::iterate`.
     pub fn iterate(
         &self,
         store: AzString,
@@ -658,9 +694,20 @@ impl Db {
         .unwrap_or_else(|| rows_error("the database is not open"))
     }
 
-    /// The rows of `store` whose `index` key falls in `range`, in index-key
-    /// order, at most `limit` (`0` = no limit); same result shape as
-    /// [`Self::iterate`].
+    /// Queries up to `limit` rows (`0` for unlimited) in `store` whose secondary `index` key falls within `range`, invoking `on_result` with a `DbRowsResult`.
+    ///
+    /// # Arguments
+    ///
+    /// * `store` - Store string (for example `"Hello"`).
+    /// * `index` - Index string (for example `"Hello"`).
+    /// * `range` - Range parameter (`DbKeyRange`, passed as `DbKeyRange`).
+    /// * `limit` - Limit value as `u32` (for example `0` or `1`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `Db::query_index` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `Db::query_index`.
     pub fn query_index(
         &self,
         store: AzString,
@@ -708,10 +755,17 @@ impl Db {
         .unwrap_or_else(|| rows_error("the database is not open"))
     }
 
-    /// Extend the local working set to cover `scope` and deliver a
-    /// `DbChangeResult` to `on_change` for every change inside it, local or
-    /// pulled, until the handle is closed. The returned id identifies the
-    /// subscription.
+    /// Subscribes to local and synced changes within `scope`, invoking `on_change` with a `DbChangeResult` until the handle closes.
+    ///
+    /// # Arguments
+    ///
+    /// * `scope` - Scope parameter (`DbScope`, passed as `DbScope`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_change` - Callback of type `ResumeCallback` invoked by `Db::subscribe` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `Db::subscribe`.
     pub fn subscribe(&self, scope: DbScope, data: RefAny, on_change: ResumeCallback) -> RequestId {
         let id = RequestId::unique();
         self.with_state(|s| {
@@ -725,10 +779,17 @@ impl Db {
         id
     }
 
-    /// Explicit sync point: push every dirty row to the backup endpoint, then
-    /// refresh the given (or the configured) scope from it, resuming
-    /// `on_result` with a `DbSyncStatusResult`. Offline leaves the writes
-    /// queued and reports `Queued`; it is not an error.
+    /// Pushes pending local writes to the remote sync endpoint, refreshes `scope`, and invokes `on_result` with a `DbSyncStatusResult`.
+    ///
+    /// # Arguments
+    ///
+    /// * `scope` - Optional `OptionDbScope` specifying scope (pass `None` to use the default or omit).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `Db::sync_now` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `Db::sync_now`.
     pub fn sync_now(
         &self,
         scope: OptionDbScope,
@@ -763,6 +824,10 @@ impl Db {
     }
 
     /// A snapshot of the sync state (poll getter).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `DbSyncStatus` value from `Db::sync_status`.
     pub fn sync_status(&self) -> DbSyncStatus {
         self.with_state(|s| {
             if s.closed {
@@ -790,8 +855,13 @@ impl Db {
         .unwrap_or_else(DbSyncStatus::disconnected)
     }
 
-    /// Deliver a `DbSyncStatusResult` to `on_status` after every sync until
-    /// the handle is closed.
+    /// Deliver a `DbSyncStatusResult` to `on_status` after every sync until the handle is
+    /// closed. Fires repeatedly.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_status` - Callback of type `ResumeCallback` invoked by `Db::set_on_sync_status` (`ResumeCallback` callback wrapper).
     pub fn set_on_sync_status(&mut self, data: RefAny, on_status: ResumeCallback) {
         self.with_state(|s| {
             s.status_subscriptions.push(StatusSubscription {
@@ -801,8 +871,13 @@ impl Db {
         });
     }
 
-    /// Install the merge function for `store` (used when its conflict policy
-    /// is `Merge`).
+    /// Install the merge function for `store` (used when its conflict policy is `Merge`).
+    ///
+    /// # Arguments
+    ///
+    /// * `store` - Store string (for example `"Hello"`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_merge` - Callback of type `DbMergeCallback` invoked by `Db::set_on_conflict` (`DbMergeCallback` callback wrapper).
     pub fn set_on_conflict(&mut self, store: AzString, data: RefAny, on_merge: DbMergeCallback) {
         self.with_state(|s| {
             s.merge_hooks.retain(|h| h.store.as_str() != store.as_str());
@@ -814,8 +889,8 @@ impl Db {
         });
     }
 
-    /// Close the store. Every clone of the handle sees `is_open() == false`
-    /// afterwards; subscriptions are dropped.
+    /// Close the store. Every clone of the handle sees `is_open() == false` afterwards;
+    /// subscriptions are dropped.
     pub fn close(&mut self) {
         self.with_state(|s| {
             s.closed = true;
@@ -882,9 +957,7 @@ fn announce_db_stub(what: &str) {
     });
 }
 
-// ============================================================================
 // turso engine
-// ============================================================================
 
 #[cfg(az_db_engine)]
 mod engine {
@@ -1480,9 +1553,7 @@ mod engine {
     }
 }
 
-// ============================================================================
 // Row-level oplog sync over HTTPS
-// ============================================================================
 
 #[cfg(az_db_engine)]
 mod sync {
@@ -2004,9 +2075,8 @@ mod tests {
         assert!(got.error.is_some());
     }
 
-    /// A backup sync (the app's Turso database) trusts what its config pins: a server whose
-    /// certificate comes from another authority is refused in the handshake, before the token
-    /// or a row leaves; its own root pinned, the request goes out.
+    /// Verifies backup sync rejects untrusted server certificates during the TLS handshake and
+    /// succeeds when the configured root certificate is pinned.
     #[cfg(feature = "http")]
     #[test]
     fn a_backup_sync_trusts_only_the_roots_its_config_pins() {

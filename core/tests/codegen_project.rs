@@ -1,10 +1,6 @@
-//! The project API (`azul_core::codegen::project`): ONE function family that
-//! combines the two generators - the DOM (markup / components → a render
-//! function or an app) and the CSS (a stylesheet → named styles) - on top of
-//! the component API (a component library is a file of render functions
-//! plus its registration). AzBuilder's Export > Code, its quick exports and
-//! "HTML → DOM (code)" are thin callers of it. Needs azul-core's `codegen`
-//! feature.
+//! Integration tests for `azul_core::codegen::project` (combining DOM, CSS,
+//! and component-library code generation across target languages; requires the
+//! `codegen` feature).
 
 use azul_core::{
     codegen::{
@@ -240,7 +236,7 @@ fn a_page_app_takes_its_body_and_every_style_block() {
     has(ui, "Dom::create_body()");
 }
 
-// ── HTML → DOM (code): pasted markup through the same family ──
+// Pasted HTML-to-DOM code generation
 
 #[test]
 fn pasted_html_with_a_style_block_becomes_a_render_function_with_its_css() {

@@ -95,7 +95,7 @@ use crate::{callbacks::CallbackInfo, widgets::chart::ChartColor};
 // ---- the cells ----
 
 /// A colour of a cell, as the program asked for it. The palette turns it
-/// into a colour ([`TerminalPalette::color_of`]).
+/// into a colour (`TerminalPalette::color_of`).
 // repr(C, u8) FFI enum (api.json): boxing the 4-byte RGB would change the C ABI and put a
 // heap pointer in every Copy cell colour.
 #[allow(variant_size_differences)]
@@ -140,6 +140,10 @@ pub struct TerminalStyle {
 
 impl TerminalStyle {
     /// The default ink on the default ground, no attributes.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TerminalStyle` instance ready for configuration or use.
     #[must_use]
     pub const fn create() -> Self {
         Self {
@@ -156,6 +160,15 @@ impl TerminalStyle {
     }
 
     /// `fg` on `bg`, no attributes.
+    ///
+    /// # Arguments
+    ///
+    /// * `fg` - Fg parameter (`TerminalColor`, passed as `TerminalColor`).
+    /// * `bg` - Bg parameter (`TerminalColor`, passed as `TerminalColor`).
+    ///
+    /// # Returns
+    ///
+    /// A new `TerminalStyle` instance initialized via `colored` (for example `TerminalStyle::colored(...)`).
     #[must_use]
     pub const fn colored(fg: TerminalColor, bg: TerminalColor) -> Self {
         let mut s = Self::create();
@@ -180,6 +193,16 @@ pub struct TerminalRun {
 
 impl TerminalRun {
     /// `text` covering `columns` columns, drawn in `style`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    /// * `columns` - Columns value as `u32` (for example `0` or `1`).
+    /// * `style` - Style parameter (`TerminalStyle`, passed as `TerminalStyle`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TerminalRun` instance ready for configuration or use.
     #[must_use]
     pub const fn create(text: AzString, columns: u32, style: TerminalStyle) -> Self {
         Self {
@@ -221,6 +244,14 @@ pub struct TerminalLine {
 
 impl TerminalLine {
     /// A row of `runs`.
+    ///
+    /// # Arguments
+    ///
+    /// * `runs` - Runs parameter (`TerminalRunVec`, passed as `TerminalRunVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TerminalLine` instance ready for configuration or use.
     #[must_use]
     pub const fn create(runs: TerminalRunVec) -> Self {
         Self {
@@ -230,6 +261,14 @@ impl TerminalLine {
     }
 
     /// A row of one run of plain `text` (one column per character).
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `TerminalLine` instance initialized via `plain` (for example `TerminalLine::plain(...)`).
     #[must_use]
     pub fn plain(text: AzString) -> Self {
         let columns = u32::try_from(text.as_str().chars().count()).unwrap_or(u32::MAX);
@@ -293,6 +332,15 @@ pub struct TerminalPoint {
 
 impl TerminalPoint {
     /// The cell at `line`, `column`.
+    ///
+    /// # Arguments
+    ///
+    /// * `line` - Line value as `u32` (for example `0` or `1`).
+    /// * `column` - Column value as `u32` (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TerminalPoint` instance ready for configuration or use.
     #[must_use]
     pub const fn create(line: u32, column: u32) -> Self {
         Self { line, column }
@@ -314,6 +362,15 @@ pub struct TerminalSelection {
 
 impl TerminalSelection {
     /// The cells from `start` to `end` in reading order (given in any order).
+    ///
+    /// # Arguments
+    ///
+    /// * `a` - A parameter (`TerminalPoint`, passed as `TerminalPoint`).
+    /// * `b` - B parameter (`TerminalPoint`, passed as `TerminalPoint`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TerminalSelection` instance ready for configuration or use.
     #[must_use]
     pub fn create(a: TerminalPoint, b: TerminalPoint) -> Self {
         let (start, end) = if a <= b { (a, b) } else { (b, a) };
@@ -325,6 +382,15 @@ impl TerminalSelection {
     }
 
     /// The rectangle between two corners (given in any order).
+    ///
+    /// # Arguments
+    ///
+    /// * `a` - A parameter (`TerminalPoint`, passed as `TerminalPoint`).
+    /// * `b` - B parameter (`TerminalPoint`, passed as `TerminalPoint`).
+    ///
+    /// # Returns
+    ///
+    /// A new `TerminalSelection` instance initialized via `create_block` (for example `TerminalSelection::create_block(...)`).
     #[must_use]
     pub fn create_block(a: TerminalPoint, b: TerminalPoint) -> Self {
         Self {
@@ -404,6 +470,16 @@ pub struct TerminalCursor {
 
 impl TerminalCursor {
     /// A `shape` cursor at `line`, `column` in view.
+    ///
+    /// # Arguments
+    ///
+    /// * `line` - Line value as `u32` (for example `0` or `1`).
+    /// * `column` - Column value as `u32` (for example `0` for the first item).
+    /// * `shape` - Shape parameter (`TerminalCursorShape`, passed as `TerminalCursorShape`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TerminalCursor` instance ready for configuration or use.
     #[must_use]
     pub const fn create(line: u32, column: u32, shape: TerminalCursorShape) -> Self {
         Self {
@@ -414,6 +490,10 @@ impl TerminalCursor {
     }
 
     /// No cursor.
+    ///
+    /// # Returns
+    ///
+    /// A new `TerminalCursor` instance initialized via `hidden` (for example `TerminalCursor::hidden(...)`).
     #[must_use]
     pub const fn hidden() -> Self {
         Self::create(0, 0, TerminalCursorShape::Hidden)
@@ -431,9 +511,9 @@ pub enum TerminalMouseMode {
     Off,
     /// Presses and releases, the wheel (`CSI ?1000h`).
     Click,
-    /// [`Self::Click`] and moves with a button held (`CSI ?1002h`).
+    /// `Click` and moves with a button held (`CSI ?1002h`).
     Drag,
-    /// [`Self::Click`] and every move (`CSI ?1003h`).
+    /// `Click` and every move (`CSI ?1003h`).
     Motion,
 }
 
@@ -450,8 +530,7 @@ pub enum TerminalMouseEncoding {
     Sgr,
 }
 
-/// The modes that change what the keys, the pointer and a paste send, as
-/// the program set them - and the one the USER sets (`alt_sends_escape`).
+/// Terminal input, pointer, focus, and paste modes configured by the guest program, plus user-configured `alt_sends_escape`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct TerminalModes {
@@ -479,6 +558,10 @@ pub struct TerminalModes {
 impl TerminalModes {
     /// A fresh terminal: no mouse reports, normal cursor keys, Alt sends
     /// escape everywhere but macOS (where Option types characters).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TerminalModes` instance ready for configuration or use.
     #[must_use]
     pub const fn create() -> Self {
         Self {
@@ -494,25 +577,21 @@ impl TerminalModes {
         }
     }
 
-    /// The bytes `key` with `modifiers` sends to the program; empty when the
-    /// key sends nothing of its own (a letter, a digit: its text comes as
-    /// typed text) or is the app's (anything with Cmd / the Windows key).
+    /// Encodes a non-text key press with `modifiers` into terminal escape bytes (returns empty for printable keys or OS/command shortcuts).
     #[must_use]
     pub fn encode_key(&self, key: VirtualKeyCode, modifiers: KeyModifiers) -> U8Vec {
         U8Vec::from_vec(key_bytes(self, key, modifiers).unwrap_or_default())
     }
 
     /// The bytes typed `text` sends: its UTF-8, the control characters left
-    /// out (they come from [`Self::encode_key`]).
+    /// out (they come from `encode_key`).
     #[must_use]
     pub fn encode_text(&self, text: AzString) -> U8Vec {
         let typed: String = text.as_str().chars().filter(|c| !c.is_control()).collect();
         U8Vec::from_vec(typed.into_bytes())
     }
 
-    /// The bytes a paste of `text` sends: bracketed when the program asked
-    /// for it (any ESC in the text dropped, so a paste cannot end the
-    /// bracket), otherwise every line break as a carriage return.
+    /// Encodes pasted `text` for the terminal (wrapping in bracketed-paste sequences with `ESC` stripped when enabled, or translating newlines to CR).
     #[must_use]
     pub fn encode_paste(&self, text: AzString) -> U8Vec {
         let text = text.as_str();
@@ -819,7 +898,7 @@ pub enum TerminalMouseButton {
     WheelUp,
     /// A wheel notch towards the user.
     WheelDown,
-    /// No button (a move with nothing held).
+    /// No mouse button pressed (pointer motion only).
     None,
 }
 
@@ -886,7 +965,15 @@ pub struct TerminalPalette {
 }
 
 impl TerminalPalette {
-    /// Every colour `c` (a starting point for a palette built in code).
+    /// Every color `c` (a starting point for a palette built in code).
+    ///
+    /// # Arguments
+    ///
+    /// * `c` - C parameter (`ChartColor`, passed as `ChartColor`).
+    ///
+    /// # Returns
+    ///
+    /// A new `TerminalPalette` instance initialized via `uniform` (for example `TerminalPalette::uniform(...)`).
     #[must_use]
     pub const fn uniform(c: ChartColor) -> Self {
         Self {
@@ -914,23 +1001,32 @@ impl TerminalPalette {
     }
 
     /// Flat's terminal: dark text on the page white by day, the desktop's
-    /// night console at night (Windows Terminal's Campbell colours) -
+    /// night console at night (Windows Terminal's Campbell colors) -
     /// `themes::flat::terminal_palette`.
+    ///
+    /// # Returns
+    ///
+    /// A new `TerminalPalette` instance initialized via `flat` (for example `TerminalPalette::flat(...)`).
     #[must_use]
     pub const fn flat() -> Self {
         crate::widgets::themes::flat::terminal_palette()
     }
 
-    /// Flora's "ink" terminal: the code panel's warm ink ground in both
-    /// modes (`--fl-code-bg #211F1B`, `--fl-code-fg #E4E1D6`; the dark
-    /// room `#141414` / `#E2E2E2` at night), the ANSI colours from Flora's
-    /// accent families - `themes::flora::terminal_palette`.
+    /// Returns Flora's ink terminal palette with ANSI colors matched to Flora accents.
+    ///
+    /// # Returns
+    ///
+    /// A new `TerminalPalette` instance initialized via `flora_ink` (for example `TerminalPalette::flora_ink(...)`).
     #[must_use]
     pub const fn flora_ink() -> Self {
         crate::widgets::themes::flora::terminal_palette()
     }
 
     /// The palette of the app theme the DOM is built for (flat or flora).
+    ///
+    /// # Returns
+    ///
+    /// A new `TerminalPalette` instance initialized via `of_app_theme` (for example `TerminalPalette::of_app_theme(...)`).
     #[must_use]
     pub fn of_app_theme() -> Self {
         match crate::widgets::themes::UiTheme::current() {
@@ -939,7 +1035,7 @@ impl TerminalPalette {
         }
     }
 
-    /// ANSI colour `index` (0..15; past 15 the last bright one).
+    /// ANSI color `index` (0..15; past 15 the last bright one).
     #[must_use]
     pub const fn ansi(&self, index: u8) -> ChartColor {
         match index {
@@ -962,7 +1058,7 @@ impl TerminalPalette {
         }
     }
 
-    /// The colour `color` is drawn in (`foreground` for the default ink,
+    /// The color `color` is drawn in (`foreground` for the default ink,
     /// `background` for the default ground).
     #[must_use]
     pub const fn color_of(&self, color: TerminalColor) -> ChartColor {
@@ -1071,14 +1167,34 @@ pub struct TerminalGridSize {
 
 impl TerminalGridSize {
     /// `columns` x `rows`.
+    ///
+    /// # Arguments
+    ///
+    /// * `columns` - Columns value as `u32` (for example `0` or `1`).
+    /// * `rows` - Rows value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TerminalGridSize` instance ready for configuration or use.
     #[must_use]
     pub const fn create(columns: u32, rows: u32) -> Self {
         Self { columns, rows }
     }
 
-    /// The grid a box of `width` x `height` px holds in cells of
-    /// `cell_width` x `line_height` px, at least 2 x 1 (what a terminal
-    /// engine accepts); 2 x 1 for a box that is not there yet.
+    /// Computes the cell grid dimensions fitting inside a `width` x `height` px box using `cell_width` x `line_height` px cells.
+    ///
+    /// - Clamped to at least `2 x 1` cells (also used when the layout box is not yet sized).
+    ///
+    /// # Arguments
+    ///
+    /// * `width` - Available container width in logical pixels (for example `320.0`).
+    /// * `height` - Available container height in logical pixels (for example `240.0`).
+    /// * `cell_width` - Width of a single character cell in logical pixels (for example `8.0`).
+    /// * `line_height` - Height of a single terminal row in logical pixels (for example `16.0`).
+    ///
+    /// # Returns
+    ///
+    /// A `TerminalGridSize` clamped to at least 2 columns by 1 row.
     #[must_use]
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // floored, saturating
     pub fn fitting(width: f32, height: f32, cell_width: f32, line_height: f32) -> Self {
@@ -1107,18 +1223,11 @@ pub struct TerminalScreen {
     pub selection: OptionTerminalSelection,
     /// The lines of scrollback above the screen.
     pub history: u32,
-    /// How far the view is scrolled up into them, in whole lines - the
-    /// display offset whose rows `lines` are (0 = at the bottom, following
-    /// the output; at most `history`).
+    /// Whole-line scrollback offset above the live bottom of the output (`0` = pinned to live output; at most `history`).
     pub scroll: u32,
-    /// How far those rows are slid up, a fraction of a line in `[0, 1)`:
-    /// the view scrolls by pixels, so it is `scroll - scroll_fraction`
-    /// lines up from the output in all (0 at the output, and for an app
-    /// that keeps whole lines).
+    /// Sub-line fractional scroll offset in `[0.0, 1.0)` for smooth pixel scrolling, yielding an effective offset of `scroll - scroll_fraction` lines (`0.0` at live bottom or when snapping to whole lines).
     pub scroll_fraction: f32,
-    /// The lines of output that came in below the view since it left the
-    /// output (0 while it follows, or for an app that does not count): the
-    /// view's follow button shows them.
+    /// Count of new output lines received below the viewport while scrolled up (`0` when following live output or uncounted), shown on the follow button.
     pub new_lines: u32,
     /// The cursor, in view.
     pub cursor: TerminalCursor,
@@ -1128,6 +1237,14 @@ pub struct TerminalScreen {
 
 impl TerminalScreen {
     /// A screen of `lines`, no scrollback, the cursor hidden.
+    ///
+    /// # Arguments
+    ///
+    /// * `lines` - Lines parameter (`TerminalLineVec`, passed as `TerminalLineVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TerminalScreen` instance ready for configuration or use.
     #[must_use]
     pub const fn create(lines: TerminalLineVec) -> Self {
         Self {
@@ -1144,14 +1261,16 @@ impl TerminalScreen {
     }
 
     /// No lines at all (no data callback, or it is not there).
+    ///
+    /// # Returns
+    ///
+    /// A new `TerminalScreen` instance initialized via `empty` (for example `TerminalScreen::empty(...)`).
     #[must_use]
     pub const fn empty() -> Self {
         Self::create(TerminalLineVec::from_const_slice(&[]))
     }
 
-    /// The selected text in view: the selected cells of every row, the rows
-    /// joined by a line break (none after a soft-wrapped row), the trailing
-    /// blanks of a row dropped.
+    /// Returns the currently selected text across visible rows, joining hard-wrapped lines with newlines and trimming trailing blank cells.
     #[must_use]
     pub fn selected_text(&self) -> AzString {
         let Some(selection) = self.selection.into_option() else {
@@ -1240,22 +1359,17 @@ pub enum TerminalSelectionKind {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum TerminalViewEventKind {
-    /// Bytes for the program ([`TerminalViewEvent::bytes`]): a key, typed
-    /// text, a paste, a pointer report, a focus report. Write them to the
-    /// PTY (and scroll to the bottom).
+    /// Input bytes in `TerminalViewEvent::bytes` (keystrokes, typed text, pastes, pointer/focus reports) ready to write to the PTY and scroll to bottom.
     #[default]
     Input,
-    /// Show the scrollback at display offset [`TerminalViewEvent::scroll`],
-    /// slid up by [`TerminalViewEvent::scroll_fraction`] of a line. The view
-    /// works it out from the screen it showed last: an engine whose offset
-    /// moved since (output that came in while the view was scrolled up -
-    /// the engine keeps what is in view) moves by the difference instead.
-    /// Display offset 0 with no slide is the output: follow it.
+    /// Scroll viewport to line offset `TerminalViewEvent::scroll` minus `scroll_fraction` (`0` with `0.0` resumes following live output).
+    ///
+    /// - Adjusts relative to the last displayed screen so scrollback remains anchored if new output shifted the engine offset in the meantime.
     Scroll,
-    /// A selection starts at [`TerminalViewEvent::point`]
-    /// ([`TerminalViewEvent::selection_kind`] says what it selects).
+    /// A selection starts at `TerminalViewEvent::point`
+    /// (`TerminalViewEvent::selection_kind` says what it selects).
     SelectStart,
-    /// The selection now ends at [`TerminalViewEvent::point`].
+    /// The selection now ends at `TerminalViewEvent::point`.
     SelectExtend,
     /// The selection gesture ended.
     SelectEnd,
@@ -1289,7 +1403,15 @@ pub struct TerminalViewEvent {
 }
 
 impl TerminalViewEvent {
-    /// A `kind` event, nothing else set.
+    /// Creates a `TerminalViewEvent` of `kind` with all remaining fields defaulted.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - Event discriminant specifying the terminal event.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TerminalViewEvent` instance ready for configuration or use.
     #[must_use]
     pub const fn create(kind: TerminalViewEventKind) -> Self {
         Self {
@@ -1304,6 +1426,14 @@ impl TerminalViewEvent {
     }
 
     /// An `Input` event of `bytes`.
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// A new `TerminalViewEvent` instance initialized via `input` (for example `TerminalViewEvent::input(...)`).
     #[must_use]
     pub fn input(bytes: U8Vec) -> Self {
         let mut e = Self::create(TerminalViewEventKind::Input);
@@ -1312,6 +1442,14 @@ impl TerminalViewEvent {
     }
 
     /// A `Scroll` event to display offset `scroll`.
+    ///
+    /// # Arguments
+    ///
+    /// * `scroll` - Scroll value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A new `TerminalViewEvent` instance initialized via `scrolled` (for example `TerminalViewEvent::scrolled(...)`).
     #[must_use]
     pub const fn scrolled(scroll: u32) -> Self {
         let mut e = Self::create(TerminalViewEventKind::Scroll);
@@ -1331,6 +1469,16 @@ impl TerminalViewEvent {
 // ---- callbacks ----
 
 /// Callback invoked for an action in the view.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `TerminalViewEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type TerminalViewOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, TerminalViewEvent) -> Update;
 impl_widget_callback!(
@@ -1354,7 +1502,16 @@ azul_core::impl_managed_callback! {
     extra_args:     [ event: TerminalViewEvent ],
 }
 
-/// The DATA callback: the screen, for the grid the view has room for.
+/// The data callback: the screen, for the grid the view has room for.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Callback input argument of type `TerminalGridSize` (passed as `TerminalGridSize`).
+///
+/// # Returns
+///
+/// `TerminalScreen` snapshot containing visible grid cells and cursor state for the requested terminal size.
 pub type TerminalViewDataSourceCallbackType =
     extern "C" fn(RefAny, TerminalGridSize) -> TerminalScreen;
 impl_widget_callback!(
@@ -1424,8 +1581,8 @@ pub struct TerminalView {
     pub font_size: f32,
     /// A row's height, px (0: 1.3 x the font size).
     pub line_height: f32,
-    /// The colours; `None`: the app theme's ([`TerminalPalette::flat`] /
-    /// [`TerminalPalette::flora_ink`]).
+    /// The colours; `None`: the app theme's (`TerminalPalette::flat` /
+    /// `TerminalPalette::flora_ink`).
     pub palette: OptionTerminalPalette,
 }
 
@@ -1436,8 +1593,12 @@ impl Default for TerminalView {
 }
 
 impl TerminalView {
-    /// A view at 13 px with the app theme's colours, no data until
-    /// [`Self::with_data_source`].
+    /// A view at 13 px with the app theme's colors, no data until
+    /// `with_data_source`.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TerminalView` instance ready for configuration or use.
     #[must_use]
     pub const fn create() -> Self {
         Self {
@@ -1451,8 +1612,12 @@ impl TerminalView {
         }
     }
 
-    /// Where the screen comes from: `callback(data, grid)` whenever the view
-    /// renders - the grid is the columns x rows it has room for.
+    /// Sets the render callback supplying cell content for the visible terminal grid dimensions.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TerminalViewDataSourceCallback` invoked by `TerminalView::set_data_source` (`TerminalViewDataSourceCallback` callback wrapper).
     pub fn set_data_source<C: Into<TerminalViewDataSourceCallback>>(
         &mut self,
         data: RefAny,
@@ -1465,7 +1630,16 @@ impl TerminalView {
         .into();
     }
 
-    /// [`Self::set_data_source`] for the builder chain.
+    /// Builder method for `set_data_source`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TerminalViewDataSourceCallback` invoked by `TerminalView::with_data_source` (`TerminalViewDataSourceCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TerminalView` with `data source` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_data_source<C: Into<TerminalViewDataSourceCallback>>(
         mut self,
@@ -1477,6 +1651,11 @@ impl TerminalView {
     }
 
     /// The callback that hears every action.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TerminalViewOnEventCallback` invoked by `TerminalView::set_on_event` (`TerminalViewOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<TerminalViewOnEventCallback>>(
         &mut self,
         data: RefAny,
@@ -1489,7 +1668,16 @@ impl TerminalView {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TerminalViewOnEventCallback` invoked by `TerminalView::with_on_event` (`TerminalViewOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TerminalView` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<TerminalViewOnEventCallback>>(
         mut self,
@@ -1500,12 +1688,12 @@ impl TerminalView {
         self
     }
 
-    /// The colours (a user's colour scheme).
+    /// The colors (a user's color scheme).
     pub const fn set_palette(&mut self, palette: TerminalPalette) {
         self.palette = OptionTerminalPalette::Some(palette);
     }
 
-    /// [`Self::set_palette`] for the builder chain.
+    /// Builder method for `set_palette`.
     #[must_use]
     pub const fn with_palette(mut self, palette: TerminalPalette) -> Self {
         self.set_palette(palette);
@@ -1517,7 +1705,7 @@ impl TerminalView {
         self.font_size = px;
     }
 
-    /// [`Self::set_font_size`] for the builder chain.
+    /// Builder method for `set_font_size`.
     #[must_use]
     pub const fn with_font_size(mut self, px: f32) -> Self {
         self.set_font_size(px);
@@ -1529,7 +1717,7 @@ impl TerminalView {
         self.line_height = px;
     }
 
-    /// [`Self::set_line_height`] for the builder chain.
+    /// Builder method for `set_line_height`.
     #[must_use]
     pub const fn with_line_height(mut self, px: f32) -> Self {
         self.set_line_height(px);
@@ -1541,7 +1729,7 @@ impl TerminalView {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -1553,7 +1741,7 @@ impl TerminalView {
         self.id = id;
     }
 
-    /// [`Self::set_id`] for the builder chain.
+    /// Builder method for `set_id`.
     #[must_use]
     pub fn with_id(mut self, id: AzString) -> Self {
         self.set_id(id);
@@ -2767,10 +2955,11 @@ extern "C" fn merge_terminal(mut new_data: RefAny, mut old_data: RefAny) -> RefA
 }
 
 impl TerminalView {
-    /// The view's DOM: a node that fills its container (`position:
-    /// absolute`, inset 0 - give the container `position: relative` and a
-    /// size) holding the keys, the pointer and the focus, and a
-    /// `VirtualView` in it that renders the rows the data callback gives.
+    /// Builds the terminal view DOM filling its positioned container (`VirtualView` renders rows from the data source).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `TerminalView::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let palette = self

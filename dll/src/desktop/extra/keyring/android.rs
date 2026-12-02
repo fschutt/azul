@@ -1,27 +1,17 @@
-//! Android Keystore keyring backend (JNI), to the model of `core/src/keyring.rs`.
+//! Android Keystore keyring backend (JNI), implementing `core/src/keyring.rs`.
 //!
-//! The Java helper `com.azul.keyring.AzulKeyring` (same Rust/Java split as `AzulBiometric` / `AzulGeolocation`) holds the
-//! storage: one Keystore key (or key pair) PER ENTRY, the ciphertext and a meta record (level, made when) in the app's
-//! preferences. What each protection level is on Android, and why it is enforced by hardware, is in that file's header.
+//! Storage lives in the Java helper `com.azul.keyring.AzulKeyring` (one Keystore key/pair per
+//! entry, ciphertext and metadata in app preferences).
 //!
-//! Three entry points:
-//!
-//! * [`request`], the asynchronous path of a user action (`CallbackInfo::keyring_store`, `keyring_store_protected`,
-//!   `keyring_get`, `keyring_unlock`, `keyring_delete`): `store(Activity, long handle, String key, String secret, int
-//!   protection, String reason, String cancel)`, `get(Activity, handle, key)`, `unlock(Activity, handle, key, reason,
-//!   cancel)`, `delete(Activity, handle, key)`. The Java side answers through `nativeOnKeyringResult(handle, code,
-//!   secretOrNull)` (a quiet op answers before it returns; an unlock answers from the BiometricPrompt on the UI thread),
-//!   which parks the result in the app's `KeyringChannels::results` (reached through `process_app`: a JNI entry point
-//!   carries no context).
-//! * [`blocking`], the statics a worker thread calls (`Keyring::get_blocking` and the quiet ones): a SYNCHRONOUS Java entry
-//!   `quiet(Activity, int op, String key, String secret) -> String[] {code, secret}`, never a sheet. A protected item answers
-//!   `WouldPrompt` (or `Invalidated`), and the ops that would show the sheet are answered `WouldPrompt` here too.
-//! * [`needs_prompt`] and [`support`], the quiet probes: `needsPrompt(Activity, String) -> int` (the order of `KeyringNeed`)
-//!   and `support(Activity, int) -> int` (the order of `KeyringSupport`).
-//!
-//! The result codes are the contract of the Java file: 0 Stored, 1 Deleted, 2 Retrieved (the secret in the string
-//! argument), 3 NotFound, 4 Denied, 5 Unavailable, 6 Error, 7 Cancelled, 8 Failed, 9 LockedOut, 10 NotEnrolled,
-//! 11 Invalidated, 12 WouldPrompt ([`result_of`], tested).
+//! Entry points:
+//! - [`request`]: asynchronous UI actions; Java replies via `nativeOnKeyringResult` on the UI
+//!   thread and parks results in `KeyringChannels::results`.
+//! - [`blocking`]: synchronous worker calls (`Keyring::get_blocking`, quiet ops) that never show
+//!   a prompt; protected items or prompt-requiring ops return `WouldPrompt` (or `Invalidated`).
+//! - [`needs_prompt`] and [`support`]: synchronous capability probes.
+//! - Result codes (`result_of`): 0 Stored, 1 Deleted, 2 Retrieved, 3 NotFound, 4 Denied,
+//!   5 Unavailable, 6 Error, 7 Cancelled, 8 Failed, 9 LockedOut, 10 NotEnrolled, 11 Invalidated,
+//!   12 WouldPrompt.
 
 #[cfg(target_os = "android")]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -188,13 +178,11 @@ pub fn request(req: &KeyringRequest, results: &SharedQueue<KeyringResult>) {
     let _ = (req, results);
 }
 
-/// A worker thread's call (`Keyring::get_blocking`, the quiet ones): answered here on the calling thread through the
-/// helper's synchronous entry, never through the Java callback and never with the user-check sheet. An op that would
-/// show the sheet (an `Unlock`, a protected `Store`) is `WouldPrompt`; so is a read of a protected item (the helper answers
-/// it), `Invalidated` when its key is gone.
+/// Executes a synchronous worker-thread keyring request without showing a prompt.
+/// Protected reads, protected stores, and `Unlock` return `WouldPrompt` (or `Invalidated` if key is missing).
 #[cfg(target_os = "android")]
 pub(super) fn blocking(req: &KeyringRequest, _interaction: Interaction) -> KeyringResult {
-    // The helper's op numbers: 0 read, 1 store (an UNPROTECTED item), 2 delete.
+    // Helper op codes: 0 = read, 1 = store (unprotected), 2 = delete.
     let (op, key, secret) = match req {
         KeyringRequest::Get { key } => (0, key, None),
         KeyringRequest::Store {
@@ -306,7 +294,7 @@ fn attach<R>(f: impl FnOnce(&mut jni::JNIEnv, jni::objects::JObject) -> Option<R
     f(&mut env, activity)
 }
 
-// ───────── JNI inbound: Java → Rust ─────────────────────────────────
+// JNI inbound: Java -> Rust
 
 /// Receives a result from `AzulKeyring` (codes: see the module doc). Drops results whose `handle` doesn't match the live op.
 #[cfg(target_os = "android")]

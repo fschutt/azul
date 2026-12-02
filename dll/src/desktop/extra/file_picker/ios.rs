@@ -1,28 +1,14 @@
-//! iOS file picker via `UIDocumentPickerViewController`.
+//! iOS file and directory picker via `UIDocumentPickerViewController`.
 //!
-//! Flow:
-//! 1. `dispatch_open_file` parks the caller's `FilePickerHandle` clone in the App's own registry
-//!    (`AppServices::pickers`) under a fresh request ID.
-//! 2. We build a `[UTType]` filter array, alloc the picker `[[UIDocumentPickerViewController alloc]
-//!    initForOpeningContentTypes:asCopy:YES]` (iOS 14+; `asCopy:YES` copies the file into the app's
-//!    tmp sandbox so the caller gets a regular `file://` URL with no security-scoped bracketing
-//!    required).
-//! 3. We alloc an `AzulDocumentPickerDelegate` NSObject (registered once via
-//!    `objc::declare::ClassDecl`, same pattern as `AzulGestureTarget`), set its `requestID` ivar,
-//!    and attach it to the picker via `objc_setAssociatedObject` (so the picker retains the
-//!    delegate for its lifetime — UIKit doesn't retain delegates itself).
-//! 4. Present from the key window's root view controller.
-//! 5. Two delegate selectors read `requestID` back out, take the handle out of the registry,
-//!    write the status, and remove the entry.
+//! Uses `initForOpeningContentTypes:asCopy:YES` (iOS 14+) for files so selections are copied
+//! into the app's tmp sandbox (avoiding security-scoped URL bracketing), and `asCopy:NO` for
+//! directories. Attaches an `AzulDocumentPickerDelegate` via `objc_setAssociatedObject` because
+//! UIKit delegate properties are weak.
+//! A request on the screen is parked in the App's own registry (`AppServices::pickers`) under an id the delegate reads back
+//! from its `requestID` ivar.
 //!
-//! `Info.plist` keys are *not* needed for the picker itself — it runs
-//! out-of-process and grants the app per-URL read access via the OS.
-//! Optional keys for surfacing files this app owns in Files.app:
-//! - `LSSupportsOpeningDocumentsInPlace = YES`
-//! - `UIFileSharingEnabled = YES`
-//!
-//! Save/directory dispatchers remain stubs in this tick — the open-file
-//! path is what AzulPaint (P2) and AzulDoc (P5) need.
+//! `Info.plist` keys are not needed for the out-of-process picker itself; optional keys for
+//! Files.app visibility: `LSSupportsOpeningDocumentsInPlace = YES`, `UIFileSharingEnabled = YES`.
 
 #![allow(non_snake_case)]
 
@@ -107,13 +93,8 @@ fn clean_scratch(scratch: Option<&std::path::Path>) {
 #[cfg(target_os = "ios")]
 const NOT_TRACKABLE: &str = "too many pickers are waiting for an answer (or the app has not started its services): finish or cancel one first";
 
-/// `+[UTType typeWithIdentifier:]` for a uniform type identifier; null when the framework has no
-/// such type (or is not loaded).
-///
-/// `UTType`'s well-known types are Objective-C global constants (`UTTypePNG`, `UTTypeData`,
-/// `UTTypeFolder`), NOT class methods: `+[UTType png]`, `+[UTType data]` and `+[UTType folder]`
-/// do not exist, and this file sent them (`performSelector:` with a selector registered from
-/// `"png\0"`, which panics before it is sent) - so every use of the picker aborted.
+/// Returns `+[UTType typeWithIdentifier:]`, or null when unavailable.
+/// Well-known `UTType` values are Objective-C global constants, not class methods.
 #[cfg(target_os = "ios")]
 unsafe fn ut_type_with_identifier(identifier: &str) -> *mut Object {
     let Some(cls) = Class::get("UTType") else {
@@ -124,8 +105,7 @@ unsafe fn ut_type_with_identifier(identifier: &str) -> *mut Object {
 }
 
 /// Convert a filter descriptor (e.g. "*.png", "png", "image/png") into a `UTType *`
-/// ([`uti_query_for_descriptor`] decides how to ask). Returns null for descriptors that map to
-/// nothing.
+/// (`uti_query_for_descriptor` selects the query kind), or null if unmapped.
 #[cfg(target_os = "ios")]
 unsafe fn ut_type_for_descriptor(descriptor: &str) -> *mut Object {
     use crate::desktop::shell2::common::ios_logic::{uti_query_for_descriptor, UtiQuery};
@@ -214,7 +194,7 @@ unsafe fn build_uttype_array(filter_descriptors: &OptionStringVec) -> *mut Objec
     arr
 }
 
-// ───── Delegate class ──────────────────────────────────────────────────
+// Objective-C delegate callbacks.
 
 #[cfg(target_os = "ios")]
 extern "C" fn document_picker_did_pick(
@@ -259,11 +239,8 @@ extern "C" fn document_picker_did_pick(
         let mut paths: Vec<AzString> = Vec::with_capacity(count);
         for i in 0..count {
             let url: *mut Object = msg_send![urls, objectAtIndex: i];
-            // A URL picked IN PLACE (`asCopy:NO`: the directory picker) is security-scoped: it can
-            // only be read between `startAccessingSecurityScopedResource` and the matching stop.
-            // The caller gets a bare path, so the access is started here and kept for the life of
-            // the process (what an app that keeps a folder open wants); for a copy in the app's
-            // own tmp (`asCopy:YES`) the call answers NO and changes nothing.
+            // Directory URLs picked in place (`asCopy:NO`) are security-scoped; retain access for the
+            // process lifetime since callers receive bare paths. For tmp copies (`asCopy:YES`), this is a no-op.
             if !url.is_null() {
                 let _started: bool = msg_send![url, startAccessingSecurityScopedResource];
                 if folder {
@@ -365,9 +342,8 @@ unsafe fn key_root_view_controller() -> *mut Object {
     root
 }
 
-/// objc_setAssociatedObject — attach `delegate` to `picker` so the picker
-/// retains it for its lifetime (UIKit delegate properties are weak).
-/// `OBJC_ASSOCIATION_RETAIN_NONATOMIC = 1`.
+/// Attach `delegate` strongly to `picker` via `objc_setAssociatedObject`
+/// (`OBJC_ASSOCIATION_RETAIN_NONATOMIC = 1`), since UIKit delegate properties are weak.
 #[cfg(target_os = "ios")]
 unsafe fn associate_strong(picker: *mut Object, delegate: *mut Object) {
     extern "C" {
@@ -383,7 +359,7 @@ unsafe fn associate_strong(picker: *mut Object, delegate: *mut Object) {
     objc_setAssociatedObject(picker, &KEY as *const u8 as *const c_void, delegate, 1);
 }
 
-// ───── Public entry points ────────────────────────────────────────────
+// Public entry points
 
 #[cfg(target_os = "ios")]
 pub fn dispatch_open_file(
@@ -466,9 +442,9 @@ pub fn dispatch_open_file(
     handle.set_status(FilePickerStatus::Cancelled);
 }
 
-/// Export: the bytes are written to a file named `suggested_name` in a folder of the app's temporary directory, and the export picker
-/// (`UIDocumentPickerViewController initForExportingURLs:asCopy:YES`) copies that file to the place the person chooses; the answer is
-/// the name it was saved under, after the copy. The temporary file is removed when the picker is done, whatever the person did.
+/// Export: the bytes go to a file in the app's temporary folder and the export picker (`initForExportingURLs:asCopy:YES`)
+/// copies it to the place the person chooses; the answer is the saved name, given after the copy. The temporary file is removed
+/// when the picker is done, whatever the person did.
 #[cfg(target_os = "ios")]
 pub fn dispatch_export(handle: FilePickerHandle, suggested_name: AzString, _mime: AzString, bytes: azul_css::U8Vec) {
     use azul_layout::managers::{share::sanitize_display_name, share_area::new_token};
@@ -537,10 +513,8 @@ pub fn dispatch_export(handle: FilePickerHandle, _suggested_name: AzString, _mim
     handle.set_status(FilePickerStatus::Cancelled);
 }
 
-/// Directory picker via `UIDocumentPickerViewController
-/// initForOpeningContentTypes:[UTTypeFolder] asCopy:NO`. Reuses the same
-/// delegate + `nativeOnResult` readback as the open-file path; the
-/// delegate reports the chosen folder's `url.path`.
+/// Directory picker via `UIDocumentPickerViewController initForOpeningContentTypes:[UTTypeFolder] asCopy:NO`.
+/// Reports the chosen folder's `url.path` through the shared delegate.
 #[cfg(target_os = "ios")]
 pub fn dispatch_open_directory(
     handle: FilePickerHandle,
@@ -563,8 +537,8 @@ pub fn dispatch_open_directory(
         }
 
         // Single-element `[UTType folder]` content-type array. `asCopy:NO`
-        // because a directory is opened in place — the returned URL is
-        // security-scoped; the delegate starts the access (the caller only gets a path).
+        // opens a directory in place -- the returned URL is security-scoped;
+        // the delegate starts access while the caller receives only a path.
         let folder_t = ut_type_with_identifier(crate::desktop::shell2::common::ios_logic::UTI_FOLDER);
         let arr_cls = class!(NSArray);
         let types_array: *mut Object = if folder_t.is_null() {

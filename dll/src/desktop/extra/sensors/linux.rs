@@ -1,37 +1,13 @@
-//! Linux motion-sensor backend - industrial I/O (iio) via sysfs.
+//! Linux motion-sensor backend reading industrial I/O (IIO) devices from `/sys/bus/iio/devices/`.
 //!
-//! Reads `/sys/bus/iio/devices/iio:deviceN/in_{accel,anglvel,magn}_{x,y,z}_raw`
-//! (scaled by the channel's `in_<type>_scale`) once per [`poll`], pushing each
-//! present sensor's reading into azul-layout's channel - the same channel the
-//! CoreMotion / Android backends feed.
+//! Pure sysfs file reads (no system libraries or dlopen); returns silently when no IIO sensors
+//! exist. Converts IIO ABI units to `azul-core` units (`units.rs`): magnetometer Gauss -> uT,
+//! pressure kPa -> hPa, proximity meters -> cm, hinge angle radians -> degrees (accel m/s^2 and
+//! gyro rad/s pass through unchanged).
 //!
-//! Pure sysfs file reads: no system library, no dlopen, so it cross-compiles
-//! anywhere, and it gracefully reads nothing when the machine has no iio motion
-//! sensors (most desktops; common on laptops / tablets / SBCs with an IMU).
-//!
-//! Units follow the iio ABI, and the ABI's units are NOT azul-core's for half
-//! of these: accelerometer m/s^2 and gyroscope rad/s pass through, but the
-//! magnetometer is Gauss (-> microtesla), pressure is KILOpascals (-> hPa),
-//! proximity is METRES (-> cm) and the hinge angle is RADIANS (-> degrees).
-//! Every one of those conversions lives in `units.rs` with a test, because a
-//! missed factor of ten produces a number that still looks like a reading.
-//!
-//! # The channel names come from the kernel's own ABI document
-//!
-//! `Documentation/ABI/testing/sysfs-bus-iio`, not from memory: the fused
-//! channels are spelled inconsistently enough that guessing produces files
-//! that simply never exist, which is indistinguishable from a machine without
-//! the sensor. `in_gravity_x_raw` but `in_accel_linear_x_raw` (a MODIFIER on
-//! the accelerometer, not a channel of its own); `in_steps_input` with no
-//! `_raw` sibling; `in_angl_raw` for the hinge.
-//!
-//! # `_input` versus `_raw`
-//!
-//! The ABI offers both for the scalar channels: `_input` is already in the
-//! documented unit, `_raw` needs multiplying by `_scale`. Drivers ship one or
-//! the other and rarely both, so [`read_scalar`] tries `_input` first and falls
-//! back - preferring `_raw` would silently apply a scale to an
-//! already-scaled value.
+//! Channel names follow `Documentation/ABI/testing/sysfs-bus-iio` (e.g., `in_gravity_x_raw`,
+//! `in_accel_linear_x_raw`, `in_steps_input`, `in_angl_raw`). Scalar reads prefer `_input` over
+//! `_raw * _scale` to avoid double-scaling already-converted values.
 
 use std::{
     fs,
@@ -58,9 +34,7 @@ pub fn poll(channel: &SensorChannel) {
             return;
         }
         Err(e) => {
-            // The subsystem EXISTS but cannot be read (EACCES etc.) — an IMU
-            // may be present and silently unreadable. This runs per frame, so
-            // say it once.
+            // Subsystem exists but is unreadable (e.g., EACCES); warn once per process.
             static UNREADABLE: std::sync::Once = std::sync::Once::new();
             UNREADABLE.call_once(|| {
                 crate::plog_warn!(
@@ -85,17 +59,11 @@ pub fn poll(channel: &SensorChannel) {
             channel.push_reading(r);
         }
 
-        // The FUSED channels (8e-i-a). The ledger's note said "Linux and
-        // Windows have no fused-sensor concept at all outside of tablets" -
-        // which is true about the HARDWARE and not about the ABI: iio has had
-        // dedicated gravity, linear-acceleration and rotation channels for
-        // years, and a machine without the hardware simply has no such files,
-        // which is the same no-op every other channel here already gets.
+        // Fused IIO channels (gravity, linear acceleration, rotation); absent files are skipped.
         if let Some(r) = read_axes(&dev, "in_gravity", SensorKind::Gravity, now_ms) {
             channel.push_reading(r);
         }
-        // A MODIFIER on the accelerometer, not a channel of its own - hence
-        // `in_accel_linear_x_raw` and not `in_linear_accel_x_raw`.
+        // Linear acceleration is an accelerometer modifier (`in_accel_linear_x_raw`).
         if let Some(r) = read_axes(
             &dev,
             "in_accel_linear",
@@ -108,8 +76,7 @@ pub fn poll(channel: &SensorChannel) {
             channel.push_reading(r);
         }
 
-        // The SCALAR channels. Each carries its value in `x` and leaves
-        // `y`/`z` at zero, as `SensorKind` specifies.
+        // Scalar channels store their value in `x` with `y`/`z` set to zero.
         for (prefix, kind, convert) in [
             (
                 "in_illuminance",
@@ -141,9 +108,7 @@ pub fn poll(channel: &SensorChannel) {
                     z: 0.0,
                     timestamp_ms: now_ms,
                 });
-                // The typed answer too (8e-i-a-i/ii): iio proximity is a
-                // distance in METRES once scaled, so it is a ranging reading
-                // in its native unit - no verdict is invented for it.
+                // IIO proximity reports distance in meters once scaled; forward directly without inventing a threshold.
                 if kind == SensorKind::Proximity {
                     use azul_core::sensors::{DistanceUnit, Proximity, ProximityDistance};
                     channel.push_proximity(Proximity::Distance(
@@ -158,17 +123,9 @@ pub fn poll(channel: &SensorChannel) {
     }
 }
 
-/// Read a scalar iio channel: `<prefix>_input` if the driver publishes one,
-/// otherwise `<prefix>_raw * <prefix>_scale`.
-///
-/// `_input` FIRST and not last. Both spellings exist and a driver ships one or
-/// the other; reading `_raw` when an `_input` is present and then applying the
-/// scale would multiply an already-converted value, which for a barometer
-/// turns 1013 hPa into something that still looks like a pressure.
-///
-/// Step counters are the reason the `_scale` is optional rather than required:
-/// the ABI gives `in_steps_input` with no scale at all, because a count has no
-/// unit to scale into.
+/// Reads a scalar IIO channel, preferring `<prefix>_input` before falling back to
+/// `(<prefix>_raw + offset) * scale` so already-converted `_input` values are never double-scaled
+/// (`_scale` is optional for unitless counters like `in_steps_input`).
 fn read_scalar(dev: &Path, prefix: &str) -> Option<f32> {
     if let Some(v) = read_f32(&dev.join(format!("{prefix}_input"))) {
         return Some(v);
@@ -176,22 +133,14 @@ fn read_scalar(dev: &Path, prefix: &str) -> Option<f32> {
     let raw = read_f32(&dev.join(format!("{prefix}_raw")))?;
     let scale = read_f32(&dev.join(format!("{prefix}_scale"))).unwrap_or(1.0);
     let offset = read_f32(&dev.join(format!("{prefix}_offset"))).unwrap_or(0.0);
-    // The ABI's formula is `(raw + offset) * scale`, and the offset is applied
-    // BEFORE the scale. Dropping it is usually harmless and is not for a
-    // barometer, where the offset carries the sensor's calibration.
+    // Apply `_offset` before `_scale` per the IIO ABI (critical for barometer calibration).
     Some((raw + offset) * scale)
 }
 
-/// Read the fused orientation quaternion.
+/// Reads the fused orientation quaternion from `in_rot_quaternion_raw` (`x y z w` multi-value file).
 ///
-/// ONE FILE HOLDING FOUR NUMBERS: the driver implements `read_raw_multi`, so
-/// `in_rot_quaternion_raw` prints `x y z w` space-separated. A plain parse of
-/// that string fails, which would read as "this device has no rotation sensor"
-/// - see `units::parse_multi_value`.
-///
-/// `SensorKind::RotationVector` carries the VECTOR PART in x/y/z and drops
-/// `w`, which is the same shape Android's `TYPE_ROTATION_VECTOR` reports and
-/// is recoverable: for a unit quaternion `w = sqrt(1 - x^2 - y^2 - z^2)`.
+/// Stores the vector part `(x, y, z)` in `SensorKind::RotationVector` (matching Android
+/// `TYPE_ROTATION_VECTOR`; `w` is recoverable via `sqrt(1 - x^2 - y^2 - z^2)`).
 fn read_quaternion(dev: &Path, now_ms: u64) -> Option<SensorReading> {
     let text = fs::read_to_string(dev.join("in_rot_quaternion_raw")).ok()?;
     let parts = units::parse_multi_value(&text);

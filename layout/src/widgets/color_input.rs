@@ -43,22 +43,15 @@ use crate::callbacks::{Callback, CallbackInfo};
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct ColorInput {
+    /// Wrapped color value, dialog title, and value-change callback.
     pub color_input_state: ColorInputStateWrapper,
-    /// The swatch's CSS, or `None` for "no opinion" — in which case the widget's
-    /// default applies.
+    /// CSS properties for the color swatch.
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// - `None` applies the widget's default style; `Some(empty)` applies no CSS properties.
     pub style: OptionCssPropertyWithConditionsVec,
-    /// What this control is CALLED, for assistive technology.
-    ///
-    /// Carried by the WIDGET so it knows at build time whether it was named;
-    /// forwarded into the accessibility declaration it already builds.
+    /// Accessible name forwarded to the widget's accessibility node at build time.
     pub accessibility_name: OptionString,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Explicit widget theme (`with_theme`), or `None` to follow the app theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
@@ -139,6 +132,16 @@ pub(crate) const GRIP_HANDLE_CSS: &str =
      (prefers-color-scheme: dark) { background: system:separator; }";
 
 /// Callback function type invoked when the color input value changes.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `ColorInputState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ColorInputOnValueChangeCallbackType =
     extern "C" fn(RefAny, CallbackInfo, ColorInputState) -> Update;
 impl_widget_callback!(
@@ -173,12 +176,15 @@ azul_core::impl_managed_callback! {
     extra_args:     [ state: ColorInputState ],
 }
 
-/// Wrapper around [`ColorInputState`] that includes a title and an optional value-change callback.
+/// Wrapper around `ColorInputState` that includes a title and an optional value-change callback.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd)]
 #[repr(C)]
 pub struct ColorInputStateWrapper {
+    /// Current inner widget state struct passed to `ColorInputState` callbacks.
     pub inner: ColorInputState,
+    /// Dialog title displayed when opening the OS color picker.
     pub title: AzString,
+    /// Optional callback invoked when the user chooses a new color.
     pub on_value_change: OptionColorInputOnValueChange,
 }
 
@@ -192,10 +198,11 @@ impl Default for ColorInputStateWrapper {
     }
 }
 
-/// Holds the current color value of a [`ColorInput`] widget.
+/// Holds the current color value of a `ColorInput` widget.
 #[derive(Copy, Debug, Clone, PartialEq, PartialOrd, Ord, Eq, Hash)]
 #[repr(C)]
 pub struct ColorInputState {
+    /// Currently selected RGBA `ColorU` value.
     pub color: ColorU,
 }
 
@@ -242,6 +249,7 @@ const PLANE_WIDTH: f32 = 216.0;
 const PLANE_HEIGHT: f32 = 150.0;
 
 impl ColorInput {
+    /// Creates a new `ColorInput` displaying the given color.
     /// Name this control for assistive technology.
     #[must_use]
     pub fn with_accessibility_name<S: Into<AzString>>(mut self, name: S) -> Self {
@@ -250,6 +258,14 @@ impl ColorInput {
     }
 
     /// Creates a new `ColorInput` displaying the given color.
+    ///
+    /// # Arguments
+    ///
+    /// * `color` - RGBA color value (for example `ColorU::rgb(52, 120, 246)`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ColorInput` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub fn create(color: ColorU) -> Self {
@@ -264,14 +280,13 @@ impl ColorInput {
         }
     }
 
-    /// Pin the widget theme: the input keeps this look whatever the app
-    /// theme is. Unset (`None`), it follows the app theme.
+    /// Sets the widget theme (uses the default UI theme when unset).
     #[inline]
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
@@ -293,6 +308,11 @@ impl ColorInput {
     }
 
     /// Sets the callback invoked when the color value changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ColorInputOnValueChangeCallback` invoked by `ColorInput::set_on_value_change` (`ColorInputOnValueChangeCallback` callback wrapper).
     #[inline]
     pub fn set_on_value_change<I: Into<ColorInputOnValueChangeCallback>>(
         &mut self,
@@ -307,6 +327,15 @@ impl ColorInput {
     }
 
     /// Builder-style method to set the value-change callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ColorInputOnValueChangeCallback` invoked by `ColorInput::with_on_value_change` (`ColorInputOnValueChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ColorInput` with `on value change` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_value_change<C: Into<ColorInputOnValueChangeCallback>>(
@@ -327,14 +356,11 @@ impl ColorInput {
         s
     }
 
-    /// Converts this `ColorInput` into a styled [`Dom`]: the swatch, with the
-    /// picker popup attached as its (closed) transient child. The popup node
-    /// has no child: the picker's panel is built when the engine shows the
-    /// popup ([`picker_content`], A3-solver-34), so an input whose picker is
-    /// closed is two nodes, not its panel's fifty. The look comes
-    /// from the theme module (`themes::flat::color_input` /
-    /// `themes::flora::color_input`); `None` carries both
-    /// looks, each in its `@theme(<name>)` block, and the app theme picks.
+    /// Converts this `ColorInput` into a styled `Dom` node with a click callback.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `ColorInput::dom`.
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {

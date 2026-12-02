@@ -1,22 +1,10 @@
-//! Windows file drag-and-drop via the OLE `IDropTarget` COM interface.
+//! Windows file drag-and-drop via OLE `IDropTarget`.
 //!
-//! This replaces the legacy `DragAcceptFiles` / `WM_DROPFILES` path (which only
-//! delivered the final *drop*, no hover). `IDropTarget` gives us the full
-//! sequence — `DragEnter`/`DragOver` (hover), `DragLeave` (cancel) and `Drop` —
-//! which maps onto the cross-platform `FileDropManager`
-//! (`set_hovered_file`/`set_dropped_file`) exactly like the macOS
-//! `NSDraggingDestination` delegate (item 1).
-//!
-//! Flow:
-//!   - `register_drag_drop(hwnd)` (run loop, after the window is in the global registry) calls
-//!     `OleInitialize` once + `RegisterDragDrop`.
-//!   - `revoke_drag_drop(hwnd)` (`WM_DESTROY`, before the HWND dies) calls `RevokeDragDrop`.
-//!   - The COM methods resolve the `Win32Window` from the HWND via the registry, call the matching
-//!     `handle_file_*` method, then route the result through `route_main_window_result` so a
-//!     callback-driven restyle repaints.
-//!
-//! The `windows` crate is metadata-only, so this whole module cross-compiles
-//! cleanly from a non-Windows host (`--target x86_64-pc-windows-msvc`).
+//! Delivers `DragEnter`/`DragOver` (hover), `DragLeave` (cancel), and `Drop` into
+//! `FileDropManager` and `route_main_window_result` (unlike `DragAcceptFiles`/`WM_DROPFILES`):
+//! - `register_drag_drop(hwnd)`: initializes STA OLE and registers `IDropTarget` after window registration.
+//! - `revoke_drag_drop(hwnd)`: revokes registration on `WM_DESTROY` while the `HWND` is valid.
+//! Uses metadata-only `windows` bindings so cross-compilation works from non-Windows hosts.
 
 use std::sync::Once;
 
@@ -38,18 +26,12 @@ use windows::{
 
 use super::{dlopen, registry, Win32Window};
 
-/// Ensure the calling thread is OLE-initialised into an STA exactly once.
-///
-/// `RegisterDragDrop` requires an STA — using `CoInitialize`(Ex) with MTA, or
-/// not initialising at all, makes it fail with `E_OUTOFMEMORY`. The toast
-/// activator's `CoRegisterClassObject` (`desktop::notifications`) wants the
-/// same apartment: in an STA, COM delivers `Activate` on this thread through
-/// its message loop.
+/// Ensures the calling thread is OLE-initialized as an STA once (`RegisterDragDrop` fails with
+/// `E_OUTOFMEMORY` on uninitialized or MTA threads, and toast `CoRegisterClassObject` also needs STA).
 pub(crate) fn ensure_ole_initialized() {
     static OLE_INIT: Once = Once::new();
     OLE_INIT.call_once(|| unsafe {
-        // `None` reserved arg. Ignore the HRESULT: `S_FALSE` means already
-        // initialised on this thread, which is fine.
+        // `None` reserved arg. Ignore HRESULT: `S_FALSE` means already initialized on this thread.
         let _ = OleInitialize(None);
     });
 }
@@ -158,8 +140,7 @@ impl IDropTarget_Impl for FileDropTarget_Impl {
         let paths = pdataobj.as_ref().map(extract_paths).unwrap_or_default();
         let accept = !paths.is_empty();
         if accept {
-            // MWA-B7: forward the drag location (screen px) — it is the only
-            // fresh position during an OS drag.
+            // Forward drag coordinates (screen px) since OS drags do not emit cursor move events.
             with_window(self.hwnd, |w| {
                 w.handle_file_drag_entered(paths, (pt.x, pt.y))
             });
@@ -182,9 +163,7 @@ impl IDropTarget_Impl for FileDropTarget_Impl {
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
-        // Hover state is already set from DragEnter; MWA-B7: refresh the
-        // position + hit test so HoveredFile re-targets the node under the
-        // drag as it moves (this arm previously did nothing positional).
+        // Refresh drag position and hit test so `HoveredFile` tracks the node under the cursor.
         with_window(self.hwnd, |w| w.handle_file_drag_moved((pt.x, pt.y)));
         if !pdweffect.is_null() {
             unsafe {

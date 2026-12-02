@@ -1,17 +1,8 @@
-//! One element of markup -> one DOM node: the BUILTIN RENDERERS.
+//! Built-in XML/HTML/SVG element-to-`NodeData` renderers ([`render_element`], [`child_role`]).
 //!
-//! An element's tag names its component in the [`ComponentMap`] (`div` is
-//! `builtin:div`, `svg:rect` is `builtin:rect`). A builtin component's
-//! renderer is a Rust function here: it creates the node and lands the
-//! element's attributes on it - the ones every node carries (`id`, `class`,
-//! `href`, `style` ...) and the ones its kind reads (an `<svg>`'s `viewBox`, a
-//! shape's geometry and paint, an `<img>`'s `src`).
-//!
-//! Every XML -> DOM builder - core's tree walker ([`super::str_to_dom_unstyled`]),
-//! core's arena walker ([`super::str_to_dom`]) and layout's streaming document
-//! loader - instantiates its elements with [`render_element`] and nowhere else,
-//! and asks [`child_role`] what a child element contributes. The builders only
-//! walk the markup.
+//! Shared by `azul_core::xml` walkers ([`super::str_to_dom`], [`super::str_to_dom_unstyled`])
+//! and `azul-layout`'s streaming document loader to create nodes and apply common attributes,
+//! presentational hints, component arguments, and SVG geometry/paint properties.
 
 #[cfg(not(feature = "std"))]
 use crate::float_math::FloatMath as _;
@@ -57,11 +48,8 @@ pub struct Element<'a> {
     pub font_faces: &'a [FontFace],
 }
 
-/// An `@font-face` of a stylesheet in markup: the family name it declares and
-/// its font, made from its `src` by the loader ([`FontSourceFn`]).
-///
-/// SCOPED to the element whose stylesheet declares it (an `<svg>`): two pages'
-/// `F1`s are two fonts.
+/// Resolved `@font-face` declaration scoped to its owning markup element (e.g. an `<svg>`),
+/// loaded from its `src` via [`FontSourceFn`].
 #[derive(Debug, Clone)]
 pub struct FontFace {
     pub family: String,
@@ -100,11 +88,8 @@ impl FontScope<'_> {
     }
 }
 
-/// The `@font-face` rules of a stylesheet's text, as `(family, src)`: the
-/// family name unquoted, `src`'s first `url(...)` (unquoted).
-///
-/// A rule without either is skipped. Read here because the CSS parser drops
-/// at-rules it does not apply; a `data:` URL's `;` and `,` stay inside it.
+/// Extracts `(family, src)` pairs from `@font-face` rules in CSS text (unquoted family name
+/// and first `url(...)`, preserving `;` and `,` inside `data:` URIs).
 #[must_use]
 pub fn font_face_rules(css: &str) -> Vec<(String, String)> {
     let unquote = |v: &str| String::from(v.trim().trim_matches(|c| c == '"' || c == '\''));
@@ -169,11 +154,7 @@ impl<'a> Element<'a> {
     }
 }
 
-/// How a builder lands strings and styles.
-///
-/// The CSS key map its `style` attributes parse with (`None`: built when one is
-/// needed) and the function that makes an id / class / attribute string (a
-/// document loader shares them in an arena).
+/// String-interning callback and optional [`CssKeyMap`] used while applying element attributes.
 pub struct Landing<'m> {
     pub css_key_map: Option<&'m CssKeyMap>,
     pub intern: &'m mut dyn FnMut(&str) -> AzString,
@@ -190,7 +171,7 @@ impl core::fmt::Debug for Landing<'_> {
 /// A builtin component's renderer.
 pub type BuiltinRenderFn = fn(&Element<'_>, &mut Landing<'_>) -> NodeData;
 
-/// What a child element contributes to its parent.
+/// Contribution of a child XML element to its parent node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChildRole {
     /// A node of its own.
@@ -198,13 +179,11 @@ pub enum ChildRole {
     /// A stylesheet: `<style>` is no node, its text is CSS for the parent's
     /// subtree (an `<svg>`'s, wherever it sits inside it).
     Stylesheet,
-    /// Nothing, subtree and all: an element that draws nothing
-    /// ([`super::element_draws_nothing`] - an icon's RDF metadata).
+    /// Non-rendering element whose entire subtree is skipped (see [`super::element_draws_nothing`]).
     Nothing,
 }
 
-/// What a child element `raw_tag` contributes, in the scope of its parent's
-/// children.
+/// Determines the [`ChildRole`] for child element `raw_tag` within `children_scope`.
 #[must_use]
 pub fn child_role(children_scope: ElementScope, raw_tag: &str) -> ChildRole {
     if raw_tag.eq_ignore_ascii_case("style") {
@@ -218,11 +197,8 @@ pub fn child_role(children_scope: ElementScope, raw_tag: &str) -> ChildRole {
     }
 }
 
-/// The message key of a `data-l10n="key"` element (`None` without one, or with
-/// an empty one).
-///
-/// Its translation is the element's text: every builder gives the element the
-/// key as its FIRST child, a text node marked localizable (`AzString::tr`).
+/// Returns the non-empty `data-l10n` message key on `attributes`, if present (builders insert
+/// a localizable text node with this key as the element's first child).
 #[must_use]
 pub fn l10n_key<'a>(attributes: &[(&'a str, &'a str)]) -> Option<&'a str> {
     attributes
@@ -232,13 +208,8 @@ pub fn l10n_key<'a>(attributes: &[(&'a str, &'a str)]) -> Option<&'a str> {
         .filter(|key| !key.is_empty())
 }
 
-/// The tag a builder hands [`render_element`]: lowercase, with an `svg:`,
-/// `html:` or `xhtml:` namespace prefix dropped.
-///
-/// HTML and SVG names are ASCII-case-insensitive: `TABLE` is a table,
-/// `linearGradient` a gradient. The namespace prefixes go because their
-/// elements ARE the builtins, unless a component library has that name. Any
-/// other prefix stays: Outlook's `<o:p>` is a foreign element, not a `<p>`.
+/// Normalizes `raw_tag` to lowercase and strips `svg:` / `html:` / `xhtml:` namespace
+/// prefixes unless `map` defines a component library with that prefix.
 #[must_use]
 pub fn element_tag(map: &ComponentMap, raw_tag: &str) -> String {
     let tag = raw_tag.to_ascii_lowercase();
@@ -253,12 +224,8 @@ pub fn element_tag(map: &ComponentMap, raw_tag: &str) -> String {
     }
 }
 
-/// THE instantiation: the node `element` is, by the component its tag names in
-/// `map` - a builtin component by its renderer ([`builtin_renderer`]).
-///
-/// A tag no library has is a `<div>` with its attributes (HTML's unknown
-/// element), as is a library component for now: the builders do not expand user
-/// components.
+/// Instantiates a [`NodeData`] for `element` via [`builtin_renderer`], falling back to a
+/// generic node (or `<div>`) for unknown or non-builtin tags.
 #[must_use]
 pub fn render_element(
     map: &ComponentMap,
@@ -295,7 +262,7 @@ pub fn builtin_renderer(name: &str, scope: ElementScope) -> BuiltinRenderFn {
     }
 }
 
-// ---- the renderers ----
+// Built-in element renderers
 
 /// Any element: its node type ([`super::tag_to_node_type`], a `<div>` for a
 /// tag it does not know) and the attributes every node carries.
@@ -305,10 +272,8 @@ fn render_generic(element: &Element<'_>, landing: &mut Landing<'_>) -> NodeData 
     node
 }
 
-/// `<img src width height>`: an `Image` whose placeholder carries the `src`
-/// (as UTF-8 bytes in its tag). The bytes are not resolved here: a renderer
-/// (printpdf, the compositor ...) looks the image up by it. `width` /
-/// `height` are its intrinsic size (CSS still overrides).
+/// Renders `<img>` as a placeholder `NodeType::Image` tagged with UTF-8 `src` bytes and
+/// optional intrinsic `width` / `height`.
 fn render_img(element: &Element<'_>, landing: &mut Landing<'_>) -> NodeData {
     let mut node = NodeData::create_node(super::tag_to_node_type(element.tag));
     if let Some(src) = element.attribute("src") {
@@ -330,17 +295,8 @@ fn render_img(element: &Element<'_>, landing: &mut Landing<'_>) -> NodeData {
     node
 }
 
-/// `<svg>`: its own viewport and the positioning context of its shapes.
-///
-/// Two things come off the element:
-///
-/// * the `viewBox`, the element's USER-SPACE coordinate system. An ABSENT one is not "no user
-///   space": user units then map straight onto the viewport, the same as `viewBox="0 0 <width>
-///   <height>"` (every window-control icon of a GTK theme writes `width="16" height="16"` and no
-///   viewBox);
-/// * an INTRINSIC size: an `<svg>` is a replaced element, as big as `width` / `height` say and
-///   failing that as big as its viewBox - pushed ahead of the `style` attribute, so a call site
-///   that says how big it wants it still wins.
+/// Renders `<svg>` with `position: relative`, extracting `SvgNodeData::ViewBox` (falling back
+/// to `0 0 width height` when `viewBox` is absent) and intrinsic `width`/`height` CSS before `style`.
 fn render_svg(element: &Element<'_>, landing: &mut Landing<'_>) -> NodeData {
     use azul_css::props::{
         layout::{LayoutHeight, LayoutPosition, LayoutWidth},
@@ -386,18 +342,11 @@ fn render_svg(element: &Element<'_>, landing: &mut Landing<'_>) -> NodeData {
     node
 }
 
-/// An SVG shape (`path`, `circle`, `rect`, `ellipse`, `line`, `polygon`,
-/// `polyline`): painted by filling its own box and clipping that box to its
-/// geometry (`SvgNodeData::Path`, pushed as a clip mask by the display list).
+/// Renders an SVG shape (`path`, `circle`, `rect`, `ellipse`, `line`, `polygon`, `polyline`)
+/// as a viewport-sized clip-masked box (`SvgNodeData::Path`) with intrinsic `fill` / `stroke`.
 ///
-/// The box is the `<svg>`'s viewport (the clip mask is rasterised into the
-/// node's paint rect, so a shape laid out in flow would be clipped against
-/// the wrong rectangle); `fill` / `stroke` / `stroke-width` are the box's
-/// background / border, which the display list paints as the shape's fill
-/// and stroke (`style="fill:..."` and stylesheets need nothing: `fill` is an
-/// accepted spelling of `background-color`). `fill="none"` lands NOTHING
-/// rather than a transparent background: it must not shadow a stylesheet rule
-/// that sets a fill.
+/// `fill="none"` is omitted rather than emitting transparent background so stylesheet rules
+/// can still apply a fill.
 fn render_svg_shape(element: &Element<'_>, landing: &mut Landing<'_>) -> NodeData {
     use azul_css::props::{
         basic::color::{parse_color_or_system, parse_color_or_system_token, ColorOrSystem},
@@ -413,9 +362,7 @@ fn render_svg_shape(element: &Element<'_>, landing: &mut Landing<'_>) -> NodeDat
 
     let mut node = NodeData::create_node(super::tag_to_node_type(element.tag));
     let mut intrinsic = viewport_box();
-    // Both take a `system:` colour keyword like their CSS spellings: the fill
-    // as an unresolved `SystemColor` layer, the stroke as the border colour's
-    // token - the getters resolve them against the cascade's theme.
+    // Resolve `system:` color keywords into `SystemColor` / border color tokens for cascade lookup.
     if let Some(fill) = element.attribute("fill").map(str::trim).filter(|f| *f != "none") {
         if let Ok(color) = parse_color_or_system(fill) {
             let layer = match color {
@@ -441,7 +388,7 @@ fn render_svg_shape(element: &Element<'_>, landing: &mut Landing<'_>) -> NodeDat
             ]);
         }
     }
-    // `stroke-width` is in USER UNITS, like every geometry attribute.
+    // `stroke-width` is specified in SVG user units.
     if let Some(width) = super::parse_svg_float(element.attribute("stroke-width")) {
         if width.is_finite() && width > 0.0 {
             let px = azul_css::props::basic::PixelValue::px(width);
@@ -467,10 +414,8 @@ fn render_svg_shape(element: &Element<'_>, landing: &mut Landing<'_>) -> NodeDat
     node
 }
 
-/// The box of an SVG element drawn in its `<svg>`'s user space: the `<svg>`'s
-/// viewport (`position: absolute` at `inset: 0`). What it draws is placed by
-/// its attributes, through the `<svg>`'s viewBox mapping and the `transform`s
-/// above it, at layout and paint time.
+/// Returns CSS properties sizing a child SVG element to its parent `<svg>` viewport
+/// (`position: absolute; inset: 0`).
 fn viewport_box() -> Vec<CssPropertyWithConditions> {
     use azul_css::props::{
         layout::{LayoutInsetBottom, LayoutLeft, LayoutPosition, LayoutRight, LayoutTop},
@@ -495,10 +440,7 @@ fn render_svg_group(element: &Element<'_>, landing: &mut Landing<'_>) -> NodeDat
     node
 }
 
-/// `<text>`: an element whose characters are its `Text` children (and its
-/// `<tspan>`s'), as every element's are; `x` / `y` (its baseline),
-/// `font-*`, `fill`, `transform` stay on the node, where layout and paint
-/// read them.
+/// Renders `<text>` with baseline/font/fill attributes preserved on the node for layout and paint.
 fn render_svg_text(element: &Element<'_>, landing: &mut Landing<'_>) -> NodeData {
     let mut node = NodeData::create_node(NodeType::SvgText);
     // A box of its own that never wraps, placed by layout from `x` / `y`.
@@ -553,21 +495,13 @@ fn render_svg_image(element: &Element<'_>, landing: &mut Landing<'_>) -> NodeDat
     node
 }
 
-// ---- what every element carries ----
+// Common attribute landing
 
-/// Lands what every node carries, after the renderer's own `intrinsic` CSS
-/// (an `<svg>`'s size, a shape's paint), which the `style` attribute
-/// overrides:
+/// Applies common attributes, `intrinsic` CSS, presentational hints, and arguments to `node`:
 ///
-/// * a `<transient-window>`'s config (it rides INSIDE the node type) and its `tearoff="zone:<sel>"`
-///   selector, kept as the `tearoff-zone` attribute the engine's drop handling reads; a
-///   `<webview>`'s config (`storage`) the same way;
-/// * the ONE attribute table ([`super::attributes`]: ids and classes, focus, editing, the typed
-///   attributes, `dir`, the inline `style`);
-/// * HTML's presentational hints (`<font color>`, `<ol type>`, `<center>` ...);
-/// * the element's COMPONENT arguments (`<a href target rel>`, `<img src alt>`), filled from the
-///   attributes by the filler every component uses;
-/// * the `data-l10n-*` arguments of a localised element.
+/// - `<transient-window>` / `<webview>` node-type config and `tearoff="zone:..."` attribute;
+/// - shared attributes via [`super::attributes`] (IDs, classes, focus, `dir`, inline `style`);
+/// - HTML presentational hints, builtin component args, and `data-l10n-*` Fluent arguments.
 fn land_common(
     node: &mut NodeData,
     element: &Element<'_>,
@@ -635,11 +569,8 @@ fn land_common(
     }
 }
 
-/// Keeps an SVG element's own attributes on its node - every one the
-/// attribute table did not take (`d`, `fill`, `stroke`, `transform`, `x`,
-/// `font-size`, `href`, `viewBox` ...), as written: layout and paint read them
-/// there (`NodeData::get_attribute`), and the node says what the markup said
-/// (the SVG can be written back from the DOM).
+/// Preserves SVG-specific attributes not consumed by [`super::attributes`] (`d`, `fill`,
+/// `stroke`, `transform`, `x`, `viewBox`, etc.) as custom attributes on `node`.
 fn keep_svg_attributes(node: &mut NodeData, element: &Element<'_>, landing: &mut Landing<'_>) {
     let kept: Vec<_> = element
         .pairs()
@@ -659,11 +590,8 @@ fn keep_svg_attributes(node: &mut NodeData, element: &Element<'_>, landing: &mut
     node.set_attributes(all.into());
 }
 
-/// The CSS an SVG text element's PRESENTATION attributes stand for (SVG 2
-/// 6.6: `font-family`, `font-size`, `font-weight`, `font-style`,
-/// `letter-spacing`, `word-spacing`, and `fill` - the colour its glyphs are
-/// painted in), lowest in the cascade like HTML's presentational hints. Sizes
-/// are user units: layout scales them through the `<svg>`'s mapping.
+/// Translates SVG text presentation attributes (`font-*`, `letter-spacing`, `word-spacing`,
+/// `fill`) into CSS declaration strings for low-priority cascade hints.
 fn svg_text_hints(element: &Element<'_>, with_family: bool) -> String {
     let mut css = String::new();
     let family = element.attribute("font-family").map(str::trim);

@@ -1,18 +1,11 @@
 #[allow(unused_imports)]
 pub use super::*;
-/// Adversarial tests for the host-invoker registry.
+/// Tests for the host-invoker registry.
 ///
-/// Everything here that touches `HOST_HANDLE_RELEASER` / `GENERIC_INVOKER` /
-/// the per-kind slot holds [`tests::TEST_LOCK`] — those slots are
-/// process-global, so a parallel test thread would otherwise observe (or
-/// clobber) another test's registration.
-///
-/// Deliberately NOT tested: a host releaser / host invoker that panics. Those
-/// are `extern "C" fn`s, so Rust's abort-on-unwind shim fires *inside the
-/// callee*, before the caller's `catch_unwind` can see the payload — such a
-/// test would abort the whole test binary rather than assert anything. The
-/// realistic containment path (a panic raised inside the thunk body, before
-/// the FFI boundary) is already covered by
+/// Tests mutating `HOST_HANDLE_RELEASER`, `GENERIC_INVOKER`, or per-kind slots hold
+/// [`tests::TEST_LOCK`] because those slots are process-global. Panicking `extern "C"` host
+/// releasers/invokers are not tested here because Rust's abort-on-unwind shim aborts the test
+/// process; panic containment inside the thunk body is covered by
 /// `tests::thunk_contains_panic_and_returns_default`.
 #[cfg(all(test, feature = "std"))]
 #[allow(
@@ -46,8 +39,7 @@ mod autotest_generated {
         TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Zero every process-global slot this module touches, so a test that
-    /// asserts "unregistered" behaviour can't be fooled by a leftover pointer.
+    /// Clears all process-global invoker slots so unregistered behavior cannot see stale pointers.
     fn clear_all_slots() {
         HOST_HANDLE_RELEASER.set(0);
         GENERIC_INVOKER.set(0);
@@ -71,9 +63,7 @@ mod autotest_generated {
         AZ_HOST_HANDLE_RTTI_ID,
     ];
 
-    // ---------------------------------------------------------------------
-    // InvokerSlot — constructor / numeric set / getter
-    // ---------------------------------------------------------------------
+    // InvokerSlot constructor, set, and get
 
     #[test]
     fn slot_new_and_default_start_unregistered() {
@@ -161,14 +151,11 @@ mod autotest_generated {
         assert!(written.contains(&slot.get()));
     }
 
-    // ---------------------------------------------------------------------
-    // Layout / RTTI invariants the FFI contract depends on
-    // ---------------------------------------------------------------------
+    // Layout and RTTI invariants for the FFI contract
 
     #[test]
     fn rtti_id_matches_documented_constant() {
-        // Hosts hard-code this value in their bindings; changing it silently
-        // would make every previously-built host handle unrecognisable.
+        // Hosts hard-code this value in their bindings; changing it breaks existing host handles.
         assert_eq!(AZ_HOST_HANDLE_RTTI_ID, 0xA20A_4853_5448_5F44);
         assert_ne!(AZ_HOST_HANDLE_RTTI_ID, 0);
     }
@@ -179,9 +166,7 @@ mod autotest_generated {
         assert_eq!(align_of::<HostHandlePayload>(), align_of::<u64>());
     }
 
-    // ---------------------------------------------------------------------
-    // host_handle_to_refany / refany_to_host_handle — round-trip + rejection
-    // ---------------------------------------------------------------------
+    // host_handle_to_refany / refany_to_host_handle round-trip and rejection
 
     #[test]
     fn host_handle_roundtrips_at_every_u64_boundary() {
@@ -263,9 +248,7 @@ mod autotest_generated {
         assert_eq!(refany_to_host_handle(&spoofed), Some(0x1234_5678_9ABC_DEF0));
     }
 
-    // ---------------------------------------------------------------------
     // C-ABI surface: AzRefAny_newHostHandle / AzRefAny_getHostHandle
-    // ---------------------------------------------------------------------
 
     #[test]
     fn c_abi_new_and_get_host_handle_roundtrip() {
@@ -294,7 +277,7 @@ mod autotest_generated {
         // Documented contract: `0` is reserved as "no value", so a host whose
         // id allocator starts at 0 gets an unfixable ambiguity across the C
         // ABI. Assert the ambiguity exists (so nobody "fixes" getHostHandle
-        // without also fixing the bindings) AND that the Rust-side accessor
+        // without also fixing the bindings) and that the Rust-side accessor
         // stays lossless.
         let _g = lock_slots();
         clear_all_slots();
@@ -305,9 +288,7 @@ mod autotest_generated {
         assert_eq!(refany_to_host_handle(&zero_handle), Some(0));
     }
 
-    // ---------------------------------------------------------------------
-    // Releaser registration + destructor firing
-    // ---------------------------------------------------------------------
+    // Releaser registration and destructor firing
 
     static RELEASE_COUNT: AtomicUsize = AtomicUsize::new(0);
     static RELEASED_ID: AtomicU64 = AtomicU64::new(0);
@@ -397,7 +378,7 @@ mod autotest_generated {
         let _g = lock_slots();
         clear_all_slots();
         reset_release_recorder();
-        // Slot is 0 ("host hasn't initialised yet") — the destructor must bail
+        // Slot is 0 (host not initialized) -- destructor must bail
         // rather than transmute 0 into a fn pointer and jump to it.
         drop(host_handle_to_refany(1));
         drop(host_handle_to_refany(u64::MAX));
@@ -437,10 +418,7 @@ mod autotest_generated {
         clear_all_slots();
     }
 
-    // ---------------------------------------------------------------------
-    // A fake callback kind, so the generic/per-kind dispatch paths in
-    // `impl_managed_callback!` can be driven end-to-end.
-    // ---------------------------------------------------------------------
+    // Fake callback kind driving generic and per-kind dispatch in `impl_managed_callback!`.
 
     #[repr(C)]
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]

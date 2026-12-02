@@ -1,10 +1,7 @@
-//! Source-text invariants of the Apple keyring and biometric backends: the code that talks to the Keychain and to
-//! LocalAuthentication only compiles on an Apple (and an Apple host here is not a phone), so the shapes that decide
-//! WHEN a sheet may show, what a store may weaken and what a probe may read are pinned as text, the way
-//! `ios_shell_invariants` pins the shell. The decisions that can run anywhere (the OSStatus / LAError tables) are
-//! tested as behaviour in `apple_logic_test.rs`.
+//! Source-level contract tests for the Apple Keychain and LocalAuthentication backends.
 //!
-//! Each pin names what went wrong, or what the model forbids, when it does not hold.
+//! Verifies prompt gating, access-control protection levels, and non-prompting probes by scanning
+//! `keyring/apple.rs` and `biometric/apple.rs`; `OSStatus`/`LAError` tables are tested in `apple_logic_test.rs`.
 
 const KEYRING_APPLE_RS: &str = include_str!("apple.rs");
 const BIOMETRIC_APPLE_RS: &str = include_str!("../biometric/apple.rs");
@@ -76,9 +73,7 @@ fn the_apple_keyring_and_biometric_do_not_unwrap() {
     }
 }
 
-/// The sheet shows for `Unlock` and for nothing else: the one place that hands an `LAContext` to a search is
-/// `unlock`, every other read skips the items that want a user check (so a `Get`, a quiet op and a probe can never
-/// pop a Face ID sheet in the middle of a frame).
+/// Only `unlock` attaches an `LAContext`; `get`, quiet operations, and probes skip authenticated items.
 #[test]
 fn only_unlock_may_show_the_user_check_sheet() {
     let code = code_of(KEYRING_APPLE_RS);
@@ -104,9 +99,7 @@ fn only_unlock_may_show_the_user_check_sheet() {
     in_order(unlock, "interaction.user_check()", "LAContext::new()", "unlock");
 }
 
-/// A protected store is made from a user's action only and is never silently weaker: no sheet-less creation of an
-/// item whose level the device cannot check (no passcode: `NotEnrolled`), and the access control is the
-/// passcode-set-this-device-only accessibility, so an item can neither leave the device nor outlive the passcode.
+/// Protected stores require user interaction and `AccessibleWhenPasscodeSetThisDeviceOnly`, returning `NotEnrolled` when uncheckable.
 #[test]
 fn a_protected_store_is_never_a_weaker_one() {
     let code = code_of(KEYRING_APPLE_RS);
@@ -131,8 +124,7 @@ fn a_protected_store_is_never_a_weaker_one() {
     at(body(&code, "const fn can_bind_items("), "cfg!(target_os = \"ios\")", "can_bind_items");
 }
 
-/// A probe says what a read would do from the item's ATTRIBUTES (readable without the user check) and its record:
-/// it never asks for the secret, so it can never show a sheet. `Invalidated` comes from the record outliving the item.
+/// Probes inspect item attributes and metadata records without requesting secret data or evaluating policies.
 #[test]
 fn the_probes_read_attributes_and_never_a_secret() {
     let code = code_of(KEYRING_APPLE_RS);
@@ -169,9 +161,8 @@ fn the_meta_record_follows_its_item() {
     not_at(one, "load_data", "move_one");
 }
 
-/// The LocalAuthentication sheet is never given an empty reason (`NSInvalidArgumentException`: an exception through
-/// Rust frames is an abort), says which cancel button the app wanted, and shows no "Enter Password" button on a
-/// biometrics-only prompt; every code `evaluatePolicy` answers goes through the one table.
+/// Ensures LocalAuthentication prompts pass a non-empty reason (avoiding `NSInvalidArgumentException` aborts),
+/// configure cancel/fallback titles, and route `evaluatePolicy` errors through `gate_outcome`.
 #[test]
 fn the_biometric_sheet_is_built_the_way_the_model_says() {
     let code = code_of(BIOMETRIC_APPLE_RS);

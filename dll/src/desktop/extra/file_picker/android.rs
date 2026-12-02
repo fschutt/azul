@@ -1,25 +1,12 @@
-//! Android file picker via the Storage Access Framework.
+//! Android file picker via the Storage Access Framework (`ACTION_OPEN_DOCUMENT`, `ACTION_OPEN_DOCUMENT_TREE`,
+//! `ACTION_CREATE_DOCUMENT`).
 //!
-//! The intents are built and started FROM RUST through JNI; the only Java left is the activity-result proxy the activity forces
-//! (`scripts/android/AzulFilePicker.java`: `onActivityResult` of `AzulActivity` calls it, it calls the one native below with the
-//! result `Intent`), and it keeps no state. The state of a request on the screen is a [`PendingPick`] parked in the App's own
-//! registry (`AppServices::pickers`) under an id that rides in the low bits of the request code: no process-wide map, no counter.
+//! The intents are built and started from Rust through JNI; `AzulFilePicker.onActivityResultProxy` only hands the activity
+//! result to [`Java_com_azul_picker_AzulFilePicker_nativeOnActivityResult`]. A request on the screen is a [`PendingPick`] parked
+//! in `AppServices::pickers` under an id that rides in the low bits of the request code. Picked files are copied by a worker
+//! thread into the app's inbox (`open_files::android::import_picked`), never on the UI thread.
 //!
-//! What happens, on the thread the callback runs on and then on the UI thread:
-//!
-//! 1. [`dispatch_open_file`] parks the request's [`FilePickerHandle`] in the registry, builds an `ACTION_OPEN_DOCUMENT` intent
-//!    (`CATEGORY_OPENABLE`, the types of the filter, `EXTRA_ALLOW_MULTIPLE`) and starts it with
-//!    `Activity.startActivityForResult(intent, REQUEST_CODE_BASE + id)`. A failure takes the request back out and answers it
-//!    with the reason;
-//! 2. the result comes to `AzulActivity.onActivityResult`, which asks `AzulFilePicker.onActivityResultProxy`; a request code
-//!    that is ours reaches [`Java_com_azul_picker_AzulFilePicker_nativeOnActivityResult`];
-//! 3. there the request is taken back out of the registry (an answer that comes twice finds nothing), a cancel is answered at
-//!    once, and the picked URIs are IMPORTED the way a file the system opens the app with is
-//!    (`open_files::android::import_picked`): copied on a worker thread into the app's inbox
-//!    (`<files>/azul-inbox/<token>/<name>`, the same limits, a reason for every file that could not be copied) and answered
-//!    as paths of those working copies. The UI thread copies nothing (five seconds of it is an ANR).
-//!
-//! Permissions: SAF intents grant per-URI read permission through the intent's flags; no storage permission is asked for.
+//! SAF grants per-URI permissions through the intent's flags, so no storage permission is asked for.
 
 #![allow(non_snake_case)]
 
@@ -377,7 +364,7 @@ pub fn dispatch_open_file(
     handle.set_status(FilePickerStatus::Cancelled);
 }
 
-// ───────── JNI inbound: Java → Rust ─────────────────────────────────
+// JNI inbound: Java -> Rust
 
 /// The status of a finished import: the paths of the working copies, or the reason none could be made.
 #[cfg(target_os = "android")]

@@ -76,7 +76,7 @@ use azul_css::{
 #[cfg(test)]
 use azul_core::dom::IdOrClass;
 
-/// Which native busy indicator a [`Spinner`] draws.
+/// Which native busy indicator a `Spinner` draws.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum SpinnerStyle {
@@ -152,22 +152,16 @@ const FADE_OUT_TRACK: &str = "__azul-spinner-fade-out";
 pub struct Spinner {
     /// The indicator's diameter, in logical px.
     pub size: isize,
-    /// The container's CSS, or `None` for "no opinion" - in which case the
-    /// container is sized from `size` and fades in and out.
+    /// CSS properties for the outer spinner container (the inner indicator is always drawn).
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none. The indicator inside is drawn either way.
+    /// - `None` sizes the container from `size` with fade transitions; `Some(empty)` applies no container CSS properties.
     pub spinner_style: OptionCssPropertyWithConditionsVec,
     /// Which native indicator to draw; `Auto` lets the theme pick.
     pub indicator: SpinnerStyle,
     /// The widget theme, or `None` to follow the app theme
     /// (`AppConfig::with_theme`, flat by default).
     pub theme: crate::widgets::themes::OptionUiTheme,
-    /// The indicator's ink - the spokes, or the ring's arc - or `None` for the
-    /// native one: pure black / white spokes (flora: its ink), the desktop
-    /// accent ring (flora: its accent stone). A colour given here is used in
-    /// both the light and the dark theme.
+    /// Indicator color (spokes or ring arc) used in both light and dark modes, or `None` for the theme default.
     pub color: OptionColorU,
     /// The ring's track, drawn under the arc, or `None` for none (the Windows
     /// ring has none). The spokes have no track.
@@ -211,7 +205,11 @@ fn build_container_style(size: isize) -> CssPropertyWithConditionsVec {
 }
 
 impl Spinner {
-    /// Creates a new spinner with the default size (32px) and the native ink.
+    /// Creates a new spinner with the default size (24px) and accent color.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Spinner` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub const fn create() -> Self {
@@ -219,7 +217,15 @@ impl Spinner {
     }
 
     /// Creates a new spinner with the given diameter (logical px) and the
-    /// native ink.
+    /// default colors.
+    ///
+    /// # Arguments
+    ///
+    /// * `size` - Size value as `isize` (for example `0` or `-1`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Spinner` instance initialized via `with_size` (for example `Spinner::with_size(...)`).
     #[inline]
     #[must_use]
     pub const fn with_size(size: isize) -> Self {
@@ -245,13 +251,13 @@ impl Spinner {
             .unwrap_or_else(|| build_container_style(self.size))
     }
 
-    /// Sets the diameter (logical px).
+    /// Sets the ring diameter (logical px), recomputing the style.
     #[inline]
     pub const fn set_size(&mut self, size: isize) {
         self.size = size;
     }
 
-    /// Builder-style setter for the diameter.
+    /// Builder-style setter for the ring diameter.
     #[inline]
     #[must_use]
     pub const fn with_spinner_size(mut self, size: isize) -> Self {
@@ -259,14 +265,13 @@ impl Spinner {
         self
     }
 
-    /// Sets the indicator's ink (the spokes, or the ring's arc), in both the
-    /// light and the dark theme.
+    /// Sets the active-arc color, recomputing the style.
     #[inline]
     pub const fn set_color(&mut self, color: ColorU) {
         self.color = OptionColorU::Some(color);
     }
 
-    /// Builder-style setter for the indicator's ink.
+    /// Builder-style setter for the active-arc color.
     #[inline]
     #[must_use]
     pub const fn with_color(mut self, color: ColorU) -> Self {
@@ -274,13 +279,13 @@ impl Spinner {
         self
     }
 
-    /// Sets the ring's track colour (drawn under the arc).
+    /// Sets the inactive "track" color, recomputing the style.
     #[inline]
     pub const fn set_track_color(&mut self, track_color: ColorU) {
         self.track_color = OptionColorU::Some(track_color);
     }
 
-    /// Builder-style setter for the ring's track colour.
+    /// Builder-style setter for the inactive "track" color.
     #[inline]
     #[must_use]
     pub const fn with_track_color(mut self, track_color: ColorU) -> Self {
@@ -302,14 +307,13 @@ impl Spinner {
         self
     }
 
-    /// Pick the widget theme. Unset (`None`), the spinner follows the
-    /// app theme (`AppConfig::with_theme`, flat by default).
+    /// Sets the widget theme (uses the default UI theme when unset).
     #[inline]
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
@@ -326,13 +330,13 @@ impl Spinner {
         s
     }
 
-    /// Converts this spinner into its DOM, root classed
-    /// `__azul-native-spinner`. The look comes from the theme module
-    /// (`themes::flat::spinner` / `themes::flora::spinner`). Unpinned
-    /// (`None`), the spinner follows the APP theme: built in the structure of
-    /// the theme its DOM is built for (flat's ring, flora's spokes for
-    /// `Auto`), every node the two share carrying flat's and flora's blocks
-    /// (`themes::theme_blocks::follow_app_theme`).
+    /// Renders this spinner into a DOM rooted with class `__azul-native-spinner` using the active theme (`theme` if set, otherwise the app theme).
+    ///
+    /// - When following the app theme (`None`), adapts between flat's ring and flora's spokes (`Auto`) via `themes::theme_blocks::follow_app_theme`.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Spinner::dom`.
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {

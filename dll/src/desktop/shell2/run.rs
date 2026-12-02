@@ -1,54 +1,13 @@
-//! Main event loop implementation for shell2
+//! Cross-platform `run()` entry points and native event loops for `shell2`.
 //!
-//! This module provides the cross-platform run() function that starts
-//! the application and event loop for each platform.
+//! Desktop shells default to CPU rendering (`AZ_BACKEND=cpu`, matching headless e2e output),
+//! blitting to native surfaces (`CPUView`, `StretchDIBits`, `XPutImage`, `wl_shm`).
 //!
-//! # Rendering Backend
-//!
-//! The desktop shells default to **CPU** (software) rendering on macOS, Windows
-//! and Linux. The same `CpuBackend` used by the headless e2e tests rasterizes
-//! the display list, and each shell blits the framebuffer to its native window
-//! (macOS: `CPUView`/`drawRect:`, Windows: `StretchDIBits`, X11: `XPutImage`,
-//! Wayland: `wl_shm`). This keeps on-screen output identical to what the e2e
-//! tests render.
-//!
-//! GPU/webrender is still fully supported and re-selectable at runtime:
-//!
-//! ```bash
-//! AZ_BACKEND=gpu   ./my_app   # force GPU (OpenGL/webrender), fail if unavailable
-//! AZ_BACKEND=auto  ./my_app   # try GPU, fall back to CPU on failure
-//! AZ_BACKEND=cpu   ./my_app   # explicit CPU (the default)
-//! ```
-//!
-//! Programmatically, `HwAcceleration::Enabled` selects GPU and
-//! `HwAcceleration::Disabled` selects CPU; `DontCare` uses the CPU default.
-//!
-//! # Headless Mode
-//!
-//! Set `AZ_BACKEND=headless` to run without a display server. The application
-//! still processes layout, callbacks, and timers — but no window is created
-//! and rendering is a no-op. Useful for:
-//! - E2E testing in CI (no GPU needed)
-//! - Debugging with `AZ_DEBUG=1` for remote DOM inspection
-//! - Benchmarking layout/callback performance
-//!
-//! ```bash
-//! AZ_BACKEND=headless AZ_DEBUG=1 ./my_app
-//! ```
-//!
-//! # E2E Test Runner
-//!
-//! Set `AZ_E2E=<path>` to run E2E tests. `<path>` may be a single JSON file
-//! (one test object or an array) OR a DIRECTORY, in which case every `*.json`
-//! inside it is loaded in sorted order and run as one batch in the single
-//! process/warmup. The app starts in headless mode, runs all tests, prints
-//! cargo-test-style output, and exits with code 0 (all green) or 1 (any gate
-//! failure). A test may carry `"expect": "fail"` to mark a known failure:
-//! its FAIL becomes XFAIL (green) and a PASS becomes XPASS (red).
-//!
-//! ```bash
-//! AZ_E2E=tests.json ./my_app
-//! ```
+//! - `AZ_BACKEND=gpu|auto|cpu|headless|web://...`: select rendering/execution mode (or
+//!   programmatically via `HwAcceleration`).
+//! - `AZ_E2E=<file|dir>`: run E2E JSON test(s) headlessly (or directory in sorted batch order),
+//!   supporting `"expect": "fail"` for xfail/xpass reporting.
+//! - `AZ_DEBUG=<port>`: start HTTP debug inspection server.
 
 use std::{
     ffi::c_void,
@@ -80,18 +39,8 @@ fn resolve_backend(
     super::AzBackend::resolve(shell.backend.as_deref(), hw_accel)
 }
 
-/// Report `AZ_*` knobs that this binary cannot honour.
-///
-/// A knob whose feature was compiled out is currently read by nobody and
-/// therefore does nothing, in silence. That is indistinguishable from "the
-/// feature ran and found nothing to do", and it costs real time: setting
-/// `AZ_E2E` on a `build-dll`-only library produced a normal-looking run with
-/// zero mention of e2e anywhere in the log, and the only way to discover why
-/// was to go read the cfg gates.
-///
-/// Called unconditionally at startup. The table of knobs (the variable, the feature that
-/// implements it, how to get it back) lives with the settings that read them
-/// ([`crate::desktop::shell_settings::ShellSettings::inert_knobs`]).
+/// Logs `AZ_*` environment variables set by the user whose features are compiled out of this binary,
+/// using [`crate::desktop::shell_settings::ShellSettings::inert_knobs`].
 pub(crate) fn warn_about_inert_env_knobs(shell: &crate::desktop::shell_settings::ShellSettings) {
     for knob in shell.inert_knobs() {
         eprintln!(
@@ -169,9 +118,7 @@ fn run_e2e_dispatcher(dir: &str) {
     
     drop(tx); // Close the master sender so the receiver terminates when all workers finish
     
-    // The children's own tallies, read back from the summary line each
-    // printed (`render_report`), summed per TEST. The exit code alone said
-    // "ok" for a file whose tests were all skipped by their `only_on` gate.
+    // Sum child pass/fail/skip tallies from `render_report` per test (exit code alone misses all-skipped files).
     let mut tally = debug_server::E2eVerdict::default();
     let mut failures = Vec::new();
 
@@ -206,8 +153,7 @@ fn run_e2e_dispatcher(dir: &str) {
         }
         let ran_any = verdict.map_or(true, |v| v.passed + v.failed + v.xfail + v.xpass > 0);
         if success && !ran_any {
-            // Nothing in the file ran: every test is pending, not applicable or for another
-            // host. PENDING when one waits for a missing part, else SKIP; the reasons below.
+            // If no test executed, mark the file pending (waiting on a missing part) or skipped.
             let waits = verdict.map_or(0, |v| v.pending) > 0;
             eprintln!("test {} ... {}", name, if waits { "PENDING" } else { "SKIP" });
             for line in child_log
@@ -262,18 +208,9 @@ fn run_e2e_dispatcher(dir: &str) {
     exit_dumping_profile(0);
 }
 
-/// Set up E2E test runner: read the JSON file (one test or an array, through
-/// the shared `load_e2e_tests`), push a `RunE2eTests` event onto the queue,
-/// and spawn a background thread that waits for results, prints the shared
-/// cargo-test-style report (`render_report`), and calls `exit()`.
-///
-/// This does **not** replace the normal `run()` flow.  The app continues
-/// to start its window (real or headless) and the debug timer processes
-/// the queued event.  The three systems are independent:
-///
-/// - **Headless mode** (`AZ_BACKEND=headless`) → StubWindow instead of real window
-/// - **Debug server** (`AZ_DEBUG=<port>`) → HTTP API on that port
-/// - **E2E runner** (`AZ_E2E=<file>`) → one event on the queue
+/// Loads E2E test(s), queues `RunE2eTests`, and spawns a background thread to print `render_report`
+/// and exit with its verdict code. Runs alongside the normal window/debug loop (`AZ_BACKEND=headless`,
+/// `AZ_DEBUG`, `AZ_E2E` compose independently).
 #[cfg(any(feature = "debug-server", feature = "e2e-scripting"))]
 fn setup_e2e_runner(test_file: &str) {
     // A broken test file must be loud, never silently skipped.
@@ -289,8 +226,7 @@ fn setup_e2e_runner(test_file: &str) {
         exit_dumping_profile(1);
     }
 
-    // Kept BEFORE the tests are moved into the queue: the report pairs each
-    // result with its test (the `expect` marker) by name.
+    // Clone before moving into the queue so the reporter can pair results with `expect` markers.
     let report_tests = tests.clone();
     let budget = debug_server::e2e_run_budget(&tests);
 
@@ -311,13 +247,7 @@ fn setup_e2e_runner(test_file: &str) {
         .spawn(move || {
             use debug_server::{DebugResponseData, ResponseData};
 
-            // Timeout and Disconnected are DIFFERENT failures and must not
-            // share a message. Disconnected means the sender was dropped —
-            // the window died (a lost display connection, a protocol error,
-            // a panic in the event loop) — and it returns IMMEDIATELY. Folding
-            // it into `Err(_)` printed "E2E test timeout (600 s)" the instant
-            // the compositor disconnected us, which reads as "the harness hung
-            // for ten minutes" when nothing waited at all.
+            // Distinguish `Timeout` from `Disconnected` (window closed/panicked and dropped the sender immediately).
             let response = match rx.recv_timeout(budget) {
                 Ok(r) => r,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -353,10 +283,7 @@ fn setup_e2e_runner(test_file: &str) {
                 }
             };
 
-            // The verdict tally (PASS / FAIL / XFAIL / XPASS / SKIP) is the
-            // shared `render_report`, the one `azul-doc e2e` and the in-crate
-            // fixture test print: the gate's notion of "green" must not depend
-            // on which entry point ran it.
+            // Use shared `render_report` so pass/fail/xfail/xpass/skip tallies match `azul-doc e2e` and fixture tests.
             let (report, verdict) = debug_server::render_report(&report_tests, &results);
             eprintln!("{report}");
             end_process_from_worker(verdict.exit_code());
@@ -364,13 +291,8 @@ fn setup_e2e_runner(test_file: &str) {
         .expect("failed to spawn e2e-result-printer thread");
 }
 
-/// Create a `HeadlessWindow` and run its blocking event loop.
-///
-/// Called when `AZ_BACKEND=headless` (or legacy `AZ_BACKEND=headless`).
-/// The loop blocks on a condvar (zero CPU when idle) and behaves
-/// identically to a real platform window — layout, callbacks, timers
-/// all work — but without a GPU context or native window handle.
-/// Queues the windows from `App::add_window` on the root window; the event loop opens them in order.
+/// Creates a `HeadlessWindow` and runs its condvar-backed event loop without a GPU context
+/// or native window, queuing any extra windows from `App::add_window`.
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn queue_extra_windows(window: &mut impl PlatformWindow, extra_windows: Vec<WindowCreateOptions>) {
     for options in extra_windows.into_iter().rev() {
@@ -412,16 +334,10 @@ fn run_headless(
         "[Headless] Creating StubWindow + entering blocking event loop"
     );
 
-    // No notification server in a headless run: posts are RECORDED (for
-    // tests and the `assert_notification` E2E assertion) instead of shown.
-    // Before the window exists, so before anything can post.
+    // Record notifications instead of displaying them; install before creating any window.
     crate::desktop::notifications::use_headless_backend();
 
-    // Global hotkeys: a headless run must not grab real keys at the OS. The
-    // simulation is installed BEFORE the first window lays out, so the
-    // platform backend `App::run` chose is never built (nothing is grabbed,
-    // no portal handshake starts), and `simulate` / the AZ_E2E
-    // `global_hotkey` op press.
+    // Install headless hotkey simulator before first layout so no OS grab or portal handshake occurs.
     crate::desktop::global_hotkey::install_simulated_backend();
 
     // Extract icon_provider from config (same as real platforms do)
@@ -637,9 +553,7 @@ pub fn run(
         );
     }
 
-    // Say so if an AZ_* knob was set that this build cannot honour, BEFORE any
-    // of it matters — the point is to reach the user in the first lines of
-    // output rather than have them infer it from an absence later.
+    // Warn early about compiled-out `AZ_*` environment variables before platform setup.
     warn_about_inert_env_knobs(&app_shared.settings().shell);
 
     // Headless mode — no native window, CPU rendering only
@@ -661,11 +575,7 @@ pub fn run(
         );
     }
 
-    // X11 on this Mac. `AZ_BACKEND=x11` / `AZ_WINDOW=x11` in a build with the
-    // `x11-macos` feature runs the SAME window loop Linux runs, against
-    // XQuartz - NSApplication, the menu bar and the Dock below are never
-    // touched. Any other windowing request opens AppKit windows, and says so
-    // when it asked for something this build or this host cannot do.
+    // Under `x11-macos`, `AZ_BACKEND=x11` / `AZ_WINDOW=x11` runs the Linux X11 loop without touching AppKit.
     match super::common::x11_host::host_windowing(
         app_shared.settings().shell.window.as_deref(),
         app_shared.settings().shell.backend.as_deref(),
@@ -679,8 +589,7 @@ pub fn run(
                     app_shared.settings().platform.display
                 );
                 super::common::x11_host::activate();
-                // Anything memoised before this line is AppKit's monitor list;
-                // from here on the X11 windows read the X server's.
+                // Must run before any AppKit screen query so X11 windows read the X server's monitor list.
                 crate::desktop::display::invalidate_display_cache();
                 return run_linux_windows(
                     app_data,
@@ -744,18 +653,8 @@ pub fn run(
             None,
         );
 
-        // Get NSApplication and configure it — BEFORE the first window exists.
-        //
-        // ORDER MATTERS. `setup_main_menu` installs the launch-time stub bar
-        // (app submenu + Edit). Creating the window runs its first layout, and
-        // `apply_menu_bar_from_dom` installs the DOM's `menu_bar` (AzPaint's
-        // File / View) as the main menu. The stub used to be installed AFTER
-        // the window, overwriting the DOM menu — and every later
-        // `apply_menu_bar_from_dom` saw an unchanged menu hash and left the
-        // stub in place, so the user only ever saw "AzPaint | Edit".
-        // `set_application_menu` now also checks which NSMenu AppKit actually
-        // shows, but the stub belongs before the window regardless: it is the
-        // fallback for a DOM without a menu bar, not a replacement.
+        // Configure `NSApplication` and install the launch-time fallback menu bar before creating the
+        // root window so the DOM's `apply_menu_bar_from_dom` overrides it rather than vice versa.
         let app = NSApplication::sharedApplication(mtm);
         unsafe {
             app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
@@ -771,12 +670,8 @@ pub fn run(
             app.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*delegate)));
             core::mem::forget(delegate);
         }
-        // The UNUserNotificationCenter delegate, NOW: a click on a
-        // notification of an app that was not running launches it, and UN
-        // delivers that response only to a delegate set before launching
-        // finishes (`finishLaunching` below). Installing it at the first post
-        // - where it used to happen - lost exactly that click. A no-op for an
-        // unbundled binary, which UN would abort.
+        // Install the `UNUserNotificationCenter` delegate before `finishLaunching` so launch-from-notification
+        // responses are delivered (no-op for unbundled binaries).
         crate::desktop::notifications::install_launch_hooks();
         app_shared.startup().mark("run:launch_hooks");
 
@@ -810,22 +705,8 @@ pub fn run(
             None,
         );
 
-        // Install the tray requested by `App::set_tray()`.
-        //
-        // AFTER the first window, not before, for two reasons that both bit:
-        //
-        // 1. It needs the app's real `FontManager`, and that lives on the window's `LayoutWindow`.
-        //    Building a fresh one here means a second, disconnected font universe (see
-        //    `tray_icon::render_icon_to_rgba`).
-        // 2. The font registry scans in a BACKGROUND thread, and `fc_cache` is only snapshotted
-        //    from it at layout time. Rendering an icon before the first layout therefore shapes
-        //    against an empty/partial font set, which comes out as a `.notdef` tofu box rather than
-        //    as a visible failure.
-        //
-        // By this point the window has laid out once, so the manager is warm.
-        // The app/Dock icon uses the SAME resolved manager as the tray, for the
-        // same reason: the icon renders through the DOM, so it needs a manager
-        // whose `embedded_fonts` pool holds the icon face.
+        // Install tray and app/Dock icon after the first window layout so `FontManager` and its
+        // background-scanned `fc_cache` / `embedded_fonts` pool are warm (avoiding `.notdef` tofu boxes).
         if let Some(spec) = app_icon.as_ref() {
             let fm_for_icon = font_manager.as_ref().map(|fm| fm.clone_shared());
             if let Some(fm) = fm_for_icon.as_ref().or_else(|| {
@@ -850,18 +731,8 @@ pub fn run(
         }
 
         if let Some(tray) = tray {
-            // ONE font universe. `font_manager` is the app-level manager built
-            // in `AppInternal::create`; `clone_shared()` shares its `parsed_fonts`
-            // and `embedded_fonts` pools while giving us a private `fc_cache`
-            // field to warm, so registering the icon's face here is visible to
-            // every window and vice versa.
-            //
-            // Warming matters because the font registry scans on BACKGROUND
-            // threads and `fc_cache` is only snapshotted from it at layout time.
-            // Taking the window's already-laid-out manager was how this used to
-            // get a warm cache - and that is exactly what tied the tray to a
-            // window existing. Blocking on `wait_for_fonts` here is the same wait
-            // the window does, just done for ourselves.
+            // Share the app-level `font_manager` pools via `clone_shared()` and wait on `wait_for_fonts`
+            // so tray/icon shaping has a warm `fc_cache` even before any window lays out.
             let own = font_manager.as_ref().map(|fm| {
                 let mut fm = fm.clone_shared();
                 if let Some(reg) = font_registry.as_ref() {
@@ -904,8 +775,7 @@ pub fn run(
         let window_ptr = Box::into_raw(Box::new(window));
         let ns_window = unsafe { (*window_ptr).get_ns_window_ptr() };
 
-        // CRITICAL: Set up back-pointers to the window
-        // These enable the view and delegate to call back into MacOSWindow
+        // Set up back-pointers so the view and delegate can call into `MacOSWindow`.
         // SAFETY: window lives in the registry for the entire duration
         unsafe {
             (*window_ptr).setup_gl_view_back_pointer();
@@ -960,20 +830,9 @@ pub fn run(
                     None,
                 );
 
-                // NSApplication.run() owns the loop, so the manual loop's
-                // per-iteration work (menu actions, close requests, WebRender
-                // frame-ready presents, callback-created windows) never runs —
-                // menu items silently did nothing and create_window() from a
-                // callback queued forever in RunForever mode. Drive that work
-                // from the run loop itself: once per loop turn, just before it
-                // sleeps, in the COMMON modes so it also runs during menu
-                // tracking and live resize. It used to be a repeating 33 ms
-                // NSTimer - 30 wake-ups a second for an app with nothing to do
-                // (USER ruling 2026-09-30: no internal timer may stay
-                // registered without work). Every source of this work wakes
-                // the loop by itself: input and menu actions are events, the
-                // tray and notifications post the loop waker's event, and so
-                // does a WebRender frame (`Notifier::wake`).
+                // `NSApplication.run()` owns the loop, so register a `kCFRunLoopBeforeWaiting` observer
+                // (common modes, covering menu tracking and live resize) to run per-turn work (menu actions,
+                // closes, WebRender presents, queued window creates) when woken, without an idle polling timer.
                 {
                     let app_data = app_data.clone();
                     let undo_manager = undo_manager.clone();
@@ -983,10 +842,7 @@ pub fn run(
                     let font_registry = font_registry.clone();
                     let font_manager_c = font_manager.clone();
                     let drain = move || {
-                        // The app-level sources - tray menu clicks and
-                        // notification events - in one collection, run against
-                        // the most recently focused window (else the oldest).
-                        // Self-gating when there is nothing to deliver.
+                        // Drain tray and notification events against the focused (or oldest) window when queued.
                         crate::desktop::app_events::deliver_to_macos_windows();
                         // Global hotkeys the Carbon handler parked, run
                         // against the window that owns each (its declarer,
@@ -1020,10 +876,7 @@ pub fn run(
                                     fc_cache.clone(),
                                     font_registry.clone(),
                                     font_manager_c.clone(),
-                                    // A queued create is always a CHILD of this
-                                    // window (a transient popup / torn panel) —
-                                    // share its warmed font pool so text/icons
-                                    // are not tofu.
+                                    // Share the parent window's warmed font pool with child popups/panels.
                                     window.common.layout_window.as_ref(),
                                     mtm,
                                 ) {
@@ -1096,11 +949,8 @@ pub fn run(
                 let mut passes: u32 = 0;
                 loop {
                     autoreleasepool(|_| {
-                        // App-level events handled in the LAST iteration's
-                        // post-wake drain (a tray pick, a Carbon hotkey, a
-                        // notification click), before native events: this loop
-                        // is what runs for the DEFAULT termination behaviour,
-                        // so skipping it here is what made the tray menu inert.
+                        // Drain app-level events (tray, Carbon hotkeys, notifications) from the previous wake before
+                        // native events in `EndProcess` (default) mode.
                         crate::desktop::app_events::deliver_to_macos_windows();
 
                         // --- Drain pending native events (non-blocking) ---
@@ -1141,12 +991,7 @@ pub fn run(
                             }
                         }
 
-                        // --- Reclaim windows closed during event dispatch ---
-                        // Their close handlers unregistered + parked the box (it
-                        // can't be freed from inside the window's own delegate);
-                        // free them now that we're back in the run loop, before
-                        // the is_empty() check below decides whether to exit.
-                        // Mirrors the X11/Wayland run-loop close check.
+                        // Free windows closed during dispatch (unregistered and parked to avoid dropping inside their own delegate).
                         super::macos::drain_closed_windows();
 
                         // --- Check if all windows are closed ---
@@ -1218,8 +1063,7 @@ pub fn run(
                                         fc_cache.clone(),
                                         font_registry.clone(),
                                         font_manager.clone(),
-                                        // A queued create is a CHILD of this
-                                        // window — share its warmed font pool.
+                                        // Share the parent window's warmed font pool with child windows.
                                         window.common.layout_window.as_ref(),
                                         mtm,
                                     ) {
@@ -1265,38 +1109,17 @@ pub fn run(
                             }
                         }
 
-                        // --- App-level events, BEFORE parking ---
-                        // A Carbon hotkey, a status-item click and a tray menu
-                        // pick are all handled inside a `sendEvent:` of the
-                        // drain above, and a callback may have posted a
-                        // notification while the windows were processed. All of
-                        // it goes out NOW: parked, it would wait for the next
-                        // unrelated event (the tray used to be pumped only at
-                        // the top of the loop).
+                        // Drain app-level events (hotkeys, status-item/tray clicks, queued notifications) before parking.
                         crate::desktop::app_events::deliver_to_macos_windows();
                         crate::desktop::global_hotkey::pump_macos_windows();
 
-                        // --- Frames owed, BEFORE parking ---
-                        // The display link runs only while frames are wanted
-                        // (`FramePacer`); it no longer polls the frame flags
-                        // every vsync. A pass that raised one without asking
-                        // for the frame gets it asked here, the last point
-                        // before the loop sleeps.
+                        // Request frames owed by the preceding pass before parking, since `FramePacer` only ticks when requested.
                         for wptr in super::macos::registry::get_all_window_ptrs() {
                             unsafe { (*wptr).request_frame_if_pending() };
                         }
 
-                        // --- Wait for next event (blocking) ---
-                        // Uses NSRunLoop.runMode:beforeDate: instead of nextEventMatchingMask
-                        // so that ALL run loop sources are processed — including Mach ports
-                        // used by macOS accessibility (VoiceOver, System Events).
-                        // nextEventMatchingMask only dequeues NSEvents and ignores other
-                        // run loop sources, which causes accessibility queries to time out
-                        // with kAXErrorCannotComplete (-25204).
-                        //
-                        // A wake that came while the loop ran posted no event
-                        // (`loop_waker::loop_may_park`): it is owed now, and the
-                        // loop comes around again instead of blocking over it.
+                        // Block via `NSRunLoop.runMode:beforeDate:` rather than `nextEventMatchingMask` so Mach ports
+                        // (VoiceOver / accessibility queries) are serviced; skip parking if `loop_may_park` reports owed wakes.
                         if crate::desktop::loop_waker::loop_may_park() {
                             if passes < FIRST_PASSES_TOLD {
                                 log_debug!(LogCategory::EventLoop, "[macOS] loop pass {}: parks", passes);
@@ -1320,17 +1143,8 @@ pub fn run(
                         passes = passes.saturating_add(1);
                         crate::desktop::loop_waker::loop_awake();
 
-                        // After the run loop wakes, drain any pending NSEvents.
-                        // SAME two steps as the drain at the top of the loop —
-                        // our handlers first, then the system. This one used to
-                        // call sendEvent only, so every event that happened to
-                        // be consumed here (a burst arriving while the run loop
-                        // was blocked) permanently lost `process_event`'s tail:
-                        // the "regeneration pending → request_redraw" hand-off
-                        // documented as load-bearing in macos/mod.rs, and the
-                        // a11y action poll that rides along with it. That is
-                        // the documented "UI runs one interaction behind during
-                        // bursts".
+                        // Drain pending NSEvents after wakeup using the full handler + `process_event` tail
+                        // (preserving pending relayout redraws and a11y action polls during event bursts).
                         loop {
                             let event = unsafe {
                                 app.nextEventMatchingMask_untilDate_inMode_dequeue(
@@ -1382,16 +1196,8 @@ pub fn run(
     })
 }
 
-/// Run `work` every time the main run loop is about to sleep: a
-/// `kCFRunLoopBeforeWaiting` observer in the common modes, so it also runs
-/// inside menu tracking and live resize. Once per loop turn that did
-/// something, never while the app is idle - where a repeating timer woke the
-/// app at its interval forever.
-///
-/// The observer and `work` live for the rest of the process. A nested run
-/// loop started from inside `work` (a modal dialog opened by a menu action)
-/// fires the observer again; that re-entry is skipped, since `work` holds
-/// `&mut` borrows of the windows it drains.
+/// Registers a persistent `kCFRunLoopBeforeWaiting` observer in common modes to invoke `work`
+/// before sleeping (skipping re-entrant nested run loops such as modal dialogs).
 #[cfg(target_os = "macos")]
 fn run_before_main_loop_waits(work: Box<dyn FnMut()>) {
     use core::ffi::c_void;
@@ -1462,11 +1268,7 @@ fn run_before_main_loop_waits(work: Box<dyn FnMut()>) {
     }
 }
 
-/// What `run()` hands to `application:didFinishLaunching:`.
-///
-/// `UIApplicationMain` takes no argument that could carry it, so the one stash below is the
-/// hand-over; everything the delegate needs travels in this ONE value (the debug/E2E channel
-/// included - it used to be dropped, see [`IosLaunch::debug_channel`]), not in a second global.
+/// Startup payload passed from `run()` to `application:didFinishLaunching:` via a static stash.
 #[cfg(target_os = "ios")]
 pub(super) struct IosLaunch {
     pub(super) app_data: RefAny,
@@ -1476,12 +1278,7 @@ pub(super) struct IosLaunch {
     pub(super) fc_cache: Arc<FcFontCache>,
     pub(super) font_registry: Option<Arc<FcFontRegistry>>,
     pub(super) root_window: WindowCreateOptions,
-    /// The debug/E2E request channel `setup_debug_and_e2e` made. `run()` used to drop it:
-    /// `AZ_E2E` queued the scenarios and spawned the result printer, `AZ_DEBUG=<port>` started
-    /// the server, and nothing ever read the receiver, so no op was dispatched on a phone (the
-    /// printer waited for its timeout; Android fixed the same with `ANDROID_DEBUG_CHANNEL`). The
-    /// delegate takes it and registers the debug timer that the display tick already drives
-    /// (`process_timers_and_threads`).
+    /// Debug/E2E request channel transferred to the iOS delegate's display-tick timer.
     #[cfg(any(feature = "debug-server", feature = "e2e-scripting"))]
     pub(super) debug_channel: Option<(
         spmc::Receiver<debug_server::DebugRequest>,
@@ -1542,10 +1339,7 @@ pub fn run(
             font_registry,
             root_window,
             extra_windows,
-            // These three were omitted on the mobile paths, so neither
-            // matched the signature. They are in scope here exactly as on the
-            // desktop paths — a headless run gets the same tray, font manager
-            // and app icon wherever it runs.
+            // Pass tray, font manager, and app icon through so headless runs match desktop behavior.
             tray,
             font_manager,
             app_icon,
@@ -1571,14 +1365,8 @@ pub fn run(
     }
 }
 
-// ── Android ──────────────────────────────────────────────────────────
-//
-// On Android, the event loop is driven by the `android-activity` crate's
-// `ANativeActivity_onCreate` shim, which spawns a UI thread and calls our
-// `pub fn android_main(app: AndroidApp)` (defined in `shell2/android/mod.rs`).
-// Our `run()` therefore just stashes the user's app data + config into a
-// global static and returns; `android_main` retrieves them and drives the
-// loop from there.
+// Android: `android-activity` spawns a UI thread calling `android_main` (`shell2/android/mod.rs`),
+// so `run()` stashes initial app options into a global static and returns.
 
 #[cfg(target_os = "android")]
 pub(super) static mut ANDROID_INITIAL_OPTIONS: Option<(
@@ -1591,20 +1379,8 @@ pub(super) static mut ANDROID_INITIAL_OPTIONS: Option<(
     WindowCreateOptions,
 )> = None;
 
-/// The debug/E2E request channel, stashed the same way and for the same reason.
-///
-/// Kept SEPARATE from `ANDROID_INITIAL_OPTIONS` rather than widening that tuple
-/// because its types only exist under the debug features — folding them in
-/// would put a `#[cfg]` on every field of a six-way destructure in
-/// `android_main`.
-///
-/// This is the piece that was missing. Android's `run()` has always called
-/// `setup_debug_and_e2e`, so `AZ_E2E` already queued the tests and spawned the
-/// result printer — but the receiver was dropped on the floor (bound to
-/// `_debug_request_rx` and only forwarded on the headless path). Nothing
-/// drained it, so no op ever dispatched and the printer sat until its 600 s
-/// timeout. `android_main` now takes this and registers the debug timer, which
-/// the existing `process_timers_and_threads()` call in the loop already drives.
+/// Debug/E2E request channel transferred from `run()` to `android_main`'s timer loop
+/// (kept separate from `ANDROID_INITIAL_OPTIONS` to avoid feature-gated tuple fields).
 #[cfg(all(
     target_os = "android",
     any(feature = "debug-server", feature = "e2e-scripting")
@@ -1648,10 +1424,7 @@ pub fn run(
             font_registry,
             root_window,
             extra_windows,
-            // These three were omitted on the mobile paths, so neither
-            // matched the signature. They are in scope here exactly as on the
-            // desktop paths — a headless run gets the same tray, font manager
-            // and app icon wherever it runs.
+            // Pass tray, font manager, and app icon through so headless runs match desktop behavior.
             tray,
             font_manager,
             app_icon,
@@ -1832,9 +1605,7 @@ pub fn run(
         // registry (the COM callbacks resolve the Win32Window from the HWND).
         (*window_ptr).register_drag_drop();
 
-        // NOTE: Window is NOT shown here! It will be shown automatically by
-        // render_and_present() after the first SwapBuffers completes.
-        // This ensures the window appears with content, not a black/white flash.
+        // Note: window stays hidden until `render_and_present()` finishes the first `SwapBuffers` to avoid flashing.
         log_trace!(
             LogCategory::Window,
             "[shell2::run] window will be shown after first frame renders"
@@ -1845,21 +1616,8 @@ pub fn run(
         LogCategory::Window,
         "[shell2::run] entering main event loop"
     );
-    // Main event loop with multi-window support and V2 state diffing
-    // Uses WaitMessage() to block efficiently when idle (no busy-waiting)
-    // Architecture:
-    // 1. Process all pending native events (updates current_window_state)
-    // 2. V2 state diff + callback dispatch (compares previous vs current)
-    // 3. Render all windows that need updates
-    // 4. Block until next event (zero CPU when idle)
-    //
-    // LABELLED because the WM_QUIT arms below are nested two loops deep and
-    // must reach the cleanup after this loop — they used to `return Ok(())`,
-    // which skipped `unregister_window` / `Box::from_raw` /
-    // `drain_closed_windows()` for every window still open and leaked the whole
-    // Win32Window (renderer included). Harmless while unreachable — an
-    // hwnd-filtered PeekMessage can never retrieve a thread-level WM_QUIT — but
-    // the NULL-hwnd thread-queue drain made the second arm live.
+    // Multi-window event loop blocking in `WaitMessage()` when idle.
+    // Labelled `'event_loop` so nested `WM_QUIT` breaks jump to full window cleanup below.
     'event_loop: loop {
         // Check if all windows are closed
         if registry::is_empty() {
@@ -1877,17 +1635,9 @@ pub fn run(
             unsafe {
                 let mut msg: MSG = std::mem::zeroed();
                 loop {
-                    // Re-fetch the window on EVERY iteration, and copy the three
-                    // entry points out instead of holding a `&mut Win32Window`
-                    // across the dispatch. `DispatchMessageW` below runs the
-                    // window procedure, and WM_CLOSE -> DestroyWindow ->
-                    // WM_DESTROY happens synchronously inside it — which
-                    // unregisters this window and parks its box for a deferred
-                    // free. The old shape hoisted one borrow above the `while`
-                    // and then re-read `window.win32.user32.PeekMessageW`
-                    // through it on the next loop condition: a use-after-free
-                    // the moment anything actually frees the box (Lane 6's F5
-                    // does). An unregistered window is the correct exit.
+                    // Re-fetch the window each iteration and copy `user32` function pointers instead of holding
+                    // `&mut Win32Window` across `DispatchMessageW`, since `WM_CLOSE -> WM_DESTROY` can unregister
+                    // and defer-free the window synchronously.
                     let Some(wptr) = registry::get_window(*hwnd) else {
                         break;
                     };
@@ -1922,21 +1672,9 @@ pub fn run(
             }
         }
 
-        // --- Drain the THREAD queue (hwnd filter = NULL) ---
-        // The per-window peeks above cannot see two whole classes of message:
-        //   * WM_QUIT, which `PostQuitMessage` posts to the THREAD and which is associated with no
-        //     window at all — the `msg.message == WM_QUIT` test above could therefore never be
-        //     true, so a PostQuitMessage from user or library code never terminated this loop
-        //     (masked only because exit normally happens via registry::is_empty()).
-        //   * genuine thread messages (`PostThreadMessage`, hwnd == NULL), which stayed in the
-        //     queue forever and, being "available", also defeat the WaitMessage() below — a spin at
-        //     the bottom of the loop rather than a block.
-        // An hwnd filter of NULL retrieves messages for any window on this
-        // thread PLUS thread messages, which is exactly the remainder.
-        //
-        // The entry points are copied out ONCE (they are process-global symbols
-        // from user32.dll, identical for every window) so that no reference to a
-        // Win32Window is live across a dispatch that may destroy it.
+        // Drain the thread message queue (`hwnd = NULL`) for `WM_QUIT` (`PostQuitMessage`) and
+        // `PostThreadMessage` messages missed by per-hwnd peeks (which would otherwise defeat `WaitMessage`).
+        // Entry points are copied upfront so no window borrow spans dispatch.
         let thread_pump = registry::get_all_window_handles()
             .first()
             .and_then(|h| registry::get_window(*h))
@@ -1976,38 +1714,16 @@ pub fn run(
             }
         }
 
-        // --- Free windows destroyed during the dispatch above ---
-        // WM_DESTROY cannot free its own Win32Window: it runs in a nested
-        // window procedure underneath `DispatchMessageW`, with the pump still
-        // walking that window. It unregisters and PARKS the box instead
-        // (registry::queue_window_free); this is the only place the parked
-        // boxes are actually dropped, and it runs with no borrow live. Without
-        // this call the GL context and WebRender renderer are released but the
-        // allocation leaks — one whole Win32Window per closed window. Mirrors
-        // `super::macos::drain_closed_windows()` in the macOS loop.
+        // Drop windows queued for deferred free during `WM_DESTROY` (cannot drop inside nested `DispatchMessageW`).
         registry::drain_closed_windows();
 
-        // --- App-level events: notifications and the tray ---
-        // The notify window's `NIN_BALLOON*` woke `WaitMessage`, and the
-        // thread-queue drain above ran its window procedure, which parked
-        // what happened. Queued notification posts go out as a balloon here
-        // too. Everything runs in THIS iteration against the most recently
-        // focused window (else the oldest); a rebuild it asks for is picked
-        // up by the render pass below.
+        // Process queued notifications (`NIN_BALLOON*`) and tray actions against the focused (or oldest) window.
         crate::desktop::app_events::deliver_to_win32_windows();
 
-        // --- Global hotkeys ---
-        // `WM_HOTKEY` woke `WaitMessage` and the thread-queue drain above ran
-        // the message-only window's procedure, which parked the press. Run
-        // each against the window that owns it; a rebuild they ask for is
-        // picked up by the render pass below.
+        // Dispatch queued `WM_HOTKEY` presses to their owning windows.
         crate::desktop::global_hotkey::pump_win32_windows();
 
-        // --- State diffing and callback dispatch ---
-        // This is where callbacks fire (comparing previous_window_state vs current_window_state)
-        // NOTE: window_proc already calls process_window_events() for mouse/keyboard
-        // events, but this catches any additional state changes and processes pending window
-        // creates
+        // Diff window state and dispatch callbacks (catches non-`window_proc` changes and pending creates).
         for hwnd in &window_handles {
             if let Some(window_ptr_from_registry) = registry::get_window(*hwnd) {
                 unsafe {
@@ -2017,9 +1733,7 @@ pub fn run(
                     if window.common.previous_window_state.is_none() {
                         window.seed_window_state_baseline("windows.run.seed_baseline");
                     }
-                    // R5: the OS-sync baseline is a SEPARATE field with its own
-                    // seeding — sharing one baseline with event determination is
-                    // what made OS-reported resizes undetectable.
+                    // Keep the OS-sync baseline separate from event determination so OS-driven resizes remain detectable.
                     if window.common.os_synced_state.is_none() {
                         window.common.mark_os_synced();
                     }
@@ -2029,10 +1743,7 @@ pub fn run(
                     // frames.
                     window.pump_webviews_if_any();
 
-                    // The items picked in this window's window-drawn menus
-                    // run here, as its own (`desktop::menu::MenuPicks`): the
-                    // dispatch above delivered the pick to the MENU and closed
-                    // it; the text, title, timers and threads are this window's.
+                    // Execute menu picks posted by closed child menu windows in this owner window's context.
                     window.run_menu_picks_from_loop();
 
                     // A close a pass confirmed (a popup its parent closed or that
@@ -2126,8 +1837,7 @@ pub fn run(
                     let window = &mut *window_ptr_from_registry;
 
                     if window.common.regeneration_pending() {
-                        // Captured BEFORE the render: a callback inside it can raise a new
-                        // regeneration request, and only what we saw here may be retired.
+                        // Snapshot before rendering so new regeneration requests raised by render callbacks are preserved.
                         let regen_epoch_seen = window.common.regen_epoch();
                         if let Err(e) = window.regenerate_layout() {
                             log_error!(
@@ -2151,10 +1861,7 @@ pub fn run(
             }
         }
 
-        // --- Wait for next event (blocks until event available, zero CPU when idle) ---
-        // This replaces the old sleep(1ms) with proper blocking
-        // WaitMessage() waits for ANY message in the thread's queue (all windows share the same
-        // thread)
+        // Block in `WaitMessage()` until a thread-queue message arrives (zero CPU when idle).
         if !had_messages {
             // Idle until the next message: what the layouts freed goes back
             // to the system first.
@@ -2174,22 +1881,8 @@ pub fn run(
         }
     }
 
-    // Clean up: Unregister and drop all windows.
-    //
-    // Two ways in. `registry::is_empty()` — every window already went through
-    // WM_CLOSE/WM_DESTROY, so this loop finds nothing to do. Or `break
-    // 'event_loop` on WM_QUIT — windows are still OPEN and got neither, so this
-    // is the only place their GPU side is released. `Renderer::deinit()` is not
-    // a `Drop` (see `CommonWindowState::deinit_renderer`): dropping the boxed
-    // window instead deletes textures outside a frame, which aborts a debug
-    // build in `SharedDepthTarget::drop`. `release_gpu_resources()` is the
-    // whole teardown the close path runs — it makes THIS window's wgl context
-    // current first (deinit issues GL calls, and with several windows open the
-    // one that rendered last left its own context current) and drops the
-    // window's document textures. It takes the renderer, so a window that DID
-    // go through the close path is unaffected. X11/Wayland/macOS reach the
-    // equivalent teardown from their `Drop` impls; `Win32Window` has none, so
-    // the call is explicit here.
+    // Unregister and release GPU resources for any windows still open on `WM_QUIT` exit
+    // (must activate each window's WGL context before `release_gpu_resources()`).
     let window_handles = registry::get_all_window_handles();
     for hwnd in window_handles {
         if let Some(win_ptr) = registry::unregister_window(hwnd) {
@@ -2200,16 +1893,10 @@ pub fn run(
             }
         }
     }
-    // …plus anything WM_DESTROY parked on the FINAL iteration, which never
-    // reached the in-loop drain because the loop exited on registry::is_empty()
-    // in the same breath.
+    // Drain any boxes queued by `WM_DESTROY` on the final loop iteration.
     registry::drain_closed_windows();
 
-    // Silence controller motors before anything else. A rumble is the one
-    // input effect that can OUTLIVE the process - the OS does not always reset
-    // an actuator when its owner exits - so a pad would keep buzzing after the
-    // last window closed, and `std::process::exit` below runs no destructors
-    // that could catch it.
+    // Stop haptic/controller rumble motors before `std::process::exit` skips destructors.
     crate::desktop::extra::gamepad::stop_all_rumble();
 
     // The notification balloon's notify icon, likewise: the shell keeps a dead
@@ -2255,7 +1942,7 @@ pub fn run(
     app_icon: Option<azul_css::AzString>,
 ) -> Result<(), WindowError> {
     // Same reasoning as the environment dump below, for the knobs this build
-    // cannot honour at all.
+    // cannot honor at all.
     warn_about_inert_env_knobs(&app_shared.settings().shell);
 
     // Startup environment dump — the first thing to check when a Linux app
@@ -2272,10 +1959,7 @@ pub fn run(
     let (debug_request_rx, component_map) =
         setup_debug_and_e2e(&config, app_shared.settings(), app_shared.startup_handle());
 
-    // AZ_E2E_TEST: deterministic headless resize/tick scenario runner — takes
-    // over the run entirely and exits after the scenario. This hook existed in
-    // the macOS run() but was missing here, so AZ_E2E_TEST was silently ignored
-    // on Linux (the app opened a normal window instead of running the scenario).
+    // `AZ_E2E_TEST`: run deterministic headless scenario and exit.
     #[cfg(feature = "e2e-test")]
     if let Some(path) = app_shared.settings().shell.e2e_scenario.clone() {
         return super::common::e2e_test::run_e2e_scenario(
@@ -2336,15 +2020,7 @@ pub fn run(
     )
 }
 
-/// The X11 / Wayland window loop: create the root window, then pump every
-/// window's events, open the windows callbacks queued, drop the ones that
-/// closed, and park until something is owed - until the last window is gone.
-///
-/// Linux's `run()` ends here. So does the macOS `run()` when a build with the
-/// `x11-macos` feature is asked for X11 (`AZ_BACKEND=x11`): it is the SAME
-/// loop, not a port of it, so what reproduces against XQuartz is what ships on
-/// Linux. Off Linux the loop has X11 windows only; Wayland, the D-Bus tray and
-/// the `_NET_WM_ICON` app icon are the Linux desktop's, not the X protocol's.
+/// Runs the X11 / Wayland window event loop until all windows close (also used on macOS under `x11-macos`).
 #[cfg(az_x11)]
 // With the one `LinuxWindow` variant a non-Linux host has, the loop's
 // `if let LinuxWindow::X11(..)` are irrefutable there.
@@ -2401,9 +2077,7 @@ fn run_linux_windows(
     // Wrap app_data in Arc<RefCell<>> for shared access
     let app_data_arc = Arc::new(RefCell::new(app_data));
 
-    // Create the root window — log a failure HERE (with the concrete error)
-    // before propagating, so a window-creation failure is never silent even if
-    // the caller discards the Result.
+    // Log window creation failure explicitly before propagating.
     let mut window = match LinuxWindow::new_with_resources(
         root_window,
         app_data_arc,
@@ -2467,13 +2141,7 @@ fn run_linux_windows(
         window_id
     );
 
-    // Install the app icon + tray requested via `App::set_app_icon` /
-    // `App::set_tray`, mirroring the macOS run(): AFTER the first window
-    // exists, because the icon renders through the DOM and needs the
-    // app-level font manager warm (the font registry scans on background
-    // threads; blocking on `request_fonts` here is the same wait the first
-    // layout does). This block existed only in the macOS run() before — on
-    // Linux, set_tray / set_app_icon were accepted and silently dropped.
+    // Install app icon and tray after first window layout so the shared font manager is warm.
     #[cfg(target_os = "linux")]
     if tray.is_some() || app_icon.is_some() {
         let own = resources.font_manager.as_ref().map(|fm| {
@@ -2513,9 +2181,7 @@ fn run_linux_windows(
         }
     }
 
-    // X11 on a macOS host: the tray is an NSStatusItem and the app icon the
-    // Dock tile, both of which need the NSApplication this process never runs
-    // while X11 draws its windows - and neither is X11 behaviour to reproduce.
+    // On macOS with `x11-macos`, native NSStatusItem/Dock icons require `NSApplication` and are skipped.
     #[cfg(not(target_os = "linux"))]
     if tray.is_some() || app_icon.is_some() {
         crate::plog_warn!(
@@ -2555,15 +2221,8 @@ fn run_linux_windows(
             }
         }
 
-        // App-level events: the tray (the panel's property reads are answered
-        // by the D-Bus drain in here - SNI is ~90% property reads, and a host
-        // whose GetAll times out shows no icon at all - and the panel-drawn
-        // dbusmenu's clicks come back as callbacks) and the freedesktop
-        // notification server's ActionInvoked / NotificationClosed (same
-        // shared D-Bus connection). One collection, run against the most
-        // recently focused window (else the oldest). The loops park on these
-        // sources' fds (`loop_waker::wait_fds`), so this runs as soon as one
-        // has something.
+        // Drain D-Bus app-level events (SNI tray property/menu calls and freedesktop notifications)
+        // against the focused (or oldest) window; `wait_fds()` wakes the loop when D-Bus is readable.
         crate::desktop::app_events::deliver_to_linux_windows();
 
         // Global hotkeys: read the X grab connection (its fd is in the wait
@@ -2586,17 +2245,11 @@ fn run_linux_windows(
                 // (it wakes this loop) and the frames it drew.
                 window.pump_webviews();
 
-                // A callback may have set flags.close_requested (e.g. a menu item
-                // click closing the menu, or a CSD close button). Honor it here so the
-                // pass below unregisters + drops the window (destroying it and ungrabbing
-                // a menu's pointer grab). X11/Wayland have no native close-flag path.
-                // An app-raised close is a REQUEST: the close protocol runs first, and
-                // a CloseRequested callback that vetoes ("Save changes?") lowers the flag.
+                // Handle `flags.close_requested` (from menu selections or CSD close buttons); user-initiated
+                // closes invoke the `CloseRequested` callback first so it can veto.
                 window.confirm_app_close();
                 if window.close_requested() {
-                    // A menu item's click closes the window the ITEM is in.
-                    // Its parent menu is just as finished - the user has
-                    // chosen - so the chain goes first.
+                    // Dismiss the entire menu chain when a menu window requests close.
                     window.dismiss_chain_if_menu();
                     window.close();
                 }
@@ -2609,13 +2262,7 @@ fn run_linux_windows(
             }
         }
 
-        // --- The items picked in window-drawn menus ---
-        // A menu window only POSTS the item the user picked
-        // (`desktop::menu::MenuPicks`); the window that opened the menu runs
-        // it as its own, as a native menu's item runs - the text it sets, the
-        // title, its timers and threads are that window's, not the closing
-        // menu's. After the pass above, which dispatched the pick and closed
-        // the menu: the owner may come before its menu in `window_ids`.
+        // Run `MenuPicks` posted by closed child menu windows in their owner window's context.
         for wid in &window_ids {
             if let Some(win_ptr) = unsafe { registry::get_window(*wid) } {
                 let window = unsafe { &mut *win_ptr };
@@ -2727,15 +2374,8 @@ fn run_linux_windows(
                                 pending_create.window_state.flags.window_type
                             );
 
-                            // Wayland menus must be xdg_popup surfaces anchored to
-                            // the trigger rect on the parent (a client cannot place
-                            // its own toplevels), with a seat grab for click-outside
-                            // dismiss. Route Menu creates to a nested WaylandPopup
-                            // (WaylandWindow::open_menu_popup), which builds the
-                            // xdg_positioner, calls get_popup, grabs the seat and
-                            // renders the menu DOM; the parent drives its
-                            // render/dismiss lifecycle. Everything else (e.g. a
-                            // file/modal dialog) remains a real xdg_toplevel.
+                            // On Wayland, route `WindowType::Menu` creations to a parent-anchored `WaylandPopup` (`xdg_popup`
+                            // with seat grab) while keeping dialogs as `xdg_toplevel` surfaces.
                             if pending_create.window_state.flags.window_type
                                 == azul_core::window::WindowType::Menu
                             {
@@ -2749,12 +2389,8 @@ fn run_linux_windows(
                                 continue;
                             }
 
-                            // A real toplevel (e.g. a modal/file dialog): dismiss any
-                            // open menu first so it can't capture over the new window.
-                            // EXCEPT while a screen-color pick is in flight — the new
-                            // toplevel is the eyedropper's loupe, and the popup that
-                            // asked (the color picker) has to survive to hear the
-                            // answer (see managers/eyedropper.rs module docs).
+                            // Dismiss open menus before mapping a new toplevel, except during eyedropper color picks
+                            // where the color-picker popup stays alive for the result.
                             if !wayland_window
                                 .common
                                 .layout_window
@@ -2825,13 +2461,8 @@ fn run_linux_windows(
             }
         }
 
-        // Wait strategy based on the number of windows AS OF NOW — not the
-        // snapshot from the top of the iteration. The close pass and the
-        // pending-create pass above both change the set: deciding the wait on
-        // the stale `is_multi_window` meant a window created THIS iteration
-        // (context menu, dialog) left us blocking on only the ROOT window's
-        // connection + timerfds — the new window's events could not wake the
-        // loop until the root window happened to receive something.
+        // Choose wait strategy from the current window count (after closes and pending creates)
+        // so newly spawned windows are polled immediately.
         let live_window_ids = registry::get_all_window_ids();
         match live_window_ids.len() {
             // Everything closed this iteration: skip the wait so the loop-top
@@ -2848,12 +2479,8 @@ fn run_linux_windows(
                 }
             }
             _ => {
-                // Multi-window: poll ALL registered windows' connection fds,
-                // backend-aware. The old code fed the ROOT window's display
-                // pointer to XConnectionNumber — reading an Xlib struct offset
-                // from a wl_display* on Wayland (garbage fd; select() errored and
-                // KILLED the whole run loop the moment a second window existed) —
-                // and never woke for the other windows' connections either way.
+                // Multi-window: poll connection fds for all registered X11/Wayland windows so events on any
+                // display connection wake the loop.
                 wait_for_linux_window_activity()?;
             }
         }
@@ -2901,18 +2528,12 @@ fn run_linux_windows(
     Ok(())
 }
 
-/// Wait for activity on the X11 connection using select() with timeout
-///
-/// This is more efficient than sleeping as it wakes immediately when events arrive.
-/// Uses a 16ms timeout to ensure timers fire even without window events.
+/// Wait for activity on registered Linux display connections using `poll()` with a frame-interval timeout.
 #[cfg(az_x11)]
 fn wait_for_linux_window_activity() -> Result<(), WindowError> {
     use super::linux::{registry, LinuxWindow};
 
-    // Collect the CORRECT connection fd for every registered window:
-    // X11 → XConnectionNumber(display), Wayland → wl_display_get_fd(display).
-    // Each window may own its own connection, so all of them must be polled —
-    // otherwise events on a second window's connection don't wake the loop.
+    // Collect connection fds (`XConnectionNumber` for X11, `wl_display_get_fd` for Wayland) across all windows.
     let mut pollfds: Vec<libc::pollfd> = Vec::new();
     // The poll cap below: the shortest frame of any window (each paces at
     // its own monitor's refresh rate).
@@ -2956,10 +2577,7 @@ fn wait_for_linux_window_activity() -> Result<(), WindowError> {
         });
     }
 
-    // STILL A PERIODIC WAKE: the windows' timer fds are not in this poll set
-    // (the single-window loops poll them and park indefinitely), so a cap
-    // keeps timers firing - one frame of the fastest window, not a fixed
-    // 16 ms.
+    // Cap `poll()` timeout to the fastest window's frame interval because per-window timer fds are not in this set.
     let cap_ms = i32::try_from(frame_ms.unwrap_or(16)).unwrap_or(16).max(1);
     // Idle until the next event: what the layouts freed goes back to the
     // system first.
@@ -2985,39 +2603,13 @@ fn wait_for_linux_window_activity() -> Result<(), WindowError> {
     Ok(())
 }
 
-// The app-level sources (tray menu clicks, notification events, global
-// hotkeys) are delivered by `desktop::app_events`: ONE collection, called
-// from EVERY macOS event-loop branch on purpose. The tray pump was
-// originally inlined into the `RunForever` timer, which meant it never ran
-// for the DEFAULT termination behaviour (`EndProcess`) - the tray appeared,
-// its menu opened, `menuItemAction:` fired and pushed the tag, and then
-// nothing consumed it. Each source is invoked through the SAME path as a
-// window menu item: `invoke_menu_callback` builds the `CallbackInfo`, hands
-// over the caller's `RefAny`, applies whatever the callback changed and asks
-// for a rebuild. It needs a window because a `CallbackInfo` does; the
-// collector picks the most recently focused one, else the oldest
-// (`azul_layout::managers::app_target`).
+// All macOS loop branches invoke `desktop::app_events` so tray, notification, and hotkey
+// callbacks run uniformly via `invoke_menu_callback` against the focused (or oldest) window.
 
-/// Run an app that has a tray and NO window at all.
+/// Runs a windowless tray-only macOS app (`NSApplicationActivationPolicy::Accessory`).
 ///
-/// The regular `run()` creates a root window unconditionally, which is what made
-/// "tray-first" impossible: a menu-bar-only utility had to open (and then hide) a
-/// window it never wanted.
-///
-/// Two things make a windowless app work:
-///
-/// * **`NSApplicationActivationPolicy::Accessory`** - the runtime equivalent of `LSUIElement` in an
-///   Info.plist. No Dock tile, no application menu bar. A `Regular` app with no windows is a worse
-///   experience than a window: it owns the menu bar and shows a Dock icon that does nothing. (This
-///   also means an app icon set via `set_app_icon` has nowhere to appear - there is no Dock tile to
-///   draw it on.)
-/// * **A `HeadlessWindow` as the callback context.** A `CallbackInfo` is built from a window, so a
-///   tray menu callback needs one even though the click came from an item belonging to no window.
-///   The headless stub provides the `LayoutWindow` and state without creating an OS window, and it
-///   shares the app-level font pools like every other consumer.
-///
-/// The event loop is `NSApplication::run`, which does not require any window;
-/// a repeating timer drains tray clicks, exactly as the windowed path does.
+/// Uses an internal `HeadlessWindow` (sharing the app's font pools) as the `CallbackInfo`
+/// context and drains tray/app events on a repeating timer inside `NSApplication::run`.
 #[cfg(target_os = "macos")]
 pub fn run_tray_only(
     app_data: RefAny,
@@ -3109,7 +2701,7 @@ pub fn run_tray_only(
             // Safe: single-threaded main-loop timer, and `headless` outlives the
             // run loop below (it is dropped only after `app.run()` returns).
             let window = unsafe { &mut *headless_ptr };
-            // Nothing to repaint: there is no window on screen.
+            // No visible window to repaint.
             let _ = crate::desktop::app_events::deliver_to(window);
             // A tray utility's summon hotkey: same stub window, same reason.
             let _ = crate::desktop::global_hotkey::pump_headless(window);
@@ -3151,11 +2743,8 @@ const DEBUG_SERVER_STOP_GRACE: std::time::Duration = std::time::Duration::from_s
 #[cfg(any(feature = "debug-server", feature = "e2e-scripting"))]
 const EXIT_REQUEST_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// End the process FROM THE UI THREAD with nothing else running: the caller
-/// has joined its windows' worker threads; this stops the debug server's
-/// thread, then dumps the profile and exits. libc `exit()` runs the atexit
-/// handlers (the profile writer, the system frameworks' teardown), and a
-/// thread still running under them touches torn-down state.
+/// Stops the debug server, dumps profiling data, and exits from the UI thread once all
+/// window worker threads have been joined (so `atexit` handlers do not race live threads).
 pub(crate) fn exit_from_ui_thread(code: i32) -> ! {
     #[cfg(feature = "debug-server")]
     if let Some(server) = debug_server::get_debug_server() {
@@ -3178,11 +2767,8 @@ pub(crate) fn exit_from_ui_thread(code: i32) -> ! {
     exit_dumping_profile(code)
 }
 
-/// End the process from a WORKER thread (the AZ_E2E verdict printer): hand
-/// the code to the run loop, which exits on the UI thread with its threads
-/// joined (`common::process_exit`). Only when no loop takes requests - or the
-/// one that does has not ended the process after a grace period - does this
-/// thread exit itself.
+/// Requests process exit from a worker thread via the UI run loop (`common::process_exit`),
+/// falling back to a direct exit after a grace period if no loop services the request.
 #[cfg(any(feature = "debug-server", feature = "e2e-scripting"))]
 fn end_process_from_worker(code: i32) -> ! {
     use super::common::process_exit::EXIT_REQUEST;

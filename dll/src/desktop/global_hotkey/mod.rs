@@ -1,45 +1,12 @@
-//! System-wide ("global") hotkeys - platform dispatch.
+//! Platform dispatch and run-loop integration for system-wide global hotkeys.
 //!
-//! The model lives in `azul_core::global_hotkey`, the App-owned manager that
-//! reconciles the declared set against the OS in
-//! `azul_layout::managers::global_hotkey`; this module is the OS plumbing and
-//! the run-loop hook.
-//!
-//! | | macOS | Windows | Linux, X11 session | Linux, Wayland session |
-//! |---|---|---|---|---|
-//! | mechanism | Carbon `RegisterEventHotKey` | `RegisterHotKey` | `XGrabKey` on the root window | portal `GlobalShortcuts` |
-//! | permission | none | none | none | the desktop may ask the user |
-//! | a press arrives as | an NSEvent -> Carbon handler | `WM_HOTKEY` on a message-only window | `KeyPress` on a 2nd X connection | `Activated` on a D-Bus thread |
-//! | wakes the loop by itself | yes | yes | yes - the grab connection's fd is in the poll set | yes - the listener raises the loop waker |
-//! | "another app owns it" | `eventHotKeyExistsErr` | `ERROR_HOTKEY_ALREADY_REGISTERED` | `BadAccess` | the desktop decides |
-//! | can be absent | no | no | no `$DISPLAY` | no portal backend (probe) |
-//!
-//! iOS, Android and the web have no global hotkeys: no backend is installed
-//! and every declaration reads `Failed(Unsupported)`. A headless run
-//! installs the simulated backend, which grabs nothing and fires through
-//! `SharedGlobalHotkeys::simulate` (and the `AZ_E2E` `global_hotkey` op).
-//!
-//! # Which App
-//!
-//! `App::run` registers its services, `SharedGlobalHotkeys` included, as the App of this process
-//! ([`crate::desktop::process_app`], read by [`app`]); the pumps and the probe below act on it.
-//! A window acts on the manager it joined.
-//!
-//! # Delivery
-//!
-//! The backends only park presses in their sink. Each run loop calls its
-//! pump per iteration (`pump_macos_windows`, `pump_win32_windows`,
-//! `pump_linux_windows`, `pump_headless`), which syncs the manager and runs
-//! each press through `PlatformWindow::invoke_menu_callback` - the route a
-//! tray menu click takes, because a `CallbackInfo` needs a window - against
-//! the window that OWNS it: its declaring window (the most recently focused
-//! of several, then the oldest), or for an `AppConfig` hotkey the most
-//! recently focused window, then the oldest. Never "the first window" of a
-//! registry, whose order is an address / hash order.
-//!
-//! The pumps also run the relayouts a status change owes (a `layout()` that
-//! read a status that moved runs once more), and the `AppConfig`'s derived
-//! hotkeys callback when it is due.
+//! - Backends: macOS Carbon `RegisterEventHotKey`, Windows `RegisterHotKey` (`WM_HOTKEY`), Linux
+//!   X11 `XGrabKey` on a dedicated connection, Linux Wayland `GlobalShortcuts` portal (`D-Bus`),
+//!   and headless simulation (`SharedGlobalHotkeys::simulate`). Unsupported on iOS/Android/web.
+//! - Per-turn pumps (`pump_macos_windows`, `pump_win32_windows`, `pump_linux_windows`, `pump_headless`)
+//!   sync declarations against `process_app` services, dispatch presses via
+//!   `PlatformWindow::invoke_menu_callback` to the declaring window (or most recently focused window
+//!   for `AppConfig` hotkeys), and trigger relayouts on status changes.
 
 use azul_core::events::ProcessEventResult;
 use azul_layout::managers::global_hotkey::{
@@ -60,14 +27,10 @@ mod windows;
 #[cfg(target_os = "linux")]
 mod x11;
 
-/// This platform's backend for this session, reporting through `sink`, or
-/// `None` where there is none (iOS, Android). Nothing is grabbed until the
-/// manager asks for the first accelerator.
+/// Creates the platform hotkey backend lazily on first accelerator sync (`None` on iOS/Android).
 ///
-/// On Linux the SESSION decides, not azul's own window backend: under
-/// Wayland an X grab only sees keys while an XWayland window has the focus,
-/// which is no global hotkey at all - so a Wayland session always goes
-/// through the portal, even when azul draws its windows through XWayland.
+/// On Linux, checks `WAYLAND_DISPLAY` rather than the window backend because X11 grabs under
+/// XWayland only observe events when an XWayland window is focused.
 #[must_use]
 pub fn platform_backend(sink: HotkeySink) -> Option<Box<dyn GlobalHotkeyBackend>> {
     #[cfg(target_os = "macos")]
@@ -103,10 +66,8 @@ pub fn app() -> Option<SharedGlobalHotkeys> {
     crate::desktop::process_app::services().map(|services| services.hotkeys)
 }
 
-/// Choose this platform's backend for the current App WITHOUT building it:
-/// the manager builds it at its first sync - unless the run turns out
-/// headless first and installs the simulation, in which case the real OS is
-/// never touched. Called by `App::run`.
+/// Registers [`platform_backend`] as the pending backend factory without initializing it yet,
+/// allowing headless runs to substitute the simulated backend before touching OS APIs.
 pub fn choose_platform_backend() {
     if let Some(app) = app() {
         app.set_pending_backend(platform_backend);
@@ -124,26 +85,17 @@ pub fn install_simulated_backend() {
     }
 }
 
-/// Must the run loop wake up by itself right now? True while something is
-/// grabbed on a backend whose presses arrive on something the loop does not
-/// wait on (X11's second connection, the portal's D-Bus thread, the headless
-/// simulation) and no waker is attached. The X11 / Wayland / headless loops
-/// cap their park on this, exactly as they do for a live tray.
+/// Returns `true` if any active backend requires periodic loop polling because no wake fd or
+/// `LoopWaker` is attached.
 #[must_use]
 pub fn needs_loop_polling() -> bool {
     app().is_some_and(|app| app.needs_loop_polling())
 }
 
-/// For a run loop that can be woken from another thread (an eventfd write, a
-/// condvar notify): hand the current App's hotkey sink that waker, so a
-/// press arriving on a backend thread (the portal's D-Bus listener, the
-/// headless simulation) wakes the loop instead of waiting for its next poll.
+/// Attaches a cross-thread `LoopWaker` to the app's hotkey sink so backend events wake the loop.
 ///
-/// Pass `watches_wake_fds = true` only if the loop ALSO has every fd of
-/// [`wake_fds`] in its poll set (X11's grab connection); then
-/// [`needs_loop_polling`] answers `false` for every backend and the loop may
-/// park indefinitely. This is the integration point for the Linux loop-waker
-/// rework: call it once the shared loop waker exists, before the loop parks.
+/// Set `watches_wake_fds = true` only if the loop also polls every fd from [`wake_fds`],
+/// allowing [`needs_loop_polling`] to return `false` so the loop can block indefinitely.
 pub fn attach_loop_waker(waker: manager::LoopWaker, watches_wake_fds: bool) {
     if let Some(app) = app() {
         app.attach_loop_waker(waker, watches_wake_fds);
@@ -158,20 +110,15 @@ pub fn wake_fds() -> Vec<i32> {
     app().and_then(|app| app.wake_fd()).into_iter().collect()
 }
 
-/// Is a press owed that no fd of [`wake_fds`] will announce? One the
-/// backend already handed to the sink (the portal's listener, the headless
-/// simulation), or X events the grab connection's Xlib already read into its
-/// queue (during the `XSync` of a grab), which have left the socket.
-/// `loop_waker::must_not_park` asks before a Linux loop parks.
+/// Returns `true` if hotkey events are buffered in the sink or Xlib queue (e.g. after `XSync`)
+/// and would not wake [`wake_fds`]; checked before parking a Linux event loop.
 #[must_use]
 pub fn has_buffered_input() -> bool {
     app().is_some_and(|app| app.has_buffered_input())
 }
 
-/// The capability probe's answer, for [`crate::desktop::extra::capability`].
-/// Pure: it never installs a backend. With a backend installed for the
-/// current App it asks that one (a headless run reports the simulation);
-/// otherwise it asks the platform's.
+/// Probes global-hotkey availability for [`crate::desktop::extra::capability`] without
+/// installing a backend (queries the active app backend if already installed).
 #[must_use]
 pub fn probe() -> GlobalHotkeyProbe {
     if let Some(app) = app() {
@@ -244,11 +191,8 @@ fn report_undeliverable(turn: &HotkeyTurn) {
     }
 }
 
-/// Run one turn against `windows` (the pointers `turn`'s indices refer to):
-/// every press against its owner window, a relayout for every window whose
-/// `layout()` read a status that moved, then `after` once per window whose
-/// result asks for something. (The Linux pump inlines it: its registry
-/// holds an enum of two window types.)
+/// Executes one hotkey turn against `windows`, delivering presses, scheduling relayouts, and
+/// invoking `after` for windows requesting redraw/regeneration.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn run_turn<W: PlatformWindow>(
     app: &SharedGlobalHotkeys,
@@ -286,12 +230,10 @@ fn run_turn<W: PlatformWindow>(
     }
 }
 
-/// Run one press against `window`, with the press readable through
-/// `CallbackInfo::get_global_hotkey_event` while its callback runs.
+/// Dispatches one hotkey press against `window` with `CallbackInfo::get_global_hotkey_event` active.
 ///
-/// An APP-level press that asks for a rebuild changed app state no single
-/// window owns: every window rebuilds, and the `AppConfig`'s hotkeys
-/// callback re-derives its set.
+/// App-level hotkeys that return a non-no-op result mark app state dirty and trigger regeneration
+/// across all windows.
 pub(crate) fn deliver<W: PlatformWindow>(
     window: &mut W,
     app: &SharedGlobalHotkeys,
@@ -324,12 +266,7 @@ pub(crate) fn deliver<W: PlatformWindow>(
     result
 }
 
-/// One turn of the headless loop (and of the tray-only stub): poll, sync,
-/// run every press against `window`, and - when a sync moved a status this
-/// window's last `layout()` read - ask for that pass to run once more.
-///
-/// Acts on the WINDOW's manager (the App it joined), not on whatever App is
-/// current, so a test can drive a window it built directly.
+/// Runs one headless hotkey turn on `window`'s own manager (independent of `process_app`).
 pub fn pump_headless(
     window: &mut crate::desktop::shell2::headless::HeadlessWindow,
 ) -> ProcessEventResult {

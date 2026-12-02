@@ -1,11 +1,6 @@
-//! Low-level DBus protocol implementation using dlopen
+//! Low-level DBus protocol implementation (`org.gtk.Menus` and `org.gtk.Actions`) via `libdbus-1` `dlopen`.
 //!
-//! This module implements the org.gtk.Menus and org.gtk.Actions interfaces
-//! using the raw libdbus-1 C API loaded via dlopen. This allows GNOME menu
-//! integration without compile-time linking to libdbus.
-//!
-//! Entry points: [`register_menus_interface`] and [`register_actions_interface`],
-//! called from `manager.rs` to set up DBus object path handlers.
+//! Entry points: [`register_menus_interface`] and [`register_actions_interface`], called from `manager.rs`.
 
 use std::{
     collections::HashMap,

@@ -154,10 +154,7 @@ static FLAG_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SummaryListEventKind {
-    /// A row was clicked or reached with the keyboard: `index`, `id`, and
-    /// the modifiers held (`shift` extends the selection from the anchor,
-    /// `ctrl` toggles the row) - see
-    /// [`crate::widgets::list_selection::ListSelection::select`].
+    /// Row clicked or selected via keyboard (`index`, `id`, and modifiers: `shift` extends from anchor, `ctrl` toggles); see `select`.
     Select,
     /// A row was double-clicked or Enter was pressed on it: open it.
     Open,
@@ -176,6 +173,9 @@ pub enum SummaryListEventKind {
     Scope,
     /// A scroll settled: the rows `index..end` are in view - render them.
     Scroll,
+    /// A row was pressed and held (a phone's long press): `index` and `id` name it; the app opens
+    /// its quick-action sheet.
+    LongPress,
 }
 
 /// One action in the list: what, on which row, with what.
@@ -184,10 +184,10 @@ pub enum SummaryListEventKind {
 pub struct SummaryListEvent {
     /// The search text (`Search`) or the sort field (`Sort`); empty otherwise.
     pub text: AzString,
-    /// The row's id (`Select`, `Open`, `Flag`, `Delete`); 0 otherwise.
+    /// The row's id (`Select`, `Open`, `Flag`, `Delete`, `LongPress`); 0 otherwise.
     pub id: u64,
     /// The row's index in the whole list (`Select`, `Open`, `Flag`,
-    /// `Delete`), the first row in view (`Scroll`), the scope (`Scope`); 0
+    /// `Delete`, `LongPress`), the first row in view (`Scroll`), the scope (`Scope`); 0
     /// otherwise.
     pub index: usize,
     /// One past the last row in view (`Scroll`); 0 otherwise.
@@ -202,6 +202,16 @@ pub struct SummaryListEvent {
 
 impl SummaryListEvent {
     /// A `kind` event on row `index` (id `id`), no text, no modifiers.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - Kind parameter (`SummaryListEventKind`, passed as `SummaryListEventKind`).
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    /// * `id` - Id value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `SummaryListEvent` instance ready for configuration or use.
     #[must_use]
     pub const fn create(kind: SummaryListEventKind, index: usize, id: u64) -> Self {
         Self {
@@ -217,6 +227,16 @@ impl SummaryListEvent {
 }
 
 /// Callback invoked for an action in the list.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `SummaryListEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type SummaryListOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, SummaryListEvent) -> Update;
 impl_widget_callback!(
@@ -252,19 +272,14 @@ pub enum SummaryRowKind {
     Group,
 }
 
-/// What the mark at the end of a message row stands for: mail's follow-up
-/// flag, a note's pin, or nothing. A press on a mark reports
-/// [`SummaryListEventKind::Flag`] whatever it stands for; the mark names
-/// what the press does.
+/// Semantic role of the trailing mark on a message row (such as a mail follow-up flag, a note pin, or none); pressing any mark emits `SummaryListEventKind::Flag`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum SummaryListMark {
     /// The follow-up flag on every row ("Flag" / "Unflag"): a mail list.
     #[default]
     Flag,
-    /// The pin on the PINNED rows only ("Unpin"): a notes list, whose
-    /// notes are pinned by a command of the app. A row's `flagged` is its
-    /// pinned state.
+    /// Pin indicator shown only on pinned rows (for example, an `"Unpin"` action in a notes list), where the row's `flagged` field reflects its pinned state.
     Pin,
     /// No mark on any row.
     None,
@@ -327,6 +342,16 @@ pub struct SummaryRow {
 
 impl SummaryRow {
     /// A read, unflagged message `id` from `from` about `subject`.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id value as `u64` (for example `0` or `1`).
+    /// * `from` - From string (for example `"Hello"`).
+    /// * `subject` - Subject string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `SummaryRow` instance ready for configuration or use.
     #[must_use]
     pub const fn create(id: u64, from: AzString, subject: AzString) -> Self {
         Self {
@@ -345,6 +370,14 @@ impl SummaryRow {
     }
 
     /// A group header titled `title`.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `SummaryRow` instance initialized via `create_group` (for example `SummaryRow::create_group(...)`).
     #[must_use]
     pub const fn create_group(title: AzString) -> Self {
         let mut row = Self::create(0, AzString::from_const_str(""), title);
@@ -424,8 +457,7 @@ impl_vec_mut!(SummaryRow, SummaryRowVec);
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct SummaryList {
-    /// The rows in view (the WINDOW), the first of them being row
-    /// `first_row` of the whole list.
+    /// Visible slice of rows currently in view, starting at `first_row` within the full list.
     pub rows: SummaryRowVec,
     /// The scope buttons over the rows ("All", "Unread"), or empty for
     /// none.
@@ -456,6 +488,8 @@ pub struct SummaryList {
     pub on_scope: OptionSummaryListOnEvent,
     /// A scroll settled: the rows in view changed.
     pub on_scroll: OptionSummaryListOnEvent,
+    /// A row was pressed and held (a phone's long press).
+    pub on_long_press: OptionSummaryListOnEvent,
     /// The whole list's row count (group headers included).
     pub total_rows: usize,
     /// The index of `rows[0]` in the whole list.
@@ -467,8 +501,7 @@ pub struct SummaryList {
     pub scope: usize,
     /// What the mark at a row's end stands for (the flag by default).
     pub mark: SummaryListMark,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme override pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
     /// Newest first ("Newest on top"); the toggle shows the other text
     /// when unset.
@@ -641,6 +674,14 @@ pub(crate) static SUMMARY_LIST_META_BASE: &[CssPropertyWithConditions] = &[
 impl SummaryList {
     /// A list of `rows`, all of them (the window is the whole list), with
     /// no scopes, no search text, sorted by "Date", newest on top.
+    ///
+    /// # Arguments
+    ///
+    /// * `rows` - Rows parameter (`SummaryRowVec`, passed as `SummaryRowVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `SummaryList` instance ready for configuration or use.
     #[must_use]
     pub fn create(rows: SummaryRowVec) -> Self {
         let total_rows = rows.as_ref().len();
@@ -660,6 +701,7 @@ impl SummaryList {
             on_search: None.into(),
             on_scope: None.into(),
             on_scroll: None.into(),
+            on_long_press: None.into(),
             total_rows,
             first_row: 0,
             row_height: 48,
@@ -676,7 +718,7 @@ impl SummaryList {
         self.total_rows = total_rows;
     }
 
-    /// [`Self::set_window`] for the builder chain.
+    /// Builder method for `set_window`.
     #[must_use]
     pub const fn with_window(mut self, first_row: usize, total_rows: usize) -> Self {
         self.set_window(first_row, total_rows);
@@ -688,7 +730,7 @@ impl SummaryList {
         self.row_height = row_height;
     }
 
-    /// [`Self::set_row_height`] for the builder chain.
+    /// Builder method for `set_row_height`.
     #[must_use]
     pub const fn with_row_height(mut self, row_height: usize) -> Self {
         self.set_row_height(row_height);
@@ -700,7 +742,7 @@ impl SummaryList {
         self.mark = mark;
     }
 
-    /// [`Self::set_mark`] for the builder chain.
+    /// Builder method for `set_mark`.
     #[must_use]
     pub const fn with_mark(mut self, mark: SummaryListMark) -> Self {
         self.set_mark(mark);
@@ -713,7 +755,7 @@ impl SummaryList {
         self.scope = active;
     }
 
-    /// [`Self::set_scopes`] for the builder chain.
+    /// Builder method for `set_scopes`.
     #[must_use]
     pub fn with_scopes(mut self, scopes: StringVec, active: usize) -> Self {
         self.set_scopes(scopes, active);
@@ -725,7 +767,7 @@ impl SummaryList {
         self.search = search;
     }
 
-    /// [`Self::set_search`] for the builder chain.
+    /// Builder method for `set_search`.
     #[must_use]
     pub fn with_search(mut self, search: AzString) -> Self {
         self.set_search(search);
@@ -737,7 +779,7 @@ impl SummaryList {
         self.search_placeholder = placeholder;
     }
 
-    /// [`Self::set_search_placeholder`] for the builder chain.
+    /// Builder method for `set_search_placeholder`.
     #[must_use]
     pub fn with_search_placeholder(mut self, placeholder: AzString) -> Self {
         self.set_search_placeholder(placeholder);
@@ -751,7 +793,7 @@ impl SummaryList {
         self.sort_descending = descending;
     }
 
-    /// [`Self::set_sort`] for the builder chain.
+    /// Builder method for `set_sort`.
     #[must_use]
     pub fn with_sort(mut self, label: AzString, field: AzString, descending: bool) -> Self {
         self.set_sort(label, field, descending);
@@ -763,7 +805,7 @@ impl SummaryList {
         self.sort_direction_label = label;
     }
 
-    /// [`Self::set_sort_direction_label`] for the builder chain.
+    /// Builder method for `set_sort_direction_label`.
     #[must_use]
     pub fn with_sort_direction_label(mut self, label: AzString) -> Self {
         self.set_sort_direction_label(label);
@@ -775,7 +817,7 @@ impl SummaryList {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -783,11 +825,25 @@ impl SummaryList {
     }
 
     /// A row was clicked or reached with the keyboard.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::set_on_select` (`SummaryListOnEventCallback` callback wrapper).
     pub fn set_on_select<C: Into<SummaryListOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_select = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_select`] for the builder chain.
+    /// Builder method for `set_on_select`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::with_on_select` (`SummaryListOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SummaryList` with `on select` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_select<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -799,11 +855,25 @@ impl SummaryList {
     }
 
     /// A row was double-clicked or Enter pressed on it.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::set_on_open` (`SummaryListOnEventCallback` callback wrapper).
     pub fn set_on_open<C: Into<SummaryListOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_open = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_open`] for the builder chain.
+    /// Builder method for `set_on_open`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::with_on_open` (`SummaryListOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SummaryList` with `on open` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_open<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -815,11 +885,25 @@ impl SummaryList {
     }
 
     /// A row's flag was clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::set_on_flag` (`SummaryListOnEventCallback` callback wrapper).
     pub fn set_on_flag<C: Into<SummaryListOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_flag = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_flag`] for the builder chain.
+    /// Builder method for `set_on_flag`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::with_on_flag` (`SummaryListOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SummaryList` with `on flag` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_flag<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -831,11 +915,25 @@ impl SummaryList {
     }
 
     /// Delete was pressed on a row.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::set_on_delete` (`SummaryListOnEventCallback` callback wrapper).
     pub fn set_on_delete<C: Into<SummaryListOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_delete = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_delete`] for the builder chain.
+    /// Builder method for `set_on_delete`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::with_on_delete` (`SummaryListOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SummaryList` with `on delete` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_delete<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -847,11 +945,25 @@ impl SummaryList {
     }
 
     /// The sort field or the direction toggle was clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::set_on_sort` (`SummaryListOnEventCallback` callback wrapper).
     pub fn set_on_sort<C: Into<SummaryListOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_sort = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_sort`] for the builder chain.
+    /// Builder method for `set_on_sort`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::with_on_sort` (`SummaryListOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SummaryList` with `on sort` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_sort<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -863,11 +975,25 @@ impl SummaryList {
     }
 
     /// The search box changed.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::set_on_search` (`SummaryListOnEventCallback` callback wrapper).
     pub fn set_on_search<C: Into<SummaryListOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_search = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_search`] for the builder chain.
+    /// Builder method for `set_on_search`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::with_on_search` (`SummaryListOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SummaryList` with `on search` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_search<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -879,11 +1005,25 @@ impl SummaryList {
     }
 
     /// A scope button was clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::set_on_scope` (`SummaryListOnEventCallback` callback wrapper).
     pub fn set_on_scope<C: Into<SummaryListOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_scope = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_scope`] for the builder chain.
+    /// Builder method for `set_on_scope`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::with_on_scope` (`SummaryListOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SummaryList` with `on scope` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_scope<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -895,11 +1035,25 @@ impl SummaryList {
     }
 
     /// A scroll settled: the rows in view changed.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::set_on_scroll` (`SummaryListOnEventCallback` callback wrapper).
     pub fn set_on_scroll<C: Into<SummaryListOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_scroll = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_scroll`] for the builder chain.
+    /// Builder method for `set_on_scroll`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::with_on_scroll` (`SummaryListOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SummaryList` with `on scroll` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_scroll<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -907,6 +1061,36 @@ impl SummaryList {
         cb: C,
     ) -> Self {
         self.set_on_scroll(data, cb);
+        self
+    }
+
+    /// A row was pressed and held: the app opens its quick-action sheet on `index` and `id`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::set_on_long_press` (`SummaryListOnEventCallback` callback wrapper).
+    pub fn set_on_long_press<C: Into<SummaryListOnEventCallback>>(&mut self, data: RefAny, cb: C) {
+        self.on_long_press = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
+    }
+
+    /// `set_on_long_press` for the builder chain.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::with_on_long_press` (`SummaryListOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SummaryList` with `on long press` configured, allowing chained builder calls.
+    #[must_use]
+    pub fn with_on_long_press<C: Into<SummaryListOnEventCallback>>(
+        mut self,
+        data: RefAny,
+        cb: C,
+    ) -> Self {
+        self.set_on_long_press(data, cb);
         self
     }
 
@@ -918,10 +1102,11 @@ impl SummaryList {
         s
     }
 
-    /// The list's DOM. The look comes from the theme module
-    /// (`themes::flat::summary_list` / `themes::flora::summary_list`);
-    /// `None` carries both looks, each in its `@theme(<name>)` block, and
-    /// the app theme picks.
+    /// Builds the summary list DOM styled for the configured or active app theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `SummaryList::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;
@@ -959,6 +1144,7 @@ struct ListShared {
     on_search: OptionSummaryListOnEvent,
     on_scope: OptionSummaryListOnEvent,
     on_scroll: OptionSummaryListOnEvent,
+    on_long_press: OptionSummaryListOnEvent,
     sort_field: AzString,
     total_rows: usize,
     first_row: usize,
@@ -1031,6 +1217,24 @@ extern "C" fn on_row_double_click(mut data: RefAny, info: CallbackInfo) -> Updat
         &shared.on_open,
         info,
         SummaryListEvent::create(SummaryListEventKind::Open, index, id),
+    )
+}
+
+/// A press-and-hold on a row: the app opens its quick-action sheet.
+extern "C" fn on_row_long_press(mut data: RefAny, info: CallbackInfo) -> Update {
+    let (index, id, mut shared) = {
+        let Some(row) = data.downcast_ref::<RowData>() else {
+            return Update::DoNothing;
+        };
+        (row.index, row.id, row.shared.clone())
+    };
+    let Some(shared) = shared.downcast_ref::<ListShared>() else {
+        return Update::DoNothing;
+    };
+    fire(
+        &shared.on_long_press,
+        info,
+        SummaryListEvent::create(SummaryListEventKind::LongPress, index, id),
     )
 }
 
@@ -1307,6 +1511,7 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
         on_search,
         on_scope,
         on_scroll,
+        on_long_press,
         total_rows,
         first_row,
         row_height,
@@ -1327,6 +1532,7 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
         on_search,
         on_scope,
         on_scroll,
+        on_long_press,
         sort_field: sort_field.clone(),
         total_rows,
         first_row,
@@ -1547,6 +1753,11 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
                 data.clone()
             ),
             click(
+                EventFilter::Hover(HoverEventFilter::LongPress),
+                on_row_long_press,
+                data.clone()
+            ),
+            click(
                 EventFilter::Focus(FocusEventFilter::VirtualKeyDown),
                 on_row_key,
                 data.clone()
@@ -1688,6 +1899,7 @@ mod summary_list_tests {
             .with_on_search(data(), cb)
             .with_on_scope(data(), cb)
             .with_on_scroll(data(), cb)
+            .with_on_long_press(data(), cb)
     }
 
     /// Every text of the subtree, in document order.
@@ -1925,6 +2137,24 @@ mod summary_list_tests {
         );
         assert_eq!((events[1].0, events[1].1, events[1].2), (SummaryListEventKind::Open, 2, 12));
         assert_eq!((events[2].0, events[2].1, events[2].2), (SummaryListEventKind::Flag, 2, 12));
+    }
+
+    #[test]
+    fn a_long_press_on_a_row_reports_its_index_and_id_to_the_long_press_hook() {
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let styled = StyledDom::create_from_dom(list(&log).with_theme(UiTheme::Flat).dom());
+        let rows = summary_rows(&styled);
+        rv::fire(&styled, id(rows[1]), EventFilter::Hover(HoverEventFilter::LongPress))
+            .expect("a row takes the long press");
+        let events = log.lock().expect("log").clone();
+        assert_eq!(events.len(), 1, "only the long press hook heard it");
+        assert_eq!((events[0].0, events[0].1, events[0].2), (SummaryListEventKind::LongPress, 2, 12));
+        // a list without the hook does nothing with it
+        let bare = StyledDom::create_from_dom(SummaryList::create(inbox()).with_theme(UiTheme::Flat).dom());
+        let bare_rows = summary_rows(&bare);
+        let (update, _) = rv::fire(&bare, id(bare_rows[1]), EventFilter::Hover(HoverEventFilter::LongPress))
+            .expect("the row listens anyway");
+        assert_eq!(update, Update::DoNothing);
     }
 
     #[test]

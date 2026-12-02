@@ -7144,10 +7144,8 @@ pub fn take_logs() -> Vec<LogMessage> {
     Vec::new()
 }
 
-/// Send a successful response to a debug request
+/// Sends a successful response to a debug request and records the payload on `request` and `E2eSession::last_response`.
 #[cfg(feature = "std")]
-/// The data an op answers with is kept on its request ([`DebugRequest::answered`]) and by the
-/// window's session after it ([`E2eSession::last_response`]), so `print_response` can show it.
 pub fn send_ok(
     request: &DebugRequest,
     window_state: Option<WindowStateSnapshot>,

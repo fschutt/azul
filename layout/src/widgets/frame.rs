@@ -343,12 +343,13 @@ static CSS_MATCH_CONTENT_AREA_PROPERTIES: &[CssPropertyWithConditions] = &[
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct Frame {
+    /// Title label shown embedded into the top border of the fieldset frame.
     pub title: AzString,
+    /// CSS `flex-grow` factor controlling how much vertical space the frame expands to fill.
     pub flex_grow: f32,
+    /// Inner `Dom` subtree framed by the titled border.
     pub content: Dom,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme override pinned via `with_theme`, or `None` to follow the application theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`; defaults to `flat`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
@@ -393,6 +394,15 @@ pub(crate) static FRAME_CONTENT_STYLE: &[CssPropertyWithConditions] =
 
 impl Frame {
     /// Creates a new `Frame` with the given title and content DOM.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `content` - Content parameter (`Dom`, for example `Dom::create_div()`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Frame` instance ready for configuration or use.
     #[must_use]
     pub const fn create(title: AzString, content: Dom) -> Self {
         Self {
@@ -403,13 +413,12 @@ impl Frame {
         }
     }
 
-    /// Pin the widget theme: the frame keeps this look whatever the app
-    /// theme is. Unset (`None`), it follows the app theme.
+    /// Sets the widget theme (uses the default UI theme when unset).
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -436,10 +445,11 @@ impl Frame {
         self
     }
 
-    /// Converts this frame into its DOM (classed `__azul-native-frame`). The
-    /// look comes from the theme module (`themes::flat::frame` /
-    /// `themes::flora::frame`); `None` follows the app theme: the look of
-    /// the theme the DOM is built for.
+    /// Converts this frame into a DOM node with class `__azul-native-frame`, using `themes::flat::frame` or `themes::flora::frame` (or following the active app theme when `theme` is `None`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Frame::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

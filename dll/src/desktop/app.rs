@@ -21,7 +21,7 @@ use crate::desktop::{
 #[cfg(all(not(miri), not(feature = "web")))]
 struct FontCacheStart {
     verdict: crate::desktop::font_cache_guard::Verdict,
-    /// The faces a HIT loaded: `None` when nothing was loaded. Read before the scan threads exist (they add to it).
+    /// Loaded font faces (`None` if cache was skipped or missed; read before scan threads start).
     loaded_faces: Option<usize>,
     check_ms: f64,
     load_ms: f64,
@@ -53,18 +53,17 @@ fn start_font_cache(
     let load_ms = load_started.elapsed().as_secs_f64() * 1000.0;
     FontCacheStart {
         verdict,
-        // Nothing but the manifest's faces is in a registry that was just made.
+        // Fresh registry only contains faces loaded from the manifest.
         loaded_faces: loaded.then(|| registry.cache.len()),
         check_ms,
         load_ms,
     }
 }
 
-/// The end of a scan (`font_cache_guard::persist`): the number of DISK faces the registry holds decides whether
-/// anything new was found. The registry also holds faces that are not in the manifest and never will be - the static
-/// instances of variable fonts a layout makes (macOS's `SFNS.ttf` asks for several in the first layout), faces
-/// registered from memory - so the count of ALL faces differs from what a hit loaded on every start, and a start
-/// that found nothing wrote the manifest again. Returns what was done and the number of disk faces.
+/// Persists the disk cache after a scan (`font_cache_guard::persist`) if the disk-face count changed.
+///
+/// Counts only disk-backed faces (excluding variable-font static instances such as `SFNS.ttf` and
+/// memory-registered fonts) so cache hits without new disk fonts avoid rewriting the manifest.
 #[cfg(all(not(miri), not(feature = "web")))]
 fn persist_font_cache(
     registry: &FcFontRegistry,
@@ -89,20 +88,11 @@ fn persist_font_cache(
     (persisted, faces)
 }
 
-/// Wait (off the calling thread) for the font scan to finish, then write the on-disk font manifest and its key file
-/// (`font_cache_guard`) - unless the cache was a hit and the scan found nothing new.
+/// Spawns a background thread to wait for font scanning to finish and persist the manifest + key file.
 ///
-/// Persisting must not happen on the layout thread - the serialize + write is real I/O - and it must not happen
-/// before the scan is complete: a manifest written mid-scan would describe a PARTIAL font set, and the next launch
-/// would load it, see `cache_loaded == true`, and lay out against a font universe missing most of the system's
-/// families. A partial cache is strictly worse than no cache, so an incomplete scan writes nothing at all.
-///
-/// azul writes the pair itself (the registry's own `persist_on_complete` is off): the manifest by the registry's
-/// atomic save, then the key file that vouches for exactly the manifest that is on disk. The first frame never
-/// waits for any of it: this is a thread of its own, started after the window's fonts are asked for.
-///
-/// `loaded_faces` is the number of faces a HIT put in the registry: when the scan ends with as many, nothing new
-/// was found and nothing is written (a hit on every start used to rewrite the manifest on every start).
+/// Offloads I/O from the layout thread and skips writing incomplete scans (a partial manifest with
+/// `cache_loaded == true` would hide system families on the next launch) or unchanged cache hits
+/// matching `loaded_faces`.
 #[cfg(all(not(miri), not(feature = "web")))]
 fn spawn_font_cache_persist(
     registry: Arc<FcFontRegistry>,
@@ -150,10 +140,8 @@ fn spawn_font_cache_persist(
     let _ = spawned;
 }
 
-/// The file the font manifest is read from and written to where the platform's cache directory (what the registry
-/// asks `dirs` for) does not exist for the process: on Android the app's own cache directory
-/// (`style_discovery::android_app_cache_dir`: from the process name and the user id), `None` everywhere else (the
-/// registry's own path).
+/// Returns an explicit manifest path when the platform lacks `dirs::cache_dir` (Android uses
+/// `style_discovery::android_app_cache_dir`; returns `None` elsewhere to use the registry default).
 #[cfg(all(not(miri), not(feature = "web")))]
 fn font_cache_path_override() -> Option<std::path::PathBuf> {
     #[cfg(target_os = "android")]
@@ -173,10 +161,7 @@ fn font_cache_path_override() -> Option<std::path::PathBuf> {
     }
 }
 
-/// `AZ_STARTUP=1`: a thread that marks the moment the font scan is complete (`font_scan_complete`,
-/// with how many fonts it found and whether the disk cache was there), so the table shows what
-/// the first layout could have waited for. Polls every millisecond, gives up after a minute, and
-/// is never started when the timeline is off.
+/// `AZ_STARTUP=1`: polls every 1 ms (up to 60 s) to record `font_dirs_scanned` and `font_scan_complete` on the startup timeline.
 #[cfg(all(not(miri), not(feature = "web")))]
 fn spawn_font_scan_watch(
     registry: Arc<FcFontRegistry>,
@@ -216,13 +201,7 @@ fn spawn_font_scan_watch(
     let _ = spawned;
 }
 
-/// `AZ_RICING=watch`: a thread that reads the rice tree's names, sizes and
-/// modification times twice a second (`azul_css::rice::poll_watch`) and, on
-/// a change, wakes the event loop (`loop_waker::wake`). The app-event
-/// collector then rebuilds every window through the app-theme path
-/// (`PlatformWindow::rebuild_all_windows_for_app_theme`), and each window's
-/// `regenerate_layout` sees its rice generation lag and restyles with the
-/// reloaded rice. One thread per process; none in any other mode.
+/// `AZ_RICING=watch`: polls `~/.azul/css` every 500 ms and wakes the event loop when files change so windows restyle.
 #[cfg(all(not(miri), not(feature = "web")))]
 fn start_rice_watcher() {
     use core::time::Duration;
@@ -250,11 +229,13 @@ fn start_rice_watcher() {}
 
 /// Primary public handle for creating and running an Azul application.
 ///
-/// Wraps [`AppInternal`] in a `Box` and is the type used by all Rust examples.
+/// Wraps `AppInternal` in a `Box` and is the type used by all Rust examples.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct App {
+    /// Owned pointer to the internal application runtime state (`AppInternal`).
     pub ptr: Box<AppInternal>,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -276,14 +257,7 @@ impl Default for App {
     }
 }
 
-/// Set `SIGPIPE` to `SIG_IGN` exactly once per process.
-///
-/// A C/C++/Python host that `dlopen`s libazul never runs Rust's runtime, which
-/// is what normally installs this. Without it the default `SIGPIPE` disposition
-/// (`SIG_DFL` = terminate) kills the whole process on the first write to a
-/// closed socket/pipe  -  e.g. the D-Bus theme probe in `discover_system_style`,
-/// or a dropped Wayland/X11/debug-server connection. Idempotent, and harmless
-/// for Rust hosts (whose runtime already ignores SIGPIPE).
+/// Ignores `SIGPIPE` once per process so non-Rust `dlopen` hosts do not terminate on closed D-Bus/Wayland/X11 pipes.
 #[cfg(unix)]
 fn ignore_sigpipe_once() {
     use core::sync::atomic::{AtomicBool, Ordering};
@@ -310,6 +284,16 @@ fn ignore_sigpipe_once() {
 fn ignore_sigpipe_once() {}
 
 impl App {
+    /// Creates a new `App` runtime initialized with application state `initial_data` and configuration `app_config`.
+    ///
+    /// # Arguments
+    ///
+    /// * `initial_data` - Initial application state wrapped in a `RefAny` and shared with layout and event callbacks (for example `RefAny::new(MyAppState::default())`).
+    /// * `app_config` - Application-wide startup configuration (`AppConfig`) (for example `AppConfig::create()`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `App` instance ready for configuration or use.
     pub fn create(initial_data: RefAny, mut app_config: AppConfig) -> Self {
         // The time of each step of this function, logged at debug level once the logger is there (`AZ_LOG=debug`): the
         // next number of the start is read from a run and not guessed. (The steps before the logger are told with it.)
@@ -327,30 +311,18 @@ impl App {
         // SIGPIPE -> SIG_IGN before any socket/pipe I/O happens (see fn docs).
         ignore_sigpipe_once();
 
-        // The environment, read ONCE, here: every setting the dll's layers take from it, in one
-        // value. It goes to the app (`AppShared`, handed to every window) and nothing below asks
-        // the process again; the libraries read no environment themselves.
+        // Read process environment once and propagate via AppShared; lower crates do not read env vars.
         let env = crate::env::ProcessEnv::new();
         let settings = AppSettings::from_lookup(&env);
-        // The startup timeline of this app: ONE, owned by the app and handed to every window and worker thread through its
-        // `AppShared`; off (a test of a bool at each mark) unless `AZ_STARTUP` asked. Made as soon as the settings say
-        // whether it is on; the time the environment took to read (on Android the `getprop` of the properties) is its
-        // first step.
+        // Per-App startup timeline (disabled unless AZ_STARTUP is enabled); starts from env read timing.
         let startup = Arc::new(
             StartupTimeline::for_process(settings.shell.startup_timeline, began, entered_wall)
                 .with_sink(log_gate::startup_line),
         );
         startup.mark("app_create:env_and_settings");
-        // What azul-css and azul-core ask of it (the theme and mode pins, the log filter, the
-        // profiling gate, the diagnostic dials, the test hooks) is installed where their
-        // context-free code finds it, before the first log record and before the system style is
-        // discovered. The first install of a process wins.
+        // Install library-level settings (theme/mode pins, log filter, profiling, test hooks) before logging or style discovery.
         settings.install_libraries();
-        // The end user's rice (`~/.azul/css/<theme>/*.css` and the legacy per-app file,
-        // `azul_css::rice`), in the `AZ_RICING` mode, with the real home directory: installed
-        // HERE (a test or a tool that never creates an App never reads it), and before the system
-        // style is discovered, which asks the mode. Each window loads the rice of its app theme
-        // when it first styles its DOM.
+        // Install user rice (`~/.azul/css`) before system style discovery (which queries ricing mode).
         azul_css::rice::install(
             azul_css::rice::RiceEnv::from_lookup(&env),
             settings.css.ricing,
@@ -369,11 +341,7 @@ impl App {
         // What the log gate is told (the stderr copy, the log file) before the first record.
         crate::desktop::shell2::common::log_gate::install(&settings.shell);
 
-        // The e2e machinery and the services learn what the environment asks of them, ONCE, HERE,
-        // before the first log record: the debug server starts recording (`AZ_RECORD`), the request
-        // mock store learns the stand-in devices and the URLs an e2e run may fetch, the file picker
-        // and the profiler are told what the run was started with. azul-layout reads no
-        // environment itself.
+        // Install e2e and service overrides once before logging (`AZ_RECORD`, request mocks, file picker, profiler); azul-layout reads no env.
         settings.layout.e2e.install();
         settings.layout.services.install();
         // `AZ_DEBUG=<port>` names the port of the debug server where the app's own config names
@@ -384,11 +352,7 @@ impl App {
             }
         }
 
-        // Install azul's built-in stderr logger (errors unless AZ_LOG asks for
-        // more; AZ_LOG=off to silence). The lean `build-dll` library otherwise installs NO logger,
-        // so every platform-layer trace is discarded and a failed startup looks
-        // like a silent quit. Doing it here means it is live before any window,
-        // event-loop or font work runs. No-op if the host already set a logger.
+        // Install built-in stderr logger (errors by default, AZ_LOG=off to silence) before window/font work; no-op if host set one.
         #[cfg(feature = "logging")]
         crate::desktop::logging::init_default_logger(settings.shell.no_color);
         lap("e2e_services_logger", &mut told);
@@ -398,22 +362,14 @@ impl App {
             crate::plog_debug!("{}", line);
         }
 
-        // The app's own id (`AppConfig::app_id`), HERE: every run path -
-        // `run`, `run_tray_only`, the crash reporter, iOS's
-        // `UIApplicationMain` - starts from this App, and the launch hooks
-        // (the Windows toast activator), the notification backends and the
-        // first window read the identity. After the logger, so a conflict
-        // with the bundle's / package's / Flatpak's id is reported.
+        // Register `AppConfig::app_id` after logger setup so bundle/Flatpak ID conflicts are logged.
         crate::desktop::app_identity::declare(app_config.app_id.as_str());
 
         // The app's trusted roots, before any connection: every HTTP request, database sync
         // and iroh endpoint whose config names no set of its own trusts what the app set.
         azul_core::tls::set_app_trust_roots(app_config.trust_roots.clone());
 
-        // `AZ_DUMP_SYSTEM_STYLE=1` prints what desktop detection actually read, so the values can
-        // be diffed against the desktop's own config (kdeglobals / *.colors / `gsettings get`).
-        // Detection fails SILENTLY by returning plausible defaults, so a dump is the only way to
-        // tell "detected" from "fell back".
+        // `AZ_DUMP_SYSTEM_STYLE=1`: print detected desktop style values because detection falls back silently on error.
         #[cfg(all(not(miri), target_os = "linux"))]
         if settings.shell.dump_system_style {
             eprint!(
@@ -433,12 +389,7 @@ impl App {
         lap("system_style", &mut told);
         startup.mark("app_create:system_style");
 
-        // The desktop's OWN icons, into the "system" pack: a submenu arrow, a
-        // drop-down chevron and a tree expander are shapes the platform already
-        // ships as SVG, and drawing our own glyph instead is the difference
-        // between "looks native" and "looks close". Best-effort — a session
-        // with no icon theme registers nothing and every caller keeps its
-        // existing glyph fallback.
+        // Best-effort registration of desktop icon theme SVGs (arrows, chevrons, expanders) into the "system" pack.
         #[cfg(all(not(miri), target_os = "linux"))]
         {
             crate::desktop::shell2::linux::system_icons::register_system_icons(
@@ -450,23 +401,14 @@ impl App {
             startup.mark("app_create:system_icons");
         }
 
-        // Apply the AppConfig system-animation overrides ON TOP of discovery:
-        // the user's scroll physics (momentum / overscroll / wheel-vs-trackpad
-        // curves) must survive the discovery overwrite above.
-        //
-        // Nothing else of the config is published anywhere: every window takes the tween
-        // configuration and the natural-scroll mode from the config it is built with
-        // (`LayoutWindow::set_app_settings`), and the app's MODE, its language, the platform's
-        // natural-scrolling preference and the two platform flags from the app's `AppShared`
-        // (made in `AppInternal::create`, handed to every window the run loop builds).
+        // Re-apply explicit AppConfig scroll physics overrides on top of discovered system style.
+        // Remaining per-window config (tweens, mode, language, natural scrolling) flows via AppShared.
         if let azul_css::props::style::scrollbar::OptionScrollPhysics::Some(p) =
             app_config.system_animations.scroll_physics
         {
             app_config.system_style.scroll_physics = p;
         }
-        // The app THEME (`@theme(<name>)`): every window built from now on
-        // builds and styles for it; `CallbackInfo::set_theme` switches it
-        // (a DOM rebuild of every window).
+        // Set initial app theme (`@theme(<name>)`); CallbackInfo::set_theme triggers a full DOM rebuild.
         azul_core::app_theme::set_app_theme(app_config.theme.as_str());
         // The typeface the theme's widgets set their words in, where the app
         // names one.
@@ -479,10 +421,7 @@ impl App {
         // follows its files in `AZ_RICING=watch`.
         start_rice_watcher();
 
-        // Global hotkeys: NO backend here. `App::create` cannot know whether
-        // the run will be headless, and installing the platform's backend
-        // this early grabbed at the real OS (and, on a Wayland desktop,
-        // started a portal handshake) even for a CI run. `run()` chooses it.
+        // Defer global hotkey backend selection until run() so headless runs never touch OS hotkeys or Wayland portals.
 
         lap("theme_light_rice_watcher", &mut told);
         startup.mark("app_create:theme_light_rice_watcher");
@@ -501,11 +440,7 @@ impl App {
             );
         }
 
-        // The user's icon rules (`~/.azul/icons/remap.json`, one table per
-        // theme directory): per-name remaps whose `apply-if` is evaluated at
-        // every lookup against the window's context. `AZ_RICING=off` skips
-        // them, like the user stylesheet. Nothing here can fail the app: what
-        // does not load is reported and skipped.
+        // Best-effort load of user icon remap rules (`~/.azul/icons/remap.json`) unless AZ_RICING=off.
         if azul_css::rice::installed_mode() != Some(azul_css::system::RicingMode::Off) {
             if let Some(root) = azul_layout::icon_remap::user_icons_root(&settings.layout.services.platform) {
                 let report = azul_layout::icon_remap::load_user_icon_rules(
@@ -542,70 +477,53 @@ impl App {
         }
     }
 
+    /// Queues an additional window to open when the application event loop runs.
+    ///
+    /// # Arguments
+    ///
+    /// * `create_options` - Window creation options specifying title, dimensions, flags, and layout callback (for example `WindowCreateOptions::create(my_layout_fn)`).
     pub fn add_window(&mut self, create_options: WindowCreateOptions) {
         self.ptr.windows.push(create_options);
     }
 
+    /// Queries all currently connected physical displays and their geometries.
+    ///
+    /// # Returns
+    ///
+    /// The requested monitors as `MonitorVec` (passed as `MonitorVec`).
     pub fn get_monitors(&self) -> MonitorVec {
         crate::desktop::display::get_monitors()
     }
 
-    /// Ask for a system-tray icon. Takes effect when `run()` starts.
+    /// Configures a system-tray icon applied when `run()` starts (best-effort; check `is_tray_available` to detect desktop tray support).
     ///
-    /// Deferred rather than immediate because a tray cannot exist this early:
-    /// macOS needs `NSApplication`, and every backend needs the icon registry
-    /// published so a `TrayIconSource::Named` spec can resolve.
+    /// # Arguments
     ///
-    /// This is best-effort by design. On a desktop with no tray  -  a vanilla
-    /// GNOME has no `StatusNotifierWatcher` at all  -  nothing appears and the
-    /// app still runs; the failure is logged. Use
-    /// [`crate::desktop::tray::TrayIcon::is_available`] beforehand if the app
-    /// needs to know.
+    /// * `tray` - System-tray configuration (`TrayIconData`) (for example icon image + context menu).
     pub fn set_tray(&mut self, tray: azul_core::tray::TrayIconData) {
         self.ptr.tray = Some(tray);
     }
 
-    /// Ask for an application icon  -  the macOS Dock tile, and elsewhere the
-    /// process-wide default window icon. Takes effect when `run()` starts.
+    /// Sets the application icon (macOS Dock tile or default window icon) from an icon spec when `run()` starts.
+    /// Accepts an icon name, `pack:name`, or comma-separated fallback list. Runtime changes are temporary on macOS and unsupported on Windows.
     ///
-    /// `spec` is an icon-registry spec, exactly what an `<icon>` node takes: a
-    /// bare name (`"settings"`), a pack-qualified name (`"mypack:logo"`), or a
-    /// comma-separated fallback list. It renders through the SAME pipeline as a
-    /// tray icon and an in-DOM `<icon>`, so all three can never disagree.
+    /// # Arguments
     ///
-    /// Deferred for the same reason as `set_tray`: the icon registry has to be
-    /// published before a spec can resolve, and macOS needs `NSApplication`.
-    ///
-    /// Best-effort, and deliberately narrower than it looks:
-    ///
-    /// * macOS sets `applicationIconImage`, which Apple documents as TEMPORARY - it is
-    ///   process-local and resets on next launch. Persisting it needs an `NSDockTilePlugIn`, which
-    ///   the App Store bans, and writing the bundle icon breaks the code signature, so neither is
-    ///   offered.
-    /// * The Windows EXE icon CANNOT be changed at runtime at all (`BeginUpdateResource` requires
-    ///   the target not be executing, and rewriting resources invalidates Authenticode).
-    ///
-    ///.
+    /// * `spec` - Spec string (for example `"Hello"`).
     pub fn set_app_icon(&mut self, spec: azul_css::AzString) {
         self.ptr.app_icon = Some(spec);
     }
 
-    /// Whether anything on this system would DISPLAY a tray icon right now.
+    /// Returns whether the current desktop session can display system-tray icons (`org.kde.StatusNotifierWatcher` with an active host on Linux).
     ///
-    /// Always true on Windows and macOS. On Linux this is a real question:
-    /// it checks that `org.kde.StatusNotifierWatcher` is owned on the session
-    /// bus AND that a host (a panel) has registered with it — a vanilla GNOME
-    /// has neither. Apps use it to be honest in their UI about whether the
-    /// icon set via [`App::set_tray`] can appear.
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     pub fn is_tray_available(&self) -> bool {
         crate::desktop::tray::TrayIcon::is_available()
     }
 
-    /// Make this App's services the ones the platform callbacks and the run loops reach
-    /// ([`crate::desktop::process_app`]), and choose the platform's global-hotkey backend for
-    /// it (built at the first sync, so a run that turns out headless installs the simulation
-    /// first and never touches the OS). Every window the loop builds joins the App's services
-    /// (`LayoutWindow::join_app`), hotkey manager included.
+    /// Registers this app's services globally ([`crate::desktop::process_app`]), selects the hotkey backend, and configures declarations.
     fn start_app_services(&self) {
         crate::desktop::process_app::register(self.ptr.undo_manager.services());
         // The platform's share sheet (`CallbackInfo::share`): Android's chooser, iOS's activity view, "unsupported" on a desktop.
@@ -624,19 +542,7 @@ impl App {
         );
     }
 
-    /// Run with a tray and NO window.
-    ///
-    /// For a menu-bar / system-tray utility that has no main window at all.
-    /// `run()` always creates one, so such an app previously had to open and
-    /// then hide a window it never wanted.
-    ///
-    /// Requires `set_tray()` to have been called - without a tray there would be
-    /// no way to interact with the app and nothing to keep it alive.
-    ///
-    /// macOS only for now; other platforms return without running. On macOS this
-    /// switches the process to `Accessory` activation (the runtime equivalent of
-    /// `LSUIElement`): no Dock tile and no application menu bar, which also means
-    /// an icon set via `set_app_icon` has nowhere to appear.
+    /// Runs a tray-only application without opening an initial main window (requires `set_tray()`; currently macOS only).
     pub fn run_tray_only(&self) {
         // This thread runs the event loop: a blocking request here is refused.
         azul_layout::http::mark_event_loop_thread();
@@ -681,6 +587,11 @@ impl App {
         }
     }
 
+    /// Starts the native platform event loop, opening `root_window` and any queued windows until all windows close.
+    ///
+    /// # Arguments
+    ///
+    /// * `root_window` - Configuration for the initial window opened when the event loop starts (for example `WindowCreateOptions::create(my_layout_fn)`).
     pub fn run(&self, root_window: WindowCreateOptions) {
         // The marks of the app's start (`AZ_STARTUP=1`): everything between `App::create` returning and the
         // first window being made is the app's own code and `run`'s preparations.
@@ -701,10 +612,7 @@ impl App {
             "[azul] App::run starting (AZ_BACKEND={:?})",
             settings.shell.backend
         );
-        // Embedded web-e2e executor: AZ_BACKEND=<http url> + AZ_E2E=<specs>
-        // turns THIS binary into the test runner against that URL and exits
-        // with the harness's status (desktop-parity semantics; the
-        // AZ_BACKEND=headless runner below keeps its own path).
+        // Embedded web-e2e executor when AZ_BACKEND is an http(s) URL and AZ_E2E is set; exits with harness status.
         #[cfg(feature = "web-e2e-runner")]
         crate::e2e_web_runner::maybe_run_and_exit(&settings.shell);
         let data = self.ptr.data.clone();
@@ -717,17 +625,13 @@ impl App {
         // sync it.
         self.start_app_services();
 
-        // The app-level notification handler, before any run loop exists: the
-        // tap that LAUNCHED the app is delivered during launch, and there is
-        // no notification callback in this fresh process for it to reach.
+        // Register app-level notification handler before run() so launch-tap notifications are routed.
         crate::desktop::notifications::set_app_handler(
             self.ptr.undo_manager.services(),
             config.notification_handler.clone(),
         );
 
-        // Arm the ACTION JOURNAL for apps that declared a problem-report
-        // mailbox: the breadcrumb trail has to be recorded BEFORE the
-        // problem, and an app that never collects reports pays nothing.
+        // Enable the action journal breadcrumb trail only when `report_problem` is configured.
         if !matches!(
             config.report_problem,
             azul_core::resources::OptionEmailAddress::None
@@ -735,13 +639,7 @@ impl App {
             azul_layout::journal::set_enabled(true);
         }
 
-        // ENGINE TELEMETRY (dll feature "telemetry"): initialised for every
-        // app, but the TIER stays OFF unless AZ_TELEMETRY / the config files
-        // opted in — with nothing opted in, none of this collects or sends.
-        // This is what lets any azul app (azwriter under an e2e run, say) be
-        // driven headlessly and report real frame durations + solver/raster
-        // spans, so a stutter can be drilled down to the phase that caused
-        // it.
+        // Initialize telemetry (feature "telemetry"); stays off unless opted in via AZ_TELEMETRY or config.
         #[cfg(feature = "telemetry")]
         {
             let channel = settings.shell.telemetry_channel.clone();
@@ -757,11 +655,7 @@ impl App {
             azul_layout::telemetry::record_session_start();
             let _ = azul_layout::telemetry::spawn_uploader();
 
-            // `report_problem` is the app's support mailbox — the guide names
-            // it as where crash reports are mailed too — so it ARMS crash
-            // mail (the reporter dialog's Send). Only when the transport is
-            // compiled in (`crash-mail`); the dialog itself runs without one
-            // and points at the dump on disk.
+            // Configure crash-mail contact from `report_problem` when the `crash-mail` transport is enabled.
             #[cfg(feature = "crash-mail")]
             if let azul_core::resources::OptionEmailAddress::Some(ref addr) = config.report_problem
             {
@@ -776,9 +670,7 @@ impl App {
                 }
             }
 
-            // A crash from a PREVIOUS launch whose report was never sent:
-            // open the reporter for it alongside the app (a respawn, exactly
-            // like the panic hook's), when it can actually send.
+            // Respawn the crash reporter dialog alongside the app if an unsent dump exists from a prior crash.
             if azul_layout::telemetry::respawn_reporter_for_pending_crash() {
                 crate::plog_info!(
                     "[azul] a crash dump from a previous launch is pending - opened the crash \
@@ -787,11 +679,7 @@ impl App {
             }
         }
 
-        // CRASH-REPORTER TAKEOVER: a crashed sibling process (crash tier, no
-        // OTLP endpoint — or a normal launch that found a queued dump)
-        // re-spawned this executable with AZ_CRASH_DUMP=<dump.json>. This
-        // invocation IS the crash reporter:
-        // show the dump in a CPU-rendered dialog instead of running the app.
+        // Crash-reporter takeover mode (`AZ_CRASH_DUMP`): show the dump in a CPU-rendered dialog instead of the app.
         #[cfg(feature = "telemetry")]
         if let Some(dump) = azul_layout::telemetry::crash_dump_from_env() {
             crate::plog_info!(
@@ -808,11 +696,7 @@ impl App {
                 font_registry,
                 dialog,
                 Vec::new(),
-                // The crash reporter is a standalone dialog, not the app: it
-                // must not inherit the app's tray, font manager, or icon.
-                // (This arm is telemetry-gated and had drifted behind run()'s
-                // signature - it only compiles when the feature is on, which
-                // build-dll now turns on by default.)
+                // Crash reporter dialog runs standalone without inheriting app tray, font manager, or icon.
                 None,
                 None,
                 None,
@@ -850,9 +734,7 @@ impl App {
         // before it ends.
         self.ptr.undo_manager.services().stopping_workers.join_all();
 
-        // Telemetry: persist + upload whatever the interval uploader has not
-        // sent yet. Without this a SHORT run (an e2e drive, a screenshot
-        // harness) exits before the first flush tick and reports nothing.
+        // Flush remaining telemetry spans before exit (required for short headless/e2e runs).
         #[cfg(feature = "telemetry")]
         {
             let _ = azul_layout::telemetry::drain_probe_events();
@@ -860,10 +742,7 @@ impl App {
         }
 
         if let Err(e) = err {
-            // ALWAYS surface the error — to the log facade AND raw stderr — on
-            // EVERY platform. Previously a desktop error only went to msg_box,
-            // which silently no-ops on Linux/Wayland without zenity/kdialog, so
-            // a failed startup looked like the app "just exiting with no error".
+            // Log and print errors to stderr on all platforms before msg_box (which no-ops on Linux without zenity/kdialog).
             crate::plog_error!("[azul] application exited with error: {:?}", e);
             eprintln!("[azul] application error: {:?}", e);
             // Best-effort GUI dialog on desktop (only shows if a dialog backend
@@ -901,50 +780,22 @@ pub struct AppInternal {
     /// At layout time, `request_fonts()` blocks until the needed fonts are ready,
     /// then snapshots into `fc_cache`. This eliminates the ~700ms startup block.
     pub font_registry: Option<Arc<FcFontRegistry>>,
-    /// THE font manager for this app  -  built once here, shared by every window
-    /// and by the tray.
+    /// Shared font manager built once per app and cloned (`clone_shared()`) by every window and tray.
     ///
-    /// A `FontManager` is not just a cache handle: it owns the `parsed_fonts` and
-    /// `embedded_fonts` pools, and `embedded_fonts` is the ONLY place a face
-    /// handed over as `StyleFontFamily::Ref` (Material Icons, and anything a
-    /// font-backed icon pack resolves to) is ever named. Two managers therefore
-    /// disagree about which faces exist, and whoever registers a face is often
-    /// not whoever later shapes with it  -  a child window, a tray icon, an
-    /// off-screen render. The result is a `.notdef` tofu box with every
-    /// intermediate step reporting success.
-    ///
-    /// Consumers take `clone_shared()` copies: those share the two pools while
-    /// keeping a private `fc_cache` field, so each window can still swap in its
-    /// own registry snapshot at layout time (`replace_fc_cache`) without
-    /// disturbing anyone else. They share the app's registered fonts the same way
-    /// (`FontManager::registered_fonts`: the faces the app ships and the ones it
-    /// registers while it runs, made in `AppInternal::create`).
-    ///
-    /// `Option` because building it can fail; the app still runs, callers fall
-    /// back to constructing their own as before. `Arc` so this stays a thin
-    /// pointer across the C ABI, exactly like `fc_cache` and `font_registry`.
+    /// Shares `parsed_fonts`, `embedded_fonts` (used by `StyleFontFamily::Ref` icon packs), and
+    /// `registered_fonts` while giving each window its own `fc_cache` snapshot (`replace_fc_cache`).
+    /// `Option<Arc<...>>` preserves a thin C-ABI pointer and falls back gracefully if creation fails.
     pub font_manager:
         Option<Arc<azul_layout::font_traits::FontManager<azul_css::props::basic::FontRef>>>,
     /// App-global undo/redo manager. Owned by the App; a shared clone is threaded
     /// to every window so a callback's `undo_app_state` / `redo_app_state` /
     /// `commit_undo_snapshot` operates on one shared history.
     pub undo_manager: crate::desktop::shell2::common::event::SharedUndoManager,
-    /// What the app chose and configured that every window of it reads - its light / dark mode
-    /// (`CallbackInfo::set_mode`), its language (`set_locale`), the platform's natural-scrolling
-    /// preference, the two platform flags, the GPU provisioning hooks - owned by the App and
-    /// handed to every window the run loop builds, like the undo manager. A window opened after
-    /// a switch starts in what the app chose; two apps (or two tests) never share a choice.
+    /// Per-app shared settings (mode, language, natural scrolling, platform flags, GPU hooks) cloned into every window.
     pub app_shared: Arc<crate::desktop::shell2::common::app_shared::AppShared>,
-    /// App-global global-hotkey manager (`Arc<Mutex<..>>`), the undo
-    /// manager's twin: owned by the App, shared with every window, the run
-    /// loop and the tray-only stub. `run()` makes it the loop thread's
-    /// current App, so a window joins it without being handed it. Dropping
-    /// the last App handle drops the backend, which releases every grab.
+    /// Per-app global-hotkey manager shared across windows and tray; dropping the last `App` handle releases OS grabs.
     pub global_hotkeys: azul_layout::managers::global_hotkey::SharedGlobalHotkeys,
-    /// Tray requested via [`App::set_tray`], applied when `run()` starts.
-    ///
-    /// Owned by the App rather than a process global: it is per-App state, and
-    /// a global would silently pick the wrong one if a process ever ran two.
+    /// Tray configuration set via [`App::set_tray`], scoped per `App` and applied on `run()`.
     pub tray: Option<azul_core::tray::TrayIconData>,
     /// App icon requested via `set_app_icon()`, applied once `run()` has a font
     /// manager to render the spec with. `None` means leave the platform default.
@@ -952,20 +803,12 @@ pub struct AppInternal {
 }
 
 impl AppInternal {
-    /// Creates a new, empty application that reads no environment: its settings are the empty
-    /// environment's ([`AppSettings::default`]). [`App::create`] reads the process once and calls
-    /// [`Self::create_with_settings`].
-    ///
-    /// Does not open any windows  -  call `App::run` to enter the event loop.
+    /// Creates an `AppInternal` with [`AppSettings::default`] (does not read env vars or open windows).
     pub fn create(initial_data: RefAny, app_config: AppConfig) -> Self {
         Self::create_with_settings(initial_data, app_config, AppSettings::default())
     }
 
-    /// [`Self::create`] for an app whose environment asked for `settings`: the app's
-    /// [`AppShared`](crate::desktop::shell2::common::app_shared::AppShared) owns them and hands
-    /// them to every window it builds.
-    ///
-    /// Does not open any windows  -  call `App::run` to enter the event loop.
+    /// Creates an `AppInternal` with explicit `settings` stored in [`AppShared`] (does not open windows).
     pub fn create_with_settings(
         initial_data: RefAny,
         app_config: AppConfig,
@@ -998,52 +841,26 @@ impl AppInternal {
             None,
         );
 
-        // [az-web-lift 2026-06-05] The web server's layout font comes from the injected
-        // `with_memory_fonts` (eventloop.rs), NOT the system-font registry. Spawning
-        // FcFontRegistry's multi-threaded scout+builder scan races on the no-atomic `StLock`
-        // (StLock is single-thread-only — required so the lifted wasm doesn't spin on real LSE
-        // atomics), causing a FLAKY native startup crash (rfc-font-builder translation faults /
-        // insert_builder_font BTreeMap abort, post-"Classified"). Skip the registry on web (like
-        // miri): no scan threads → no race. The lifted single-threaded font path is unaffected.
+        // Web builds inject fonts via `with_memory_fonts` (eventloop.rs) and use single-threaded
+        // `StLock`, so skip spawning `FcFontRegistry` background threads (same as miri).
         #[cfg(all(not(miri), not(feature = "web")))]
         let (fc_cache, font_registry) = {
-            // Create the async font registry (returns immediately).
-            //
-            // `new()` builds BOTH configs from the system (rust-fontconfig
-            // >= 5.0): the scan directories are the OS defaults plus the
-            // `<dir>`s of the system fonts.conf, and the fallback config is
-            // that file's `<alias><prefer>` lists - what the DESKTOP says
-            // `sans-serif` means - merged over the per-OS tables, with
-            // `FONTCONFIG_FILE` / `FONTCONFIG_PATH` honoured. azul used to
-            // parse fonts.conf itself and splice the aliases into every
-            // font stack; that is the crate's job now, ONE model of what a
-            // generic expands to. `new_with_configs` stays the seam for a
-            // host that wants to scan portable-app font dirs or put the
-            // desktop-configured family first (SystemStyle is detected after
-            // this point today; the first-layout `request_fonts` warmup in
-            // shell2/common/layout.rs already front-loads the detected fonts).
+            // Create the async font registry (returns immediately); rust-fontconfig >= 5.0 merges
+            // OS scan dirs, fonts.conf `<alias><prefer>` lists, and `FONTCONFIG_FILE`/`PATH`.
             let registry = FcFontRegistry::new();
             startup.mark("fonts:registry_created");
-            // The generic families as Chrome resolves them (macOS
-            // `sans-serif` = Helvetica; user ruling 2026-10-03). Chain
-            // resolution goes through the registry's own cache, and every
-            // snapshot of it (`shared_cache`) shares this config.
+            // Configure browser-compatible generic family defaults (e.g., macOS sans-serif = Helvetica)
+            // on the shared cache so all registry snapshots inherit them.
             azul_layout::font::loading::use_browser_generic_families(&registry.cache);
 
-            // The on-disk font cache: the manifest of a scan of the system's fonts, believed only when it is checked
-            // (`font_cache_guard`): its key file must describe it, under this build of azul and this OS build, and
-            // every font file it lists must be as it was. A hit loads in ~5 ms and scans nothing again; anything
-            // else (no manifest, a cut or damaged one, an OS update, a font that changed or went away) scans as
-            // if there were none and replaces the pair when the scan is complete.
-            //
-            // The manifest lives in the platform's cache directory (`dirs::cache_dir()`), and an Android app has
-            // none by its reckoning (`HOME` is unset): there the app's own cache directory is named here, or every
-            // launch scanned and parsed the phone's fonts again.
+            // Validate and load the on-disk font manifest (~5 ms hit when the key file and all listed
+            // font files match); Android uses its app cache dir because `HOME`/`dirs::cache_dir` is unset.
             let manifest_path = font_cache_path_override()
                 .or_else(rust_fontconfig::disk_cache::get_font_cache_path);
             // azul writes the manifest and its key file together (the persist thread below); the registry's own
             // write at the end of every scan, a hit's included, would leave a manifest the key file does not describe.
             registry.set_persist_on_complete(false);
+            // TODO(rust-fontconfig#35): limit builder threads to 1 on Android/iOS to avoid starving first-frame layout.
             let cache_key = crate::desktop::font_cache_guard::Key::current(
                 rust_fontconfig::disk_cache::FontManifest::CURRENT_VERSION,
                 registry.scan_dirs(),
@@ -1088,8 +905,7 @@ impl AppInternal {
             startup.mark("fonts:scan_threads_spawned");
             spawn_font_scan_watch(Arc::clone(&registry), Arc::clone(&startup), had_cache.is_some());
 
-            // Persist the scan so the NEXT launch can take the ~5 ms load above instead of re-scanning every
-            // font on the system (~190 ms on macOS, ~370 files). A hit that finds nothing new writes nothing.
+            // Persist the completed scan (~190 ms cold on macOS) for fast next-launch loading; unchanged hits skip writing.
             if let Some(path) = manifest_path {
                 spawn_font_cache_persist(
                     Arc::clone(&registry),
@@ -1115,12 +931,7 @@ impl AppInternal {
         #[cfg(any(miri, feature = "web"))]
         let (fc_cache, font_registry) = (Arc::new(FcFontCache::default()), None);
 
-        // The fonts of this app: the faces it ships (`AppConfig::add_font`), registered before
-        // the first window exists, and the ones it registers while it runs
-        // (`CallbackInfo::register_font`), in ONE registry that belongs to the app. The app's
-        // font manager is made on it and every window takes its share of that manager
-        // (`FontManager::clone_shared`), so each window draws with the faces and a face
-        // registered through one is seen by all.
+        // Per-app font registry holding bundled fonts (`AppConfig::add_font`) and runtime-registered fonts shared across windows.
         let registered_fonts = Arc::new(azul_layout::text3::fontreg::RegisteredFonts::default());
         registered_fonts.set_app_fonts(app_config.bundled_fonts.as_ref());
         startup.mark("app_internal:fonts_registered");
@@ -1153,9 +964,7 @@ impl AppInternal {
             None,
         );
 
-        // The text settings the environment asked for go to the app's font manager (and from it
-        // to the manager of every window: `clone_shared`); the rest of the layout settings go
-        // to each window when it is seeded (`AppShared::seed_window`).
+        // Propagate env text settings to the app font manager; remaining layout settings apply per window (`AppShared::seed_window`).
         let text_settings = settings.layout.text;
 
         // The App's undo history and services come as one handle (see `SharedUndoManager`); the
@@ -1232,15 +1041,9 @@ pub(crate) fn discover_system_style_timed(
     env: &crate::desktop::platform_settings::PlatformEnv,
     startup: &StartupTimeline,
 ) -> azul_css::system::SystemStyle {
-    // Read only by the three desktop branches below; the Miri and
-    // other-OS fallbacks resolve no OS locale. The Linux discovery asks `env` (the platform
-    // lookups `App::create` read once) for the session, the desktop and the user's directories.
-    // `startup` is marked inside the platform discovery (the macOS one has its steps).
+    // `known_languages`, `env`, and `startup` are only consumed by specific desktop platform branches.
     let _ = (known_languages, env, startup);
-    // Under Miri the platform `discover()` paths spawn external tools
-    // (gsettings / dlopen AppKit / LoadLibrary), which Miri cannot emulate
-    // ("can't call foreign function ..."). Fall back to the pure-Rust default
-    // so `App::create` — and every test that builds an App — works under Miri.
+    // Under Miri, platform discovery spawns tools or FFI calls that Miri cannot emulate; use pure-Rust defaults.
     #[cfg(miri)]
     {
         azul_css::system::SystemStyle::detect()

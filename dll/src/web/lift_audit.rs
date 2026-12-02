@@ -1,45 +1,13 @@
-//! Startup lift-audit: refuse to serve a build that will crash at runtime.
+//! Startup lift-audit gate for lifted WebAssembly artifacts.
 //!
-//! Previously the "will this lift misbehave?" signal was scattered advisory
-//! logs plus runtime recorders that only fire AFTER the crash; this module is
-//! the startup gate. Policy: aggressive by default — fire on every suspect
-//! finding, then debug each one and either fix it or add it to the reviewed
-//! allowlist. Catching a mis-lift at startup is always cheaper than hitting
-//! the broken branch at runtime.
-//!
-//! Checks, fatal-first (F = refuses startup under strict mode, W = warn):
-//!
-//!   F1 stub mini            — transpiler available but the mini has no
-//!                             exports (e.g. the dlsym-on-static-exe bug:
-//!                             every page load fails at bootstrap)
-//!   W3 remill lift failures — functions stubbed because remill/llc CRASHED.
-//!                             The stub TRAPS (marker at 0x40048) rather than
-//!                             returning 0, so it can't feed a fake result
-//!                             into its caller — the unwritten-sret silent-
-//!                             corruption class. Warn, not fatal: the build
-//!                             is servable while that code is unreached, and
-//!                             the trap names it the moment it is not.
-//!   F3 unknown env imports  — the final wasm imports a symbol the loader
-//!                             provably does not implement; the loader's
-//!                             Proxy zero-stubs it and the first call
-//!                             returns garbage silently.
-//!   F4 untranslated natptrs — 8-aligned values inside the native image
-//!                             range survive in mirrored data segments
-//!                             (the hashbrown wild-deref class; healthy
-//!                             builds scan 0).
-//!   F5 __remill_error fns   — undecoded instructions. FATAL by default
-//!                             (aggressive policy); COMISS/UCOMISS sNaN
-//!                             semantics emit __remill_error on paths that
-//!                             are benign in practice, so debugged-and-
-//!                             cleared functions go into the reviewed
-//!                             allowlist (`lift_audit_allowlist.txt`) with
-//!                             a reason, which downgrades them to a note.
-//!   W2 missing_block fns    — unrecovered control flow; usually benign
-//!                             record-then-complete tails, the runtime
-//!                             recorder at 0x400FC tracks live hits.
-//!
-//! `AZ_LIFT_STRICT=0` downgrades every fatal to a warning (serve anyway);
-//! unset or any other value = strict.
+//! Scans wasm artifacts before serving and fails startup under strict mode (`AZ_LIFT_STRICT=0`
+//! downgrades fatal findings to warnings):
+//! - F1: transpiler present but mini artifact has zero exports.
+//! - F3: unresolved `env` imports (or `sub_*` in non-sharded builds) that would zero-stub.
+//! - F4: untranslated 8-aligned native image pointers (`natptr_hits`) in data segments.
+//! - F5: non-allowlisted `__remill_error` functions (`lift_audit_allowlist.txt`).
+//! - W2/W3/W4 (warn): `missing_block` sites, remill/llc trap stubs (`0x40048`), and
+//!   external-module IAT pointers (`xmodule_hits`).
 
 /// Result of auditing one wasm artifact.
 pub struct WasmAudit {
@@ -49,20 +17,14 @@ pub struct WasmAudit {
     /// (count of native-range qwords, total data bytes scanned)
     pub natptr_hits: usize,
     pub data_bytes: usize,
-    /// 8-aligned qwords that look like a user-space MODULE address but fall
-    /// OUTSIDE the tracked image — i.e. raw pointers into KERNEL32 / ntdll /
-    /// VCRUNTIME and friends, which `native_to_synth` cannot translate because
-    /// those modules have no synth band.
+    /// 8-aligned qwords pointing into external loaded modules (e.g. `KERNEL32`, `ntdll`,
+    /// `VCRUNTIME`) outside the tracked image that `native_to_synth` cannot translate.
     ///
-    /// `natptr_hits` deliberately only counts the tracked image's own range,
-    /// so this whole class was invisible to it. That blindness is why
-    /// untranslated IAT slots reached runtime and silently no-op'd through the
-    /// dispatcher instead of being reported at build time
-    /// (doc/web-iat-import-dispatch.md).
+    /// Tracked separately from `natptr_hits` so untranslated IAT slots are caught at audit time.
     pub xmodule_hits: usize,
-    /// Distinct values, capped — enough to identify them, not a dump.
+    /// Distinct values, capped -- enough to identify them, not a dump.
     pub xmodule_values: alloc::collections::BTreeSet<u64>,
-    /// Parse failed — counted as its own loud warning, never silently ok.
+    /// Parse failed -- counted as a warning rather than silently ignored.
     pub parse_ok: bool,
 }
 
@@ -112,21 +74,14 @@ fn skip_limits(b: &[u8], p: &mut usize) -> Option<()> {
     Some(())
 }
 
-/// Env imports the loader really implements (loader_js.rs realEnv + AZ_MATH
-/// + boundary wiring). Anything NOT matched here resolves to the loader's
-/// Proxy zero-stub — a silent-garbage source, which is the point of F3.
-/// Keep in sync with loader_js.rs when adding real impls.
+/// Env imports implemented by the loader (`loader_js.rs` `realEnv`, `AZ_MATH`, and boundary wiring);
+/// unmatched imports fall through to the loader Proxy zero-stub (F3).
 fn import_is_provided(module: &str, name: &str, shards: bool) -> bool {
     if module != "env" {
         return false;
     }
-    // sub_* imports are legitimate ONLY in sharded mode, where the manifest
-    // wires each one to a lifted boundary shard. In legacy bundled mode
-    // nothing provides them — the loader Proxy zero-stubs them and the
-    // first call returns garbage (observed: AzWriter's init reached
-    // handle_alloc_error through a zero-stubbed unresolved extern). Names
-    // carrying full native addresses or sign-extended values are lift
-    // defects in ANY mode.
+    // `sub_*` imports are only valid in sharded mode where boundary shards provide them;
+    // full native or sign-extended addresses are lift defects in any mode.
     if name.starts_with("sub_") {
         let hex = &name[4..];
         let val = u64::from_str_radix(hex, 16).unwrap_or(u64::MAX);
@@ -324,19 +279,11 @@ pub fn audit_wasm(bytes: &[u8], img: Option<(u64, u64)>, shards: bool) -> WasmAu
     out
 }
 
-/// Is `v` a raw pointer into a loaded module other than the tracked image?
+/// Returns whether `v` points into a loaded module outside the tracked image.
 ///
-/// The address band alone is not enough. Ordinary float constants land in it —
-/// NaN and exponent masks like `0x7fff00003fff`, `0x7ffb7ffb7ffb`,
-/// `0x7fffffff7fff` are all "in band" and are not pointers at all. Reporting
-/// those as unrouted imports puts noise in front of the real ones, which is
-/// the opposite of what this check is for.
-///
-/// So ask the OS whether the address belongs to a loaded module.
-/// `GetModuleHandleExA` with `FROM_ADDRESS` answers exactly that and fails
-/// cleanly for an address that is not in one — unlike walking down to an 'MZ'
-/// header, which would read unmapped memory and fault on precisely the mask
-/// constants this is meant to reject.
+/// Address-range filtering alone catches float NaN/exponent bit patterns (`0x7fff00003fff`),
+/// so this queries `GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS)` without
+/// dereferencing `v`.
 #[cfg(target_os = "windows")]
 fn is_module_band(v: u64) -> bool {
     extern "system" {
@@ -388,10 +335,7 @@ pub fn native_image_range(probe_addr: usize) -> Option<(u64, u64)> {
     None
 }
 
-/// Reviewed allowlist for F5: one fn-name per line, `#` comments. A name
-/// listed here means "this function's __remill_error sites were debugged
-/// and are benign" (e.g. COMISS sNaN paths). Grows ONLY through debugging;
-/// entries carry their reason as a trailing comment in the file.
+/// Reviewed F5 allowlist (`lift_audit_allowlist.txt`): one benign function per line with `#` reason.
 const ALLOWLIST: &str = include_str!("lift_audit_allowlist.txt");
 
 fn allowlisted(fn_name: &str) -> bool {
@@ -401,7 +345,7 @@ fn allowlisted(fn_name: &str) -> bool {
     })
 }
 
-/// Print the audit block and return whether FATAL findings exist.
+/// Print the audit block and return whether fatal findings exist.
 ///
 /// `artifacts`: (label, bytes) for every wasm the server is about to serve.
 /// `lift_failures`: count of remill/llc-crash Leaf stubs (transpiler total).
@@ -478,12 +422,8 @@ pub fn run(
             fatal = true;
         }
         if a.xmodule_hits > 0 {
-            // A warning, not a fatal: these are IAT slots, and the ones we
-            // intercept are routed by masked address in the dispatcher (look
-            // for the "IAT import … routed" lines above). Only an UNROUTED one
-            // is a defect, and only if it is actually called — at which point
-            // the unmatched-dispatch recorder at 0x409B0 names it. Cross-check
-            // this list against the routed lines when a boot misbehaves.
+            // Warning only: IAT slots may be routed by masked address in the dispatcher;
+            // unrouted slots that execute at runtime are recorded at 0x409B0.
             let mut vals: Vec<String> = a
                 .xmodule_values
                 .iter()
@@ -505,11 +445,8 @@ pub fn run(
     }
 
     if lift_failures > 0 {
-        // These now get TRAP stubs, not zero-returning ones: a function we
-        // could not lift announces itself at 0x40048 and halts instead of
-        // feeding a fake 0 into its caller. That makes them a warning, not
-        // a fatal — a build is servable as long as the un-liftable code is
-        // never actually reached, and if it is, the trap says which.
+        // Unlifted functions emit trap stubs halting at 0x40048 instead of returning 0,
+        // keeping builds servable unless an unlifted path is executed.
         eprintln!(
             "[azul-web][lift-audit] ⚠ W3 {lift_failures} function(s) TRAP-stubbed (remill/llc \
              could not lift them) — they halt loudly at 0x40048 if ever called; see the per-fn \

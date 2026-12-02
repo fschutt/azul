@@ -116,7 +116,7 @@ fn test_property_type_is_inheritable() {
         "FontFamily should be inheritable"
     );
 
-    // These should NOT be inheritable
+    // These should not be inheritable
     assert!(
         !CssPropertyType::Width.is_inheritable(),
         "Width should not be inheritable"

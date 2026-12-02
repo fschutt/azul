@@ -1,22 +1,9 @@
-//! DMA-BUF → BGRA/RGBA readback via a self-contained, surfaceless EGL/GLES2
-//! context (all entry points `dlopen`'d, no link-time GL dependency — same
-//! philosophy as the PipeWire loader next door).
+//! DMA-BUF -> BGRA/RGBA readback via a surfaceless, `dlopen`-loaded EGL/GLES2 context.
 //!
-//! Why this exists: on most Wayland desktops (GNOME/KDE) and any GPU-composited
-//! X11 session, the xdg-desktop-portal ScreenCast producer hands PipeWire
-//! frames as **DMA-BUF** file descriptors, never CPU-mappable memory — so the
-//! consumer MUST import the dmabuf into the GPU to get pixels. We import it as
-//! an `EGLImage` (`EGL_LINUX_DMA_BUF_EXT`), bind it to a GL texture, blit it
-//! through a trivial shader into a plain renderable RGBA8 texture, and
-//! `glReadPixels` that back to a tightly-packed RGBA buffer. The blit (rather
-//! than reading the imported texture directly) is what makes it work "no matter
-//! what" — tiled/compressed modifiers aren't guaranteed color-renderable, but
-//! the RGBA8 destination always is.
-//!
-//! The same imported `EGLImage`/texture is the natural hand-off point for a
-//! future zero-copy GPU encode path (Vulkan Video / `gpu-video`): keep the
-//! dmabuf fd on the GPU instead of reading it back. For now cpurender needs CPU
-//! BGRA, so we always read back.
+//! Wayland (GNOME/KDE) and GPU-composited X11 ScreenCast PipeWire producers emit DMA-BUF fds
+//! without CPU mapping. Each frame is imported as an `EGLImage` (`EGL_LINUX_DMA_BUF_EXT`),
+//! bound to a texture, blitted into a renderable RGBA8 FBO (since tiled/compressed modifiers are
+//! not reliably color-renderable directly), and read back with `glReadPixels`.
 
 use std::{
     ffi::{c_char, c_void},
@@ -34,14 +21,14 @@ macro_rules! scd {
     }};
 }
 
-// --- DRM fourccs (match the SPA video formats we negotiate) -----------------
+// DRM fourccs matching negotiated SPA video formats
 pub const DRM_FORMAT_ARGB8888: u32 = 0x3432_5241; // 'AR24' <- SPA BGRA
 pub const DRM_FORMAT_ABGR8888: u32 = 0x3432_4241; // 'AB24' <- SPA RGBA
 pub const DRM_FORMAT_XRGB8888: u32 = 0x3432_5258; // 'XR24' <- SPA BGRx
 pub const DRM_FORMAT_XBGR8888: u32 = 0x3432_4258; // 'XB24' <- SPA RGBx
 pub const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
-// --- EGL tokens -------------------------------------------------------------
+// EGL constants
 const EGL_TRUE: u32 = 1;
 const EGL_NONE: i32 = 0x3038;
 const EGL_EXTENSIONS: i32 = 0x3055;
@@ -70,7 +57,7 @@ const PLANE_PITCH: [i32; 4] = [0x3274, 0x3277, 0x327A, 0x3442];
 const PLANE_MOD_LO: [i32; 4] = [0x3443, 0x3445, 0x3447, 0x3449];
 const PLANE_MOD_HI: [i32; 4] = [0x3444, 0x3446, 0x3448, 0x344A];
 
-// --- GL tokens --------------------------------------------------------------
+// GL constants
 const GL_TEXTURE_2D: u32 = 0x0DE1;
 const GL_TEXTURE0: u32 = 0x84C0;
 const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
@@ -93,7 +80,7 @@ const GL_LINK_STATUS: u32 = 0x8B82;
 const GL_FLOAT: u32 = 0x1406;
 const GL_TRIANGLES: u32 = 0x0004;
 
-// --- function-pointer ABI types --------------------------------------------
+// Function-pointer ABI types
 type PFN = unsafe extern "C" fn();
 type EglGetProcAddress = unsafe extern "C" fn(*const c_char) -> Option<PFN>;
 type EglGetPlatformDisplay = unsafe extern "C" fn(u32, *mut c_void, *const i32) -> *mut c_void;
@@ -235,11 +222,8 @@ unsafe fn proc_addr<T: Copy>(get: EglGetProcAddress, name: &str) -> Option<T> {
 }
 
 impl EglBackend {
-    /// Build a surfaceless EGL/GLES2 context for dmabuf import, tracing to stderr when `debug`
-    /// (`AZ_SCREENCAP_DEBUG`). Returns `None`
-    /// (and the caller falls back to shared-memory buffers) if EGL or the
-    /// required extensions are unavailable. Does NOT make the context current —
-    /// that happens on the PipeWire data thread in `import_to_rgba`.
+    /// Creates a surfaceless EGL/GLES2 context for DMA-BUF import, or `None` if EGL or required
+    /// extensions are unavailable (caller falls back to shm). Context becomes current in `import_to_rgba`.
     pub fn init(debug: bool) -> Option<EglBackend> {
         unsafe {
             let libegl = crate::desktop::open_first_lib(&["libEGL.so.1"])?;
@@ -589,10 +573,9 @@ impl EglBackend {
         }
     }
 
-    /// Compile the blit program + allocate the FBO/textures/VBO. Context must be
-    /// current. The fullscreen triangle maps NDC bottom-left → texcoord (0,0),
-    /// so the imported top-down frame lands top-down after `glReadPixels`'
-    /// bottom-up read — matching the CPU mmap path's row order.
+    /// Compiles the blit shader and allocates the FBO, textures, and VBO (context must be current).
+    ///
+    /// Maps NDC bottom-left to texcoord `(0, 0)` so `glReadPixels` yields top-down rows matching shm.
     unsafe fn build_blit(&self) -> Option<Blit> {
         let vs = b"attribute vec2 pos;\nvarying vec2 uv;\nvoid main(){ uv=(pos+1.0)*0.5; gl_Position=vec4(pos,0.0,1.0); }\0";
         let fs = b"precision mediump float;\nvarying vec2 uv;\nuniform sampler2D tex;\nvoid main(){ gl_FragColor=texture2D(tex,uv); }\0";

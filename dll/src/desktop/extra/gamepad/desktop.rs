@@ -1,20 +1,11 @@
-//! Desktop gamepad backend — `gilrs` (Windows / Linux / macOS).
+//! Desktop gamepad backend using `gilrs` (Windows / Linux / macOS).
 //!
-//! [`poll`] pumps gilrs's event queue (which refreshes its internal per-pad
-//! state), then snapshots every connected pad into a [`GamepadState`] and
-//! parks it in the app's `GamepadStates`; the layout pass folds the latest per
-//! id into the `GamepadManager`. A `Disconnected` event parks an empty
-//! (`connected = false`) state so the manager can clear that pad.
+//! [`poll`] pumps `gilrs` events, snapshots connected pads into `GamepadStates`, and emits
+//! empty `connected = false` snapshots on `Disconnected`. `Gilrs` is `!Send`/`!Sync` and lives
+//! in a `thread_local`, initialized lazily on the layout/event-loop thread.
 //!
-//! The `Gilrs` context is `!Send`/`!Sync` (it owns platform device handles),
-//! so it lives in a `thread_local` and initialises lazily on the first poll
-//! — which runs on the layout/event-loop thread, the same thread every
-//! frame.
-//!
-//! Button naming differs from azul-core's: gilrs `LeftTrigger`/`RightTrigger`
-//! are the **shoulder** buttons (L1/R1), and `LeftTrigger2`/`RightTrigger2`
-//! the analog triggers (L2/R2). [`BUTTON_MAP`] translates to azul-core's
-//! `LeftBumper`/`RightBumper` + `LeftTrigger`/`RightTrigger`.
+//! [`BUTTON_MAP`] translates `gilrs`'s naming (`LeftTrigger`/`RightTrigger` = L1/R1 bumpers,
+//! `LeftTrigger2`/`RightTrigger2` = L2/R2 analog triggers) to `azul-core` buttons.
 
 use std::cell::RefCell;
 
@@ -30,9 +21,7 @@ thread_local! {
     static GILRS: RefCell<Option<Gilrs>> = const { RefCell::new(None) };
 }
 
-/// azul-core button → gilrs button. (gilrs `LeftTrigger` = L1 shoulder,
-/// `LeftTrigger2` = L2 analog trigger; azul-core splits them as
-/// `LeftBumper` / `LeftTrigger`.)
+/// Maps `azul-core` buttons to `gilrs` buttons (`LeftTrigger` = L1, `LeftTrigger2` = L2).
 const BUTTON_MAP: [(GamepadButton, Button); 17] = [
     (GamepadButton::South, Button::South),
     (GamepadButton::East, Button::East),
@@ -53,20 +42,10 @@ const BUTTON_MAP: [(GamepadButton, Button); 17] = [
     (GamepadButton::DPadRight, Button::DPadRight),
 ];
 
-/// gilrs `PowerInfo` -> the `battery` field's documented contract.
+/// Converts `gilrs::PowerInfo` to `GamepadState::battery` (`0.0..=1.0`, or `-1.0` sentinel when unknown/wired).
 ///
-/// `GamepadState::battery` is a `f32` in `[0, 1]` with `-1.0` meaning "not
-/// reported" - a sentinel rather than an `Option` because the struct is
-/// `#[repr(C)]` and a niche-optimised `Option<f32>` has no stable ABI.
-///
-/// `Wired` maps to the sentinel and NOT to `1.0`: a wired pad has no battery
-/// at all, so reporting it as full would make "plugged in" and "fully charged"
-/// indistinguishable, and a UI drawing a battery icon would draw one for a pad
-/// that has none. The field's own docs say wired pads report `-1.0`.
-///
-/// `Charging` reports the level rather than the sentinel: the level is real
-/// and known while charging, and an app that dims a low-battery warning during
-/// a charge still needs the number to decide.
+/// Uses a `-1.0` sentinel instead of `Option<f32>` for `#[repr(C)]` ABI stability; `Wired` maps to
+/// `-1.0` rather than `1.0` (no battery), while `Charging` preserves the reported charge level.
 fn power_info_to_battery(info: PowerInfo) -> f32 {
     match info {
         PowerInfo::Unknown | PowerInfo::Wired => -1.0,
@@ -84,13 +63,9 @@ pub fn poll(states: &GamepadStates) {
     GILRS.with(|cell| {
         let mut slot = cell.borrow_mut();
         if slot.is_none() {
-            // Lazy init on first poll (same thread every frame). These two logs
-            // bracket gilrs's libudev/evdev enumeration — the suspect for the
-            // reported Linux "double free in tcache2" (C5). If the CI/self-test
-            // log shows "initialising gilrs" with no following line, the abort is
-            // inside Gilrs::new (a gilrs/libudev issue), not azul code.
+            // Bracket Gilrs::new() logs to isolate Linux libudev/evdev initialization failures.
             crate::plog_info!("[gamepad] initialising gilrs (libudev/evdev enumeration)");
-            // Keep the gilrs::Error — udev missing, permission denied and
+            // Keep the gilrs::Error -- udev missing, permission denied, and
             // no-device look identical without it.
             *slot = match Gilrs::new() {
                 Ok(g) => Some(g),
@@ -124,9 +99,7 @@ pub fn poll(states: &GamepadStates) {
             }
         }
 
-        // Vendor / product per pad, from the SDL-layout GUID gilrs builds
-        // (bytes 4-5 vendor, 8-9 product, little-endian): what pairs a pad
-        // with its raw HID twin (8f-i-a-i-b, -c).
+        // Vendor/product from the SDL-layout GUID (bytes 4..6 vendor, 8..10 product LE) for HID pairing.
         let identities: Vec<PadIdentity> = gilrs
             .gamepads()
             .map(|(gid, pad)| {
@@ -156,11 +129,7 @@ pub fn poll(states: &GamepadStates) {
                     buttons |= mine.bit();
                 }
             }
-            // MWA-C-gamepad: radial deadzone per stick (triggers axial).
-            // Raw pad.value() passthrough meant resting-stick jitter differed
-            // bitwise between polls, so state_bitwise_eq saw a "change" and
-            // the 16ms pump fired GamepadInput events continuously while a
-            // pad was merely plugged in.
+            // Apply radial/axial deadzones so resting-stick jitter does not emit continuous input events.
             let (lx, ly) =
                 apply_radial_deadzone(pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY));
             let (rx, ry) =
@@ -180,10 +149,7 @@ pub fn poll(states: &GamepadStates) {
                 battery: power_info_to_battery(pad.power_info()),
                 ..Default::default()
             };
-            // The pad's touch surface and its gyro/accelerometer, which
-            // gilrs does not surface at all, come from its raw HID twin
-            // (8f-i-a-i-b) - laid over HERE so the manager sees one writer
-            // per slot and an idle pad raises no event.
+            // Overlay touchpad and IMU readings from the matching raw HID device so one writer owns each slot.
             let (guid_vendor, guid_product) = guid_vendor_product(pad.uuid());
             let v = pad.vendor_id().unwrap_or(guid_vendor);
             let p = pad.product_id().unwrap_or(guid_product);
@@ -208,18 +174,13 @@ pub fn poll(states: &GamepadStates) {
 mod tests {
     use super::*;
 
-    /// The `battery` field is a SENTINEL-carrying f32, not an `Option`, so
-    /// every "unknown" case has to land on exactly `-1.0`. A backend that
-    /// returned `0.0` instead would be indistinguishable from a flat battery.
+    /// Unknown battery state returns the `-1.0` sentinel rather than `0.0` (which means 0% charge).
     #[test]
     fn unknown_power_reports_the_not_reported_sentinel() {
         assert_eq!(power_info_to_battery(PowerInfo::Unknown), -1.0);
     }
 
-    /// A WIRED pad has no cell at all. Reporting it as `1.0` would make
-    /// "plugged in" and "fully charged" indistinguishable, and a UI drawing a
-    /// battery icon would draw one for a controller that has none. The
-    /// field's own docs say wired pads report `-1.0`.
+    /// Wired controllers report `-1.0` (no battery) rather than `1.0`.
     #[test]
     fn a_wired_pad_reports_no_battery_rather_than_a_full_one() {
         assert_eq!(power_info_to_battery(PowerInfo::Wired), -1.0);
@@ -233,9 +194,7 @@ mod tests {
         assert_eq!(power_info_to_battery(PowerInfo::Discharging(100)), 1.0);
     }
 
-    /// Charging carries a REAL level, so it must not collapse to the sentinel:
-    /// an app dimming a low-battery warning during a charge still needs the
-    /// number to decide.
+    /// Charging controllers report their actual charge fraction rather than `-1.0`.
     #[test]
     fn charging_reports_the_level_not_the_sentinel() {
         assert_eq!(power_info_to_battery(PowerInfo::Charging(25)), 0.25);
@@ -268,19 +227,13 @@ mod tests {
     }
 }
 
-// ─── Rumble (9g-i-d) ──────────────────────────────────────────────────
+// Rumble support
 
 thread_local! {
-    /// The effect currently playing on each pad, keyed by the `GamepadId` the
-    /// engine uses (`usize::from(gid) as u32`).
+    /// Active rumble effect per `GamepadId` (`usize::from(gid) as u32`).
     ///
-    /// Held because a gilrs `Effect` is a HANDLE: letting it drop removes it
-    /// from the force-feedback server's map WITHOUT stopping the motor (see
-    /// `Message::HandleDropped` in gilrs's `ff/server.rs`, which only calls
-    /// `effects.remove`). So a dropped handle can leave a controller buzzing
-    /// with nothing left to stop it - which is exactly the failure this item
-    /// warned about, and why every teardown path below calls `stop()`
-    /// EXPLICITLY before releasing the handle.
+    /// Dropping a `gilrs::ff::Effect` removes it from the FF server map without stopping the motor,
+    /// so every teardown path calls `effect.stop()` explicitly before dropping.
     static EFFECTS: RefCell<Vec<(u32, gilrs::ff::Effect)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -290,16 +243,13 @@ fn stop_effect(pad: u32) {
         let mut list = slot.borrow_mut();
         if let Some(pos) = list.iter().position(|(id, _)| *id == pad) {
             let (_, effect) = list.remove(pos);
-            // Explicit, BEFORE the drop: see the note on EFFECTS.
+            // Stop explicitly before dropping (see EFFECTS).
             let _ = effect.stop();
         }
     });
 }
 
-/// Play a rumble on one pad.
-///
-/// `intensity` is `0.0..=1.0` and `duration_ms` is `0` for the pattern's
-/// natural length, matching `HapticRequest`.
+/// Triggers rumble on `pad` (`intensity` in `0.0..=1.0`, `duration_ms == 0` uses default tap duration).
 pub fn rumble(pad: u32, intensity: f32, duration_ms: u32, strong: bool) {
     use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Replay, Ticks};
 
@@ -326,7 +276,7 @@ pub fn rumble(pad: u32, intensity: f32, duration_ms: u32, strong: bool) {
             return;
         };
 
-        // gilrs magnitude is a u16 across the FULL range, not a percentage.
+        // gilrs magnitude spans the full u16 range.
         let magnitude = (intensity.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
         // A haptic TAP with no duration is not a rumble the user can feel.
         // The rule and its 150ms figure live in `HapticRequest` so the
@@ -334,10 +284,7 @@ pub fn rumble(pad: u32, intensity: f32, duration_ms: u32, strong: bool) {
         let ms = azul_core::haptics::rumble_duration_ms(duration_ms);
         let play_for = Ticks::from_ms(ms);
 
-        // STRONG is the low-frequency motor (a heavy thud), WEAK the
-        // high-frequency one (a light buzz). Which one a pattern maps to is
-        // the caller's decision, not a magnitude split across both: driving
-        // both at once is a different, muddier sensation.
+        // Select low-frequency (`Strong`) vs high-frequency (`Weak`) motor without splitting across both.
         let kind = if strong {
             BaseEffectType::Strong { magnitude }
         } else {
@@ -349,9 +296,7 @@ pub fn rumble(pad: u32, intensity: f32, duration_ms: u32, strong: bool) {
                 kind,
                 scheduling: Replay {
                     play_for,
-                    // No repeat: `with_delay` is the gap before a REPLAY, and
-                    // leaving it at the default would loop the effect for as
-                    // long as the handle lives.
+                    // Zero delay prevents gilrs from replaying the effect until drop.
                     with_delay: Ticks::from_ms(0),
                     ..Default::default()
                 },
@@ -368,11 +313,7 @@ pub fn rumble(pad: u32, intensity: f32, duration_ms: u32, strong: bool) {
     });
 }
 
-/// Stop every motor. Called when the app is going away.
-///
-/// Without this a controller keeps buzzing after the window closes: the OS
-/// does not reset an actuator when the process that started it exits on every
-/// backend, and the effect handles alone do not stop it.
+/// Stops all active rumble effects on teardown so motors do not stay on after exit.
 pub fn stop_all_rumble() {
     EFFECTS.with(|slot| {
         for (_, effect) in slot.borrow_mut().drain(..) {
@@ -381,17 +322,14 @@ pub fn stop_all_rumble() {
     });
 }
 
-/// What pairs a gilrs pad with its raw HID twin (8f-i-a-i-b, -c).
+/// Identity tuple pairing a `gilrs` pad with its raw HID twin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PadIdentity {
     /// `GamepadId.id`.
     pub id: u32,
     pub vendor: u16,
     pub product: u16,
-    /// The pad's serial as the input layer reports it - on Linux evdev's
-    /// `uniq`, the SAME string hidraw answers `HIDIOCGRAWUNIQ` with (both
-    /// come from `hdev->uniq`), so two identical pads pair exactly. Empty
-    /// where the platform's gilrs backend exposes none (macOS, Windows).
+    /// Controller serial (Linux evdev `uniq` matching `HIDIOCGRAWUNIQ`, or empty on Windows).
     pub serial: String,
 }
 
@@ -415,15 +353,8 @@ fn sysfs_uniq_path(devpath: &str) -> Option<String> {
     Some(format!("/sys/class/input/{node}/device/uniq"))
 }
 
-/// The pad's serial (8f-i-a-i-c). On Linux it is evdev's `uniq`, readable
-/// through sysfs beside the pad's event node, which gilrs exposes through
-/// the `LinuxGamepadExt` extension trait (`devpath()` - a trait method, so
-/// it needs the trait in scope, which is what the first attempt lacked).
-/// On macOS it is IOKit's `kIOHIDSerialNumberKey`, read by the gilrs-azul
-/// fork (`Gamepad::serial`, 0.11.3 / gilrs-core-azul 0.6.9 - 8f-i-a-i-c-ii):
-/// the same IOHIDDeviceRef the raw HID layer enumerated, so the two agree on
-/// the string. Windows has no gilrs-side serial and answers empty, leaving
-/// the unique-vendor/product rule.
+/// Reads the controller serial: Linux sysfs `uniq` (via `LinuxGamepadExt::devpath`), macOS
+/// IOKit `kIOHIDSerialNumberKey` (via `gilrs-azul`), or empty on Windows.
 #[allow(unused_variables)]
 fn pad_serial(pad: &gilrs::Gamepad<'_>) -> String {
     #[cfg(target_os = "linux")]

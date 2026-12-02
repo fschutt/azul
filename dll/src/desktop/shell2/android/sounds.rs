@@ -1,17 +1,10 @@
-//! System sounds on Android: the Rust half of `scripts/android/AzulSounds.java`.
+//! Android system sounds via `scripts/android/AzulSounds.java`.
 //!
-//! `azul_core::sound::route` names the route of a sound; `common::event::play_sound_native` hands an
-//! admitted route to [`play_system_sound`], which makes ONE static Java call and turns the one
-//! line the helper answers into a `SoundOutcome` (`SoundOutcome::from_helper_line`, tested on every
-//! host). The helper does the platform work: `AudioManager.playSoundEffect(FX_*)` (the "Touch
-//! sounds" click), the user's notification tone through `RingtoneManager`, and the camera sounds
-//! through `MediaActionSound`.
-//!
-//! The thread: the drain runs on the native thread that `android_main` is, which is attached for the
-//! whole run; the call is one `CallStaticObjectMethod` plus the class lookup, and each of the three
-//! platform calls is a binder call that returns at once (the tone and the camera sound play on their
-//! own threads). A [`LocalFrame`](crate::desktop::extra::LocalFrame) releases what the call
-//! allocated: this thread never returns to Java.
+//! `common::event::play_sound_native` passes an admitted `azul_core::sound::SoundRoute` to
+//! [`play_system_sound`], which calls `AzulSounds` over JNI (`AudioManager.playSoundEffect`,
+//! `RingtoneManager`, or `MediaActionSound`) and parses the returned line into `SoundOutcome`.
+//! Calls run on the attached `android_main` thread using a [`LocalFrame`](crate::desktop::extra::LocalFrame)
+//! so local JNI references are freed before return.
 
 use azul_core::sound::{SoundOutcome, SoundRoute};
 
@@ -61,8 +54,8 @@ pub fn touch_sounds_enabled() -> Option<bool> {
     None
 }
 
-/// Attach to the VM, resolve the helper class through the ACTIVITY's loader (a Rust thread has no
-/// Java frame, where a bare `find_class` never sees an APK class) and run `f`. `Err` says why not.
+/// Attaches to the JVM, resolves the helper class via the activity's classloader (required on
+/// native threads where bare `find_class` misses APK classes), and runs `f`.
 #[cfg(feature = "jni")]
 fn with_helper<R, F>(f: F) -> Result<R, String>
 where

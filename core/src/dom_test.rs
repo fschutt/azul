@@ -60,7 +60,7 @@ mod audit_tests {
     }
 
     // Exercises the `core::ptr::write` unsafe path in `copy_special_moving_complex`:
-    // the boxed Text `node_type` must be MOVED bitwise into the copy (box pointer
+    // the boxed Text `node_type` must be moved bitwise into the copy (box pointer
     // preserved, string intact), `self.node_type` must be left as `Div`, and the
     // moved-out `style`/`extra` must land on the copy. Small heap-only tree, so
     // Miri can validate the raw write / box ownership transfer for UB.
@@ -93,10 +93,8 @@ mod audit_tests {
         assert!(matches!(nd.get_node_type(), NodeType::Div));
     }
 
-    // A3-core-11c: the node's handlers MOVE to the copy with the data they
-    // carry. Cloned, each handler's data was shared once more and released
-    // again when the consumed node was dropped: a clone and a drop per
-    // handler per node per render.
+    // Node handlers move into the copy with their callback data instead of
+    // cloning and dropping `RefAny` handles on every render.
     #[test]
     fn copy_special_moving_complex_moves_the_handlers_and_shares_no_data_again() {
         extern "C" fn handler() {}
@@ -130,15 +128,11 @@ mod audit_tests {
 mod autotest_generated {
     use super::*;
 
-    // ---------------------------------------------------------------------
     // upsert_inline_css_property
-    // ---------------------------------------------------------------------
 
-    /// The runtime-patch upsert must REPLACE the unconditional declaration of
-    /// the same type, KEEP every other inline property (the content
-    /// chokepoint used to wipe the whole inline style, so a patched panel
-    /// lost its `position: absolute`), KEEP conditional declarations, and
-    /// stay bounded under repeated toggles.
+    /// Runtime-patch upsert replaces only the unconditional declaration of the
+    /// same property type, preserving all other inline and conditional rules
+    /// and staying bounded under repeated toggles.
     #[test]
     fn upsert_inline_css_property_replaces_only_the_unconditional_same_type() {
         use azul_css::{
@@ -215,9 +209,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
-    // helpers
-    // ---------------------------------------------------------------------
+    // Helpers
 
     fn hash_of<T: Hash>(t: &T) -> u64 {
         let mut h = crate::hash::DefaultHasher::new();
@@ -233,7 +225,7 @@ mod autotest_generated {
         old_data
     }
 
-    /// A `VirtualViewCallbackType`-shaped stub. Never invoked — the tests only need
+    /// A `VirtualViewCallbackType`-shaped stub. Never invoked; the tests only need
     /// a well-typed callback to hang off a `NodeType::VirtualView` node.
     extern "C" fn virtual_view_cb(
         _data: RefAny,
@@ -350,9 +342,7 @@ mod autotest_generated {
         ]
     }
 
-    // =====================================================================
-    // NodeFlags — bit-packing round-trips, boundaries, field independence
-    // =====================================================================
+    // NodeFlags -- bit-packing round-trips, boundaries, field independence
 
     #[test]
     fn node_flags_new_is_empty_and_matches_default() {
@@ -396,10 +386,9 @@ mod autotest_generated {
     #[test]
     fn node_flags_tab_index_above_28_bits_truncates_without_corrupting_other_flags() {
         // AUDIT: `set_tab_index` masks the value with TAB_VALUE_MASK ((1 << 28) - 1),
-        // so any OverrideInParent >= 2^28 is SILENTLY TRUNCATED rather than rejected
-        // or saturated. That is lossy, but the safety-critical property is that the
-        // overflowing bits must not bleed into the anonymous / contenteditable /
-        // tab-variant bits. Pin both facts.
+        // so any OverrideInParent >= 2^28 is silently truncated rather than rejected
+        // or saturated. Pin both the truncation and that overflowing bits never bleed
+        // into anonymous, contenteditable, or tab-variant bits.
         const OVERFLOW: u32 = 1 << 28;
         let mut f = NodeFlags::new();
         f.set_tab_index(Some(TabIndex::OverrideInParent(OVERFLOW)));
@@ -533,9 +522,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
-    // TabIndex — numeric limits
-    // =====================================================================
+    // TabIndex -- numeric limits
 
     #[test]
     fn tab_index_default_is_auto_with_index_zero() {
@@ -588,9 +575,7 @@ mod autotest_generated {
         assert_eq!(nd.get_effective_tabindex(), Some(0));
     }
 
-    // =====================================================================
     // TagId / ScrollTagId
-    // =====================================================================
 
     #[test]
     fn tag_id_crate_internal_conversions_are_identity_at_limits() {
@@ -624,14 +609,12 @@ mod autotest_generated {
         assert!(!format!("{s}").is_empty());
     }
 
-    // =====================================================================
-    // AttributeType — getters / predicates / serializer invariants
-    // =====================================================================
+    // AttributeType -- getters / predicates / serializer invariants
 
     #[test]
     fn attribute_boolean_attrs_always_have_an_empty_value() {
-        // Invariant: is_boolean() means "present == true", so there is nothing to
-        // serialize on the right-hand side.
+        // Invariant: is_boolean() means "present == true", with no right-hand-side
+        // value to serialize.
         for attr in all_attribute_variants() {
             if attr.is_boolean() {
                 assert_eq!(
@@ -720,7 +703,7 @@ mod autotest_generated {
     fn attribute_checked_true_and_false_are_both_boolean_and_share_a_name() {
         // AUDIT: CheckedFalse is_boolean() == true and value() == "", so a serializer
         // that emits boolean attrs as bare names would render `checked` for the
-        // *unchecked* state. Pinning current behaviour — see report.
+        // *unchecked* state. Pinning current behavior.
         assert!(AttributeType::CheckedTrue.is_boolean());
         assert!(AttributeType::CheckedFalse.is_boolean());
         assert_eq!(AttributeType::CheckedTrue.name(), "checked");
@@ -770,9 +753,7 @@ mod autotest_generated {
         assert_eq!(IdOrClass::Class("".into()).as_class(), Some(""));
     }
 
-    // =====================================================================
     // InputType
-    // =====================================================================
 
     #[test]
     fn input_type_as_str_is_non_empty_and_unique_per_variant() {
@@ -818,9 +799,7 @@ mod autotest_generated {
         assert_eq!(InputType::Text.as_str(), "text");
     }
 
-    // =====================================================================
     // NodeType
-    // =====================================================================
 
     #[test]
     fn node_type_to_library_owned_round_trips_every_variant() {
@@ -957,9 +936,7 @@ mod autotest_generated {
         assert_eq!(a.get_path(), b.get_path(), "same tag, different content");
     }
 
-    // =====================================================================
-    // NodeData — attributes, ids, classes
-    // =====================================================================
+    // NodeData -- attributes, ids, classes
 
     #[test]
     fn node_data_default_has_no_attributes_and_no_extra_state() {
@@ -1147,9 +1124,7 @@ mod autotest_generated {
         assert_eq!(attrs[1], AttributeType::Alt("alt".into()));
     }
 
-    // =====================================================================
-    // NodeData — constructors
-    // =====================================================================
+    // NodeData -- constructors
 
     #[test]
     fn create_node_shorthands_produce_the_right_node_type() {
@@ -1292,9 +1267,7 @@ mod autotest_generated {
         assert!(nd.is_node_type(NodeType::Image(BoxOrStatic::heap(img))));
     }
 
-    // =====================================================================
-    // NodeData — predicates
-    // =====================================================================
+    // NodeData -- predicates
 
     #[test]
     fn is_node_type_is_content_sensitive_for_text() {
@@ -1431,13 +1404,11 @@ mod autotest_generated {
             "an Unavailable (disabled) button must not be activatable"
         );
 
-        // Something with no activation behaviour at all is never activatable.
+        // Something with no activation behavior at all is never activatable.
         assert!(!NodeData::create_div().is_activatable());
     }
 
-    // =====================================================================
-    // NodeData — accessible label / value / placeholder
-    // =====================================================================
+    // NodeData -- accessible label / value / placeholder
 
     #[test]
     fn get_accessible_label_prefers_aria_label_over_alt_and_title() {
@@ -1461,9 +1432,9 @@ mod autotest_generated {
     fn get_accessible_label_alt_vs_title_is_order_dependent() {
         // AUDIT: the doc comment promises `aria-label > alt > title`, but the
         // implementation's second pass matches `Alt(s) | Title(s)` in a single arm,
-        // so whichever appears FIRST in the attribute vec wins. With [Title, Alt]
-        // that yields "title" — contradicting the documented priority. Pinned here
-        // so a fix has to update this test deliberately. See report.
+        // so whichever appears first in the attribute vec wins. With [Title, Alt]
+        // that yields "title", contradicting the documented priority; pinned here
+        // so a fix updates this test deliberately.
         let mut title_first = NodeData::create_div();
         title_first.set_attributes(
             vec![
@@ -1516,9 +1487,7 @@ mod autotest_generated {
         assert_eq!(nd.get_accessible_label(), Some(""));
     }
 
-    // =====================================================================
-    // NodeData — dataset / key / merge callback / component origin
-    // =====================================================================
+    // NodeData -- dataset / key / merge callback / component origin
 
     #[test]
     fn dataset_set_get_take_round_trip() {
@@ -1667,9 +1636,7 @@ mod autotest_generated {
         assert_eq!(hash_of(&d), hash_of(&ComponentOrigin::default()));
     }
 
-    // =====================================================================
-    // NodeData — svg data / clip mask
-    // =====================================================================
+    // NodeData -- svg data / clip mask
 
     #[test]
     fn get_image_clip_mask_returns_none_for_non_mask_svg_data() {
@@ -1749,9 +1716,7 @@ mod autotest_generated {
         assert_ne!(line, grad, "same field values, different variants");
     }
 
-    // =====================================================================
-    // NodeData — hashing
-    // =====================================================================
+    // NodeData -- hashing
 
     #[test]
     fn calculate_node_data_hash_is_deterministic_and_equal_for_equal_nodes() {
@@ -1770,7 +1735,7 @@ mod autotest_generated {
 
     #[test]
     fn structural_hash_ignores_text_content_but_data_hash_does_not() {
-        // Documented behaviour: Text("Hello") must match Text("Hello World") during
+        // Documented behavior: Text("Hello") must match Text("Hello World") during
         // reconciliation so the cursor survives an edit.
         let a = NodeData::create_text_do_not_use_without_block_level_wrapper("Hello");
         let b = NodeData::create_text_do_not_use_without_block_level_wrapper("Hello World");
@@ -1853,9 +1818,7 @@ mod autotest_generated {
         assert_eq!(a.copy_special(), b);
     }
 
-    // =====================================================================
-    // NodeData — Display / node_data_to_string (serializer)
-    // =====================================================================
+    // NodeData -- Display / node_data_to_string (serializer)
 
     #[test]
     fn node_data_to_string_is_empty_for_a_bare_node() {
@@ -1901,9 +1864,9 @@ mod autotest_generated {
 
     #[test]
     fn node_data_display_does_not_panic_on_hostile_text() {
-        // NOTE: Display is a debug/inspection aid and does NOT escape markup — a text
+        // Display is a debug/inspection aid and does not escape markup -- a text
         // node containing `<script>` reproduces it verbatim. Assert only that it is
-        // total (no panic) and round-trips the bytes; see report.
+        // total (no panic) and round-trips the bytes.
         for text in [
             "",
             "<script>alert(1)</script>",
@@ -1936,9 +1899,7 @@ mod autotest_generated {
         assert!(s.ends_with('>'));
     }
 
-    // =====================================================================
-    // NodeData — setters / builders / swap
-    // =====================================================================
+    // NodeData -- setters / builders / swap
 
     #[test]
     fn set_node_type_replaces_the_type_and_keeps_the_attributes() {
@@ -2074,9 +2035,7 @@ mod autotest_generated {
         assert_eq!(built, set);
     }
 
-    // =====================================================================
     // NodeDataVec containers
-    // =====================================================================
 
     #[test]
     fn node_data_vec_as_container_is_empty_for_an_empty_vec() {
@@ -2099,9 +2058,7 @@ mod autotest_generated {
         assert!(v.as_container().internal[0].is_node_type(NodeType::Span));
     }
 
-    // =====================================================================
-    // Dom — child bookkeeping
-    // =====================================================================
+    // Dom -- child bookkeeping
 
     #[test]
     fn dom_default_is_an_empty_body() {
@@ -2118,7 +2075,7 @@ mod autotest_generated {
         parent.add_child(Dom::create_div());
         assert_eq!(parent.estimated_total_children, 1);
 
-        // set_children REPLACES; the old child must not be counted twice.
+        // set_children replaces; the old child must not be counted twice.
         parent.set_children(vec![child].into());
         assert_eq!(parent.estimated_total_children, 2);
         assert_eq!(
@@ -2185,7 +2142,7 @@ mod autotest_generated {
             .with_child(Dom::create_div().with_child(Dom::create_div()))
             .with_child(Dom::create_div());
 
-        // Corrupt the cached counter at BOTH levels (the public field makes this
+        // Corrupt the cached counter at both levels (the public field makes this
         // reachable from safe code, which is what fixup exists to undo).
         d.estimated_total_children = 0;
         d.children.as_mut()[0].estimated_total_children = 99;
@@ -2207,12 +2164,9 @@ mod autotest_generated {
         assert_eq!(d.node_count(), 1, "node_count is safe again after fixup");
     }
 
-    // `estimated_total_children` is a public field, so `usize::MAX` is
-    // reachable. This used to be `#[cfg(debug_assertions)] #[should_panic]`,
-    // pinning "panics in debug, wraps to 0 in release" — i.e. pinning a
-    // divergence where the release answer was the dangerous one (0 reads as
-    // "empty DOM"). `node_count` saturates now, so assert the SAME defined
-    // answer in both configurations, and assert it is not the empty-DOM value.
+    // `estimated_total_children` is public, so `usize::MAX` is reachable; `node_count`
+    // must saturate identically in debug and release builds instead of wrapping to 0
+    // (which would look like an empty DOM).
     #[test]
     fn dom_node_count_saturates_on_a_corrupted_max_estimate() {
         let mut d = Dom::create_div();
@@ -2235,9 +2189,7 @@ mod autotest_generated {
         assert!(d.root.is_node_type(NodeType::Div));
     }
 
-    // =====================================================================
-    // Dom — builders
-    // =====================================================================
+    // Dom -- builders
 
     #[test]
     fn dom_with_id_and_with_class_apply_to_the_root() {
@@ -2343,9 +2295,7 @@ mod autotest_generated {
         assert!(s.contains("estimated_total_children"));
     }
 
-    // =====================================================================
     // DomId / DomNodeId
-    // =====================================================================
 
     #[test]
     fn dom_id_root_is_zero_and_is_the_default() {
@@ -2379,14 +2329,11 @@ mod autotest_generated {
         assert_eq!(AttributeType::Autofocus.value().as_str(), "true");
     }
 
-    // =====================================================================
     // Markers
-    // =====================================================================
 
-    /// USER ruling 2026-08-29: markers are minted FRESH (UUID strings) at
-    /// every `layout()` and exist only to be resolved back to a node - they
-    /// must never factor into equality or hashing, or every marked node
-    /// would look "changed" to the DOM diff on every frame.
+    /// Markers are freshly generated UUIDs per `layout()` and exist only for
+    /// node lookup; they must be excluded from equality and hashing so DOM diffing
+    /// does not treat every marked node as changed on every frame.
     #[test]
     fn markers_are_excluded_from_node_equality_and_hashing() {
         use core::hash::{Hash, Hasher};
@@ -2411,7 +2358,7 @@ mod autotest_generated {
         assert_eq!(hash_of(&a), hash_of(&b), "hashes must ignore the marker");
         assert_eq!(hash_of(&a), hash_of(&none));
 
-        // The marker is still THERE - excluded from identity, not dropped.
+        // The marker is still present -- excluded from identity, not dropped.
         assert_eq!(a.get_marker().map(|m| m.as_str()), Some("uuid-of-frame-1"));
         assert_eq!(none.get_marker(), None);
     }
@@ -2451,10 +2398,7 @@ mod attribute_getter_tests {
         v.map(|v| v.as_str().to_string())
     }
 
-    /// A node's attributes read back by their HTML name: AzMail kept a
-    /// link's address in a CSS class because nothing read the `href` back,
-    /// and lost the address of every pasted link (DEDUP_EDITORS D4,
-    /// DEDUP_WIDGETS_API F14).
+    /// Verifies reading node attributes back by their HTML attribute name (e.g. `href`, `data-*`).
     #[test]
     fn a_nodes_attributes_read_back_by_their_html_name() {
         let link = NodeData::create_a_no_a11y(AzString::from("mailto:ann@example.com"));

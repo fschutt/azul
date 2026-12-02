@@ -1,8 +1,4 @@
-//! Window registry for multi-window support on macOS
-//!
-//! This module provides a centralized registry for managing multiple macOS windows.
-//! Uses thread-local storage for simplicity and to avoid complex Rc<RefCell> patterns.
-//! Based on the Windows registry implementation.
+//! Thread-local registry mapping macOS `NSWindow` pointers to `MacOSWindow` pointers (main thread only).
 
 use std::{cell::RefCell, collections::BTreeMap};
 
@@ -112,9 +108,7 @@ pub fn window_count() -> usize {
     WINDOW_REGISTRY.with(|registry| registry.borrow().len())
 }
 
-/// Every registered `NSWindow` pointer (creation order). For the app
-/// delegate's activation/reopen handling - the pointers stay valid while
-/// registered (windows unregister in `windowWillClose`).
+/// Returns all registered `NSWindow` pointers in creation order (valid until `windowWillClose`).
 #[must_use]
 pub fn all_ns_windows() -> Vec<*mut AnyObject> {
     WINDOW_REGISTRY.with(|registry| registry.borrow().get_all_ns_windows())

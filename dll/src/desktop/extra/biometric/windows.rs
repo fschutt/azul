@@ -1,20 +1,15 @@
-//! Windows biometric backend — Windows Hello via WinRT `UserConsentVerifier`.
+//! Windows Hello biometric backend via WinRT `UserConsentVerifier`.
 //!
-//! A classic desktop (Win32 HWND) app can't call `RequestVerificationAsync`
-//! directly (no CoreWindow) — it must go through `IUserConsentVerifierInterop`
-//! with a real top-level HWND. We use the foreground window (the app's window
-//! when the user triggers the prompt). Mirrors apple.rs (spawn thread ->
-//! the result queue). Availability is opaque about modality, so
-//! `Available` reports a generic `Fingerprint`.
+//! Classic desktop apps (Win32 `HWND`, no `CoreWindow`) must invoke
+//! `IUserConsentVerifierInterop::RequestVerificationForWindowAsync` using the foreground window.
+//! Verification runs on a spawned thread and posts results to the shared queue; because Windows
+//! availability does not report modality, `Available` maps to `BiometricKind::Fingerprint`.
 //!
-//! `UserConsentVerifier` is a LIBRARY BOOLEAN GATE: a yes that carries no key (Windows Hello takes a
-//! PIN as readily as a finger, and cannot be told to take only a biometric). A secret behind
-//! the user's check is a protected keyring item (`keyring/windows.rs`: a Hello key
-//! whose signature is the entropy the secret is sealed with), never this yes.
+//! `UserConsentVerifier` is only a boolean consent gate (Windows Hello accepts a PIN as well as
+//! biometrics and returns no key material); secret storage must use a protected keyring item.
 
-// windows 0.62's async lives in `windows-future`; its blocking `Async` trait is
-// private, so block on the public `IntoFuture` via pollster (a tiny executor —
-// the WinRT completion handler drives the waker, so no reactor is needed).
+// `windows` 0.62's blocking `Async` trait is private, so wait on `IntoFuture` via `pollster`
+// (the WinRT completion handler drives the waker without a reactor).
 use std::future::IntoFuture;
 
 use azul_core::biometric::{BiometricKind, BiometricPrompt, BiometricResult};
@@ -34,7 +29,7 @@ use windows::{
 };
 use windows_future::IAsyncOperation;
 
-/// Synchronous availability probe — no HWND needed.
+/// Synchronous availability probe; no HWND required.
 pub fn probe_availability() -> BiometricKind {
     let avail = (|| -> windows::core::Result<UserConsentVerifierAvailability> {
         unsafe {

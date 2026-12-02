@@ -1,20 +1,6 @@
-//! Windows accessibility integration using accesskit
+//! Windows UI Automation (UIA) accessibility integration via `accesskit_windows`.
 //!
-//! This module provides the bridge between Azul's accessibility tree
-//! and Windows UI Automation (UIA) via the accesskit library.
-//!
-//! Gated behind `cfg(feature = "a11y")` — a no-op stub is provided
-//! when the feature is disabled.
-//
-// TODO(superplan): the `pending_actions` field + `set_focus` /
-// `take_pending_actions` / `poll_action` and the `AccessibilityActionHandler`
-// `ActionHandler`/`ActivationHandler` impls are byte-for-byte identical to the
-// X11 (`linux/x11/accessibility.rs`) and macOS (`macos/accessibility.rs`)
-// adapters. They should be hoisted into one shared generic/macro parameterised
-// over the accesskit adapter type (`SubclassingAdapter` vs unix `Adapter` vs
-// macOS), keeping only `new`/`initialize` per-backend. Deferred here because the
-// shared home + the X11/macOS adapters live outside this group's file ownership;
-// the action *mapping* is already shared in `layout/managers/a11y.rs`.
+//! Gated behind `cfg(feature = "a11y")`, providing a no-op stub when disabled.
 
 use std::sync::{Arc, Mutex};
 
@@ -110,12 +96,7 @@ impl WindowsAccessibilityAdapter {
         if let Some(adapter) = guard.as_mut() {
             // Wrap in catch_unwind to prevent panics from crashing the app
             let applied = crate::desktop::recoverable_panic::catch(|| {
-                // MWA-A3a: update_if_active returns the QueuedEvents this
-                // update implies (focus changes, property changes, live-
-                // region announcements) — they MUST be raised. Discarding
-                // them meant azul emitted ZERO UIA events on Windows;
-                // Narrator only ever saw data on a fresh pull, and live
-                // regions were silent.
+                // Raise returned UIA events (focus, properties, live regions) so Narrator receives updates.
                 if let Some(queued_events) = adapter.update_if_active(|| tree_update) {
                     queued_events.raise();
                 }
@@ -130,10 +111,7 @@ impl WindowsAccessibilityAdapter {
 
     /// Notify that window focus changed
     pub fn set_focus(&self, _has_focus: bool) {
-        // Correct as a no-op HERE (unlike the unix adapter): the
-        // SubclassingAdapter subclasses the HWND's wndproc and observes
-        // WM_SETFOCUS / WM_KILLFOCUS itself, so window-focus state needs no
-        // manual forwarding on Windows (MWA-A3a verified).
+        // No-op on Windows: `SubclassingAdapter` subclasses the HWND wndproc and tracks `WM_SETFOCUS`/`WM_KILLFOCUS` directly.
     }
 
     /// Get pending actions from assistive technology

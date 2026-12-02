@@ -49,7 +49,7 @@ mod tests {
     #[test]
     fn partial_eq_agrees_with_ord_and_hash() {
         use core::hash::{Hash, Hasher};
-        // Two values within the same quantization bucket must be == AND cmp==Equal.
+        // Two values within the same quantization bucket must be == and cmp==Equal.
         let a = LogicalPosition::new(1.00000, 2.00000);
         let b = LogicalPosition::new(1.00004, 2.00004); // < 0.001 apart
         assert_eq!(a, b);
@@ -114,9 +114,7 @@ mod autotest_generated {
         h.finish()
     }
 
-    // ---------------------------------------------------------------------
     // quantize: numeric / saturation / NaN
-    // ---------------------------------------------------------------------
 
     #[test]
     fn quantize_zero_and_negative_zero_share_a_bucket() {
@@ -159,7 +157,7 @@ mod autotest_generated {
 
     #[test]
     fn quantize_nan_never_aliases_the_origin() {
-        // The historical bug: `NaN as isize == 0` put NaN on top of (0.0, 0.0).
+        // Map NaN to `i64::MIN` so it does not collide with `(0.0, 0.0)`.
         assert_eq!(quantize(f32::NAN), i64::MIN);
         assert_eq!(quantize(-f32::NAN), i64::MIN);
         assert_ne!(quantize(f32::NAN), quantize(0.0));
@@ -167,10 +165,8 @@ mod autotest_generated {
 
     #[test]
     fn quantize_saturation_aliases_nan_with_the_bottom_of_the_range() {
-        // KNOWN, INTENTIONAL LOSSINESS: NaN, -inf and f32::MIN all collapse onto
-        // the i64::MIN bucket, so they compare Equal. This keeps Ord/Eq total and
-        // consistent (which is what the type contract needs), but callers cannot
-        // use == to distinguish "no value" (NaN) from a huge negative coordinate.
+        // Intentional lossiness: NaN, -inf, and f32::MIN share the `i64::MIN` bucket
+        // to keep `Ord`/`Eq` total; `==` cannot distinguish NaN from extreme negatives.
         assert_eq!(quantize(f32::NAN), quantize(f32::NEG_INFINITY));
         assert_eq!(quantize(f32::NAN), quantize(f32::MIN));
         assert_eq!(
@@ -199,9 +195,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
     // Ord / Eq / Hash total-order contract over the hostile grid
-    // ---------------------------------------------------------------------
 
     fn hostile_positions() -> [LogicalPosition; 64] {
         let mut out = [LogicalPosition::zero(); 64];
@@ -297,9 +291,7 @@ mod autotest_generated {
         assert_eq!(hash_of(&c), hash_of(&d));
     }
 
-    // ---------------------------------------------------------------------
     // Constructors / zero neutrality
-    // ---------------------------------------------------------------------
 
     proptest! {
         #[test]
@@ -354,9 +346,7 @@ mod autotest_generated {
         assert_eq!(z.max_y(), 0.0);
     }
 
-    // ---------------------------------------------------------------------
     // LogicalRect getters
-    // ---------------------------------------------------------------------
 
     #[test]
     fn rect_getters_return_the_constructed_edges() {
@@ -392,9 +382,7 @@ mod autotest_generated {
         assert!(r.max_y().is_nan());
     }
 
-    // ---------------------------------------------------------------------
     // contains / hit_test / intersects
-    // ---------------------------------------------------------------------
 
     #[test]
     fn contains_is_half_open_left_top_inclusive_right_bottom_exclusive() {
@@ -471,7 +459,7 @@ mod autotest_generated {
 
     #[test]
     fn contains_handles_negative_extent_rects_without_panicking() {
-        // A negative width puts max_x below min_x: nothing can satisfy both bounds.
+        // A negative width puts max_x below min_x, so no point can satisfy both bounds.
         let r = LogicalRect::new(
             LogicalPosition::new(0.0, 0.0),
             LogicalSize::new(-10.0, -10.0),
@@ -496,8 +484,7 @@ mod autotest_generated {
             LogicalPosition::new(f32::NEG_INFINITY, f32::NEG_INFINITY),
             LogicalSize::new(f32::INFINITY, f32::INFINITY),
         );
-        // -inf + inf == NaN, so the "infinite" rect contains nothing. Surprising,
-        // but defined and panic-free.
+        // `-inf + inf == NaN`, so the unbounded rect contains no points without panicking.
         assert!(unbounded.max_x().is_nan());
         assert!(!unbounded.contains(LogicalPosition::zero()));
     }
@@ -593,11 +580,8 @@ mod autotest_generated {
 
     #[test]
     fn intersects_with_nan_rect_is_permissive_current_behavior() {
-        // DOCUMENTS A REAL QUIRK (reported, not worked around): every `<=` guard
-        // in `intersects` is false against NaN, so all four early-outs are skipped
-        // and a fully-NaN rect reports that it intersects EVERYTHING — while
-        // `contains` on the same rect correctly reports false for every point.
-        // Locked down here so a future fix has to change this deliberately.
+        // Documents current behavior: `<=` guards are false for NaN, so an all-NaN rect
+        // reports `intersects == true` while `contains` returns false for every point.
         let nan_rect = LogicalRect::new(
             LogicalPosition::new(f32::NAN, f32::NAN),
             LogicalSize::new(f32::NAN, f32::NAN),
@@ -608,9 +592,7 @@ mod autotest_generated {
         assert!(!nan_rect.contains(LogicalPosition::zero()));
     }
 
-    // ---------------------------------------------------------------------
     // scale_for_dpi
-    // ---------------------------------------------------------------------
 
     #[test]
     fn scale_for_dpi_by_one_is_the_identity() {
@@ -653,7 +635,7 @@ mod autotest_generated {
                 LogicalSize::new(-60.0, -80.0)
             )
         );
-        // A mirrored rect has an inverted extent, so it contains nothing.
+        // A mirrored rect has an inverted extent, so it contains no points.
         assert!(!r.contains(LogicalPosition::new(-30.0, -50.0)));
     }
 
@@ -663,7 +645,7 @@ mod autotest_generated {
         let out = s.scale_for_dpi(2.0);
         assert!(out.width.is_infinite() && out.width.is_sign_positive());
         assert!(out.height.is_infinite());
-        // scale_for_dpi mutates in place AND returns a copy: they must match.
+        // scale_for_dpi mutates in place and returns a copy: they must match.
         assert_eq!(out, s);
     }
 
@@ -689,9 +671,7 @@ mod autotest_generated {
         assert!(r.size.width.is_infinite());
     }
 
-    // ---------------------------------------------------------------------
     // DPI conversion: to_physical / to_logical
-    // ---------------------------------------------------------------------
 
     #[test]
     fn to_physical_rounds_half_away_from_zero() {
@@ -699,7 +679,7 @@ mod autotest_generated {
             LogicalPosition::new(0.5, 1.5).to_physical(1.0),
             PhysicalPosition::new(1, 2)
         );
-        // 2.5 -> 3 (round-half-away), NOT 2 (banker's rounding).
+        // 2.5 -> 3 (round-half-away), not 2 (banker's rounding).
         assert_eq!(
             LogicalSize::new(2.5, 3.5).to_physical(1.0),
             PhysicalSize::new(3, 4)
@@ -708,7 +688,7 @@ mod autotest_generated {
 
     #[test]
     fn to_physical_clamps_negatives_to_zero_instead_of_wrapping() {
-        // `as u32` saturates (Rust >= 1.45), so -1.0 must become 0, NOT u32::MAX.
+        // `as u32` saturates (Rust >= 1.45), so -1.0 must become 0, not u32::MAX.
         assert_eq!(
             LogicalPosition::new(-1.0, -1000.0).to_physical(1.0),
             PhysicalPosition::new(0, 0)
@@ -821,9 +801,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
     // Round-trips
-    // ---------------------------------------------------------------------
 
     #[test]
     fn logical_size_physical_round_trip_is_lossless_for_integral_pixels() {
@@ -888,9 +866,7 @@ mod autotest_generated {
         assert_eq!(c, a);
     }
 
-    // ---------------------------------------------------------------------
     // Writing-mode axis mapping
-    // ---------------------------------------------------------------------
 
     proptest! {
         #[test]
@@ -971,9 +947,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
     // Display / Debug (serializers)
-    // ---------------------------------------------------------------------
 
     #[test]
     fn display_formats_are_well_formed_for_representative_values() {

@@ -297,7 +297,7 @@ fn parameter_sets_go_in_front_of_a_key_frame_that_has_none_and_only_there() {
     // A frame that brings its own SPS is left alone.
     let own = annexb(&[&[0x67, 9], &[0x68, 9], &[0x65, 0x88, 5]]);
     assert_eq!(with_parameter_sets(&config, &own), own);
-    // Nothing to put in front.
+    // Empty parameter sets: leave frame unchanged.
     assert_eq!(with_parameter_sets(&[], &bare), bare);
 }
 
@@ -563,7 +563,7 @@ fn a_valid_sps_with_every_single_byte_changed_never_panics_and_still_parses_or_s
         for value in [0u8, 1, 3, 0x7f, 0x80, 0xff] {
             let mut bad = good.clone();
             bad[at] = value;
-            // Whatever it gives, the size is a size: nothing here may allocate or panic.
+            // Mutated or invalid SPS inputs must not allocate excessively or panic.
             if let Some(info) = parse_sps(&bad) {
                 assert!(info.width >= 1 && info.width <= 16384 && info.height >= 1 && info.height <= 16384);
             }

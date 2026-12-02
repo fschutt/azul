@@ -1,21 +1,14 @@
-//! Linux: NetworkManager over the D-Bus system bus (zbus, as the geolocation backend reaches
-//! GeoClue). A thread of its own reads NetworkManager's manager object at the start and again at
-//! every `PropertiesChanged` of it; a query reads the last reading:
+//! Linux network-state backend reading `NetworkManager` over the D-Bus system bus (`zbus`).
 //!
-//! - connected: `Connectivity` is full; a NetworkManager that does not check its connectivity
-//!   (unknown) answers by its `State`, connected-global;
-//! - metered: `Metered` is yes or guess-yes (NetworkManager's own guess: a mobile modem, a
-//!   phone's hotspot that says it is one, a connection the user set to metered);
-//! - constrained: false - Linux has no system-wide data saver;
-//! - hotspot: a Wi-Fi whose `Metered` is NetworkManager's own guess-yes, not the user's yes
-//!   ([`metered_of`], [`super::hotspot_guess`]);
-//! - the kind: `PrimaryConnectionType` - `802-3-ethernet` wired, `802-11-wireless` Wi-Fi, `gsm`
-//!   and `cdma` cellular, anything else other.
+//! A background thread caches the initial state and updates on `PropertiesChanged`:
+//! - `connected`: `Connectivity == full` (or `State == connected-global` if checks are unknown)
+//! - `metered`: `Metered` is `yes` or `guess-yes`
+//! - `constrained`: always `false` (no system-wide data saver on Linux)
+//! - `hotspot`: Wi-Fi where `Metered` is `guess-yes`
+//! - `kind`: mapped from `PrimaryConnectionType`
 //!
-//! Without a system bus or NetworkManager (systemd-networkd or ConnMan alone, a container) there
-//! is no reading, so the query answers [`NetworkState::UNKNOWN`] (connected, not metered); the
-//! thread looks for NetworkManager again once a minute. TODO: ConnMan's and systemd-networkd's
-//! own metered flags.
+//! Falls back to [`NetworkState::UNKNOWN`] and retries once a minute if NetworkManager is absent.
+//! TODO: support ConnMan and systemd-networkd metered flags.
 
 use std::{sync::OnceLock, time::Duration};
 
@@ -56,11 +49,10 @@ fn kind_of(connection_type: &str) -> NetworkKind {
     }
 }
 
-/// NetworkManager's `Metered` (`None`: not read): whether the connection costs (yes,
-/// guess-yes), and whether that is NetworkManager's own guess - guess-yes: a mobile modem, or a
-/// Wi-Fi whose access point says it is a phone's hotspot (Android's DHCP option 43
-/// `ANDROID_METERED`, a vendor element of the access point) - rather than the user's setting
-/// (yes).
+/// Decodes NetworkManager's `Metered` property into `(is_metered, is_hotspot_guess)`.
+///
+/// `guess-yes` (`3`) indicates NetworkManager inferred metering (mobile modem or Android
+/// DHCP option 43 hotspot) rather than an explicit user setting (`yes`, `1`).
 fn metered_of(value: Option<u32>) -> (bool, bool) {
     (
         matches!(value, Some(METERED_YES | METERED_GUESS_YES)),

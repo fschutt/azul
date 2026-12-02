@@ -1,20 +1,9 @@
-//! The parser of CSS basic shapes (CSS Shapes 1, 3.1) for `shape-inside`,
-//! `shape-outside` and `clip-path`:
+//! Parser for CSS basic shapes (`circle`, `ellipse`, `inset`, `polygon`, `path`) used by
+//! `shape-inside`, `shape-outside`, and `clip-path`.
 //!
-//! - `circle( <shape-radius>? [ at <position> ]? )`
-//! - `ellipse( [ <shape-radius>{2} ]? [ at <position> ]? )`
-//! - `inset( <length-percentage>{1,4} [ round <length-percentage> ]? )`
-//! - `polygon( <fill-rule>? , [ <length-percentage> <length-percentage> ]# )`
-//! - `path( <fill-rule>? , <string> )`
-//!
-//! Lengths keep their units and percentages; they are measured against the
-//! reference box when the shape is laid out (`CssShape::resolve`). Function
-//! names and keywords are matched without regard to case, as CSS does.
-//!
-//! Two departures from the grammar, both on the lenient side: a number
-//! without a unit is read as pixels (CSS allows that for zero only), and
-//! `round` takes one radius for all four corners (CSS allows a whole
-//! `border-radius`; more than one value is refused rather than misread).
+//! Lengths preserve units and percentages until `CssShape::resolve`; keywords are
+//! case-insensitive. Unitless non-zero numbers are accepted as pixels, and `round` accepts a
+//! single radius.
 
 use alloc::{
     string::{String, ToString},
@@ -31,15 +20,15 @@ use crate::{
 /// Error type for shape parsing failures
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShapeParseError {
-    /// Unknown shape function — the string contains the unrecognized function name
+    /// Unknown shape function - contains the unrecognized function name.
     UnknownFunction(String),
-    /// Missing required parameter — the string names the expected parameter
+    /// Missing required parameter - names the expected parameter.
     MissingParameter(String),
-    /// Invalid numeric value — the string contains the unparseable token
+    /// Invalid numeric value - contains the unparseable token.
     InvalidNumber(String),
-    /// Invalid syntax — the string contains a description of what went wrong
+    /// Invalid syntax - describes what failed to parse.
     InvalidSyntax(String),
-    /// Empty input string was provided
+    /// Empty input string was provided.
     EmptyInput,
 }
 
@@ -92,8 +81,7 @@ impl Token {
 ///
 /// # Errors
 ///
-/// Returns an error if `input` is not one of the basic shapes this module
-/// reads (see the module documentation).
+/// Returns an error if `input` is not a valid CSS basic shape.
 pub fn parse_shape(input: &str) -> Result<CssShape, ShapeParseError> {
     let input = input.trim();
     if input.is_empty() {

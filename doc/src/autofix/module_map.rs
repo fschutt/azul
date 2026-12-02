@@ -1410,6 +1410,36 @@ pub fn analyze_ffi_difficulty(type_str: &str) -> FfiDifficulty {
     FfiDifficulty::Easy
 }
 
+/// Default module summary documentation for modules lacking `doc` in `api.json`.
+pub fn default_module_doc(module: &str) -> Option<&'static str> {
+    match module {
+        "audio" => Some("Audio playback sinks, input/output device enumeration, encoding/decoding, and echo cancellation."),
+        "biometric" => Some("Platform biometric authentication prompts (Touch ID, Face ID, Windows Hello, Android Biometric)."),
+        "camera" => Some("Camera device selection and video capture configuration."),
+        "db" => Some("Embedded SQLite key/value database with reactive queries, schema indexes, and remote sync."),
+        "file" => Some("Cross-platform file system reading, writing, directory listing, and metadata utilities."),
+        "fmt" => Some("FFI-safe value formatting arguments and interpolated format string support."),
+        "gamepad" => Some("Gamepad controller state, axis/button polling, and raw HID device access."),
+        "gesture" => Some("Touch gestures, stylus/tablet tool state, dial controls, and haptic feedback."),
+        "iroh" => Some("Peer-to-peer networking endpoints, direct/relay transport stats, and load balancing via iroh."),
+        "json" => Some("FFI-safe JSON parsing, inspection, and serialization types."),
+        "misc" => Some("Miscellaneous platform capabilities, permissions, release metadata, and transient window controls."),
+        "notification" => Some("Desktop and mobile local notifications with action buttons, scheduling, and click callbacks."),
+        "pdf" => Some("PDF generation, page setup/margins, headers/footers, AcroForm fields, and vector overlays."),
+        "screen" => Some("Screen and window video capture and recording controls."),
+        "sensor" => Some("Device sensors (proximity, power, battery, thermal, and network connectivity status)."),
+        "shells" => Some("High-level application shell templates (browser, media player, call UI, navigation, and command palette)."),
+        "speech" => Some("Speech-to-text recognition sessions, audio streaming, and offline model management."),
+        "tray" => Some("System tray / menu bar icons, retained context menus, and tray activation events."),
+        "url" => Some("URL parsing and OAuth/PKCE browser authentication session helpers."),
+        "uuid" => Some("Universally unique identifier (UUID) generation and formatting utilities."),
+        "video" => Some("Hardware/software video decoding, encoding, MP4 muxing/demuxing, and video frames."),
+        "webtransport" => Some("Real-time multi-peer WebTransport room streaming, audio/video frames, and chat messages."),
+        "zip" => Some("In-memory and file-based ZIP archive reading and creation utilities."),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -34,7 +34,7 @@ use crate::{
     widgets::themes::{OptionUiTheme, UiTheme},
 };
 
-/// What a control of a [`MediaControls`] asks for.
+/// What a control of a `MediaControls` asks for.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MediaControlsAction {
@@ -96,17 +96,27 @@ impl MediaRepeat {
     }
 }
 
-/// What the hook of a [`MediaControls`] is told.
+/// What the hook of a `MediaControls` is told.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MediaControlsEvent {
-    /// The volume for [`MediaControlsAction::Volume`] (`0.0..=1.0`), 0 otherwise.
+    /// The volume for `MediaControlsAction::Volume` (`0.0..=1.0`), 0 otherwise.
     pub value: f32,
     /// What the user asked for.
     pub action: MediaControlsAction,
 }
 
 /// Callback function type invoked when a control is used.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `MediaControlsEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type MediaControlsOnActionCallbackType =
     extern "C" fn(RefAny, CallbackInfo, MediaControlsEvent) -> Update;
 impl_widget_callback!(
@@ -159,6 +169,14 @@ pub struct MediaControls {
 
 impl MediaControls {
     /// Previous, play (or pause when `playing`), next; no volume, no toggles.
+    ///
+    /// # Arguments
+    ///
+    /// * `playing` - Boolean flag controlling `playing` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `MediaControls` instance ready for configuration or use.
     #[must_use]
     pub const fn create(playing: bool) -> Self {
         Self {
@@ -180,7 +198,7 @@ impl MediaControls {
         self.size = size;
     }
 
-    /// [`Self::set_size`] for the builder chain.
+    /// Builder method for `set_size`.
     #[must_use]
     pub const fn with_size(mut self, size: MediaControlsSize) -> Self {
         self.set_size(size);
@@ -192,7 +210,7 @@ impl MediaControls {
         self.volume = volume;
     }
 
-    /// [`Self::set_volume`] for the builder chain.
+    /// Builder method for `set_volume`.
     #[must_use]
     pub const fn with_volume(mut self, volume: f32) -> Self {
         self.set_volume(volume);
@@ -206,7 +224,7 @@ impl MediaControls {
         self.repeat = repeat;
     }
 
-    /// [`Self::set_shuffle_repeat`] for the builder chain.
+    /// Builder method for `set_shuffle_repeat`.
     #[must_use]
     pub const fn with_shuffle_repeat(mut self, shuffle: bool, repeat: MediaRepeat) -> Self {
         self.set_shuffle_repeat(shuffle, repeat);
@@ -218,7 +236,7 @@ impl MediaControls {
         self.show_skip = show;
     }
 
-    /// [`Self::set_show_skip`] for the builder chain.
+    /// Builder method for `set_show_skip`.
     #[must_use]
     pub const fn with_show_skip(mut self, show: bool) -> Self {
         self.set_show_skip(show);
@@ -226,6 +244,11 @@ impl MediaControls {
     }
 
     /// The hook told every control.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `MediaControlsOnActionCallback` invoked by `MediaControls::set_on_action` (`MediaControlsOnActionCallback` callback wrapper).
     pub fn set_on_action<C: Into<MediaControlsOnActionCallback>>(
         &mut self,
         data: RefAny,
@@ -238,7 +261,16 @@ impl MediaControls {
         .into();
     }
 
-    /// [`Self::set_on_action`] for the builder chain.
+    /// Builder method for `set_on_action`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `MediaControlsOnActionCallback` invoked by `MediaControls::with_on_action` (`MediaControlsOnActionCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `MediaControls` with `on action` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_action<C: Into<MediaControlsOnActionCallback>>(
         mut self,
@@ -261,7 +293,7 @@ impl MediaControls {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -278,6 +310,10 @@ impl MediaControls {
 
     /// The controls' DOM: the pinned theme's look, or (unpinned) both looks in their `@theme`
     /// blocks, the app theme picking.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `MediaControls::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks};

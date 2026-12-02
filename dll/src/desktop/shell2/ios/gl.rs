@@ -1,16 +1,9 @@
-//! OpenGL ES on iOS: the platform layer under the GPU path.
+//! OpenGL ES 3.0 (`OpenGLES.framework` / EAGL) platform layer for iOS GPU rendering.
 //!
-//! `OpenGLES.framework` (EAGL) is deprecated since iOS 12 and still shipped; it is the only API the vendored
-//! WebRender can drive (see `briefs/mobile_gpu_ios_design_2026-11-26.md`). Nothing here links it: the framework is
-//! opened by path at the first window that asks for the GPU, the GL entry points are resolved by name into the
-//! engine's one GL table ([`load_gl_context`]), and `EAGLContext` / `CAEAGLLayer` are found by name in the
-//! Objective-C runtime. An app that draws on the CPU never loads the framework, and the build needs no
-//! `-framework` flag and imports no symbol newer than the minimum OS.
-//!
-//! What is here, and what is not: the pieces ([`EaglLibrary`], [`EaglContext`], [`Drawable`]) and the failures they
-//! report ([`GpuFallback`] with the stage of `gpu_select`). WHEN each is made, resized, destroyed or abandoned is
-//! `shell2/common/gpu_lifecycle.rs`'s decision, performed by `ios/gpu.rs`. Everything runs on the main thread:
-//! UIKit's layers and an `EAGLContext` current on one thread are neither of them thread-safe.
+//! Loaded lazily by path at runtime without link-time `-framework` flags so CPU-only apps
+//! never load EAGL. Provides [`EaglLibrary`], [`EaglContext`], and [`Drawable`], reporting
+//! failures via [`GpuFallback`]; lifecycle timing is driven by `ios/gpu.rs` and
+//! `gpu_lifecycle.rs` on the main thread (UIKit layers and EAGL contexts are single-threaded).
 
 use std::{
     ffi::{c_void, CStr, CString},
@@ -42,7 +35,7 @@ const OPENGLES_PATH: &str = "/System/Library/Frameworks/OpenGLES.framework/OpenG
 /// `kEAGLRenderingAPIOpenGLES3`. OpenGL ES 3.0 is what WebRender needs; there is no ES 2.0 fallback.
 const EAGL_RENDERING_API_OPENGLES3: usize = 3;
 
-// ----- Core Graphics geometry, as objc2 wants it described -------------------------------------
+// Core Graphics geometry matching objc2 encodings
 
 /// `CGPoint`.
 #[repr(C)]
@@ -88,7 +81,7 @@ fn fail(stage: GpuStage, cause: impl AsRef<str>) -> GpuFallback {
     GpuFallback::new(stage, cause.as_ref())
 }
 
-// ----- the framework and the GL table ----------------------------------------------------------
+// Framework loading and GL symbol table
 
 /// `OpenGLES.framework`, opened. Never closed: the GL function table points into it, and the system's
 /// frameworks stay mapped for the life of the process anyway.
@@ -183,7 +176,7 @@ impl EaglLibrary {
     }
 }
 
-// ----- the context -----------------------------------------------------------------------------
+// EAGLContext wrapper
 
 /// An `EAGLContext` of OpenGL ES 3.0. Owned (+1); current on the thread that made it current.
 pub(super) struct EaglContext {
@@ -241,7 +234,7 @@ impl EaglContext {
         }
     }
 
-    /// Nothing is current on the calling thread any more.
+    /// Clears the current `EAGLContext` on the calling thread.
     pub(super) fn clear_current() {
         if let Some(cls) = class(c"EAGLContext") {
             // SAFETY: a class method of EAGLContext; nil is the documented way to unset.
@@ -268,7 +261,7 @@ impl EaglContext {
     /// What the context says about itself. Needs it current.
     #[must_use]
     pub(super) fn device_info(gl: &GenericGlContext) -> DeviceInfo {
-        // the engine's GL table hands the strings out WITH their terminating NUL: a line with one in it is cut or dropped
+        // GL strings from the loader may retain a trailing NUL byte.
         let text = |name| gl.get_string(name).trim_end_matches('\0').trim().to_string();
         DeviceInfo {
             vendor: text(glconst::VENDOR),
@@ -278,8 +271,8 @@ impl EaglContext {
         }
     }
 
-    /// Give the object up WITHOUT releasing it (the app is in the background: nothing may flush a GL command, and
-    /// a context's `dealloc` does).
+    /// Leaks the context handle without calling `release` (used during background teardown
+    /// where `dealloc` must not flush GL commands).
     pub(super) fn leak(self) {
         std::mem::forget(self);
     }
@@ -294,12 +287,11 @@ impl Drop for EaglContext {
     }
 }
 
-// ----- the drawable: a CAEAGLLayer, a framebuffer, a renderbuffer -------------------------------
+// Drawable: CAEAGLLayer, framebuffer, and renderbuffer
 
-/// The surface the GPU path draws on: a `CAEAGLLayer` inserted below the view's other layers, and a framebuffer
-/// whose colour attachment is that layer's renderbuffer. WebRender takes the framebuffer bound at the start of a
-/// frame as its default one, so [`Drawable::bind`] before `render`, [`Drawable::present`] after it. There is no
-/// depth or stencil buffer: WebRender's default target uses none.
+/// Render surface backed by a `CAEAGLLayer`, color renderbuffer, and framebuffer (no depth or
+/// stencil buffer, matching WebRender's default target). Call [`Drawable::bind`] before
+/// rendering and [`Drawable::present`] after.
 pub(super) struct Drawable {
     gl: Rc<GenericGlContext>,
     /// The `CAEAGLLayer`, owned (+1) and held by its superlayer too.
@@ -423,7 +415,7 @@ impl Drawable {
         }
     }
 
-    /// The renderbuffer gets its storage from the layer and becomes the framebuffer's colour attachment; the
+    /// The renderbuffer gets its storage from the layer and becomes the framebuffer's color attachment; the
     /// size it got is read back (stage [`GpuStage::Surface`]). Both are bound.
     fn attach(&mut self, context: &EaglContext) -> Result<(), GpuFallback> {
         let gl = self.gl.clone();
@@ -469,7 +461,7 @@ impl Drawable {
         self.attach(context)
     }
 
-    /// The framebuffer WebRender draws into (its colour renderbuffer is the layer's).
+    /// The framebuffer WebRender draws into (its color renderbuffer is the layer's).
     pub(super) fn bind(&self) {
         self.gl.bind_framebuffer(glconst::FRAMEBUFFER, self.framebuffer);
     }
@@ -507,8 +499,8 @@ impl Drawable {
         self.remove_layer();
     }
 
-    /// Give the GL objects up WITHOUT a GL command (the app is in the background, or the context is lost); the
-    /// layer is taken off the view (Core Animation, not GL).
+    /// Drops the GL handles without issuing GL commands (when backgrounded or context-lost)
+    /// and removes the layer from its superlayer.
     pub(super) fn abandon(&mut self) {
         self.framebuffer = 0;
         self.renderbuffer = 0;
