@@ -26,6 +26,8 @@ import mobile_qa as q  # noqa: E402
 # the sample messages' subjects (examples/azul-mail/scripts/sample_mail/INBOX), most telling first
 SUBJECTS = ("Garden Weekly", "Re: Garden plan", "Seed invoice", "Grüße aus München")
 NEW_MAIL = ("New E-mail", "New Email", "New Message")
+# The inbox's own command, by its exact label: the compose window has a status line "New message" that a substring match takes for it.
+INBOX_COMMAND = ("New E-mail", "New Email")
 
 
 def find_label(xml_text, wanted):
@@ -205,7 +207,7 @@ def main(argv):
                 time.sleep(5.0)
                 shot(f"azmail-after-back{tag}")
                 xml = dump_ui(dev, out, f"after-back{tag}")
-                inbox_again = find_label(xml, NEW_MAIL) is not None
+                inbox_again = any(label in INBOX_COMMAND for label, _x, _y in q.parse_bounds(xml))
                 step(
                     "back-from-compose",
                     inbox_again,
