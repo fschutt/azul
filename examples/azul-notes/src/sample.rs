@@ -131,10 +131,62 @@ pub fn sample_files(now: u64) -> Vec<(String, String)> {
     files
 }
 
+/// The folder of the data root the QA op `aznotes_arrive_files` puts its files in.
+pub const ARRIVALS_FOLDER: &str = "arrivals";
+
+/// The files that op delivers, as files that were downloaded or shared to the app arrive: a Markdown
+/// note, a plain text list, and a file named like a note whose bytes are a picture (the arrival
+/// refuses it with its reason).
+pub static ARRIVALS: [(&str, &[u8]); 3] = [
+    (
+        "Trip plan.md",
+        b"# Trip plan\n\nTrain at 8:15, the lake house by noon.\n\n- [ ] Book the return ticket\n- [ ] Pack the rain jacket\n\n#travel\n",
+    ),
+    ("shopping.txt", b"Shopping\nmilk\neggs\nbread\n"),
+    ("picture.md", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x01\0"),
+];
+
+/// Writes [`ARRIVALS`] into `dir` (made if it is not there) and names the files, in order.
+///
+/// # Errors
+/// The system's reason when the folder or a file cannot be written.
+pub fn write_arrivals(dir: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    std::fs::create_dir_all(dir)?;
+    let mut paths = Vec::with_capacity(ARRIVALS.len());
+    for (name, bytes) in &ARRIVALS {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes)?;
+        paths.push(path);
+    }
+    Ok(paths)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::{Library, Note};
+
+    #[test]
+    fn the_arrival_files_are_a_note_a_list_and_a_picture_that_is_refused() {
+        let dir = std::env::temp_dir().join(format!("aznotes-arrivals-{}", std::process::id()));
+        let paths = write_arrivals(&dir).expect("written");
+        assert_eq!(paths.len(), ARRIVALS.len());
+        let trip = crate::arrive::read_page(&paths[0]).expect("a note");
+        assert!(trip.markdown.starts_with("# Trip plan"), "{:?}", trip.markdown);
+        let note = Note::arrived("a", "Inbox", &trip.markdown, trip.modified, 1_790_769_600);
+        assert_eq!(note.display_title(), "Trip plan");
+        assert_eq!(note.meta.tags, vec!["travel".to_string()]);
+        let list = crate::arrive::read_page(&paths[1]).expect("a list");
+        assert_eq!(list.markdown, "Shopping\n\nmilk\n\neggs\n\nbread\n");
+        assert_eq!(
+            crate::arrive::read_page(&paths[2]),
+            Err(azul_appkit::arrive::Refusal::NotText),
+            "the picture is no page"
+        );
+        for path in &paths {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 
     #[test]
     fn every_sample_file_reads_back_as_a_note_and_the_library_is_filled() {
