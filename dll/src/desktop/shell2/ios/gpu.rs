@@ -888,6 +888,8 @@ impl IOSWindow {
         self.rerender_cpu();
         let layer = self.gpu_view_layer() as *mut objc::runtime::Object;
         super::blit_last_frame(self, layer);
+        // the first picture of the start is this one; `first_present` stays the first GPU frame's (the table prints once, with every mark up to it)
+        self.common.app.startup().mark_once("frame:warm_up_first_picture");
         let tick_ms = tick_started.elapsed().as_millis();
         let Some(gpu) = self.gpu.as_mut() else {
             return Err(no_gpu());
