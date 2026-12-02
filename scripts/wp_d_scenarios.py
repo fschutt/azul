@@ -43,6 +43,7 @@ EXPANDED = ".__azul-native-sidebar-expanded"
 TOGGLE = ".__azul-native-sidebar-toggle"
 QUICK = ".__azul-native-sidebar-quick-button"
 PANE = ".__azul-native-preview-pane"
+SHEET_PANEL = ".__azul-native-action-sheet-panel"
 
 
 def op(name, **params):
@@ -311,6 +312,17 @@ add("erp_record_phone_host", "azerp_a_record_page_on_a_phone_phone_host",
     + [op("azerp_open", path="/accounting/assets/:id", number="A-0003")] + settle() + shot()
     + click_text("Depreciation schedule") + shot()
     + [op("azerp_tab", index=1)] + settle() + shot(), DESKTOPS)
+
+add("erp_sheet_phone_host", "azerp_a_long_press_on_a_row_opens_the_records_sheet_phone_host",
+    "AzERP with the phone's layout: a finger has no right button, so a LONG PRESS on a row of the register is the table's context menu (the table's "
+    "HoverEventFilter::LongPress): the row joins the selection and the record's commands come up as the bottom sheet (the family's ActionSheet, its "
+    "title the record's name and number, Delete last and marked as destructive); Back (Escape) closes it. Pictures: 1 the sheet, 2 after Back.",
+    start(*PIXEL8[1:]) + first_start() + sample()
+    + [op("mouse_move", x=140.0, y=330.0)] + frames(2)
+    + [op("long_press", x=140.0, y=330.0, duration_ms=700)] + frames(3)
+    + [op("assert_exists", selector=SHEET_PANEL)] + has_text("Delete") + shot()
+    + [op("key_down", key="Escape"), op("key_up", key="Escape")] + frames(3)
+    + [op("assert_not_exists", selector=SHEET_PANEL), op("assert_exists", selector=TABLE)] + shot(), DESKTOPS)
 
 add("erp_dark_phone_host", "azerp_the_window_in_the_dark_mode_phone_host",
     "AzERP with the phone's layout in the dark mode: the register with the bottom pane, the drawer. Pictures: 1 the register, 2 the drawer.",
