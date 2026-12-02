@@ -2,7 +2,8 @@
 //!
 //! The Android audit of the AzWidgets page (Pixel 6, 411 dp, 2026-12-02) found a pagination of ten pages 460 dp wide in a column of
 //! 327 dp, and five dialogs 400 dp wide in columns of 156 dp: the bar did not wrap, the dialog body's `min-width: 360px` did not give
-//! way. The cards' two-column rows that stand in the same audit are the example's own CSS (`examples/azul-widgets`).
+//! way. The cards' two-column rows that stand in the same audit are the example's own CSS (`examples/azul-widgets`). The settings
+//! dialog's panes (categories and sections) stand over each other in such a window: beside each other the sections kept 70 dp.
 
 use azul_core::{dom::Dom, styled_dom::StyledDom};
 use azul_css::{AzString, StringVec};
