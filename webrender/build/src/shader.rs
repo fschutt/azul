@@ -65,13 +65,38 @@ const SHADER_IMPORT: &str = "#include ";
 
 pub struct ShaderSourceParser {
     included: HashSet<String>,
+    /// Leaves out the declarations of external image samplers ([`declares_external_sampler`]).
+    drop_external_samplers: bool,
+}
+
+/// The features of the shaders that sample external images (video and camera frames): `TEXTURE_EXTERNAL`, `TEXTURE_EXTERNAL_ESSL1`, `TEXTURE_EXTERNAL_BT709`.
+fn is_external_feature(feature: &str) -> bool {
+    feature.starts_with("TEXTURE_EXTERNAL")
+}
+
+/// Whether `line` declares a sampler of an external image: `uniform samplerExternalOES sColor0;` or `uniform __samplerExternal2DY2YEXT sColor0;`.
+fn declares_external_sampler(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("uniform ") && (line.contains("samplerExternalOES") || line.contains("__samplerExternal2DY2YEXT"))
 }
 
 impl ShaderSourceParser {
     pub fn new() -> Self {
         ShaderSourceParser {
             included: HashSet::new(),
+            drop_external_samplers: false,
         }
+    }
+
+    /// A parser for the shader of a feature set. `shared.glsl` declares the samplers of external images (`uniform samplerExternalOES sColor0;`) in a branch
+    /// that only the shaders with an external feature compile, but the text of every other shader still carries those lines. The Android emulator's guest GLES
+    /// layer reacts to them whatever the preprocessor skips: a shader that has them samples nothing from its ordinary 2D textures (a black window in both
+    /// of the emulator's GL modes; replacing the sampler type in these lines is enough, taking out the extension directives or the comments is not).
+    /// The text of a shader without an external feature leaves them out.
+    pub fn for_features(features: &[&str]) -> Self {
+        let mut parser = Self::new();
+        parser.drop_external_samplers = !features.iter().any(|feature| is_external_feature(feature));
+        parser
     }
 
     /// Parses a shader string for imports. Imports are recursively processed, and
@@ -95,7 +120,7 @@ impl ShaderSourceParser {
                         output(&format!("// {} is already included\n", import));
                     }
                 }
-            } else {
+            } else if !(self.drop_external_samplers && declares_external_sampler(line)) {
                 output(line);
                 output("\n");
             }
@@ -156,7 +181,7 @@ pub fn do_build_shader_string<F: FnMut(&str), G: Fn(&str) -> Cow<'static, str>>(
     mut output: F,
 ) {
     build_shader_prefix_string(gl_version, features, kind, base_filename, &mut output);
-    build_shader_main_string(base_filename, get_source, &mut output);
+    ShaderSourceParser::for_features(features).parse(get_source(base_filename), &|f| get_source(f), &mut output);
 }
 
 /// Walks the prefix section of the shader string, which manages the various
@@ -223,34 +248,6 @@ pub fn build_shader_prefix_string<F: FnMut(&str)>(
         output("#define WR_FEATURE_");
         output(feature);
         output("\n");
-    }
-
-    build_external_sampler_prefix(features, output);
-}
-
-/// The words that name an EXTERNAL image sampler: the extension directives and the sampler types.
-///
-/// They are written here, for the shaders that sample external images, and nowhere in `shared.glsl`: a shader that does not use them must not carry them
-/// even in code its preprocessor skips. A GL implementation that scans the source text for them (the Android emulator's guest GLES encoder does: it takes
-/// the sampler names it finds declared with them for external samplers and moves the host's texture binding of the unit when the sampler's uniform is set)
-/// cannot tell a skipped branch from a live one, and a shader of ordinary 2D textures that only mentions them stops sampling its textures.
-/// `shader_test.rs` keeps the words out of every other shader.
-fn build_external_sampler_prefix<F: FnMut(&str)>(features: &[&str], output: &mut F) {
-    let has = |name: &str| features.contains(&name);
-    if has("TEXTURE_EXTERNAL") {
-        output("#extension GL_OES_EGL_image_external_essl3 : require\n");
-    }
-    if has("TEXTURE_EXTERNAL_ESSL1") {
-        output("#extension GL_OES_EGL_image_external : require\n");
-    }
-    if has("TEXTURE_EXTERNAL_BT709") {
-        output("#extension GL_EXT_YUV_target : require\n");
-    }
-    if has("TEXTURE_EXTERNAL") || has("TEXTURE_EXTERNAL_ESSL1") {
-        output("#define WR_SAMPLER_EXTERNAL samplerExternalOES\n");
-    }
-    if has("TEXTURE_EXTERNAL_BT709") {
-        output("#define WR_SAMPLER_EXTERNAL_YUV __samplerExternal2DY2YEXT\n");
     }
 }
 

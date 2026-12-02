@@ -1,15 +1,15 @@
-//! What the shader sources the engine compiles say about EXTERNAL images (video and camera frames, `samplerExternalOES`).
+//! The text of the shaders and the declarations of external image samplers (video and camera frames, `samplerExternalOES`).
 //!
-//! The Android emulator's guest GLES encoder reads the source text of every shader for the words that name an external sampler and treats the samplers
-//! it finds declared with them as external, without asking the preprocessor whether the lines are live: a shader of ordinary 2D textures that carries
-//! them only in a branch its features skip (`shared.glsl` used to: `uniform samplerExternalOES sColor0;` under `#elif defined(WR_FEATURE_TEXTURE_EXTERNAL)`)
-//! then has its `sColor0` moved to the external binding when the program's samplers are set, and every texture of its draws samples as nothing (a black
-//! window on the emulator, 2026-11-28). The words belong in the shaders of external images and in no other.
+//! The Android emulator's guest GLES layer reacts to the declaration `uniform samplerExternalOES sColor0;` in the text of a shader, whatever the
+//! preprocessor skips: a shader of ordinary 2D textures that carries it in a branch its features do not compile (`shared.glsl` has it for the external
+//! features) samples nothing from its textures, and the window is black (2026-11-28; the emulator run that replaced the sampler type in those lines drew
+//! the page in both GL modes, one that took out the extension directives or the comments did not). The declarations belong in the text of the shaders
+//! of external images and in no other.
 
 use super::*;
 
-/// The words that name an external image sampler, in any form (type, extension directive, extension name).
-const EXTERNAL_WORDS: [&str; 3] = ["samplerExternal", "image_external", "YUV_target"];
+/// The types of external image samplers.
+const EXTERNAL_SAMPLER_TYPES: [&str; 2] = ["samplerExternalOES", "__samplerExternal2DY2YEXT"];
 
 /// The shader sources of the repository: `webrender/core/res/<name>.glsl`.
 fn source_of(name: &str) -> Cow<'static, str> {
@@ -38,8 +38,22 @@ fn features_of(config: &str) -> Vec<&str> {
     config.split(',').filter(|feature| !feature.is_empty()).collect()
 }
 
+/// The lines of `text` that declare a sampler of an external image.
+fn external_declarations(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|line| line.trim_start().starts_with("uniform ") && EXTERNAL_SAMPLER_TYPES.iter().any(|kind| line.contains(kind)))
+        .collect()
+}
+
+/// The text of the main file of a shader through `parser`: the file and its includes, without the prefix of defines.
+fn main_text(parser: &mut ShaderSourceParser, name: &str) -> String {
+    let mut text = String::new();
+    parser.parse(source_of(name), &|file| source_of(file), &mut |piece| text.push_str(piece));
+    text
+}
+
 #[test]
-fn a_shader_that_does_not_sample_external_images_never_names_an_external_sampler() {
+fn a_shader_without_an_external_feature_declares_no_external_sampler() {
     let shaders = get_shader_features(gles_flags());
     let mut checked = 0;
     for (name, configs) in &shaders {
@@ -50,12 +64,8 @@ fn a_shader_that_does_not_sample_external_images_never_names_an_external_sampler
             }
             let (vertex, fragment) = build_shader_strings(ShaderVersion::GlEs, &features, name, &source_of);
             for (kind, text) in [("vertex", &vertex), ("fragment", &fragment)] {
-                for word in EXTERNAL_WORDS {
-                    assert!(
-                        !text.contains(word),
-                        "the {kind} shader of {name} [{config}] carries `{word}`: a guest that scans the text for it makes the shader's samplers external"
-                    );
-                }
+                let found = external_declarations(text);
+                assert!(found.is_empty(), "the {kind} shader of {name} [{config}] declares an external sampler: {found:?}");
             }
             checked += 1;
         }
@@ -64,31 +74,33 @@ fn a_shader_that_does_not_sample_external_images_never_names_an_external_sampler
 }
 
 #[test]
-fn a_shader_of_external_images_names_the_sampler_and_the_extension_in_its_prefix() {
-    let (vertex, fragment) = build_shader_strings(ShaderVersion::GlEs, &["TEXTURE_EXTERNAL"], "composite", &source_of);
-    for text in [&vertex, &fragment] {
-        assert!(text.contains("#extension GL_OES_EGL_image_external_essl3 : require\n"));
-        assert!(text.contains("#define WR_SAMPLER_EXTERNAL samplerExternalOES\n"));
-        // The directive comes before any code, as GLSL ES wants it: nothing but `#` lines, comments and blanks above it.
-        let above: Vec<&str> = text.split("#extension GL_OES_EGL_image_external_essl3").next().unwrap_or("").lines().collect();
-        assert!(above.iter().all(|line| line.is_empty() || line.starts_with('#') || line.starts_with("//")), "{above:?}");
+fn a_shader_of_external_images_declares_its_three_samplers_in_both_stages() {
+    for (feature, kind) in [
+        ("TEXTURE_EXTERNAL", "samplerExternalOES"),
+        ("TEXTURE_EXTERNAL_ESSL1", "samplerExternalOES"),
+        ("TEXTURE_EXTERNAL_BT709", "__samplerExternal2DY2YEXT"),
+    ] {
+        let (vertex, fragment) = build_shader_strings(ShaderVersion::GlEs, &[feature], "composite", &source_of);
+        for text in [&vertex, &fragment] {
+            for sampler in ["sColor0", "sColor1", "sColor2"] {
+                let declaration = format!("uniform {kind} {sampler};");
+                assert!(text.contains(&declaration), "{feature}: `{declaration}` is not in the text");
+            }
+        }
     }
-    let (vertex, _) = build_shader_strings(ShaderVersion::GlEs, &["TEXTURE_EXTERNAL_ESSL1"], "composite", &source_of);
-    assert!(vertex.starts_with("#version 100\n"));
-    assert!(vertex.contains("#extension GL_OES_EGL_image_external : require\n"));
-    assert!(vertex.contains("#define WR_SAMPLER_EXTERNAL samplerExternalOES\n"));
-    let (vertex, _) = build_shader_strings(ShaderVersion::GlEs, &["TEXTURE_EXTERNAL_BT709"], "composite", &source_of);
-    assert!(vertex.contains("#extension GL_EXT_YUV_target : require\n"));
-    assert!(vertex.contains("#define WR_SAMPLER_EXTERNAL_YUV __samplerExternal2DY2YEXT\n"));
 }
 
 #[test]
-fn the_prefix_of_a_shader_of_2d_textures_has_none_of_it() {
-    let mut prefix = String::new();
-    build_shader_prefix_string(ShaderVersion::GlEs, &["TEXTURE_2D", "ALPHA_PASS"], ShaderKind::Fragment, "brush_image", &mut |s| prefix.push_str(s));
-    assert!(prefix.starts_with("#version 300 es\n"));
-    assert!(prefix.contains("#define WR_FEATURE_TEXTURE_2D\n"));
-    for word in EXTERNAL_WORDS {
-        assert!(!prefix.contains(word), "{prefix}");
-    }
+fn only_the_declarations_of_external_samplers_are_left_out() {
+    // `brush_image` with 2D textures: the file and what it includes, through the plain parser and through the one of its feature set.
+    let features = ["TEXTURE_2D", "ALPHA_PASS"];
+    let whole = main_text(&mut ShaderSourceParser::new(), "brush_image");
+    let kept = main_text(&mut ShaderSourceParser::for_features(&features), "brush_image");
+    let dropped: Vec<&str> = whole.lines().filter(|line| declares_external_sampler(line)).collect();
+    assert_eq!(dropped.len(), 6, "three samplers of each of two external branches in shared.glsl: {dropped:?}");
+    let expected: Vec<&str> = whole.lines().filter(|line| !declares_external_sampler(line)).collect();
+    assert_eq!(kept.lines().collect::<Vec<_>>(), expected, "nothing but those lines is left out");
+    // The shader of an external feature keeps them all.
+    let external = main_text(&mut ShaderSourceParser::for_features(&["TEXTURE_EXTERNAL"]), "brush_image");
+    assert_eq!(external, whole);
 }
