@@ -1,15 +1,9 @@
-//! macOS camera capture backend via objc2 / AVFoundation. AVFoundation is a
-//! *push* API (a sample-buffer delegate), so a `define_class!` delegate parks
-//! the latest frame in a shared slot; the seam's `read` takes it (push ->
-//! pull). Plugs into `capture_common::register_camera_backend` like libv4l2
-//! (linux) + nokhwa (windows).
+//! macOS camera capture backend via objc2 / AVFoundation.
 //!
-//! The data output is asked for the format the widget wants, in the form the
-//! camera already produces it: NV12 ('420v' / '420f', a camera's native
-//! 4:2:0 - what the H.264 encoder and a YUV tile take) or 32-BGRA. Neither is
-//! converted on the CPU: the planes (or rows) are copied out of the locked
-//! buffer as they are. Only a widget that asks for RGBA8 gets the old
-//! BGRA -> RGBA swizzle.
+//! Runs an `AVCaptureSession` sample-buffer delegate that pushes frames into a shared
+//! [`CaptureSlot`] drained by `read`, plugging into `capture_common::register_camera_backend`.
+//! Requests native NV12 (`420v`/`420f`) or 32-BGRA frames and copies planes without CPU
+//! conversion unless the caller requests `RGBA8`.
 
 use std::{ffi::c_void, sync::Arc};
 
@@ -49,16 +43,13 @@ use crate::desktop::extra::capture_slot::CaptureSlot;
 
 struct DelegateIvars {
     slot: Arc<CaptureSlot>,
-    /// The widget asked for RGBA8: BGRA frames are swizzled (the old
-    /// contract). Otherwise frames are published as they are.
+    /// Swizzle BGRA frames to RGBA8 when requested.
     want_rgba: bool,
 }
 
-/// Publish one locked pixel buffer into `slot` in the form it arrived in: a
-/// '420v' / '420f' buffer as NV12 (its matrix from the buffer's YCbCr-matrix
-/// attachment, else Rec.709 from 720 lines up and Rec.601 below), a BGRA
-/// buffer as BGRA8 (or swizzled to RGBA8 when `want_rgba`). Returns `true` for
-/// the slot's first frame. Shared by the camera and the screen backends.
+/// Publishes one locked pixel buffer into `slot` (`420v`/`420f` as NV12 using the buffer's
+/// YCbCr-matrix attachment or Rec.709 >= 720p / Rec.601 < 720p; BGRA as BGRA8 or swizzled RGBA8).
+/// Returns `true` on the slot's first frame; shared by camera and screen backends.
 ///
 /// # Safety
 /// `pb` must be locked (`CVPixelBufferLockBaseAddress`) for the duration of
@@ -127,12 +118,9 @@ define_class!(
                     None => return,
                 };
                 let pb = &*image;
-                // kCVPixelBufferLock_ReadOnly (1): the planes are only read. A
-                // read-write lock tells CoreVideo the CPU may have changed the
-                // buffer, which invalidates its GPU / IOSurface caches for nothing.
+                // Read-only lock (`kCVPixelBufferLock_ReadOnly`) so CoreVideo does not invalidate GPU/IOSurface caches.
                 CVPixelBufferLockBaseAddress(pb, CVPixelBufferLockFlags(1));
-                // Copy the planes (or rows) into the slot's REUSED buffer as
-                // they are and wake the reader; the slot validates them.
+                // Copy planes or rows into the slot's reusable buffer and wake the reader.
                 let ivars = self.ivars();
                 if publish_pixel_buffer(&ivars.slot, pb, ivars.want_rgba) {
                     // Log the very first frame only (the callback is hot).
@@ -166,11 +154,8 @@ struct AvfCam {
     last_seq: u64,
 }
 
-/// `AVCaptureSessionPreset960x540` exists in macOS's AVFoundation only. iOS
-/// has no such export, and merely referencing the symbol makes the arm64 iOS
-/// link fail with "Undefined symbols" — so it is not in the `use` list above
-/// and is reached only through this item-level cfg, which is the one place a
-/// `#[cfg]` can remove the reference outright.
+/// Returns `AVCaptureSessionPreset960x540` on macOS only (referencing the symbol on iOS fails
+/// arm64 linking because iOS lacks the export).
 #[cfg(target_os = "macos")]
 fn preset_960x540() -> Option<&'static NSString> {
     // SAFETY: an extern NSString static AVFoundation defines since 10.7,
@@ -183,10 +168,8 @@ fn preset_960x540() -> Option<&'static NSString> {
     None
 }
 
-/// The smallest session preset that covers `width` x `height`: the presets
-/// are extern NSString statics present since 10.7. `None` for a zero size
-/// (leave the session's default). Larger than 720p -> `High` (the device's
-/// best).
+/// Smallest session preset covering `width` x `height` (`None` keeps the session default;
+/// sizes above 720p use `High`).
 fn preset_for(width: u32, height: u32) -> Option<&'static NSString> {
     // SAFETY: the preset names are extern NSString statics AVFoundation
     // defines since 10.7; reading them is how every caller uses them.
@@ -207,11 +190,9 @@ fn preset_for(width: u32, height: u32) -> Option<&'static NSString> {
     }
 }
 
-/// Apply `fps` to the device (0 = leave its default). The active format's
-/// supported ranges are checked FIRST: `setActiveVideoMinFrameDuration`
-/// throws `NSInvalidArgumentException` for an unsupported value, which would
-/// abort the process. Call with the session running, because a preset
-/// change may swap the active format and reset the durations.
+/// Applies `fps` to the device (`0` keeps the default) after verifying active format ranges
+/// (unsupported values throw `NSInvalidArgumentException`). Call while running so any preset
+/// change has already selected the active format.
 unsafe fn apply_fps(device: &AVCaptureDevice, fps: u32) {
     if fps == 0 {
         return;
@@ -250,17 +231,9 @@ unsafe fn apply_fps(device: &AVCaptureDevice, fps: u32) {
     }
 }
 
-/// An `AVCaptureDeviceType` constant looked up BY NAME at run time; `None` when this system does
-/// not have it.
-///
-/// The constants of newer SDKs (`External` is macOS 14 / iOS 17, `ExternalUnknown` its older
-/// synonym, `ContinuityCamera` macOS 13 / iOS 16.0+) were named as extern statics
-/// (`addr_of!(AVCaptureDeviceTypeExternal)`) with a null check on the value. A Rust extern static
-/// is a STRONG import - the binary records the symbol as required with no weak flag - so on a
-/// system that lacks it dyld refuses to LAUNCH the whole app ("Symbol not found") before a single
-/// line runs: the check came too late to matter. `dlsym(RTLD_DEFAULT, ..)` asks the loaded images
-/// instead and the binary imports nothing newer than its deployment target. The address it
-/// returns is the address of the exported `NSString *` variable.
+/// Resolves an `AVCaptureDeviceType` constant by name via `dlsym(RTLD_DEFAULT, ..)` so newer
+/// SDK constants (`External`, `ContinuityCamera`) do not create strong imports that fail `dyld`
+/// at launch on older OS releases.
 unsafe fn devtype_named(name: &core::ffi::CStr) -> Option<&'static AVCaptureDeviceType> {
     extern "C" {
         fn dlsym(handle: *mut c_void, symbol: *const core::ffi::c_char) -> *mut c_void;
@@ -289,11 +262,8 @@ const DEVICE_TYPE_NAMES: [&core::ffi::CStr; 4] = [
     c"AVCaptureDeviceTypeContinuityCamera",
 ];
 
-/// Pick the capture device for `index` via `AVCaptureDeviceDiscoverySession`
-/// (built-in wide angle + external + Continuity cameras — whichever device
-/// types this macOS knows about). Graceful fallback: `index` out of range →
-/// device 0 → `defaultDeviceWithMediaType`. Logs the enumerated device names
-/// (localizedName) once per process.
+/// Selects the capture device at `index` via `AVCaptureDeviceDiscoverySession`, falling back
+/// to device `0` or `defaultDeviceWithMediaType` and logging discovered devices once.
 unsafe fn select_device(media: &AVMediaType, index: u32) -> Option<Retained<AVCaptureDevice>> { unsafe {
     let mut types: Vec<&'static AVCaptureDeviceType> = Vec::new();
     for name in DEVICE_TYPE_NAMES {
@@ -352,10 +322,8 @@ unsafe fn select_device(media: &AVMediaType, index: u32) -> Option<Retained<AVCa
     AVCaptureDevice::defaultDeviceWithMediaType(media)
 }}
 
-/// Open the video device at `request.index`, request BGRA frames at the
-/// smallest preset covering the requested size and the requested fps, start
-/// the session. Returns a boxed handle, or `0` on failure (worker uses the
-/// test pattern).
+/// Opens capture device `request.index` with the smallest matching preset and fps, returning a
+/// boxed handle or `0` on failure.
 pub(super) fn open(request: &CaptureRequest) -> u64 {
     let (index, width, height) = (request.index, request.width, request.height);
     // TCC gate first: without authorization the session runs but vends only
@@ -377,13 +345,8 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
             Err(_) => return 0,
         };
         let session = AVCaptureSession::new();
-        // HONOUR THE REQUESTED SIZE. Without a preset the session runs at
-        // AVCaptureSessionPresetHigh — 1080p on a modern Mac — so a 300×200
-        // tile received 8 MB frames and paid six full-resolution passes per
-        // frame for them (the AzMeet "high CPU"). The smallest preset that
-        // covers the request wins; the presets are extern NSString statics
-        // present since 10.7, and `canSetSessionPreset` guards a device
-        // that cannot do one.
+        // Select the smallest preset covering the requested size (defaulting to PresetHigh sends
+        // 1080p frames to small tiles); presets are static NSStrings since 10.7.
         let preset: Option<&NSString> = preset_for(width, height);
         if !session.canAddInput(&input) {
             return 0;
@@ -441,12 +404,8 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
     }
 }
 
-/// Take the newest frame into `out` (swapping buffers with the slot, no
-/// copy), in the format it was published in. Waits (on the slot's condvar,
-/// bounded at ~1 s) for a frame newer than the last one returned. A timeout
-/// is `Idle` — a stalled camera (sleep/wake, a Continuity camera
-/// reconnecting) used to be reported as end-of-stream, which killed the
-/// worker and froze the tile for good.
+/// Takes the newest frame into `out` (zero-copy buffer swap), waiting up to ~1 s; timeouts return
+/// `CaptureRead::Idle` so stalled or reconnecting cameras do not end the worker.
 pub(super) fn read(handle: u64, out: &mut Vec<u8>) -> CaptureRead {
     let cam = match unsafe { (handle as *mut AvfCam).as_mut() } {
         Some(c) => c,
@@ -466,10 +425,8 @@ pub(super) fn read(handle: u64, out: &mut Vec<u8>) -> CaptureRead {
     }
 }
 
-/// Switch a RUNNING session to the preset covering the new size + the new
-/// fps, without tearing the capture down (`beginConfiguration` /
-/// `commitConfiguration` is the documented live path). `false` only for a
-/// dead handle, in which case the worker reopens.
+/// Live-switches a running session to the preset and fps for `request` via
+/// `beginConfiguration`/`commitConfiguration`; returns `false` if `handle` is null.
 pub(super) fn reconfigure(handle: u64, request: &CaptureRequest) -> bool {
     let cam = match unsafe { (handle as *mut AvfCam).as_mut() } {
         Some(c) => c,
@@ -519,13 +476,8 @@ mod matrix_tests {
     use super::{publish_pixel_buffer, PIXEL_FORMAT_420V};
     use crate::desktop::extra::capture_slot::CaptureSlot;
 
-    /// A buffer's YCbCr matrix is read by VALUE. The attachment a capture or
-    /// a decoder sets comes from the format description (CoreMedia's
-    /// `kCMFormatDescriptionYCbCrMatrix_ITU_R_601_4`): "the same string" as
-    /// CoreVideo's `kCVImageBufferYCbCrMatrix_ITU_R_601_4`, not the same
-    /// pointer. Compared by address, a Rec.601 camera read as Rec.709 and its
-    /// picture showed with the wrong hue. 720 lines, so the "no attachment"
-    /// fallback would say Rec.709 too: only the attachment can say 601.
+    /// Verifies that CoreMedia's YCbCr matrix attachment is compared by `CFEqual` value rather
+    /// than pointer identity so 720p Rec.601 streams are not misread as Rec.709.
     #[test]
     fn a_rec601_matrix_named_by_an_equal_string_reads_as_rec601() {
         let mut raw: *mut CVPixelBuffer = core::ptr::null_mut();

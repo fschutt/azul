@@ -1,18 +1,9 @@
-//! `AVAudioSession` on iOS: the one place the engine says what it wants of the app's audio
-//! session.
+//! `AVAudioSession` category activation on iOS (no-op on macOS).
 //!
-//! Every iOS app has a DEFAULT audio session. Apple's overview: "It supports audio playback, but
-//! disallows audio recording" - so an `AVAudioEngine` whose input node is tapped without a
-//! record-capable category reports an input of zero Hz and the speech recognizer answers "there is
-//! no microphone to listen with", every time. And "in iOS, setting the Ring/Silent switch to silent
-//! mode silences any audio the app is playing; locking a device silences the app's audio" for the
-//! default (ambient) category: an `AudioSink` that must be heard needs the playback category.
-//!
-//! Each user of audio calls [`activate`] with what it is about to do, before it builds its engine;
-//! the category is the weakest one that allows it (record asks for playback too: the app that
-//! listens usually speaks). macOS has no audio session: [`activate`] is a no-op there.
-//! Interruptions (a call, Siri) and route changes are not handled here: the engines restart on
-//! their own configuration-change notification, which the sinks and microphones own.
+//! The default iOS ambient session disallows recording (`AVAudioEngine` input reports 0 Hz)
+//! and is silenced by the Ring/Silent switch or screen lock. Audio users call [`activate`]
+//! before building their engine to select the minimal category (`Playback` or `Record` +
+//! playback); engines handle interruptions and route changes via their own notifications.
 
 /// What the caller is about to do with audio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

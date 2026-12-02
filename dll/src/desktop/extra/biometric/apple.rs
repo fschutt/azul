@@ -1,20 +1,10 @@
-//! Apple (iOS + macOS) biometric backend — Face ID / Touch ID / Optic ID
-//! via `LAContext` (`LocalAuthentication.framework`, objc2).
+//! Apple (iOS + macOS) biometric backend via `LAContext` (`LocalAuthentication.framework`).
 //!
-//! iOS and macOS expose an identical `LAContext` surface, so this single
-//! module backs both (dispatched from `mod.rs` for `any(ios, macos)`).
-//!
-//! `request` shows the OS-drawn modal (`evaluatePolicy:localizedReason:reply:`)
-//! and parks the outcome in the result channel from the reply block —
-//! which fires on an arbitrary thread, so it routes through the
-//! thread-safe `results` queue (the app's, a clone of which the block
-//! holds) rather than touching any window state directly. `probe_availability` is the synchronous capability
-//! check (`canEvaluatePolicy:` + `biometryType`).
-//!
-//! `biometryType` maps TouchID→Fingerprint, FaceID/OpticID→Face. iOS
-//! requires the `NSFaceIDUsageDescription` Info.plist key for Face ID;
-//! an unsigned / non-bundled macOS binary may get `NotAvailable` because
-//! `LAContext` needs the app code-signed with the right entitlement.
+//! [`request`] presents the OS modal (`evaluatePolicy:localizedReason:reply:`) and pushes
+//! the result from the arbitrary-thread reply block onto the thread-safe `results` queue.
+//! [`probe_availability`] checks `canEvaluatePolicy:` and maps `biometryType`
+//! (Touch ID -> `Fingerprint`, Face ID / Optic ID -> `Face`). iOS requires
+//! `NSFaceIDUsageDescription`; unsigned macOS binaries may return `NotAvailable`.
 
 use azul_core::biometric::{BiometricKind, BiometricPrompt, BiometricResult};
 use azul_layout::managers::shared_queue::SharedQueue;
@@ -86,10 +76,8 @@ pub fn request(prompt: &BiometricPrompt, results: &SharedQueue<BiometricResult>)
     }
 }
 
-/// Map an `LAError` code (`NSError.code` in the `LAErrorDomain`) onto a `BiometricResult`, one cause per answer (the
-/// table is `keyring/apple_logic.rs::gate_outcome`, tested on every host): a cancelled sheet, a finger that did not
-/// match, a lockout, a missing enrolment and a missing sensor are five different things an app answers differently
-/// (the old mapping said Unavailable for "not enrolled" and "no passcode" and Failed for a lockout and the fallback).
+/// Maps an `LAError` code in `LAErrorDomain` via `gate_outcome` so cancelled prompts,
+/// failed matches, lockouts, missing enrollment, and absent hardware stay distinct.
 fn map_la_error(code: isize) -> BiometricResult {
     match gate_outcome(code as i64) {
         GateOutcome::Authenticated => BiometricResult::Authenticated,

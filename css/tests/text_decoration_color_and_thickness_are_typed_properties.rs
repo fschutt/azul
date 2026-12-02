@@ -1,8 +1,5 @@
-//! `text-decoration-color` and `text-decoration-thickness` are typed properties that are not
-//! inherited: `currentcolor` and a colour are the values of the first, `auto`, `from-font`, a
-//! length and a percentage those of the second; `auto` is the typed initial value of the second
-//! (not the generic keyword, which a stylesheet cannot tell from an unset property), a thickness
-//! below nothing is no value, and a name finds its type.
+//! Tests typed parsing, initial values, inheritance flags, and serialization for
+//! `text-decoration-color` and `text-decoration-thickness`.
 
 use azul_css::{
     css::CssPropertyValue,
@@ -49,7 +46,7 @@ fn the_colour_is_currentcolor_or_a_colour() {
         other => panic!("{other:?}"),
     }
     assert_eq!(colour("transparent"), StyleTextDecorationColor::Color(ColorU::TRANSPARENT));
-    // a theme colour stays the token the layout resolves
+    // A theme color remains a token for layout resolution.
     assert!(matches!(colour("system:accent"), StyleTextDecorationColor::Color(_)));
 }
 

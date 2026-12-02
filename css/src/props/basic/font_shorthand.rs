@@ -1,18 +1,10 @@
 // The module docs start with an empty line: it ends the paragraph of the `///` summary the
 // declaration in `mod.rs` carries (clippy::too_long_first_doc_paragraph).
 //!
-//! The shorthands of the font properties (CSS Fonts 4): `font`, `font-variant` and
-//! `font-synthesis`.
+//! Parsers for the CSS Fonts 4 shorthand properties: `font`, `font-variant`, and `font-synthesis`.
 //!
-//! Each parser takes the value of a declaration (the CSS-wide keywords are the caller's business)
-//! and returns the longhands the shorthand sets, always in the same order, each as a property of
-//! its own:
-//!
-//! - `font` sets the style, the caps variant, the weight, the stretch, the size, the line height
-//!   and the family, and resets every other font longhand to `initial`. A system font keyword
-//!   (`caption`, `menu`, `system:ui`) sets the family-only `CssProperty::Font` instead.
-//! - `font-variant` sets the numeric, caps, ligature, East Asian and position longhands.
-//! - `font-synthesis` sets the four `font-synthesis-*` longhands.
+//! Each parser returns the expanded longhand properties in a fixed order (or `CssProperty::Font`
+//! alone for system font keywords).
 
 #[cfg(feature = "parser")]
 use alloc::vec::Vec;
@@ -58,10 +50,8 @@ static SYSTEM_FONT_KEYWORDS: [&str; 6] = [
 #[cfg(feature = "parser")]
 static FONT_SYNTHESIS_KEYWORDS: [&str; 4] = ["weight", "style", "small-caps", "position"];
 
-/// The keywords of the `font-variant-*` longhands azul has not, each with its group of the grammar.
-///
-/// A group may stand once in a value (`text emoji` is no value). The keywords are accepted and set
-/// nothing.
+/// `font-variant-*` keywords accepted by the shorthand grammar that map to no longhand in Azul,
+/// paired with their mutual-exclusion group.
 #[cfg(feature = "parser")]
 static IGNORED_VARIANT_KEYWORDS: [(&str, &str); 4] = [
     ("historical-forms", "historical-forms"),
@@ -70,8 +60,8 @@ static IGNORED_VARIANT_KEYWORDS: [(&str, &str); 4] = [
     ("unicode", "emoji"),
 ];
 
-/// The functions of `font-variant-alternates`, which azul has not: each may stand once in a value,
-/// is accepted and sets nothing.
+/// `font-variant-alternates` functional values accepted by the grammar (at most one per group)
+/// without producing a longhand property.
 #[cfg(feature = "parser")]
 static IGNORED_VARIANT_FUNCTIONS: [&str; 6] = [
     "stylistic",
@@ -122,11 +112,8 @@ enum PrefixStep {
     Duplicate,
 }
 
-/// What stands before the font size of a `font` value.
-///
-/// At most one each of `font-style`, `font-variant` (`normal` or `small-caps` only),
-/// `font-weight` and `font-stretch` (the keywords only, no percentage), in any order; and
-/// `normal`, which can be any of the four.
+/// Leading properties preceding `<font-size>` in a `font` shorthand value (`font-style`,
+/// `font-variant`, `font-weight`, `font-stretch`, and up to four `normal` tokens).
 #[cfg(feature = "parser")]
 #[derive(Default)]
 struct FontPrefix {
@@ -152,11 +139,8 @@ fn set_once<T>(slot: &mut Option<T>, value: T) -> PrefixStep {
 
 #[cfg(feature = "parser")]
 impl FontPrefix {
-    /// Takes `token` into the prefix when it is a value of one of its properties; `following` is
-    /// the text after the token (the angle of `oblique 10deg` is a token of its own).
-    ///
-    /// The keywords are ASCII case-insensitive: the parsers of the longhands are not asked with
-    /// the case the author wrote.
+    /// Consumes `token` into the prefix if it matches an unset prefix property (case-insensitively),
+    /// using `following` to parse two-token `oblique <angle>` styles.
     fn take(&mut self, token: &str, following: &str) -> PrefixStep {
         let word = token.to_ascii_lowercase();
         if word == "normal" {
@@ -194,11 +178,8 @@ impl FontPrefix {
         parse_font_style(word).map_or(PrefixStep::End, |style| set_once(&mut self.style, style))
     }
 
-    /// Hands each `normal` to the first of the four properties no other token names.
-    ///
-    /// The order is style, caps, weight, stretch. All four values are `normal`, so which one a
-    /// `normal` is makes no difference to the value: `normal italic` and `italic normal` are the
-    /// same. False when there are more `normal`s than free properties.
+    /// Assigns each buffered `normal` token to an unset prefix property in order, returning `false`
+    /// if more `normal` tokens were given than remaining unset slots.
     fn settle_normals(&mut self) -> bool {
         for _ in 0..self.normals {
             if self.style.is_none() {
@@ -217,10 +198,8 @@ impl FontPrefix {
     }
 }
 
-/// Splits `input` into the prefix and the rest, which starts at the font size.
-///
-/// The font size is the first token that is no part of the prefix. `None` when a property is
-/// given twice, or when no token is left for the size.
+/// Splits `input` into the parsed [`FontPrefix`] and the remainder starting at `<font-size>`,
+/// returning `None` on duplicate properties or if no tokens remain for `<font-size>`.
 #[cfg(feature = "parser")]
 fn split_font_prefix(input: &str) -> Option<(FontPrefix, &str)> {
     let mut prefix = FontPrefix::default();
@@ -273,21 +252,14 @@ fn starts_like_number(text: &str) -> bool {
     first.is_some_and(|c| c.is_ascii_digit())
 }
 
-/// Whether `item`, one comma separated item of a family list, can be a family name.
-///
-/// A quoted string can. An unquoted name is a sequence of identifiers (CSS Fonts 4 section 3.1):
-/// not empty, and not starting like a number.
+/// Returns whether a comma-separated `font-family` item is a valid quoted or unquoted family name.
 #[cfg(feature = "parser")]
 fn is_family_name(item: &str) -> bool {
     let item = item.trim();
     item.starts_with(['"', '\'']) || (!item.is_empty() && !starts_like_number(item))
 }
 
-/// The family list `text` of a `font` value: not empty, with a name for every item.
-///
-/// A trailing comma is an error. So is `87.5% 12px a`: the percentage is no font stretch, it is
-/// the size, and what follows it is the family `12px a`, which is no name (it starts like a
-/// number).
+/// Parses a non-empty comma-separated list of font family names for the `font` shorthand.
 #[cfg(feature = "parser")]
 fn parse_font_family_list(text: &str) -> Option<StyleFontFamilyVec> {
     let text = text.trim();
@@ -335,11 +307,7 @@ fn exact_or_initial<T>(value: Option<T>) -> CssPropertyValue<T> {
     value.map_or(CssPropertyValue::Initial, CssPropertyValue::Exact)
 }
 
-/// The longhands `font` sets, in the documented order.
-///
-/// The style, the caps variant, the weight, the stretch, the size, the line height and the family,
-/// then the twelve longhands `font` resets. What the value left out, and every reset, is
-/// `initial`.
+/// Emits all 18 longhand properties set or reset to `initial` by the `font` shorthand.
 #[cfg(feature = "parser")]
 fn font_properties(prefix: &FontPrefix, tail: FontTail) -> Vec<CssProperty> {
     vec![
@@ -365,31 +333,20 @@ fn font_properties(prefix: &FontPrefix, tail: FontTail) -> Vec<CssProperty> {
     ]
 }
 
-/// Parses the value of the `font` shorthand into the font longhands it sets.
+/// Parses a `font` shorthand value into its expanded longhand properties.
 ///
-/// The grammar is `[ [ <font-style> || <font-variant-css2> || <font-weight> ||
-/// <font-stretch-css3> ]? <font-size> [ / <line-height> ]? <font-family># ] |
-/// <system-family-name>`.
+/// Grammar: `[ [ <font-style> || <font-variant-css2> || <font-weight> || <font-stretch-css3> ]?
+/// <font-size> [ / <line-height> ]? <font-family># ] | <system-family-name>`.
 ///
-/// Returns the eighteen longhands in a fixed order: `font-style`, `font-variant-caps`,
-/// `font-weight`, `font-stretch`, `font-size`, `line-height`, `font-family`, then the resets
-/// `font-variant-numeric`, `-ligatures` and `-east-asian`, `font-kerning`, `font-optical-sizing`,
-/// `font-variation-settings`, `font-feature-settings` and the four `font-synthesis-*`. What the
-/// value names is `Exact`; what it leaves out (a style, a variant, a weight or a stretch not in
-/// the prefix, a line height without `/`) and every reset is `initial`.
-///
-/// The prefix is the tokens before the font size, in any order, each property at most once;
-/// `normal` can stand for any property no other token names, up to four times. A bare number is a
-/// weight, never a size. The rest after the size and the line height is the family list.
-///
-/// A system font (`caption`, `icon`, `menu`, `message-box`, `small-caption`, `status-bar`, or a
-/// family starting with `system:`) returns the family-only `CssProperty::Font` alone.
+/// Emits the 7 parsed longhands followed by 11 reset-to-`initial` font longhands (`Exact` for
+/// specified values, `initial` for omitted prefix fields, omitted line-height, and resets).
+/// System font keywords (`caption`, `icon`, `menu`, `message-box`, `small-caption`, `status-bar`,
+/// or `system:*`) emit only `CssProperty::Font`.
 ///
 /// # Errors
 ///
-/// Returns an error, carrying the trimmed value, if `input` is not a `font` value: no font size,
-/// no family, a property given twice, a bare number as the size, or anything else the grammar
-/// does not have.
+/// Returns `Err` with the trimmed input if size or family is missing, a prefix property repeats,
+/// size is a bare number, or syntax is invalid.
 #[cfg(feature = "parser")]
 #[allow(clippy::module_name_repetitions)] // the function is the parser of the shorthand
 pub fn parse_font_shorthand(input: &str) -> Result<Vec<CssProperty>, InvalidValueErr<'_>> {
@@ -628,30 +585,18 @@ impl<'a> VariantWords<'a> {
     }
 }
 
-/// Parses the value of the `font-variant` shorthand into the longhands it sets.
+/// Parses a `font-variant` shorthand value into its five `Exact` longhands.
 ///
-/// The grammar is `normal | none | [ <common-lig-values> || <discretionary-lig-values> ||
-/// <historical-lig-values> || <contextual-alt-values> || stylistic() || historical-forms ||
-/// styleset() || character-variant() || swash() || ornaments() || annotation() ||
-/// <caps-keyword> || <numeric-figure-values> || <numeric-spacing-values> ||
-/// <numeric-fraction-values> || ordinal || slashed-zero || <east-asian-variant-values> ||
-/// <east-asian-width-values> || ruby || [ sub | super ] || [ text | emoji | unicode ] ]`.
-///
-/// Returns five longhands, in this order: `font-variant-numeric`, `font-variant-caps`,
-/// `font-variant-ligatures`, `font-variant-east-asian` and `font-variant-position`, all `Exact`:
-/// the ones the value does not name are `normal`. `none` is `none` for the ligatures and `normal`
-/// for the others.
-///
-/// The keywords of the longhands azul has not (`historical-forms`, `text`, `emoji`, `unicode` and
-/// the functions `stylistic()`, `styleset()`, `character-variant()`, `swash()`, `ornaments()`,
-/// `annotation()`) are accepted and set nothing; of each group of them one may stand.
+/// Emits `font-variant-numeric`, `font-variant-caps`, `font-variant-ligatures`,
+/// `font-variant-east-asian`, and `font-variant-position` (defaulting omitted longhands to
+/// `normal`; `none` sets ligatures to `none` and the rest to `normal`). Unsupported spec keywords
+/// and functions in `IGNORED_VARIANT_KEYWORDS` / `IGNORED_VARIANT_FUNCTIONS` are validated for
+/// mutual exclusion and ignored.
 ///
 /// # Errors
 ///
-/// Returns an error, carrying the trimmed value, if `input` is not a `font-variant` value: an
-/// unknown word, two values of one longhand (`small-caps all-small-caps`, `common-ligatures
-/// no-common-ligatures`, `jis78 jis83`), `normal` or `none` together with another word, or
-/// nothing at all.
+/// Returns `Err` with the trimmed input if empty, if `normal`/`none` is combined with other
+/// tokens, or on unknown or conflicting values within a longhand group.
 #[cfg(feature = "parser")]
 pub fn parse_font_variant_shorthand(input: &str) -> Result<Vec<CssProperty>, InvalidValueErr<'_>> {
     let input = input.trim();
@@ -701,19 +646,16 @@ fn font_synthesis_properties(listed: [bool; 4]) -> Vec<CssProperty> {
     ]
 }
 
-/// Parses the value of the `font-synthesis` shorthand into the four longhands it sets.
+/// Parses a `font-synthesis` shorthand value into its four `Exact` longhands
+/// (`font-synthesis-weight`, `-style`, `-small-caps`, `-position`).
 ///
-/// The grammar is `none | [ weight || style || small-caps || position ]`.
-///
-/// Returns four longhands, in this order: `font-synthesis-weight`, `-style`, `-small-caps` and
-/// `-position`, all `Exact`: `none` is `none` for all four, a list is `auto` for the keywords it
-/// names and `none` for the others. The keywords are ASCII case-insensitive.
+/// `none` sets all four to `none`; otherwise listed keywords (ASCII case-insensitive) become `auto`
+/// and omitted ones become `none`.
 ///
 /// # Errors
 ///
-/// Returns an error, carrying the trimmed value, if `input` is not a `font-synthesis` value: an
-/// unknown keyword (`auto` is none), a keyword given twice, `none` together with another
-/// keyword, or nothing at all.
+/// Returns `Err` with the trimmed input if empty, if `none` is combined with other keywords, or
+/// on unknown or repeated keywords.
 #[cfg(feature = "parser")]
 pub fn parse_font_synthesis_shorthand(
     input: &str,

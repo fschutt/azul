@@ -33,7 +33,7 @@ fn the_other_api_classes_do_not_depend_on_the_sharding() {
 
 #[test]
 fn an_empty_api_is_the_bundled_default() {
-    // what `ApiClasses::default()` is: no symbol named, the legacy bundled mode
+    // Empty `ApiClasses::default()` represents the legacy bundled mode.
     let none = ApiClasses::default();
     assert!(none.by_name.is_empty());
     assert!(!none.shards);

@@ -1,22 +1,8 @@
-//! End-to-end proof that adding and dropping an `ImageRef` from the DOM
-//! across successive frames produces the correct resource updates.
+//! Integration tests verifying `ImageRef` add/remove lifecycle updates across successive frames.
 //!
-//! The goal of `ImageKey` being derived from `ImageRefHash` is that:
-//!   - Frame N uses an image  → `collect_image_resource_updates` yields an `AddImage` whose
-//!     `ImageKey` can be round-tripped back to the source `ImageRefHash` losslessly (no folding /
-//!     no truncation).
-//!   - Frame N+1 no longer references the image → `scan_used_images` no longer contains that hash
-//!     (input to the GC path that would emit `DeleteImage`).
-//!
-//! At the time of writing, the `DeleteImage` emission path on the dll side
-//! has not been wired into `HeadlessWindow::regenerate_layout`; the test
-//! therefore asserts the invariants that ARE reachable (AddImage generation,
-//! lossless hash→key round-trip, scan_used_images diff) and documents the
-//! missing GC step so that when it lands, only one assertion here flips on.
-//!
-//! See the sibling test `headless_lifecycle.rs` for the overall pattern of
-//! driving a `HeadlessWindow` with a layout callback that returns different
-//! DOMs on successive frames.
+//! Checks that `ImageRefHash` round-trips losslessly into `ImageKey`, `AddImage` is emitted
+//! when an image enters the DOM, and `scan_used_images` drops its hash once removed (input for
+//! `DeleteImage` GC). See `headless_lifecycle.rs` for the `HeadlessWindow` test harness pattern.
 
 use std::{
     cell::RefCell,
@@ -54,8 +40,7 @@ struct Ctx {
 }
 
 fn make_image() -> ImageRef {
-    // 2x2 fully-opaque red BGRA8 image. Exact bytes don't matter — we only
-    // care that we get back a valid ImageRef that flows through the DOM.
+    // 2x2 fully-opaque red BGRA8 image; exact pixel contents are arbitrary.
     let pixels: Vec<u8> = vec![
         0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255,
     ];
@@ -134,13 +119,12 @@ fn image_lifecycle_produces_add_then_disappears_from_scan() {
         include_image: include_image.clone(),
         image: image.clone(),
     };
-    // Drop our local handle — the ImageRef will only stay alive via the
-    // DOM returned from layout_cb (cloned from ctx.image on each call).
+    // Drop our local handle; the ImageRef stays alive via the DOM returned from layout_cb.
     drop(image);
 
     let mut window = make_window(ctx);
 
-    // Frame 0 → DOM contains the image.
+    // Frame 0 -> DOM contains the image.
     window
         .regenerate_layout()
         .expect("frame 0 regenerate_layout");
@@ -182,7 +166,7 @@ fn image_lifecycle_produces_add_then_disappears_from_scan() {
         "AddImage.key must equal image_ref_hash_to_image_key(hash, ns) exactly"
     );
 
-    // Frame 1 → DOM no longer references the image.
+    // Frame 1 -> DOM no longer references the image.
     include_image.store(false, Ordering::SeqCst);
     window
         .regenerate_layout()
@@ -216,10 +200,8 @@ fn image_lifecycle_produces_add_then_disappears_from_scan() {
     );
 }
 
-/// The GC itself: a registered image absent from the live-set for more than
-/// `IMAGE_GC_KEEP_EPOCHS` frames must produce exactly one `DeleteImage` for its
-/// key and be evicted from all three registry maps — and NOT one epoch too
-/// early (the retention window that avoids churning a one-frame blip).
+/// Verify image GC retains an unreferenced image for `IMAGE_GC_KEEP_EPOCHS` frames to avoid
+/// single-frame churn, then emits one `DeleteImage` and evicts it from all registry maps.
 #[test]
 fn stale_image_is_deleted_after_retention_window() {
     use azul::desktop::wr_translate2::collect_stale_image_deletes;
@@ -236,9 +218,7 @@ fn stale_image_is_deleted_after_retention_window() {
 
     let mut window = make_window(ctx);
 
-    // Frame 0 → image on screen. Grab a real (key, descriptor) from the
-    // AddImage the collector produces, then register it by hand exactly as
-    // register_frame_resources would (the test harness never runs a WR txn).
+    // Frame 0 -> image on screen; register the AddImage entry manually since no WR txn runs here.
     window
         .regenerate_layout()
         .expect("frame 0 regenerate_layout");
@@ -258,11 +238,11 @@ fn stale_image_is_deleted_after_retention_window() {
         rr.image_last_seen_epoch.insert(expected_hash, epoch0);
     }
 
-    // Image now off-screen → empty live set every frame.
+    // Image now off-screen -> empty live set every frame.
     include_image.store(false, Ordering::SeqCst);
     let empty = azul_core::FastBTreeSet::new();
 
-    // Within the retention window (≤ KEEP_EPOCHS frames absent): NO delete.
+    // Within the retention window (<= KEEP_EPOCHS frames absent): no delete.
     for _ in 0..2 {
         let lw = window.common.layout_window.as_mut().expect("layout_window");
         lw.epoch.increment();
@@ -276,7 +256,7 @@ fn stale_image_is_deleted_after_retention_window() {
         );
     }
 
-    // One frame past the window → exactly one DeleteImage for its key, evicted.
+    // One frame past the window -> exactly one DeleteImage for its key, evicted.
     let lw = window.common.layout_window.as_mut().expect("layout_window");
     lw.epoch.increment();
     let dels = collect_stale_image_deletes(lw, &empty);

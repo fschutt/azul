@@ -1,10 +1,8 @@
-//! What a notification SOUNDS like, pinned in the source of the platform code a host cannot run
-//! (the Java in the APK, the Objective-C calls of the iOS backend).
+//! Source-level contract tests for platform notification sound configuration.
 //!
-//! The sound of a notification is the notification's own: it is decided by the channel on Android
-//! and by the content on iOS, not by the app's `play_system_sound`. The facts below are the ones
-//! the system-sounds work checked on 2026-11-28; each pins the shape whose absence would be a
-//! notification without its sound, or an app that cannot be silenced.
+//! Verifies that notification sound behavior is controlled per channel on Android
+//! (`AzulNotifications.java`) and per notification content on iOS (`notifications/apple.rs`),
+//! independent of `play_system_sound`.
 
 const AZUL_NOTIFICATIONS_JAVA: &str =
     include_str!("../../../../scripts/android/AzulNotifications.java");
@@ -22,10 +20,8 @@ fn java_member<'a>(source: &'a str, start: &str) -> &'a str {
     &rest[..end]
 }
 
-/// The default channel is `IMPORTANCE_DEFAULT` (sound, status bar, no heads-up) and takes the sound
-/// the user chose for notifications, which is what a new channel carries when no sound is set; the
-/// silent one is `IMPORTANCE_LOW`. A channel's sound cannot change after creation, so "silent" is a
-/// channel of its own and the default channel is never given a sound of the app's.
+/// Verifies that the default Android channel uses `IMPORTANCE_DEFAULT` without custom `setSound`,
+/// preserving the user's notification sound, while silent notifications use a separate `IMPORTANCE_LOW` channel.
 #[test]
 fn the_android_default_channel_has_the_users_sound_and_the_silent_one_is_low_importance() {
     let channel = java_member(
@@ -75,9 +71,8 @@ fn the_android_sound_flag_of_a_notification_is_for_the_phones_before_channels() 
     );
 }
 
-/// iOS: a notification has `UNNotificationSound.defaultSound` unless it is silent, the app asks the
-/// user for the sound authorization with the alert one, and a notification that arrives while the
-/// app is in front is presented with its sound too.
+/// Verifies that iOS uses `UNNotificationSound.defaultSound` unless silent, requests sound
+/// authorization alongside alerts, and preserves sound for foreground presentations.
 #[test]
 fn the_ios_notification_has_the_default_sound_unless_it_is_silent() {
     assert!(

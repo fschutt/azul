@@ -63,11 +63,12 @@ pub mod decode {
         [Debug, Clone]
     );
 
-    /// Result of [`decode_image_bytes`] (`RawImage::decode_image_bytes` in
+    /// Result of `decode_image_bytes` (`RawImage::decode_image_bytes` in
     /// the API).
     #[derive(Debug, Clone)]
     #[repr(C)]
     pub struct ImageDecodeResult {
+        /// Decoded `RawImage` on success, or `DecodeImageError` if image decoding failed.
         pub result: ResultRawImageDecodeImageError,
     }
 
@@ -79,22 +80,22 @@ pub mod decode {
     );
 
     impl ImageDecodeResult {
-        /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
+        /// Downcast the `result` RefAny delivered to a ResumeCallback.
+        ///
+        /// # Arguments
+        ///
+        /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+        ///
+        /// # Returns
+        ///
+        /// `OptionImageDecodeResult::Some(ImageDecodeResult)` when available, or `OptionImageDecodeResult::None` if absent.
         #[must_use]
         pub fn downcast(mut result: azul_core::refany::RefAny) -> OptionImageDecodeResult {
             result.downcast_ref::<Self>().map(|r| r.clone()).into()
         }
     }
 
-    /// Decodes `bytes` (any supported format, guessed from the magic header)
-    /// and resumes `on_result` with an [`ImageDecodeResult`].
-    ///
-    /// This is the fast path on web, where the browser's hardware decoders
-    /// (`createImageBitmap`) do the work; on desktop it runs the same pure
-    /// decoder as [`decode_raw_image_from_any_bytes`] and resumes right
-    /// after the current activation returns. Decoded pixels may differ per
-    /// backend (premultiplication, ICC handling), so treat the output as an
-    /// RGBA bitmap, not as a byte-exact reference.
+    /// Decodes an image from `bytes` asynchronously and invokes `on_result` with an `ImageDecodeResult` (uses browser hardware decoders on web).
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn decode_image_bytes(
@@ -127,13 +128,7 @@ pub mod decode {
     /// How many decoded `data:` URI pictures [`data_uri_image`] remembers.
     pub const DATA_URI_MEMO: usize = 64;
 
-    /// Decodes image bytes in any supported format into a [`RawImage`].
-    ///
-    /// The image format is guessed from the byte contents. Returns the decoded
-    /// pixel data along with dimensions and format information. Pure
-    /// compute: works on every target, but on web the resumable
-    /// [`decode_image_bytes`] uses the browser's hardware decoder and is the
-    /// faster choice for large images.
+    /// Synchronously decodes a `RawImage` from `bytes` by inspecting its file header (for asynchronous hardware-accelerated decoding on web, prefer `decode_image_bytes`).
     #[must_use]
     pub fn decode_raw_image_from_any_bytes(image_bytes: &[u8]) -> ResultRawImageDecodeImageError {
         use azul_core::resources::RawImageData;
@@ -543,7 +538,7 @@ pub mod encode {
     use image::codecs::tiff::TiffEncoder;
     use image::error::{ImageError, LimitError, LimitErrorKind};
 
-    /// Errors that can occur when encoding a [`RawImage`] into a specific format.
+    /// Errors that can occur when encoding a `RawImage` into a specific format.
     #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Ord, Eq, Hash)]
     #[repr(C)]
     pub enum EncodeImageError {
@@ -736,6 +731,7 @@ pub mod encode {
     encode_func!(encode_gif, GifEncoder, "gif");
     encode_func!(encode_pnm, PnmEncoder, "pnm");
 
+    /// Encodes the RawImage in the PNG image format
     #[cfg(feature = "png")]
     #[must_use]
     pub fn encode_png(image: &RawImage) -> ResultU8VecEncodeImageError {
@@ -786,6 +782,8 @@ pub mod encode {
         ResultU8VecEncodeImageError::Err(EncodeImageError::EncoderNotAvailable)
     }
 
+    /// Encodes the RawImage in the JPG image format.
+    /// Quality is a value from 0 to 100.
     #[cfg(feature = "jpeg")]
     #[must_use]
     pub fn encode_jpeg(image: &RawImage, quality: u8) -> ResultU8VecEncodeImageError {

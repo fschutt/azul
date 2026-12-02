@@ -42,7 +42,7 @@ mod tests {
         };
         // Exact match wins.
         assert_eq!(d.best_icon(32).into_option().unwrap().width, 32);
-        // Between sizes: scale DOWN from 32, never up from 16.
+        // Between sizes: scale down from 32, never up from 16.
         assert_eq!(d.best_icon(20).into_option().unwrap().width, 32);
         // Larger than everything we have: take the biggest.
         assert_eq!(d.best_icon(256).into_option().unwrap().width, 64);

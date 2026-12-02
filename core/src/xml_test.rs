@@ -150,10 +150,8 @@ mod tests {
 
     #[test]
     fn test_icon_tag_builds_an_unnamed_icon_with_its_spec_as_text_child() {
-        // `<icon>content_copy</icon>`: the DOM builders stay fully generic —
-        // an un-named Icon node whose text child carries the spec. The icon
-        // RESOLUTION pass (core::icon::resolve_icons_in_styled_dom) consumes
-        // the text, exactly like a ligature icon font consumes glyph text.
+        // `<icon>` builds an unnamed `Icon` node whose text child is resolved by
+        // `core::icon::resolve_icons_in_styled_dom`.
         let text_form = XmlNode {
             node_type: "icon".into(),
             attributes: XmlAttributeMap::default(),
@@ -209,10 +207,8 @@ mod tests {
         node
     }
 
-    /// AUDIT 2026-07-08: `extract_css_urls` used to slice the original string with
-    /// a byte offset computed in a `to_lowercase()` temporary. On `'İ'` (whose
-    /// lowercase is longer in bytes) that offset was misaligned. This must no
-    /// longer panic and must still find the `@import` target.
+    /// Verifies `extract_css_urls` handles multi-byte case expansion (e.g. Turkish capital I-dot)
+    /// without misaligning byte offsets when locating `@import`.
     #[test]
     fn extract_css_urls_unicode_import_no_panic() {
         let mut res = Vec::new();
@@ -221,7 +217,7 @@ mod tests {
         assert_eq!(res[0].url.as_str(), "x");
     }
 
-    /// The `url(` and `@import` scans are case-insensitive after the audit fix.
+    /// Verifies `url(` and `@import` scans are case-insensitive.
     #[test]
     fn extract_css_urls_is_case_insensitive() {
         let mut res = Vec::new();
@@ -235,8 +231,7 @@ mod tests {
         assert_eq!(res2[0].url.as_str(), "theme.css");
     }
 
-    /// AUDIT 2026-07-08: the resource scan recurses per nesting level; deep markup
-    /// must not overflow the stack (deeper-than-cap subtrees are just not scanned).
+    /// Verifies `scan_external_resources` caps recursion depth on deeply nested markup.
     #[test]
     fn scan_external_resources_deep_nesting_ok() {
         let xml = Xml {
@@ -246,20 +241,10 @@ mod tests {
         drop(xml.scan_external_resources());
     }
 
-    /// AUDIT 2026-07-08: the fast + tree DOM builders recurse per nesting level;
-    /// deep markup must not overflow the stack (children beyond the cap are
-    /// dropped, but the call returns `Ok`).
+    /// Verifies fast and tree DOM builders cap recursion depth (512) without stack overflow.
     ///
-    /// Runs on a thread with an 8 MiB stack ON PURPOSE. libtest gives each test
-    /// the platform default (2 MiB on Linux), which is SMALLER than any context
-    /// this code actually runs in - a real app's main thread gets 8 MiB. The cap
-    /// is 512, and a debug-profile frame of `xml_node_to_dom_fast` is large
-    /// enough that 512 of them clear 2 MiB, so on the dev-profile CI job this
-    /// test used to abort with "has overflowed its stack" while the product was
-    /// fine. Sizing the thread like the real caller tests the cap instead of
-    /// testing libtest's default. (The sibling
-    /// `scan_external_resources_deep_nesting_ok` recurses the same depth with a
-    /// much smaller frame and needs no such help.)
+    /// Uses an 8 MiB worker thread because libtest's 2 MiB default stack is smaller than debug
+    /// `xml_node_to_dom_fast` frames at depth 512.
     #[test]
     fn xml_node_to_dom_fast_deep_nesting_ok() {
         std::thread::Builder::new()
@@ -283,9 +268,7 @@ mod tests {
             .expect("deep DOM build must not overflow the stack");
     }
 
-    /// AUDIT 2026-07-08: `ComponentFieldType::parse` recurses through `Option<..>`
-    /// / `Vec<..>` wrappers; an over-deep type string is rejected rather than
-    /// overflowing the stack, while ordinary nesting still parses.
+    /// Verifies `ComponentFieldType::parse` rejects over-deep wrapper nesting without stack overflow.
     #[test]
     fn component_field_type_parse_depth_capped() {
         let deep = format!("{}Bool{}", "Option<".repeat(4000), ">".repeat(4000));
@@ -301,8 +284,7 @@ mod tests {
         );
     }
 
-    /// AUDIT 2026-07-08: `prepare_string` now decodes the full common entity set
-    /// plus numeric references, in a single pass so `&amp;` cannot double-decode.
+    /// Verifies `prepare_string` decodes named and numeric entities in one pass without double-decoding.
     #[test]
     fn prepare_string_entity_decoding() {
         assert_eq!(prepare_string("a &amp; b"), "a & b");
@@ -345,11 +327,8 @@ mod webview_markup_tests {
         node.get_attribute(name).map(|v| v.as_str().to_string())
     }
 
-    /// `<webview src width height storage>`: a web view whose `src` is its
-    /// page, whose `storage` is its config, and whose `width` / `height` are
-    /// the presentational hints HTML gives an iframe (15.4.3) - kept on the
-    /// node here, turned into `width` / `height` declarations when the DOM is
-    /// styled (`attributes::apply_presentational_hints`).
+    /// Verifies `<webview>` keeps `src`, `storage`, and `width`/`height` hints for
+    /// `attributes::apply_presentational_hints`.
     #[test]
     fn a_webview_tag_becomes_a_webview_node_with_its_page_storage_and_size() {
         let node = element(
@@ -421,7 +400,7 @@ mod autotest_generated {
     use super::*;
     use crate::dom::{NodeData, NodeType};
 
-    // ----------------------------------------------------------------- helpers
+    // helpers
 
     fn attrs(kv: &[(&str, &str)]) -> XmlAttributeMap {
         XmlAttributeMap::from(StringPairVec::from_vec(
@@ -488,9 +467,7 @@ mod autotest_generated {
     /// still finishes fast in a debug-profile test run.
     const LONG: usize = 200_000;
 
-    // ================================================================
-    // Xml::extract_url_value  (parser)
-    // ================================================================
+    // Xml::extract_url_value (parser)
 
     #[test]
     fn extract_url_value_empty_and_whitespace() {
@@ -555,7 +532,7 @@ mod autotest_generated {
 
     #[test]
     fn extract_url_value_unicode_no_panic() {
-        // The ')' scan must land on a char boundary of the ORIGINAL string.
+        // The ')' scan must land on a char boundary of the original string.
         assert_eq!(
             Xml::extract_url_value("\u{1F600}\u{0301})"),
             Some("\u{1F600}\u{0301}".to_string())
@@ -584,9 +561,7 @@ mod autotest_generated {
         assert_eq!(Xml::extract_url_value(&s2), Some("(".repeat(10_000)));
     }
 
-    // ================================================================
-    // Xml::extract_quoted_string  (parser)
-    // ================================================================
+    // Xml::extract_quoted_string (parser)
 
     #[test]
     fn extract_quoted_string_empty_whitespace_garbage() {
@@ -594,7 +569,7 @@ mod autotest_generated {
         assert_eq!(Xml::extract_quoted_string("   "), None);
         assert_eq!(Xml::extract_quoted_string("\t\n"), None);
         assert_eq!(Xml::extract_quoted_string("bare"), None);
-        // Leading whitespace is NOT trimmed here (unlike extract_url_value).
+        // Leading whitespace is not trimmed here (unlike extract_url_value).
         assert_eq!(Xml::extract_quoted_string("  \"x\""), None);
     }
 
@@ -640,9 +615,7 @@ mod autotest_generated {
         );
     }
 
-    // ================================================================
-    // Xml::parse_srcset  (parser)
-    // ================================================================
+    // Xml::parse_srcset (parser)
 
     #[test]
     fn parse_srcset_empty_and_whitespace_yield_no_urls() {
@@ -691,9 +664,7 @@ mod autotest_generated {
         assert_eq!(Xml::parse_srcset(&one_huge).len(), 1);
     }
 
-    // ================================================================
     // Xml::looks_like_resource / guess_kind_from_url / guess_mime_from_url
-    // ================================================================
 
     #[test]
     fn looks_like_resource_edges() {
@@ -758,9 +729,7 @@ mod autotest_generated {
         );
     }
 
-    // ================================================================
     // Xml::extract_css_urls / scan_node / scan_external_resources
-    // ================================================================
 
     #[test]
     fn extract_css_urls_empty_and_garbage_no_panic() {
@@ -809,7 +778,7 @@ mod autotest_generated {
         // this must terminate (and not spin).
         let mut v = Vec::new();
         Xml::extract_css_urls(&"url(".repeat(2_000), &mut v);
-        // No ')' anywhere => nothing extractable, but the scan still terminates.
+        // No ')' anywhere => no extractable URL, and the scan terminates.
         assert!(v.is_empty());
 
         let mut v2 = Vec::new();
@@ -890,9 +859,7 @@ mod autotest_generated {
         );
     }
 
-    // ================================================================
-    // MimeTypeHint  (constructor)
-    // ================================================================
+    // MimeTypeHint (constructor)
 
     #[test]
     fn mime_type_hint_new_no_panic_and_fields_match_args() {
@@ -938,9 +905,7 @@ mod autotest_generated {
         );
     }
 
-    // ================================================================
-    // ComponentId  (constructor / getter)
-    // ================================================================
+    // ComponentId (constructor / getter)
 
     #[test]
     fn component_id_builtin_and_new_invariants() {
@@ -966,9 +931,7 @@ mod autotest_generated {
         assert_eq!(ComponentId::new("a", "b:c").qualified_name(), "a:b:c");
     }
 
-    // ================================================================
-    // ComponentFieldTypeBox / ComponentFieldValueBox  (constructor / getter)
-    // ================================================================
+    // ComponentFieldTypeBox / ComponentFieldValueBox (constructor / getter)
 
     #[test]
     fn component_field_type_box_new_as_ref_and_clone() {
@@ -1007,9 +970,7 @@ mod autotest_generated {
         assert_eq!(v, c);
     }
 
-    // ================================================================
-    // ComponentFieldType::parse / parse_depth / format  (round-trip)
-    // ================================================================
+    // ComponentFieldType::parse / parse_depth / format (round-trip)
 
     #[test]
     fn component_field_type_parse_empty_whitespace_garbage() {
@@ -1226,7 +1187,7 @@ mod autotest_generated {
     #[test]
     fn component_field_type_format_is_an_idempotent_normalization() {
         // `EnumRef` and `StructRef` share the same canonical spelling, so parse()
-        // collapses EnumRef -> StructRef. The normalization is still STABLE:
+        // collapses EnumRef -> StructRef. The normalization is still stable:
         // format(parse(format(x))) == format(x).
         let e = ComponentFieldType::EnumRef(AzString::from("Role"));
         let once = e.format();
@@ -1262,9 +1223,7 @@ mod autotest_generated {
         assert_eq!(ComponentFieldType::parse("Callback()"), Some(t));
     }
 
-    // ================================================================
-    // ComponentFieldNamedValueVec::get_field / get_string  (parser-ish lookup)
-    // ================================================================
+    // ComponentFieldNamedValueVec::get_field / get_string (parser-ish lookup)
 
     fn named(name: &str, v: ComponentFieldValue) -> ComponentFieldNamedValue {
         ComponentFieldNamedValue {
@@ -1299,7 +1258,7 @@ mod autotest_generated {
     #[test]
     fn named_value_vec_get_field_empty_whitespace_garbage_unicode() {
         let v = named_vec();
-        // An empty NAME is a legal key here — it matches the field literally named "".
+        // An empty name is a legal key here - it matches the field literally named "".
         assert_eq!(v.get_field(""), Some(&ComponentFieldValue::U64(u64::MAX)));
         assert_eq!(v.get_field("   "), None);
         assert_eq!(v.get_field("\t\n"), None);
@@ -1345,9 +1304,7 @@ mod autotest_generated {
         assert!(matches!(v.get_field("NaN"), Some(ComponentFieldValue::F32(f)) if f.is_nan()));
     }
 
-    // ================================================================
     // ComponentDataModel::get_field / get_default_string / with_default
-    // ================================================================
 
     fn model_with_text() -> ComponentDataModel {
         dm(
@@ -1502,9 +1459,7 @@ mod autotest_generated {
         );
     }
 
-    // ================================================================
-    // ComponentSource / ComponentMap  (constructor / getter / lookup)
-    // ================================================================
+    // ComponentSource / ComponentMap (constructor / getter / lookup)
 
     #[test]
     fn component_source_create_is_user_defined() {
@@ -1612,7 +1567,7 @@ mod autotest_generated {
         assert!(m.get_by_qualified_name("div").is_some());
         // Exactly one colon.
         assert!(m.get_by_qualified_name("builtin:div").is_some());
-        // Splits on the FIRST colon, so the remainder (incl. colons) is the name.
+        // Splits on the first colon, so the remainder (incl. colons) is the name.
         assert!(m.get_by_qualified_name("builtin:div:extra").is_none());
         assert!(m.get_by_qualified_name(":").is_none());
         assert!(m.get_by_qualified_name(":div").is_none());
@@ -1650,9 +1605,7 @@ mod autotest_generated {
             .all(|c| c.source == ComponentSource::Builtin));
     }
 
-    // ================================================================
-    // XmlNodeChild / XmlNode  (getter / predicate / constructor)
-    // ================================================================
+    // XmlNodeChild / XmlNode (getter / predicate / constructor)
 
     #[test]
     fn xml_node_child_as_text_and_as_element_are_mutually_exclusive() {
@@ -1705,7 +1658,7 @@ mod autotest_generated {
         assert_eq!(n.children.as_ref().len(), 2);
         assert_eq!(n.node_type.as_str(), "div", "tag survives with_children");
 
-        // with_children REPLACES, it does not append.
+        // with_children replaces rather than appending.
         let n = n.with_children(Vec::new());
         assert_eq!(n.children.as_ref().len(), 0);
     }
@@ -1759,17 +1712,12 @@ mod autotest_generated {
         assert!(!node("p", &[], vec![elem(XmlNode::create("b"))]).has_only_text_children());
     }
 
-    // ================================================================
     // get_html_node / get_body_node / find_node_by_type / find_attribute
-    // ================================================================
 
     #[test]
     fn a_fragment_gets_a_synthesised_html_root() {
-        // BROWSER-LIKE (user ruling): a document with no `<html>` root gets
-        // one, instead of parsing into the TEXT "No <html> node found as the
-        // root of the file" - which then laid out and painted like any other
-        // text, so a caller measuring pixels saw an error message it never
-        // asked for and no hint of what went wrong.
+        // Documents lacking an `<html>` root are wrapped in `<html>` rather than
+        // turning into an error text node.
         let body_of = |roots: &[XmlNodeChild]| {
             let html = get_html_node(roots).expect("a root is synthesised");
             assert_eq!(html.node_type.as_str(), "html");
@@ -1803,10 +1751,8 @@ mod autotest_generated {
         );
     }
 
-    /// Metadata is hoisted into a `<head>`, content into the `<body>` - the
-    /// same split a browser makes. A `<style>` left in the body is not read by
-    /// `str_to_dom_unstyled` (it looks for `<head><style>`), so a fragment that
-    /// brought its own stylesheet would render unstyled with no hint why.
+    /// Hoists metadata (`<style>`, etc.) into `<head>` and content into `<body>` so
+    /// `str_to_dom_unstyled` finds `<head><style>`.
     #[test]
     fn a_synthesised_root_hoists_metadata_into_the_head() {
         let roots = vec![
@@ -1842,8 +1788,7 @@ mod autotest_generated {
         assert_eq!(count("body"), 1, "the <div>");
     }
 
-    /// A root-level `<body>` is ADOPTED, not nested: wrapping it in a fresh
-    /// `<body>` would give the document two, which is its own error.
+    /// Adopts a root-level `<body>` directly instead of nesting a second `<body>`.
     #[test]
     fn a_root_level_body_is_adopted_rather_than_nested() {
         let roots = vec![elem(XmlNode::create("body"))];
@@ -1919,7 +1864,7 @@ mod autotest_generated {
             "body within the depth cap is found"
         );
 
-        // Body far below the cap => reported missing, but MUST NOT overflow.
+        // Body far below the cap => reported missing, but must not overflow.
         let too_deep = vec![elem(wrap_divs(2_000, XmlNode::create("body")))];
         assert_eq!(
             get_body_node(&too_deep),
@@ -1938,9 +1883,7 @@ mod autotest_generated {
         assert!(find_node_by_type(&roots, "   ").is_none());
         assert!(find_node_by_type(&roots, "\u{1F600}").is_none());
         assert!(find_node_by_type(&roots, &"z".repeat(LONG)).is_none());
-        // Tag matching is ASCII case-insensitive (HTML tags are), so "DIV" matches a
-        // <div> node. (It used to compare against the normalize_casing'd tag, which was
-        // case-sensitive on the needle AND mangled uppercase tags to "d_i_v".)
+        // Tag matching is ASCII case-insensitive, so "DIV" matches a <div> node.
         assert!(find_node_by_type(&roots, "DIV").is_some());
     }
 
@@ -1992,7 +1935,7 @@ mod autotest_generated {
     #[test]
     fn find_attribute_compares_against_the_normalized_key() {
         // `normalize_casing` turns `aria-label` into `aria_label`, so callers must
-        // pass the NORMALIZED spelling — the raw HTML spelling does not match.
+        // pass the normalized spelling - raw HTML hyphenated names do not match.
         let n = node("button", &[("aria-label", "Save")], vec![]);
         assert_eq!(
             find_attribute(&n, "aria_label").map(AzString::as_str),
@@ -2015,9 +1958,7 @@ mod autotest_generated {
         assert!(find_attribute(&n, "\u{130}").is_none());
     }
 
-    // ================================================================
     // normalize_casing
-    // ================================================================
 
     #[test]
     fn normalize_casing_documented_forms() {
@@ -2060,9 +2001,7 @@ mod autotest_generated {
         assert_eq!(normalize_casing(&"A".repeat(50_000)).len(), 50_000 * 2 - 1);
     }
 
-    // ================================================================
     // get_item / get_item_internal
-    // ================================================================
 
     #[test]
     fn get_item_empty_hierarchy_returns_the_root() {
@@ -2124,10 +2063,7 @@ mod autotest_generated {
         );
     }
 
-    // ================================================================
-    // the one decoder (`html::decode_character_references`, XML rules)
-    // - what `prepare_string` decodes with (DEDUP_WIDGETS_API F31)
-    // ================================================================
+    // html::decode_character_references / prepare_string
 
     fn xml_decode(s: &str) -> String {
         html::decode_character_references(s, html::CharRefMode::Xml).into_owned()
@@ -2242,9 +2178,8 @@ mod autotest_generated {
         assert_eq!(prepare_string(&"x".repeat(LONG)).len(), LONG);
     }
 
-    /// BUG (reported): a soft-wrapped multi-line text node loses the word break
-    /// on the FINAL line, because `prepare_string` skips the joining space when
-    /// `line_idx == line_len - 1`. HTML must collapse the newline into a space.
+    /// Verifies `prepare_string` preserves word-separating spaces across wrapped lines
+    /// including the final line.
     #[test]
     fn prepare_string_joins_wrapped_lines_with_a_space() {
         assert_eq!(
@@ -2255,9 +2190,7 @@ mod autotest_generated {
         assert_eq!(prepare_string("a\nb\nc"), "a b c");
     }
 
-    // ================================================================
-    // parse_bool  (parser)
-    // ================================================================
+    // parse_bool (parser)
 
     #[test]
     fn parse_bool_valid_minimal_and_everything_else_is_none() {
@@ -2289,9 +2222,7 @@ mod autotest_generated {
         assert_eq!(parse_bool(&"a".repeat(LONG)), None);
     }
 
-    // ================================================================
     // split_dynamic_string / format_args_dynamic
-    // ================================================================
 
     fn args(kv: &[(&str, &str)]) -> ComponentArgumentVec {
         kv.iter()
@@ -2427,9 +2358,7 @@ mod autotest_generated {
         assert_eq!(combine_and_replace_dynamic_items(&[], &no_args()), "");
     }
 
-    // ================================================================
-    // parse_svg_float / parse_svg_points  (parser / numeric)
-    // ================================================================
+    // parse_svg_float / parse_svg_points (parser / numeric)
 
     #[test]
     fn parse_svg_float_none_empty_whitespace_garbage() {
@@ -2456,10 +2385,7 @@ mod autotest_generated {
         assert_eq!(parse_svg_float(Some(zero.as_str())), Some(0.0));
         let negzero = AzString::from("-0");
         assert!(parse_svg_float(Some(negzero.as_str())).unwrap().is_sign_negative());
-        // NaN and infinity are not SVG numbers, and neither is one past the
-        // f32 range: each is an invalid value, which the caller treats as not
-        // given, as Chrome does. As numbers they reached the rasterizer, where
-        // a NaN corner kept the curve flattener subdividing for minutes.
+        // Reject NaN, infinity, and out-of-f32-range numbers as invalid.
         for not_a_number in ["1e400", "-1e400", "NaN", "nan", "inf", "-inf", "infinity"] {
             let value = AzString::from(not_a_number);
             assert_eq!(parse_svg_float(Some(value.as_str())), None, "{not_a_number}");
@@ -2540,9 +2466,7 @@ mod autotest_generated {
         assert_eq!(p.rings.as_ref()[0].items.as_ref().len(), 19_999);
     }
 
-    // ================================================================
-    // CompactDomBuilder  (constructor / numeric)
-    // ================================================================
+    // CompactDomBuilder (constructor / numeric)
 
     #[test]
     fn compact_dom_builder_new_and_with_capacity_start_empty() {
@@ -2599,7 +2523,7 @@ mod autotest_generated {
     fn compact_dom_builder_unclosed_node_still_finishes() {
         let mut b = CompactDomBuilder::new();
         b.open_node(NodeData::create_node(NodeType::Div));
-        // Deliberately NOT closed.
+        // Deliberately not closed.
         let fd = b.finish();
         assert_eq!(fd.node_hierarchy.as_ref().len(), 1);
         assert_eq!(
@@ -2624,9 +2548,7 @@ mod autotest_generated {
         );
     }
 
-    // ================================================================
-    // xml_node_to_dom_fast / xml_node_to_fast_dom  (numeric: depth)
-    // ================================================================
+    // xml_node_to_dom_fast / xml_node_to_fast_dom (numeric: depth)
 
     #[test]
     fn xml_node_to_dom_fast_depth_zero_builds_children() {
@@ -2646,22 +2568,8 @@ mod autotest_generated {
         }
     }
 
-    /// An icon theme is a directory of Inkscape-authored SVGs, and Inkscape
-    /// writes an RDF block into every file it saves:
-    ///
-    /// ```text
-    /// <metadata><rdf:RDF><cc:Work><dc:format>image/svg+xml</dc:format>…
-    /// ```
-    ///
-    /// None of it is drawing. `<metadata>` is defined to render nothing, and
-    /// an element in a foreign namespace is not rendered either - so the only
-    /// thing a renderer takes out of that file is the `<path>`.
-    ///
-    /// Here every unrecognised tag became a `<div>` and every text child
-    /// became a text node, so an icon drew the literal string
-    /// `image/svg+xml`, clipped to the 16px icon box. That is what the window
-    /// controls of a client-side titlebar came out as: the letters `im`, in
-    /// place of a minimise bar.
+    /// Verifies SVG `<metadata>` and foreign-namespace tags (e.g. Inkscape `<rdf:RDF>`) are
+    /// ignored and do not produce text nodes or boxes.
     #[test]
     fn an_svg_metadata_block_is_not_drawn_as_text() {
         let map = ComponentMap::default();
@@ -2701,10 +2609,8 @@ mod autotest_generated {
         );
     }
 
-    /// The same law, on the other half of what Inkscape leaves behind:
-    /// `<sodipodi:namedview>` and `<inkscape:grid>` are editor state in a
-    /// foreign namespace. They carry no text, so they were invisible - but
-    /// they still became boxes in the middle of the artwork.
+    /// Verifies foreign-namespace SVG editor tags (`<sodipodi:namedview>`, `<inkscape:grid>`)
+    /// do not create layout nodes.
     #[test]
     fn a_foreign_namespaced_element_is_not_a_box() {
         let map = ComponentMap::default();
@@ -2823,21 +2729,17 @@ mod autotest_generated {
         }
     }
 
-    // ================================================================
     // str_to_dom / str_to_dom_unstyled
-    // ================================================================
 
     #[test]
     fn a_document_without_a_root_gets_one_but_a_broken_html_is_still_an_error() {
         let map = ComponentMap::with_builtin();
-        // A fragment (or nothing at all) is wrapped, not rejected.
+        // Fragments and empty input are wrapped rather than rejected.
         assert!(str_to_dom(&[], &map, None).is_ok());
         assert!(str_to_dom_unstyled(&[], &map).is_ok());
         assert!(str_to_dom_unstyled(&[elem(XmlNode::create("svg"))], &map).is_ok());
 
-        // An EXPLICIT `<html>` still has to be well-formed: the author said
-        // what the structure is, so a missing `<body>` is their mistake, not
-        // something to paper over.
+        // Explicit `<html>` without `<body>` is rejected as malformed.
         let html_only = vec![elem(XmlNode::create("html"))];
         assert_eq!(
             str_to_dom(&html_only, &map, None).unwrap_err(),
@@ -2889,9 +2791,7 @@ mod autotest_generated {
         );
     }
 
-    // ================================================================
-    // builtin_render_fn / how code builds a builtin (ComponentCodegen)
-    // ================================================================
+    // builtin_render_fn / ComponentCodegen
 
     #[test]
     fn builtin_elements_are_elements_and_the_structural_builtins_render_functions() {
@@ -2911,7 +2811,7 @@ mod autotest_generated {
             };
             assert_eq!(def.codegen, want, "{}", def.id.qualified_name());
         }
-        // A zero-initialised C struct is a render-function component.
+        // A zero-initialized C struct is a render-function component.
         assert_eq!(
             ComponentCodegen::render_function(),
             ComponentCodegen::RenderFunction
@@ -2993,9 +2893,7 @@ mod autotest_generated {
         }
     }
 
-    // ================================================================
     // user_defined_render_fn
-    // ================================================================
 
     fn every_default_kind() -> Vec<ComponentDataField> {
         use ComponentDefaultValue as D;
@@ -3114,9 +3012,7 @@ mod autotest_generated {
         assert_eq!(children.len(), 3);
     }
 
-    // ================================================================
     // Structural builtins: if / for / map
-    // ================================================================
 
     #[test]
     fn builtin_if_for_map_component_defs_are_well_formed() {
@@ -3201,9 +3097,7 @@ mod autotest_generated {
         );
     }
 
-    // ================================================================
     // data_field / builtin_data_model / builtin_component_def
-    // ================================================================
 
     #[test]
     fn data_field_required_is_the_inverse_of_having_a_default() {
@@ -3282,9 +3176,7 @@ mod autotest_generated {
         );
     }
 
-    // ================================================================
     // data_model_with_attributes
-    // ================================================================
 
     /// The test attribute map as the loaders hand it in: name / value pairs.
     fn pairs(map: &XmlAttributeMap) -> Vec<(&str, &str)> {
@@ -3344,9 +3236,7 @@ mod autotest_generated {
         );
     }
 
-    // ================================================================
     // DomXml
-    // ================================================================
 
     #[test]
     fn dom_xml_into_styled_dom_matches_the_from_impl() {
@@ -3358,9 +3248,7 @@ mod autotest_generated {
         );
     }
 
-    // ================================================================
-    // Display impls  (serializer)
-    // ================================================================
+    // Display impls (serializer)
 
     fn pos() -> XmlTextPos {
         XmlTextPos {
@@ -3583,9 +3471,7 @@ mod autotest_generated {
         }
     }
 
-    // ================================================================
     // serde-json gated: ComponentDataModel::to_json / from_json
-    // ================================================================
 
     #[cfg(feature = "serde-json")]
     #[test]
@@ -3644,14 +3530,11 @@ mod autotest_generated {
         assert!(ComponentDataModel::from_json(&json).is_ok());
     }
 
-    // ---- Fluent l10n: data-l10n attribute parsing ----
+    // Fluent l10n: data-l10n attribute parsing
 
     #[test]
     fn test_data_l10n_creates_localizable_text_node() {
-        // `<p data-l10n="greeting">` stays a `<p>` (its UA style, its `p`
-        // selectors, its a11y role) and gets ONE text child: the key
-        // "greeting", marked localizable. The guide's own example reads
-        // "Result: <p>Welcome back, Alice!</p>".
+        // `<p data-l10n="greeting">` stays a `<p>` and gets one localizable text child ("greeting").
         use crate::dom::NodeType;
 
         let xml_node = XmlNode {
@@ -3749,8 +3632,8 @@ mod autotest_generated {
             other => panic!("expected Text child, got {:?}", other),
         }
 
-        // The arguments stay on the ELEMENT; its text child formats with
-        // them (`translate_texts_in_dom` reads a text node's parent's args).
+        // Arguments stay on the element; its text child formats with them
+        // (`translate_texts_in_dom` reads a text node's parent's args).
         let args = dom.root.fluent_args.as_ref().expect("fluent_args must be set");
         assert_eq!(args.as_slice().len(), 1);
         let kv = &args.as_slice()[0];
@@ -3769,10 +3652,8 @@ mod autotest_generated {
         assert_eq!(tr.as_str(), "greeting", "key stored correctly");
     }
 
-    /// A `style` attribute's value keeps every colon after the first: the
-    /// widgets' `font-family: system:ui` (SYSUI8) and `url(https://...)`
-    /// were cut at their second colon (`system`, `url(https`), so the
-    /// declaration named a family no font has, or did not parse at all.
+    /// Preserves colons inside `style` attribute values (e.g. `font-family: system:ui`,
+    /// `url(https://...)`).
     #[test]
     fn a_style_attribute_value_keeps_its_colons() {
         use azul_css::props::{basic::font::StyleFontFamily, property::CssProperty};

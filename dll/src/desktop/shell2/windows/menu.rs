@@ -1,9 +1,5 @@
-//! Win32 menu bar implementation
-//!
-//! Provides [`WindowsMenuBar`] for creating native Win32 menus from Azul
-//! [`Menu`] structures, and [`set_menu_bar`] for attaching / updating /
-//! removing the menu bar on a window.  Uses Win32 function pointers from
-//! [`super::dlopen::Win32Libraries`].
+//! Win32 native menu bar creation (`WindowsMenuBar`) and window attachment ([`set_menu_bar`])
+//! using function pointers from [`super::dlopen::Win32Libraries`].
 
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::{
@@ -159,15 +155,10 @@ impl Drop for WindowsMenuBar {
     }
 }
 
-/// Creates or updates the menu bar for a window
+/// Creates, updates, or removes a window's Win32 menu bar.
 ///
-/// This function handles three cases:
-/// 1. Removing an existing menu (new_menu = None)
-/// 2. Creating a new menu (old_menu = None, new_menu = Some)
-/// 3. Updating an existing menu: built again when what it shows changed,
-///    otherwise only its callbacks move. An app builds its bar again with
-///    fresh callback data in every layout pass, and a new HMENU per pass
-///    redrew the bar on every frame of a slider drag.
+/// When `Menu::get_structure_hash` matches the existing bar, only leaf callbacks are rebound to
+/// avoid rebuilding and redrawing the `HMENU` on every layout pass.
 pub fn set_menu_bar(
     hwnd: super::dlopen::HWND,
     old_menu: &mut Option<WindowsMenuBar>,

@@ -1,10 +1,5 @@
-//! A font no display list draws for a few frames is deleted from the
-//! renderer, as an image is (`image_lifecycle.rs`).
-//!
-//! Before, a window kept every font it had ever drawn - registered in
-//! `RendererResources` and in WebRender for the life of the window - so a
-//! document that brings its own fonts (the pages of a PDF: each page's SVG
-//! embeds its fonts) grew the renderer's fonts with every page scrolled past.
+//! Font eviction tests: unused fonts and font instances are removed from `RendererResources`
+//! and WebRender after the retention window (matching `image_lifecycle.rs`).
 
 use std::{
     cell::RefCell,

@@ -10,9 +10,7 @@ use azul_core::{
 };
 use azul_css::AzString;
 
-// =========================================================================
-// IDENTITY: same data → identical fingerprints
-// =========================================================================
+// Identity: identical data produces identical fingerprints
 
 #[test]
 fn identical_divs_have_identical_fingerprint() {
@@ -59,9 +57,7 @@ fn identical_fingerprint_with_styled_state() {
     assert!(fa.is_identical(&fb));
 }
 
-// =========================================================================
-// CONTENT HASH: text, node type
-// =========================================================================
+// Content hash: text and node type
 
 #[test]
 fn text_change_detected_by_fingerprint() {
@@ -93,9 +89,7 @@ fn div_to_text_changes_content_hash() {
     assert_ne!(fa.content_hash, fb.content_hash);
 }
 
-// =========================================================================
-// STATE HASH: hover, focus, active
-// =========================================================================
+// State hash: hover, focus, active
 
 #[test]
 fn hover_change_detected_by_state_hash() {
@@ -142,9 +136,7 @@ fn no_state_vs_default_state_may_differ() {
     let _ = fa.diff(&fb); // just ensure it doesn't panic
 }
 
-// =========================================================================
-// INLINE CSS HASH
-// =========================================================================
+// Inline CSS hash
 
 #[test]
 fn inline_css_change_detected_by_css_hash() {
@@ -181,9 +173,7 @@ fn css_change_sets_inline_style_layout_in_diff() {
     );
 }
 
-// =========================================================================
-// IDS AND CLASSES HASH
-// =========================================================================
+// IDs and classes hash
 
 #[test]
 fn class_change_detected_by_ids_classes_hash() {
@@ -208,9 +198,7 @@ fn id_change_detected_by_ids_classes_hash() {
     assert_ne!(fa.ids_classes_hash, fb.ids_classes_hash);
 }
 
-// =========================================================================
-// CALLBACKS HASH
-// =========================================================================
+// Callbacks hash
 
 #[test]
 fn callbacks_hash_changes_when_callbacks_differ() {
@@ -222,9 +210,7 @@ fn callbacks_hash_changes_when_callbacks_differ() {
     assert_eq!(fa.callbacks_hash, fb.callbacks_hash);
 }
 
-// =========================================================================
-// ATTRIBUTES HASH: contenteditable, tab_index
-// =========================================================================
+// Attributes hash: contenteditable, tab_index
 
 #[test]
 fn contenteditable_change_detected_by_attrs_hash() {
@@ -253,7 +239,7 @@ fn a_tab_index_change_is_no_layout_change_but_the_dom_still_rebuilds() {
     let fb = NodeDataFingerprint::compute(&b, None);
     assert_eq!(fa.attrs_hash, fb.attrs_hash);
     assert!(!fa.might_affect_layout(&fb));
-    // But the rebuild is not SKIPPED: the pre-cascade structure tier still
+    // The rebuild is not skipped: the pre-cascade structure tier still
     // sees it, so the fresh tab index is what the focus manager reads.
     let (da, _) = azul_core::diff::fingerprint_dom(&Dom::create_div());
     let (db, _) =
@@ -261,9 +247,7 @@ fn a_tab_index_change_is_no_layout_change_but_the_dom_still_rebuilds() {
     assert_ne!(da.structure_root, db.structure_root);
 }
 
-// =========================================================================
-// MIGHT AFFECT LAYOUT / VISUALS quick checks
-// =========================================================================
+// Layout and visual change checks
 
 #[test]
 fn might_affect_layout_text_change() {
@@ -314,9 +298,7 @@ fn callback_change_does_not_affect_layout_or_visuals() {
     assert!(!fa.might_affect_visuals(&fb));
 }
 
-// =========================================================================
-// TWO-TIER STRATEGY: fingerprint diff → compute_node_changes
-// =========================================================================
+// Two-tier strategy: fingerprint diff -> compute_node_changes
 
 #[test]
 fn tier1_identical_skips_tier2() {
@@ -367,13 +349,11 @@ fn tier1_conservative_content_hash_refined_by_tier2() {
     // Precise: only TEXT_CONTENT since both are text nodes
     let precise = compute_node_changes(&a, &b, None, None);
     assert!(precise.contains(NodeChangeSet::TEXT_CONTENT));
-    // IMAGE_CHANGED should NOT be set since neither is an image
+    // IMAGE_CHANGED should not be set since neither is an image
     assert!(!precise.contains(NodeChangeSet::IMAGE_CHANGED));
 }
 
-// =========================================================================
-// DEFAULT fingerprint
-// =========================================================================
+// Default fingerprint
 
 #[test]
 fn default_fingerprint_all_zeros() {
@@ -390,16 +370,11 @@ fn default_fingerprint_all_zeros() {
 fn computed_fingerprint_non_zero_for_div() {
     let a = NodeData::create_div();
     let fp = NodeDataFingerprint::compute(&a, None);
-    // A div should produce non-zero content hash (Div node type hashed)
-    // At minimum the content hash should be non-zero
-    // (the exact value depends on HighwayHasher with specific keys)
-    // We just verify it's computed without panicking
+    // Verify content_hash computes without panicking.
     let _ = fp.content_hash;
 }
 
-// =========================================================================
-// HASH STABILITY: same input always produces same hash
-// =========================================================================
+// Hash stability: identical inputs produce identical hashes
 
 #[test]
 fn fingerprint_deterministic() {
@@ -417,9 +392,7 @@ fn fingerprint_deterministic() {
     assert_eq!(fb1, fb2);
 }
 
-// =========================================================================
-// INDEPENDENCE: changing one field doesn't affect others
-// =========================================================================
+// Independence: changing one field does not affect others
 
 #[test]
 fn text_change_only_affects_content_hash() {

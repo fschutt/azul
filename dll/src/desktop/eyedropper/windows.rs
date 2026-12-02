@@ -1,7 +1,7 @@
-//! Windows screen read for the eyedropper: `BitBlt` of the screen DC into a
-//! 32 bpp top-down DIB section. Freely readable - Win32 has no permission
-//! model for the desktop (the `CAPTUREBLT` flag includes layered windows).
-//! The primary monitor is captured; the loupe window opens fullscreen on it.
+//! Windows screen capture for the eyedropper using GDI `BitBlt` into a 32 bpp top-down DIB.
+//!
+//! Captures the primary monitor with `CAPTUREBLT` to include layered windows, then opens the
+//! fullscreen loupe window on it.
 
 use azul_core::geom::LogicalPosition;
 

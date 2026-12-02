@@ -1,19 +1,9 @@
-//! The font properties through the REAL cascade into the compact cache (CSS Fonts 4):
-//! `font-weight` as a number from 1 to 1000 with `bolder` / `lighter` resolved against the
-//! parent, `font-style: oblique <angle>`, `font-stretch`, the `font` shorthand, the
-//! rarely-declared font properties and the DOM flags that tell a reader they exist, and the
-//! typed cascade getters.
+//! Integration tests for CSS Fonts 4 cascade resolution into the compact cache (`font-weight`,
+//! `font-style: oblique <angle>`, `font-stretch`, `font` shorthand, rare font properties,
+//! `dom_declared_flags`, and typed cascade getters).
 //!
-//! A `StyledDom` is built from a `Dom` and a CSS string (`StyledDom::create`, as
-//! `compact_cache.rs` does), the compact cache it builds is read back through its getters.
-//! The codec of the slots has its own tests (`css/src/compact_cache_font_test.rs`).
-//!
-//! Every DOM is `html > body > ...`, so the content starts at node 2 (pre-order). `chain(n)`
-//! is `div.l0 > div.l1 > ... > div.l{n-1} > text`: level `k` is node `2 + k`, the text node
-//! `2 + n`.
-//!
-//! The tests that go over many rows collect every row that reads back wrong
-//! (`assert_nothing_wrong`), so a failing run lists all of them, not only the first.
+//! Tests build a `StyledDom` (`html > body > ...`, content starting at node 2) and check
+//! compact-cache getters; table tests collect and report all mismatched rows together.
 
 use azul_core::{
     dom::{Dom, IdOrClass, NodeId, NodeType},
@@ -43,9 +33,7 @@ const NEW_FONT_FLAGS: u64 = DOM_HAS_FONT_VARIATION_SETTINGS
     | DOM_HAS_FONT_VARIANT_EAST_ASIAN
     | DOM_HAS_FONT_SYNTHESIS;
 
-// ===================================================================
 // Helpers
-// ===================================================================
 
 /// One line per row of a table test that read back wrong.
 type Wrong = Vec<String>;
@@ -236,7 +224,7 @@ fn font_size_px(s: &StyledDom, node: usize) -> Option<f32> {
     (length.metric == SizeMetric::Px).then(|| length.number.get())
 }
 
-/// The six new flags a DOM raised (bits 32..=37 of `dom_declared_flags`), nothing else.
+/// Returns only the six rare-font `dom_declared_flags` bits (bits 32..=37).
 fn new_flags(s: &StyledDom) -> u64 {
     compact(s).dom_declared_flags & NEW_FONT_FLAGS
 }
@@ -246,9 +234,7 @@ fn raised(css: &str) -> u64 {
     new_flags(&styled(page(div("a").with_child(text())), css))
 }
 
-// ===================================================================
-// font-weight: a number from 1 to 1000
-// ===================================================================
+// font-weight: numeric 1..=1000
 
 #[test]
 fn a_numeric_font_weight_reaches_the_text_child_as_the_same_number() {
@@ -331,9 +317,8 @@ fn lighter_inside_lighter_falls_to_100_and_stays_there() {
     assert_nothing_wrong(&wrong);
 }
 
-/// CSS Fonts 4 section 2.2, the relative weights: (the inherited weight, what `bolder` gives,
-/// what `lighter` gives), at and around every boundary. `bolder` under 350 is 700, under 100
-/// is 400, past 900 it changes nothing.
+/// CSS Fonts 4 relative weight table `(inherited, bolder, lighter)` across step boundaries
+/// (values above 900 are unchanged).
 const RELATIVE_WEIGHTS: &[(f32, f32, f32)] = &[
     (50.0, 400.0, 50.0),
     (99.5, 400.0, 99.5),
@@ -425,9 +410,7 @@ fn bolder_on_the_root_elements_computes_against_the_initial_weight() {
     assert_nothing_wrong(&wrong);
 }
 
-// ===================================================================
-// The user-agent defaults land in the same slots
-// ===================================================================
+// User-agent defaults
 
 #[test]
 fn the_ua_weights_and_styles_still_resolve_against_the_parent() {
@@ -499,9 +482,7 @@ fn the_ua_weights_and_styles_still_resolve_against_the_parent() {
     assert_nothing_wrong(&wrong);
 }
 
-// ===================================================================
 // font-style: oblique <angle>
-// ===================================================================
 
 #[test]
 fn an_oblique_angle_reaches_the_children_and_italic_or_normal_resets_it() {
@@ -581,8 +562,7 @@ fn an_oblique_angle_reaches_the_children_and_italic_or_normal_resets_it() {
 #[test]
 fn an_angle_does_not_come_back_after_an_italic_or_normal_in_between() {
     let mut wrong = Wrong::new();
-    // oblique 10deg > italic > bare oblique: 14deg. The slot the italic left must not hand
-    // the old 10deg on to the bare oblique.
+    // oblique 10deg > italic > bare oblique: 14deg (italic must clear the prior 10deg angle).
     check_styles(
         &mut wrong,
         &[
@@ -615,9 +595,7 @@ fn an_angle_does_not_come_back_after_an_italic_or_normal_in_between() {
     assert_nothing_wrong(&wrong);
 }
 
-// ===================================================================
 // font-stretch
-// ===================================================================
 
 #[test]
 fn font_stretch_is_inherited_as_the_declared_percentage() {
@@ -717,9 +695,7 @@ fn a_stretch_between_two_64ths_is_kept_to_a_64th_by_the_cascade() {
     }
 }
 
-// ===================================================================
-// The `font` shorthand
-// ===================================================================
+// `font` shorthand
 
 #[test]
 fn the_font_shorthand_sets_weight_style_and_stretch_and_the_text_inherits_them() {
@@ -851,9 +827,7 @@ fn a_longhand_after_the_font_shorthand_wins_and_one_before_it_is_reset() {
     assert_nothing_wrong(&wrong);
 }
 
-// ===================================================================
-// The DOM flags of the rarely-declared font properties
-// ===================================================================
+// DOM flags for rarely-declared font properties
 
 #[test]
 fn a_dom_that_declares_none_of_the_rare_font_properties_raises_none_of_their_flags() {
@@ -863,7 +837,7 @@ fn a_dom_that_declares_none_of_the_rare_font_properties_raises_none_of_their_fla
                font-feature-settings: \"liga\" 1 }";
     let s = styled(page(div("a").with_child(text())), css);
     assert_eq!(new_flags(&s), 0, "bits 32..=37 are clear");
-    // and nothing above them is ever set
+    // No flag bits above bit 37 are set.
     assert_eq!(compact(&s).dom_declared_flags >> 38, 0, "no flag past bit 37");
 
     // A DOM with no CSS at all.
@@ -915,7 +889,7 @@ fn each_rare_font_property_raises_its_own_flag_only_for_a_non_initial_value() {
             DOM_HAS_FONT_VARIANT_EAST_ASIAN,
         ),
         (".a { font-variant-east-asian: normal }", 0),
-        // font-synthesis: ONE flag for the four longhands, `auto` is the initial value
+        // `font-synthesis` uses a single flag for all four longhands; `auto` is the initial value
         (".a { font-synthesis: none }", DOM_HAS_FONT_SYNTHESIS),
         (".a { font-synthesis-weight: none }", DOM_HAS_FONT_SYNTHESIS),
         (".a { font-synthesis-style: none }", DOM_HAS_FONT_SYNTHESIS),
@@ -988,7 +962,7 @@ fn every_way_to_declare_a_rare_font_property_raises_its_flag() {
         }
     }
 
-    // An inline `initial` value raises nothing, however it is declared.
+    // An inline `initial` value does not set any declared flag.
     let inline_initial = styled(
         page(with_text(div("a").with_css_props(
             vec![CssPropertyWithConditions::simple(CssProperty::font_kerning(
@@ -1007,9 +981,7 @@ fn every_way_to_declare_a_rare_font_property_raises_its_flag() {
     assert_nothing_wrong(&wrong);
 }
 
-// ===================================================================
-// The typed cascade getters
-// ===================================================================
+// Typed cascade getters
 
 #[test]
 fn the_typed_getters_find_the_declaration_of_the_declaring_node() {
@@ -1091,8 +1063,7 @@ fn the_typed_getters_find_the_declaration_of_the_declaring_node() {
 
 #[test]
 fn none_and_auto_are_values_of_their_own_for_the_font_properties_that_have_them() {
-    // `font-kerning: none` is `StyleFontKerning::None`, not the generic "no value" keyword:
-    // read back as `CssPropertyValue::None` it would be taken for nothing declared.
+    // `font-kerning: none` must round-trip as `StyleFontKerning::None`, not unset.
     let none = "
         .l0 {
             font-kerning: none;
@@ -1424,9 +1395,7 @@ fn inline_typed_declarations_are_found_by_the_typed_getters() {
     assert_nothing_wrong(&wrong);
 }
 
-// ===================================================================
 // CSS-wide keywords
-// ===================================================================
 
 #[test]
 fn a_css_wide_keyword_resolves_for_font_stretch() {
@@ -1453,7 +1422,7 @@ fn a_css_wide_keyword_resolves_for_font_stretch() {
         2,
         &[87.5, 87.5, 87.5],
     );
-    // `inherit` below a parent that declares nothing is the initial 100%.
+    // `inherit` below a parent with no declaration resolves to the initial 100%.
     check_stretches_css(
         &mut wrong,
         ".l1 { font-stretch: inherit }",
@@ -1473,8 +1442,7 @@ fn a_css_wide_keyword_resolves_for_font_weight() {
         2,
         &[350.0, 350.0, 350.0],
     );
-    // ... and when the parent's weight is `bolder`, it is the NUMBER it computed to (700),
-    // not the keyword applied once more (900).
+    // Inheriting from a `bolder` parent copies the computed weight (700) rather than reapplying `bolder`.
     check_weights_css(
         &mut wrong,
         "div { font-weight: 800 } .l0 { font-weight: bolder } .l1 { font-weight: inherit }",
@@ -1520,9 +1488,7 @@ fn a_css_wide_keyword_resolves_for_font_style() {
     assert_nothing_wrong(&wrong);
 }
 
-// ===================================================================
-// Other ways to declare: `*` rules, the node's own style, a runtime override
-// ===================================================================
+// Universal (`*`), inline, and runtime-override declarations
 
 #[test]
 fn a_star_rule_sets_the_font_slots_of_every_element_and_the_text_inherits() {

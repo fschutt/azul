@@ -1,13 +1,8 @@
-//! The lifecycle executor of the GPU path (`gles_gpu`) against real EGL and real WebRender on a host: Mesa's surfaceless
-//! EGL with a pbuffer where the phone's window surface would be, a real `CommonWindowState` (a headless window's), the
-//! events the Android shell sends and the pictures that come out, held against the CPU renderer's.
+//! Host-side integration tests running `gles_gpu` against real Mesa surfaceless EGL and WebRender.
 //!
-//! What this shows that the reducer's own tests (a fake platform) cannot: that the actions, performed on a real
-//! EGL, leave the context, the surface and the renderer where the reducer believes them, that the renderer survives a
-//! lost window surface and is rebuilt after a lost context, that a failure at each stage ends in the CPU renderer with
-//! nothing left behind, and what `gpu` and `auto` do with the software renderer a host (and the emulator) has.
-//!
-//! No OpenGL ES on the machine is a skip with a line on stderr, a failure when `AZ_REQUIRE_GLES` is set.
+//! Verifies real EGL context/surface/renderer lifecycle transitions, survival across surface loss,
+//! context-loss rebuilds, clean fallback to the CPU renderer on any stage failure, and `gpu` vs.
+//! `auto` handling of software renderers. Skips unless `AZ_REQUIRE_GLES` is set when OpenGL ES is absent.
 
 use std::{cell::RefCell, sync::Arc};
 
@@ -193,7 +188,7 @@ fn up(
 
 /// Draws the laid-out window on the GPU: the frame to WebRender, then the frame out. The picture, top row first.
 fn draw(gpu: &mut GlesGpu, window: &mut HeadlessWindow, surface: Surface) -> AzulPixmap {
-    // A frame the renderer built before this transaction does not count: its flag is cleared first.
+    // Clear prior frame-ready state before submitting the new frame.
     let _ = gpu.take_frame_ready();
     gpu_renderer::submit_full_frame(&mut window.common);
     // WebRender builds the frame on its own thread and says so through its notifier: the loop presents then.
@@ -293,7 +288,7 @@ fn a_lost_context_is_rebuilt_and_a_second_one_without_a_frame_falls_back() {
     assert!(ctx.common.renderer.is_some());
     assert!(!gpu.has_frame(), "the new renderer has built nothing yet");
 
-    // The window's keys named the old renderer: its registries were cleared and the next frame sends everything.
+    // Registries were cleared on context loss, so the next frame re-uploads all resources.
     let picture = draw(&mut gpu, &mut window, surface);
     assert_same_text_page("executor-rebuilt", &picture, &cpu_picture(&window.common, DPI), (80.0 * DPI) as u32);
 
@@ -311,8 +306,7 @@ fn a_lost_context_is_rebuilt_and_a_second_one_without_a_frame_falls_back() {
     assert!(line.contains("lost"), "{line}");
 }
 
-/// A failure made on purpose at each stage ends in the CPU renderer with that stage named and nothing left behind: no
-/// renderer in the window, no context, one diagnostic line and the contract line saying `cpu`.
+/// Verifies intentional failure at each stage falls back cleanly to the CPU renderer with no leftover GL state.
 #[test]
 fn a_failure_at_each_stage_falls_back_naming_it_and_leaves_nothing() {
     let test = "a_failure_at_each_stage_falls_back_naming_it_and_leaves_nothing";
@@ -352,7 +346,7 @@ fn a_failure_at_each_stage_falls_back_naming_it_and_leaves_nothing() {
             "{}",
             decision.render_line()
         );
-        // The path is over: nothing more is asked of the machine.
+        // Subsequent presents remain no-ops after fallback.
         assert_eq!(gpu.present(&mut ctx), Outcome::Gpu);
         assert!(ctx.common.renderer.is_none());
     }
@@ -390,7 +384,7 @@ fn a_heavy_trim_without_a_surface_gives_the_gpu_memory_back_and_the_next_surface
     assert_eq!(gpu.shutdown(&mut ctx), Outcome::Gpu);
 }
 
-/// Closing the window leaves nothing: the surface, then the renderer, then the context.
+/// Verifies shutdown tears down surface, renderer, and context cleanly.
 #[test]
 fn shutdown_leaves_nothing_of_the_gpu_path() {
     let test = "shutdown_leaves_nothing_of_the_gpu_path";
@@ -405,7 +399,7 @@ fn shutdown_leaves_nothing_of_the_gpu_path() {
     assert_eq!(gpu.phase(), Phase::Closed);
     assert!(!gpu.has_context());
     assert!(ctx.common.renderer.is_none() && ctx.common.render_api.is_none());
-    // Nothing more happens to a closed path.
+    // Subsequent operations on a closed executor are no-ops.
     assert_eq!(gpu.present(&mut ctx), Outcome::Gpu);
 }
 

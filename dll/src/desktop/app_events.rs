@@ -1,29 +1,12 @@
-//! The app-level event collector: tray menu clicks, plain tray clicks and
-//! native-notification events, taken out of their mailboxes in ONE place and
-//! run against ONE window picked by ONE rule. (Global-hotkey presses belong
-//! to the window that declared them: the App's hotkey manager routes those,
+//! Unified app-level event collector for tray menu clicks, tray icon events,
+//! and native-notification events. (Global hotkeys are routed per-window by
 //! `desktop::global_hotkey::pump_*`.)
 //!
-//! # Why one collector
-//!
-//! The three sources are the same shape - an OS callback that cannot hold a
-//! `CallbackInfo` parks something in a process-wide mailbox, and the run
-//! loop runs the app's callback later through `invoke_menu_callback` - but
-//! each run loop used to pump them one by one, in different places:
-//!
-//! * the macOS manual loop pumped the tray only at the TOP of an iteration, so a pick handled
-//!   inside that iteration's `sendEvent:` waited for the NEXT event;
-//! * the Win32 loop never pumped the tray at all;
-//! * nothing drained the tray EVENT mailbox, so a click on the icon (anything without a menu
-//!   callback of its own) never reached the app;
-//! * each source picked "the first window" of the platform registry: pointer order on macOS, a
-//!   `HashMap` on Linux, `HWND` order on Windows.
-//!
-//! Now every loop calls its platform's `deliver_to_*_windows` (or
-//! [`deliver_to`] with the tray-only stub), which services the sources
-//! (`loop_waker::service_sources`), collects every mailbox, and runs the
-//! lot against the window `azul_layout::managers::app_target` picks: the
-//! most recently focused window, else the oldest.
+//! Run loops call their platform's `deliver_to_*_windows` (or [`deliver_to`]),
+//! which services sources (`loop_waker::service_sources`), drains all
+//! process-wide mailboxes, and dispatches via `invoke_menu_callback` against
+//! the window chosen by `azul_layout::managers::app_target` (most recently
+//! focused, else oldest).
 
 use azul_core::{events::ProcessEventResult, menu::CoreMenuCallback};
 use azul_layout::managers::{
@@ -169,16 +152,12 @@ fn candidate<K: Copy>(key: K, common: &CommonWindowState) -> AppTargetCandidate<
     }
 }
 
-/// Collected events had nowhere to run. Notification deliveries are parked
-/// (`notifications::defer_deliveries`) - the tap that launches an app arrives
-/// before its first window - and the next pump that has a window runs them.
-/// The rest is said, not silent: a dropped callback is indistinguishable from
-/// a broken one otherwise.
+/// Logs undeliverable events when no window exists. Notification deliveries
+/// are deferred (`notifications::defer_deliveries`) until a window is created
+/// so launch-time taps are not lost.
 fn report_undelivered(events: AppEvents) {
-    // A rice reload with no window to rebuild needs nothing: a window built
-    // later styles with the rice as it stands then.
-    // A debug request with no window has no poll to re-arm either: the
-    // window created later registers its own, busy from the start.
+    // A rice reload or debug request with no open window is a no-op; newly created
+    // windows pick up the active rice config and register their own debug poll.
     let AppEvents {
         tray_menu,
         tray,
@@ -251,18 +230,11 @@ pub(crate) fn deliver_to_win32_windows() {
     }
 }
 
-/// X11 / Wayland: at the top of every loop iteration. The loops park on the
-/// sources' descriptors (`loop_waker::wait_fds`), so this runs as soon as
-/// one of them has something.
+/// X11 / Wayland collector run at the top of each loop iteration after `wait_fds`.
 ///
-/// A click on a notification also raises the window the events run
-/// against: the freedesktop server sends an `ActivationToken` just before
-/// the click's `ActionInvoked`, and on Wayland spending that token
-/// (`xdg_activation_v1.activate`) is the only way an app may take focus for
-/// a click that carries no input serial. It is taken right after the
-/// collection - which dispatched the D-Bus signals that bring it - also when
-/// the click has no callback to run, and never left behind for the next,
-/// unrelated delivery. X11 drops it (a startup id there).
+/// Consumes any `ActivationToken` emitted before a notification click's
+/// `ActionInvoked` D-Bus signal and applies `xdg_activation_v1.activate` on
+/// Wayland so focus raises without an input serial (dropped on X11).
 #[cfg(az_x11)]
 pub(crate) fn deliver_to_linux_windows() {
     use crate::desktop::shell2::linux::{registry, LinuxWindow};

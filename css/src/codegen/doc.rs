@@ -1,11 +1,8 @@
-//! A tiny layout model shared by the printers.
+//! Minimal width-independent layout tree ([`Doc`]) shared by codegen printers.
 //!
-//! Printers build a [`Doc`] tree; [`render`] lays it out. The layout rule is
-//! deliberately width-independent so the output is predictable (and golden
-//! files are reviewable by hand): a [`Doc::List`] is either flat
-//! (`open item, item close`) or `broken` (one item per line, indented one
-//! level). The printers break a list exactly when the IR node is "tall"
-//! (see [`super::lang::is_tall`]): it is a non-empty `Vec` or contains one.
+//! [`render`] formats each [`Doc::List`] either flat on one line or broken with
+//! one item per indented line, controlled explicitly by the printer via
+//! [`super::lang::is_tall`] so golden outputs stay deterministic.
 
 use alloc::{string::String, vec::Vec};
 

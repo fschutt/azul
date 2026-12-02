@@ -433,9 +433,9 @@
     box-sizing: border-box;
 }
 
-/* Smooth Scrolling */
+/* Instant Scrolling */
 html {
-    scroll-behavior: smooth;
+    scroll-behavior: auto;
     /* No text auto-sizing. Mobile WebKit (iOS/iPadOS Safari) and Chrome on
        Android inflate the text of any block they judge too wide to read
        after zooming, PER BLOCK — so in one <pre> the two long command lines
@@ -3480,6 +3480,114 @@ pre[class*="language-"] code {
 }
 .fl-lamp:hover svg {
     transform: rotate(-14deg) scale(1.06);
+}
+
+/* ==========================================================================
+   LANGUAGE PICKER WIDGET (shared across ui.html landing and api.html docs)
+   ========================================================================== */
+.tab-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    margin-bottom: 12px;
+}
+.lang-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: stretch;
+}
+.lang-grid button,
+.lang-tab-dropdown .dialect-select,
+.tab-bar select {
+    height: 27px;
+    line-height: 25px;
+    padding: 0 12px;
+    box-sizing: border-box;
+    border: 1px solid var(--fl-bd2);
+    background: linear-gradient(var(--fl-rT), var(--fl-rB));
+    color: var(--fl-soft1);
+    cursor: pointer;
+    font-family: var(--font-caps);
+    font-size: 16px;
+    font-weight: 700;
+    font-variant: all-small-caps;
+    letter-spacing: 0.06em;
+    border-radius: var(--fl-r);
+    box-shadow: var(--fl-lip);
+}
+.lang-grid button:hover:not(.active) {
+    color: var(--fl-ink);
+    background: linear-gradient(var(--fl-hT), var(--fl-hB));
+    border-color: var(--fl-bd3);
+}
+.lang-grid button.active {
+    background:
+        var(--fl-gem-sunken) padding-box,
+        var(--fl-leaf-a) border-box,
+        var(--fl-leaf-b) border-box;
+    border-color: transparent;
+    color: var(--fl-on-acc);
+    box-shadow: inset 0 3px 7px rgba(0, 0, 0, 0.5), inset 0 -1px 0 rgba(255, 255, 255, 0.1);
+    text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
+}
+.lang-tab-dropdown { display: inline-flex; align-items: center; position: relative; }
+.lang-tab-dropdown .dialect-select,
+.tab-bar select {
+    appearance: none;
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    height: 27px;
+    min-height: 0;
+    line-height: 25px;
+    padding: 0 26px 0 12px;
+    margin: 0;
+    box-sizing: border-box;
+    vertical-align: middle;
+    border-radius: var(--fl-r);
+    text-align: left;
+    text-indent: 0;
+    text-shadow: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background-image:
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='5'%3E%3Cpath d='M0 0l4.5 5L9 0z' fill='%23827F76'/%3E%3C/svg%3E"),
+        linear-gradient(var(--fl-rT), var(--fl-rB));
+    background-repeat: no-repeat, repeat;
+    background-position: right 9px center, 0 0;
+    background-size: 9px 5px, auto;
+    font: inherit;
+    font-family: var(--font-caps);
+    font-size: 16px;
+    font-weight: 700;
+    font-variant: all-small-caps;
+    letter-spacing: 0.06em;
+    text-indent: 0;
+    text-transform: none;
+    color: var(--fl-soft1);
+    outline-offset: 2px;
+}
+.lang-tab-dropdown .dialect-select::-ms-expand,
+.tab-bar select::-ms-expand { display: none; }
+.lang-tab-dropdown .dialect-select option,
+.tab-bar select option {
+    font: 400 14px var(--font-serif);
+    color: var(--fl-ink);
+    background: var(--fl-sur);
+}
+.lang-tab-dropdown.active .dialect-select {
+    color: var(--fl-on-acc);
+    border-color: transparent;
+    box-shadow: inset 0 3px 7px rgba(0, 0, 0, 0.5), inset 0 -1px 0 rgba(255, 255, 255, 0.1);
+    text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
+    background-image:
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='5'%3E%3Cpath d='M0 0l4.5 5L9 0z' fill='%23F4F2EA'/%3E%3C/svg%3E"),
+        var(--fl-gem-sunken),
+        var(--fl-leaf-a),
+        var(--fl-leaf-b);
+    background-clip: padding-box, padding-box, border-box, border-box;
 }
 
 /* ==========================================================================

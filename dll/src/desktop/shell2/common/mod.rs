@@ -1,16 +1,5 @@
-//! Common platform-agnostic code shared by all shell2 platform backends
-//! (macOS, Linux/Wayland, Linux/X11, Windows).
-//!
-//! # Submodules
-//!
-//! - **accessibility** — cross-platform accessibility action queue (headless / iOS / Android)
-//! - **compositor** — GPU/software compositor selection and rendering context
-//! - **cpu_compositor** — CPU-only fallback compositor
-//! - **dlopen** — Runtime dynamic library loading
-//! - **error** — Error types for compositor, dlopen, and window operations
-//! - **debug_server** — Built-in debug/inspector server
-//! - **event** — Window event handling and hit-testing
-//! - **layout** — Layout generation and incremental relayout
+//! Platform-agnostic shell2 abstractions shared across desktop and mobile backends
+//! (compositors, dynamic loading, event handling, layout, and window lifecycle).
 
 pub mod compositor;
 pub mod cpu_compositor;
@@ -42,9 +31,7 @@ pub mod gpu_renderer;
 /// How often a window presents while it is drawn continuously and how long the draw takes, measured inside the
 /// engine: the lines the phone QA reads for the frame times of a scroll.
 pub mod frame_stats;
-/// What happens to a phone's GL context, surface and renderer when the surface goes, the context is lost, the
-/// app goes to the background or the system wants memory back: a pure reducer both phone shells follow (the
-/// platform's executor performs its actions), tested against a fake platform that enforces the platforms' rules.
+/// Pure state reducer for mobile GL context, surface, and renderer lifecycle.
 pub mod gpu_lifecycle;
 /// Which renderer a phone window gets: `AZ_BACKEND` and `hw_accel`, what the GPU bring-up said stage by
 /// stage, the one decision, the failure plan of a test run (`AZ_GPU_FAIL`) and the one line the QA harness reads.
@@ -65,14 +52,11 @@ pub mod debug_server;
 #[cfg(feature = "e2e-test")]
 pub mod e2e_test;
 pub mod event;
-/// What the first frame of a window owes layout: none where the constructor ran one (the startup timeline
-/// counted a second one on macOS), the one pure decision, unit-tested.
+/// First-frame layout gate (skips redundant layout when the constructor already ran one).
 pub mod first_frame;
-/// When a vsync-driven frame pump runs (the macOS display link): the one
-/// pure decision, unit-tested.
+/// Vsync-driven frame pump decision helper (macOS display link).
 pub mod frame_pacer;
-/// Whether a pass of the GPU path waits for the renderer's threads after its
-/// send (audit A4-31): the one pure decision, unit-tested.
+/// GPU-path synchronization decision (whether to wait for renderer threads after send).
 pub mod frame_schedule;
 /// The decisions of the iOS shell that need no UIKit (safe-area insets, the keyboard's cover, the
 /// names of its Objective-C classes, the pieces of a log line), so a host can test them.
@@ -80,14 +64,12 @@ pub mod ios_display;
 /// The engine's `DisplayFeatures` of an iOS display (the answer of `ios_display` in the shapes of the layout window), host-tested.
 pub mod ios_display_features;
 pub mod ios_logic;
-/// The SystemConfiguration symbols iOS marks unavailable that the iroh dependencies still reference (E63): the table the iOS shim defines.
+/// iOS shim defining `SystemConfiguration` symbols marked unavailable on iOS for `iroh` deps.
 pub mod ios_system_configuration;
 pub mod layout;
-/// The runtime gate for every `log_*!` macro, plus RAII enter/exit spans.
-/// Logging is gated here by atomics — never by a cargo feature.
+/// Runtime atomic gate for `log_*!` macros and RAII trace spans (never feature-gated).
 pub mod log_gate;
-/// A top-level window owned by the window that opened it: above it, minimised and
-/// closed with it.
+/// Top-level window owned by another window (stays above, minimizes, and closes with its owner).
 pub mod owned_window;
 /// Ending the process from a thread that is not the UI thread: the worker
 /// asks, the run loop exits with everything else stopped.
@@ -114,8 +96,7 @@ pub mod webview;
 pub mod x11_host;
 
 // Re-exports for convenience
-/// Re-exported from `azul_core::window` — the list moved there so the
-/// headless E2E runner shares the exact resize decision the shells make.
+/// Re-exported from `azul_core::window` so shells and the headless runner share breakpoints.
 pub use azul_core::window::CSS_BREAKPOINTS;
 pub use compositor::{
     check_gpu_blacklist, AzBackend, Compositor, CompositorMode, GpuCheckResult, GpuInfo,
@@ -128,26 +109,12 @@ pub use event::{CommonWindowState, HitTestNode, PlatformWindow};
 pub use layout::{generate_frame, regenerate_layout};
 use azul_css::system::DarkLightMode;
 
-/// Seed the window's opaque canvas colour at CREATION time.
+/// Seed the initial opaque window background color from the resolved app/window theme mode.
 ///
-/// An explicit `background_color` wins and is left alone - it is the app's.
-/// Otherwise the window starts on the background its MODE derives
-/// ([`mode_background`]), for the mode it will show: the one
-/// [`event::initial_window_theme`] resolves - the decision
-/// `CommonWindowState::new` makes a moment later - so a window opened under a
-/// dark app / `AZ_THEME` pin on a light desktop starts dark. (It used to pick
-/// by the DESKTOP's theme and start on the desktop's canvas.)
-///
-/// `app_mode` is the app's mode as its [`app_shared::AppShared`] holds it.
-///
-/// Only applies to an `Opaque` window - a material (blur/acrylic/mica) is
-/// composited by the platform and must keep `background_color` unset so the
-/// renderer clears to transparent and the material shows through.
-///
-/// The per-mode pair is kept (rather than collapsed here) so a mode change
-/// while the window is open can re-derive:
-/// `CommonWindowState::move_mode_background` moves a background seeded
-/// here with the mode, and leaves one the app set where it is.
+/// Leaves explicit `background_color` values and non-`Opaque` (material/blur) windows untouched
+/// so the renderer clears to transparent. Derives from [`event::initial_window_theme`] via
+/// [`mode_background`] so [`CommonWindowState::move_mode_background`] can update seeded colors
+/// on mode changes.
 pub fn resolve_initial_background_color(
     options: &mut azul_layout::window_state::WindowCreateOptions,
     system_style: &azul_css::system::SystemStyle,
@@ -176,10 +143,8 @@ pub fn resolve_initial_background_color(
 
 pub use azul_layout::window_background::{mode_background, window_clear_color};
 
-/// `window_id`, or the first free `<window_id>-2`, `-3`, ... where `taken` says another open
-/// window has it. The debug server reaches a window by its id, and every popup is
-/// `azul-transient`, every menu `azul-menu`: a dialog's popover or a submenu under the same id as
-/// the window beside it could not be reached at all.
+/// Return `window_id` if free, or the first unused `<window_id>-2`, `-3`, ... according to `taken`.
+/// Prevents debug-server ID collisions across popups (`azul-transient`) and menus (`azul-menu`).
 #[must_use]
 pub fn free_window_id(window_id: &str, taken: impl Fn(&str) -> bool) -> String {
     if !taken(window_id) {
@@ -195,9 +160,7 @@ pub fn free_window_id(window_id: &str, taken: impl Fn(&str) -> bool) -> String {
 mod window_id_tests {
     use super::free_window_id;
 
-    /// The debug server reaches a window by its id: a window opened under an id an open window
-    /// has already (every popup is `azul-transient`, every menu `azul-menu`) takes the first
-    /// free `-2`, `-3`, ..., and a free id stays as it is.
+    /// Verifies unique `-2`, `-3`, ... suffix allocation when a window ID is already taken.
     #[test]
     fn a_window_under_a_taken_id_takes_the_first_free_number() {
         let open = ["azul-window", "azul-transient", "azul-transient-2"];

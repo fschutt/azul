@@ -1,10 +1,7 @@
-//! What counts as a user gesture, for the one place that cares: a permission that may ask the
-//! user (the location prompt a probe node's Subscribe starts) goes out only after one
-//! (`PermissionManager::admit`), so nothing asks at launch.
+//! Detects user input gestures between two window states for `PermissionManager::admit` gating.
 //!
-//! Read off the window state of two passes, so every backend gets it without its own wiring: a
-//! mouse button that went up (a click is over), a finger that lifted, a key that went down.
-//! Moving the mouse, scrolling, hovering, resizing, focusing or a timer are no gesture.
+//! Returns `true` on mouse button release, finger lift, or key press; pointer motion, scroll,
+//! hover, resize, focus, and timers do not count.
 
 use azul_layout::window_state::FullWindowState;
 

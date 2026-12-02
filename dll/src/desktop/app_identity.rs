@@ -1,25 +1,13 @@
-//! The app's identity - ONE value every shell asks for, instead of each
-//! deriving the app's name from the executable on its own.
+//! Process-wide application identity shared across desktop shells and OS services.
 //!
-//! `current()` reads the process once and hands everything that may name
-//! the app to one pure rule (`wire::AppIdentity::resolve`): what the
-//! platform DECLARED, where it declares something, wins; else the app's own
-//! `AppConfig::app_id` ([`declare`]); else the executable's name. Each OS
-//! service then takes its own form of the same identity
-//! (`azul_layout::managers::notification::wire::AppIdentity`):
+//! [`current`] resolves the identity once via `AppIdentity::resolve` in priority order:
+//! platform-declared ID (macOS/iOS `CFBundleIdentifier`, Flatpak `FLATPAK_ID`, Android package),
+//! `AppConfig::app_id` ([`declare`]), then the executable name.
 //!
-//! | who | reads |
-//! |---|---|
-//! | Windows toasts | `windows_aumid()` (the AUMID registered under HKCU, and the COM activator's key), `display_name()` |
-//! | freedesktop notifications | `desktop_entry()` (the `desktop-entry` hint), `display_name()` (`app_name`) |
-//! | Wayland windows | `desktop_entry()` (the default `app_id`; a window's `wayland_app_id` overrides it) |
-//! | X11 windows | `desktop_entry()` (the default `WM_CLASS` instance) |
-//! | `azul-doc bundle macos` | `apple_bundle_id()` of the binary it bundles (its default `CFBundleIdentifier`, unless the crate's `[package.metadata.bundle] identifier` names one) |
-//!
-//! What the platforms declare: a macOS / iOS app bundle its `CFBundleIdentifier`, a Flatpak
-//! sandbox `FLATPAK_ID`, an Android process its package. There the app's `app_id` only
-//! produces a warning when it names another app; on Windows and on Linux outside Flatpak it
-//! is the id.
+//! Consumers read platform-specific views of `azul_layout::managers::notification::wire::AppIdentity`:
+//! - Windows toasts: `windows_aumid()` (HKCU AUMID and COM activator key) and `display_name()`
+//! - Freedesktop notifications / Wayland / X11: `desktop_entry()` and `display_name()`
+//! - `azul-doc bundle macos`: `apple_bundle_id()` (default `CFBundleIdentifier` unless overridden)
 
 use std::sync::OnceLock;
 
@@ -30,14 +18,10 @@ static DECLARED: OnceLock<String> = OnceLock::new();
 /// The identity, resolved at the first [`current`] call.
 static IDENTITY: OnceLock<AppIdentity> = OnceLock::new();
 
-/// Declare the app's own id, `AppConfig::app_id` (empty = none). Called by
-/// `App::create`, the one place every run path passes through before any
-/// window, launch hook or notification reads the identity.
+/// Declares `AppConfig::app_id` (empty means unset). Called by `App::create`.
 ///
-/// The identity is resolved right away, so a conflict with the platform's
-/// declaration is logged at startup. A process has ONE identity - its
-/// registry keys, activator and window classes are already out - so a
-/// second, different declaration (a second `App`) is logged and ignored.
+/// Resolves the process identity immediately and warns if it conflicts with the platform
+/// declaration or if a later `App` tries to declare a different ID.
 pub fn declare(app_id: &str) {
     let app_id = app_id.trim();
     if app_id.is_empty() {
@@ -100,9 +84,9 @@ fn platform_app_id() -> Option<PlatformAppId> {
         .map(PlatformAppId::Flatpak)
 }
 
-/// The package: an Android app process is named after it (`current_exe` is
-/// the zygote's `app_process`, which names nothing). A secondary process is
-/// `<package>:<name>`.
+/// Android package name from `/proc/self/cmdline` (`current_exe` points to `app_process`).
+///
+/// Secondary processes use `<package>:<name>`, so this strips the suffix at `:`.
 #[cfg(target_os = "android")]
 fn platform_app_id() -> Option<PlatformAppId> {
     let cmdline = std::fs::read("/proc/self/cmdline").ok()?;
@@ -112,8 +96,7 @@ fn platform_app_id() -> Option<PlatformAppId> {
     (!package.is_empty()).then(|| PlatformAppId::AndroidPackage(package.to_string()))
 }
 
-/// Windows (an unpackaged exe declares nothing: the app's `app_id` names it)
-/// and everything else.
+/// Returns `None` on Windows (unpackaged executables have no platform-declared ID) and other targets.
 #[cfg(not(any(
     target_os = "macos",
     target_os = "ios",

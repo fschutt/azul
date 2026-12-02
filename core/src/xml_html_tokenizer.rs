@@ -1,14 +1,9 @@
-//! The lenient HTML tokenizer (`azul_core::xml::html`): the HTML Living Standard's
-//! tokenization (13.2.5) as a state machine, one method per state. It never fails: what the
-//! standard calls a parse error is read the way a browser reads it.
+//! Lenient HTML Living Standard (13.2.5) tokenizer (`azul_core::xml::html`).
 //!
-//! What it simplifies: a state that only reports a parse error is folded into its
-//! neighbour; script data's escape states (`<!--` inside a `<script>`) are not modelled (a
-//! script is raw text); character references are decoded per text run / attribute value
-//! ([`super::decode_character_references`], the same algorithm); text and attribute values
-//! hold their characters as the input rule has them (`azul_css::input_chars`: CR LF and a
-//! lone CR are a line feed, 13.2.3.5; NUL, the C0 controls XML cannot carry, U+FFFE and
-//! U+FFFF are U+FFFD).
+//! Error-only states fold into adjacent states, script data escape states are treated as raw text,
+//! character references are decoded per text run and attribute value, and input characters are
+//! normalized via `azul_css::input_chars` (`CR LF`/`CR` to `LF`; `NUL`, `U+FFFE`, `U+FFFF`, and
+//! disallowed C0 controls to `U+FFFD`).
 
 use alloc::{
     borrow::Cow,
@@ -20,9 +15,8 @@ use super::{clean_text, is_html_space, CharRefMode};
 
 /// How the tokenizer reads what follows a start tag.
 ///
-/// The TREE CONSTRUCTION decides it (13.2.6.2, the generic raw text and RCDATA element parsing algorithms - an SVG
-/// `<style>` is markup, an HTML one is not) and hands it to
-/// [`HtmlTokenizer::set_text_mode`].
+/// Driven by tree construction (HTML 13.2.6.2 generic raw text and RCDATA algorithms; e.g. SVG
+/// `<style>` stays markup while HTML `<style>` is raw text) via [`HtmlTokenizer::set_text_mode`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextMode {
     /// Markup (13.2.5.1 "data state").
@@ -63,13 +57,11 @@ pub enum HtmlToken<'a> {
     },
     /// `</name>`, the name lower-cased (its attributes are read and dropped).
     EndTag { name: String },
-    /// Text: its character references decoded (the raw text of a `<style>`
-    /// or a `<script>` as written), its characters as the input rule has
-    /// them (CR LF as LF, a stray control as U+FFFD).
+    /// Decoded text run (raw text for `<style>`/`<script>`, with `CR LF`/`CR` normalized to
+    /// `LF` and disallowed controls replaced with `U+FFFD`).
     Text(Cow<'a, str>),
-    /// `<!-- .. -->`: the text between the markers; also a bogus comment (`<!x>`,
-    /// `<?x>`, `</ x>`, Word's `<![if ...]>`, a CDATA section outside SVG / `MathML`): its
-    /// text up to the `>`.
+    /// Comment content between `<!--` and `-->`, or text up to `>` for bogus comments (`<!x>`,
+    /// `<?x>`, `</ x>`, `<![if ...]>`) and non-foreign CDATA sections.
     Comment(&'a str),
     /// `<![CDATA[ .. ]]>` in SVG / `MathML` ([`HtmlTokenizer::set_cdata_allowed`]): its
     /// text.
@@ -123,7 +115,7 @@ enum State {
     CdataSection,
 }
 
-/// What a state's method did.
+/// Outcome of advancing a tokenizer state by one step.
 enum Next<'a> {
     /// A token is complete (the method has set the next state).
     Token(HtmlToken<'a>),
@@ -142,7 +134,7 @@ struct Tag {
     self_closing: bool,
     /// The name of the attribute being read.
     attribute: String,
-    /// Where the value being read starts.
+    /// Byte offset where the current attribute value starts.
     value_start: usize,
 }
 
@@ -184,8 +176,8 @@ fn text_run_len(rest: &str) -> usize {
     rest.len()
 }
 
-/// Where the raw text in `rest` ends: at the "appropriate end tag" (13.2.5.11): `</name`
-/// (in any case) followed by white space, `/` or `>`; else at the end.
+/// Byte offset where raw text in `rest` ends (at `</name` followed by whitespace, `/`, or `>`,
+/// or end of input).
 fn raw_text_end(rest: &str, name: &str) -> usize {
     let bytes = rest.as_bytes();
     let n = name.len();
@@ -224,10 +216,8 @@ fn skip_space(s: &str) -> &str {
     s.trim_start_matches(['\t', '\n', '\u{C}', '\r', ' '])
 }
 
-/// A doctype's identifier at the start of `s` (after its keyword and white space): the
-/// quoted text and what follows its closing quote; `Err` with what was read when the quote
-/// is missing (13.2.5.57 "missing-quote-before-doctype-public-identifier") or not closed
-/// before the `>` (13.2.5.59 "abrupt-doctype-public-identifier") - quirks.
+/// Parses a quoted doctype identifier at the start of `s`, returning `(value, rest)` or `Err`
+/// with the consumed text if the opening or closing quote is missing (triggers quirks).
 fn doctype_identifier(s: &str) -> Result<(String, &str), String> {
     let s = skip_space(s);
     let Some(&quote) = s.as_bytes().first().filter(|q| matches!(**q, b'"' | b'\'')) else {
@@ -302,19 +292,17 @@ fn parse_doctype(text: &str, eof: bool) -> Doctype {
     doctype
 }
 
-/// The lenient HTML tokenizer: an iterator of [`HtmlToken`]s that never fails.
+/// Lenient, infallible HTML tokenizer yielding [`HtmlToken`] values.
 ///
-/// The tree construction drives it, as in the standard: after a start tag it sets the
-/// [`TextMode`] the element's content is read in ([`Self::set_text_mode`]; on its own the
-/// tokenizer reads every element's content as markup), and allows CDATA sections inside
-/// SVG / `MathML` ([`Self::set_cdata_allowed`]). A tag cut off by the end of the input is
-/// dropped, as a browser drops it.
+/// Driven by the tree builder via [`Self::set_text_mode`] (defaults to markup) and
+/// [`Self::set_cdata_allowed`] (for SVG/MathML CDATA sections). Unclosed trailing tags at EOF
+/// are dropped.
 #[derive(Debug, Clone)]
 pub struct HtmlTokenizer<'a> {
     src: &'a str,
     pos: usize,
     state: State,
-    /// Where a bogus comment's text starts.
+    /// Byte offset where the current bogus comment's text starts.
     start: usize,
     tag: Tag,
     cdata_allowed: bool,
@@ -371,7 +359,7 @@ impl<'a> HtmlTokenizer<'a> {
         })
     }
 
-    // ---- the states ----
+    // Tokenizer state handlers
 
     /// 13.2.5.1: text up to the next `<` that starts markup.
     fn data(&mut self) -> Next<'a> {
@@ -484,7 +472,7 @@ impl<'a> HtmlTokenizer<'a> {
                 self.state = State::TagName;
             }
             Some(b'>') => {
-                // "missing-end-tag-name": `</>` is nothing.
+                // "missing-end-tag-name": ignore empty `</>` end tag.
                 self.pos += 1;
                 self.state = State::Data;
             }
@@ -710,7 +698,7 @@ impl<'a> HtmlTokenizer<'a> {
                 self.emit_tag()
             }
             Some(_) => {
-                // "unexpected-solidus-in-tag": the `/` is nothing.
+                // "unexpected-solidus-in-tag": ignore stray `/` before attribute name.
                 self.state = State::BeforeAttributeName;
                 Next::Continue
             }

@@ -66,10 +66,8 @@ fn every_css_property_is_in_the_families_case() {
 
 #[test]
 fn every_keyword_of_the_regions_and_exclusions_properties_lowers_to_its_variant() {
-    // CSS Regions 1 and CSS Exclusions 1. The `families` case writes one value of each of
-    // these properties; here EVERY keyword goes through the parser, the lowering and the
-    // Rust printer, so a variant the lowering forgets, or a keyword the parser stops
-    // reading, fails here and not in a language nobody looked at.
+    // CSS Regions 1 and CSS Exclusions 1: test every keyword through parser,
+    // lowering, and Rust printer (beyond the single representative in `FAMILIES`).
     const KEYWORDS: &[(&str, &str, &str)] = &[
         ("wrap-flow", "auto", "WrapFlow::Auto"),
         ("wrap-flow", "both", "WrapFlow::Both"),
@@ -627,11 +625,9 @@ fn dom_outputs() -> Vec<(String, String, String)> {
 
 #[test]
 fn every_dom_printer_defines_each_component_once_and_calls_it() {
-    // `render_card` calls `render_badge(tag)`: in any casing a language
-    // gives its functions (render_badge, renderBadge, RenderBadge,
-    // render-badge, Render_Badge), the badge's function is written once and
-    // called once. The badge's own markup (its class "badge") is written
-    // once: nothing is inlined into the card.
+    // `render_card` calls `render_badge(tag)`: across language casing styles,
+    // the badge function is defined once and called once, and its markup
+    // (class "badge") is not inlined into the card.
     for backend in all_backends().into_iter().filter(|b| b.exports_dom()) {
         let src = backend.emit_module(&codegen_cases::dom_components_module());
         let folded: String = src

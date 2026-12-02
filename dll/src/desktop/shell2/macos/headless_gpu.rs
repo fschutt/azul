@@ -1,11 +1,7 @@
-//! GPU frames without a window, for tests.
+//! Headless CGL offscreen GPU test harness.
 //!
-//! A CGL context with no drawable renders the real GPU frame pipeline - the
-//! layout's display list, `generate_frame`, WebRender - into an offscreen
-//! framebuffer, and the pixels are read back. The CPU renderer draws the same
-//! display list, so a test can hold the two backends to the same picture. A
-//! machine where no OpenGL context can be made (a CI runner without a GPU)
-//! gets `None`, and the tests that need one pass without checking anything.
+//! Renders display lists through WebRender into an offscreen framebuffer without a window and reads
+//! back pixels for CPU-vs-GPU parity and retained-list tests (returns `None` on machines without OpenGL).
 
 use std::{
     ffi::c_void,
@@ -49,22 +45,8 @@ extern "C" {
     fn CGLSetCurrentContext(ctx: *mut c_void) -> i32;
 }
 
-/// The turn of ONE test with the real renderer, in the whole test process. What the renderer
-/// did is counted for the process (`webrender::azul_counters`: tiles drawn, draw calls,
-/// uploads), and a test reads those counts around its own frames: with a second test drawing
-/// at the same time a count can only be too high. A test that took the smallest of five
-/// counts for that reason (`a_zoom_step_of_a_view_draws_no_tile_again_and_the_settle_draws_them_once`)
-/// was red in every parallel run of the suite once a neighbour drew during all five of its
-/// steps ("every step of the zoom drew tiles again: [1, 2, 1, 2, 1]"; alone, and in the
-/// suite on one thread, green). So the tests that draw with the real renderer run one after
-/// the other: every one of them makes an [`OffscreenContext`], and the context holds the
-/// turn for as long as it lives. This module is test code only (`cfg(test)` where it is
-/// declared): the lock does not exist in a product build.
-///
-/// Per thread the turn is taken once, however many contexts the thread makes while it has
-/// it (a second lock of a plain mutex on the same thread would wait for ever), and given
-/// back when its last context is gone. A poisoned lock (a test that panicked with the
-/// turn) is taken as it is.
+/// Process-wide re-entrant lock serializing offscreen GPU tests that inspect global `webrender::azul_counters`
+/// (held across each thread's active [`OffscreenContext`] instances; only compiled under `cfg(test)`).
 struct RendererTurn;
 
 static RENDERER_TURN: Mutex<()> = Mutex::new(());
@@ -163,8 +145,7 @@ impl Drop for OffscreenContext {
     }
 }
 
-/// A colour and a depth buffer WebRender draws into: it takes the
-/// framebuffer bound when a frame begins as its own.
+/// Color and depth buffer pair bound as WebRender's offscreen render target.
 struct Framebuffer {
     gl: Rc<GenericGlContext>,
     fbo: u32,
@@ -329,14 +310,8 @@ pub(crate) fn draw_both(dom: Dom, width: f32, height: f32, dpi: f32) -> Option<F
     })
 }
 
-/// `dom()` drawn with its MATERIALS on the GPU, as a GPU window draws them:
-/// the window is marked hardware (its background image callbacks run only in
-/// the GL frame path, with this context), so the material shader draws every
-/// `builtin(<material>)` background into a GL texture WebRender shows. The
-/// CPU frame comes from a second window laid out the same way without GL,
-/// whose materials the CPU shader draws. Also answers whether the GPU
-/// window's display list holds GL textures (the material shader ran). `None`
-/// without an OpenGL context.
+/// Renders `dom()` with `builtin(<material>)` backgrounds on both the hardware GPU path and the CPU
+/// shader path, returning `(gpu_frame, cpu_frame, has_gl_textures)` or `None` without OpenGL.
 pub(crate) fn draw_gpu_materials(
     dom: impl Fn() -> Dom,
     width: f32,
@@ -469,10 +444,7 @@ pub(crate) fn draw_gpu_materials(
     ))
 }
 
-/// The GL state a renderer sets up and expects to find again after the
-/// frame's content step drew the materials: the enables a draw touches, the
-/// active texture unit and the texture on each unit the material shader
-/// samples, the framebuffer and the program.
+/// GL state snapshot (enables, active texture unit, bound textures, framebuffer, program) sampled around material draws.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GlStateProbe {
     /// Whether blending is on.
@@ -518,11 +490,8 @@ impl GlStateProbe {
     }
 }
 
-/// `dom()`'s materials drawn through the frame's content step
-/// (`LayoutWindow::prepare_frame_gl`) in a context whose state a renderer set
-/// up - blending and the scissor on, a texture on every unit the material
-/// shader samples, unit 2 active: the state before and after, and whether the
-/// material shader runs here. `None` without OpenGL.
+/// Runs `LayoutWindow::prepare_frame_gl` on `dom()` with pre-populated GL state (blending, scissor,
+/// texture bindings) and returns the state before and after, or `None` without OpenGL.
 #[cfg(feature = "materials")]
 pub(crate) fn gl_state_around_materials(
     dom: impl Fn() -> Dom,
@@ -598,12 +567,8 @@ pub(crate) fn largest_difference(
     worst
 }
 
-/// How many pixels of the device-pixel box `(x, y, w, h)` differ between the
-/// two frames by more than `by` in some channel, and the largest difference
-/// with where it is. A pixel of `a` that matches one of `b` at most one device
-/// pixel away is not counted: two rasterisers may put a long curved edge
-/// half a pixel apart all along it, while a missing bar or block still
-/// differs inside. A count tells those from the antialiasing of an edge.
+/// Compares region `(x, y, w, h)` between `a` and `b` with a 1-pixel neighborhood tolerance for
+/// rasterizer edge differences, returning `(differing_pixels, max_channel_diff, max_diff_pos)`.
 pub(crate) fn pixels_differing(
     a: &AzulPixmap,
     b: &AzulPixmap,
@@ -655,10 +620,7 @@ mod document_shown_tests {
     use super::*;
     use crate::desktop::wr_translate2::renderer_shows_document;
 
-    /// WebRender builds a frame after the pass that sent its display list,
-    /// so a render shows a window's document only once a later update took
-    /// that frame in; before, the window shows its bare background, which
-    /// is what a new window must not be shown with.
+    /// Verifies WebRender draws the document only after the submitted display-list frame is processed.
     #[test]
     fn the_renderer_shows_a_document_only_once_its_frame_was_taken_in() {
         let Some(context) = OffscreenContext::new() else {
@@ -735,12 +697,7 @@ mod document_shown_tests {
     }
 }
 
-/// A window the GPU draws, frame after frame, without a window: the layout window
-/// (`window`) and WebRender, with every frame read back from the offscreen
-/// framebuffer. A test lays the window out, changes it the way the shells'
-/// events do, and asks for the next frame the way a shell does
-/// ([`Self::present`]) - which is how a retained display list, or a value that
-/// changed without one, is seen where it counts: in the pixels.
+/// Offscreen GPU test harness pairing a [`LayoutWindow`] with a WebRender instance across multi-frame presents.
 pub(crate) struct GpuSession {
     /// The layout window the frames are made from.
     pub(crate) window: LayoutWindow,
@@ -804,11 +761,8 @@ impl GpuSession {
             .ok()
     }
 
-    /// The next frame, the way a shell makes it: `display_list_was_rebuilt` is
-    /// `generate_frame`'s flag - the display lists are translated and sent (the
-    /// ones WebRender does not hold) - and without it the frame is "nothing was
-    /// rebuilt": only the property values, scroll offsets and images go across.
-    /// Returns what the GPU drew, top row first.
+    /// Submits the next frame (`display_list_was_rebuilt` controls whether display lists are translated
+    /// or only property values, scroll offsets, and images are updated) and reads back pixels top-down.
     pub(crate) fn present(&mut self, display_list_was_rebuilt: bool) -> Option<AzulPixmap> {
         // A notification still on its way from the last frame must not
         // be taken for this one's.
@@ -828,11 +782,8 @@ impl GpuSession {
         self.show()
     }
 
-    /// The next frame the way the shells make it when the layout was NOT
-    /// regenerated (`submit_lightweight_frame`, the pass X11, Wayland and Win32
-    /// share and macOS follows): the transaction asks for a frame only when
-    /// something on screen changed, and is dropped when nothing did. The outer
-    /// `None` is a harness failure; the inner is a pass that sent nothing.
+    /// Submits a lightweight non-layout frame (`submit_lightweight_frame`), returning `None` on
+    /// harness error or `Some(None)` if the transaction made no visual changes.
     pub(crate) fn present_lightweight(&mut self) -> Option<Option<AzulPixmap>> {
         std::thread::sleep(Duration::from_millis(30));
         *self.new_frame_ready.0.lock().ok()? = false;
@@ -908,14 +859,8 @@ pub(crate) fn red_box(frame: &AzulPixmap) -> Option<(u32, u32, u32, u32)> {
 
 #[cfg(test)]
 mod retained_list_tests {
-    //! What WebRender draws when a frame does not send a display list again. A
-    //! `VirtualView` is an iframe of its child DOM's own pipeline and WebRender
-    //! keeps a pipeline's list until another replaces it, so a restyle of the
-    //! host (a hover, the caret) sends the host's list alone and the child's
-    //! rows must still be drawn; and a `transform` written to a node the list
-    //! binds is a property value that reaches the frame with no list at all.
-    //! Checked in the pixels of the real GPU pipeline, offscreen: a machine
-    //! without an OpenGL context passes without checking anything.
+    //! Offscreen GPU tests for retained display lists: `VirtualView` pipeline caching across host
+    //! restyles and property-only `transform` updates without resending display lists (skips if no GL context).
 
     use azul_core::{
         callbacks::{VirtualViewCallback, VirtualViewCallbackInfo, VirtualViewReturn},
@@ -994,12 +939,7 @@ mod retained_list_tests {
         assert_eq!(pixel(&first, 100, 47)[..3], [0, 0, 255], "its second row");
         assert_eq!(pixel(&first, 100, 10)[..3], [0x88, 0x88, 0x88], "the bar over it");
 
-        // The host restyles (the bar turns dark): the host's list is another one, the
-        // view's is the one WebRender holds. (A3-window-15: the bar's run is painted into
-        // the list the host has and the write is a repaint, where it was a build of the
-        // host's whole list and the tier `RebuildDisplayList`. The patched list is still
-        // another allocation than the one the renderer holds - a list only the renderer's
-        // weak reference shares moves when it is written - so the frame sends it.)
+        // Restyle host bar; WebRender retains the child VirtualView list while updating the patched host list.
         let bar = node_with_class(&gpu.window, "bar");
         let tier = gpu
             .window
@@ -1090,7 +1030,7 @@ mod retained_list_tests {
             "the list is the one WebRender holds"
         );
 
-        // The frame a shell makes for it: nothing rebuilt, no list sent.
+        // Present without rebuilding display lists.
         let after = gpu.present(false).expect("the next frame");
         let (a0, b0, a1, b1) = red_box(&after).expect("the box is still drawn");
         assert_eq!(
@@ -1114,11 +1054,8 @@ mod retained_list_tests {
         changed
     }
 
-    /// The caret blinks IN PLACE: `apply_caret_visibility_in_place` patches the
-    /// display list's caret and changes no property value, no scroll offset and no
-    /// image. The pass the shells make when the layout was not regenerated sends the
-    /// patched list - and has to ask for a frame with it: a transaction that "changed
-    /// nothing" is dropped, and the caret never went off on screen.
+    /// Verifies `apply_caret_visibility_in_place` updates the display list and triggers a frame in
+    /// `submit_lightweight_frame` even when no property values, scroll offsets, or images changed.
     #[test]
     fn a_caret_patched_into_the_list_is_drawn_by_the_lightweight_pass() {
         let Some(mut gpu) = GpuSession::new(300.0, 60.0, 1.0) else {
@@ -1191,7 +1128,7 @@ mod retained_list_tests {
             "the caret is back as it was"
         );
 
-        // Nothing patched, nothing changed: the pass sends nothing (an idle window draws no frames).
+        // Idle frame with no patches or changes produces no frame.
         assert!(
             gpu.present_lightweight().expect("the harness").is_none(),
             "an idle window asks for no frame"
@@ -1226,13 +1163,8 @@ mod retained_list_tests {
         Dom::create_body().with_css("margin: 0px;").with_child(page)
     }
 
-    /// A frame that finds more new text halos than its budget draws the ones the
-    /// budget allows and leaves the rest to the frames after it - and the platform
-    /// loop is told to go on making them (`frames_owed`), or the labels that did not
-    /// get theirs would be drawn with a blurred shadow until something else rebuilt the
-    /// lists. The pass the shells make when the layout was not regenerated scans again,
-    /// draws the next ones and sends the lists that name them, and ends with the picture
-    /// a frame that drew every halo at once makes.
+    /// Verifies incremental text-halo rasterization respects per-frame budget (`frames_owed`) and
+    /// converges across subsequent lightweight frames to the unbudgeted reference.
     #[test]
     fn the_text_halos_a_frame_leaves_are_drawn_by_the_frames_that_follow() {
         let Some(mut gpu) = GpuSession::new(600.0, 340.0, 2.0) else {
@@ -1282,22 +1214,14 @@ mod retained_list_tests {
             pixels_differing(&first, &last, whole, 0).0 > 0,
             "the first frame lacked halos, the last one has them"
         );
-        // Within one level of one channel, not bit for bit: the two sessions are two renderers
-        // that blend the same pictures, and on the CI runner (macos-15) the same binary gave 23
-        // pixels that differ by exactly one level in one channel - 7 of them with no equal
-        // neighbour - in two runs and none in a third. A halo that is missing or blurred is a
-        // different picture: `first` against `last` above differs in 136,000 pixels, by up to 22
-        // levels.
+        // Allow +/-1 channel tolerance for minor GPU blending differences across sessions.
         assert_eq!(
             pixels_differing(&last, &reference, whole, 1).0,
             0,
             "the last frame of the follow-ups is the frame that draws every halo at once"
         );
     }
-    /// A node the app reveals by writing `opacity` (the tooltip hides its tip at
-    /// `opacity: 0` and shows it from a `MouseEnter` callback): a value under the key
-    /// the list binds when the list has the layer, a rebuild when it has not - and
-    /// WebRender draws the node in the next frame either way.
+    /// Verifies toggling `opacity` on an initially hidden (`opacity: 0`) node displays it on the next frame.
     #[test]
     fn a_node_revealed_by_a_written_opacity_is_drawn_by_webrender() {
         let Some(mut gpu) = GpuSession::new(120.0, 80.0, 1.0) else {
@@ -1336,10 +1260,7 @@ mod retained_list_tests {
     /// How often the map's callback ran.
     struct StripeCalls(Arc<AtomicUsize>);
 
-    /// The map: 600 px of 40 px stripes, red and blue, behind a 300 px box (the margin a
-    /// pan shows). Every call draws one stripe more than the call before, past the box: the
-    /// map the app renders again is another list (a view that comes back with the DOM it
-    /// had keeps its list, and the renderer its copy).
+    /// VirtualView callback drawing increasing numbers of red/blue stripes on each invocation.
     extern "C" fn counted_stripes(
         mut data: RefAny,
         _info: VirtualViewCallbackInfo,
@@ -1389,13 +1310,8 @@ mod retained_list_tests {
         crate::desktop::compositor2::TRANSLATIONS.with(std::cell::Cell::get)
     }
 
-    /// A pan of the map with the sidebar open: every mouse move is
-    /// `update_virtual_view` with the picture `shift` px along. It used to write the
-    /// shift into the host's display list (a copy of its ten thousand items) and the
-    /// frame translated and sent that list again, for a field WebRender never reads: it
-    /// scrolls the map's pipeline by the live offset. The frame of a move is now that
-    /// scroll offset and nothing else - no list is translated, the host's is the one the
-    /// renderer holds - and the picture moves by exactly the shift.
+    /// Verifies panning within a `VirtualView` scroll margin emits only a scroll-offset update
+    /// without re-translating or resending the host's display list.
     #[test]
     fn a_pan_inside_the_margin_is_a_scroll_offset_and_nothing_the_host_pays_for() {
         let Some(mut gpu) = GpuSession::new(600.0, 320.0, 1.0) else {
@@ -1528,18 +1444,8 @@ mod retained_list_tests {
         VirtualViewReturn::with_dom(Dom::create_div().with_child(label), rect, rect)
     }
 
-    /// The hover of a label of the map - a paint-only restyle in the map's own DOM - with the
-    /// style sidebar open (ten thousand items in the window's list): the pass asks for a
-    /// repaint, and the frame the shells make for it - the lightweight pass - draws the label
-    /// on its background. The window's list is neither rebuilt (macOS rebuilt it, and
-    /// translated and sent every item of it, for each label the pointer entered or left) nor
-    /// sent again.
-    ///
-    /// Audit A4-23 (A3-window-55): NO list is sent at all. The label's background is bound to
-    /// a colour key by the build of the map's list (a see-through rect while it rests), and
-    /// the enter and the leave are that key's value: a lightweight transaction of values, no
-    /// translation, no scene build. (This test expected the map's list to be rebuilt and
-    /// translated once per enter and per leave: 1 rebuild, 1 and 2 translations.)
+    /// Verifies hovering a label inside a `VirtualView` updates only the bound color key via a
+    /// lightweight value transaction without rebuilding or resending either the host or child display list.
     #[test]
     fn the_hover_of_a_label_in_the_map_sends_the_maps_list_alone_and_draws_it() {
         let Some(mut gpu) = GpuSession::new(600.0, 320.0, 1.0) else {
@@ -1668,12 +1574,8 @@ mod retained_list_tests {
         VirtualViewReturn::with_dom(page, rect, rect)
     }
 
-    /// The CPU frame of a value written inside a view is the GPU's: WebRender reads every DOM's
-    /// value cache and drew the zoomed picture from the first frame on; the CPU backends - the
-    /// frame of the headless window and of every desktop shell that paints in software - read
-    /// the root's alone and drew it unscaled until the view rendered again. Both frames of the
-    /// same window, after the same two writes, show the picture in the same box and the veil in
-    /// the same colour (within a pixel of resampling at the edges).
+    /// Verifies CPU and GPU backends render identical geometry and colors when property values
+    /// (transform and opacity) are updated inside a `VirtualView`.
     #[test]
     fn the_cpu_frame_of_a_value_written_inside_a_view_is_the_gpu_frame() {
         use azul_css::props::{
@@ -1794,9 +1696,7 @@ mod retained_list_tests {
         }
     }
 
-    /// A map's picture as the editor makes it: the ROOT of the view's own DOM carries the zoom
-    /// (the identity at build time, about its top-left corner) and holds everything the view
-    /// shows - here a red box and a row of blue ones.
+    /// VirtualView fixture whose root carries the zoom transform around `(0, 0)` with test boxes.
     extern "C" fn picture_view(_data: RefAny, info: VirtualViewCallbackInfo) -> VirtualViewReturn {
         let mut picture = Dom::create_div().with_class("picture".into()).with_css(
             "width: 300px; height: 200px; transform: translate(0px, 0px);              transform-origin: 0px 0px;",
@@ -1815,21 +1715,8 @@ mod retained_list_tests {
         VirtualViewReturn::with_dom(picture, rect, rect)
     }
 
-    /// A4-29, on the real renderer. A step of a view's zoom is served by the tiles WebRender
-    /// has: the view's root frame is its zoom frame (above a picture cache slice of its own),
-    /// the renderer is told that it is being zoomed, and a step draws NO tile again - the
-    /// compositor scales the ones it has - while the picture is where the transform puts it.
-    /// When the zoom has rested for the settle time the renderer is told so and draws the
-    /// tiles once at the scale reached; the picture stays where it is.
-    ///
-    /// The tiles are counted for the whole process (`webrender::azul_counters`), and other
-    /// tests draw at the same time, so a single step's count can only be too HIGH: it is the
-    /// smallest count of five steps that must be 0 (before A4-29 every step drew the view's
-    /// tiles: at least one each). With `AZ_WR_ZOOM_TILES=0` in the environment this checks
-    /// nothing.
-    /// Mutations: `is_2d_scale_translation: is_zoom_frame` -> `false` in the translation, the
-    /// `true` of `follow_zoom_gestures` not sent, or `low_quality_pinch_zoom` left off in
-    /// `default_renderer_options`: every step draws tiles.
+    /// Verifies pinch-zoom steps reuse cached WebRender tiles (`webrender::azul_counters` == 0
+    /// across five steps) and re-rasterize tiles once after the zoom settle period (no-op if `AZ_WR_ZOOM_TILES=0`).
     #[test]
     fn a_zoom_step_of_a_view_draws_no_tile_again_and_the_settle_draws_them_once() {
         use azul_css::props::{
@@ -1920,9 +1807,7 @@ mod retained_list_tests {
             Some(0),
             "every step of the zoom drew tiles again: {drawn_per_step:?}"
         );
-        // translate(10px, 0) scale(1.5) about the view's corner (50, 40): the box's corner is
-        // at 50 + 10 + 40 * 1.5 = 120, 40 + 30 * 1.5 = 85, and it is 60 x 45. Scaled by the
-        // compositor with a linear filter: an edge may be a pixel soft.
+        // Expected box after `translate(10px, 0) scale(1.5)` around `(50, 40)` (2 px tolerance for linear filter).
         let near = |got: Option<(u32, u32, u32, u32)>, want: (u32, u32, u32, u32)| {
             got.is_some_and(|g| {
                 g.0.abs_diff(want.0) <= 2
@@ -1955,7 +1840,7 @@ mod retained_list_tests {
             "the picture after the settle: {:?}",
             red_box(&settled)
         );
-        // And then nothing: the window is at rest.
+        // Idle frame after settle produces no redundant present.
         assert!(gpu.present_lightweight().expect("the harness").is_none());
     }
 }

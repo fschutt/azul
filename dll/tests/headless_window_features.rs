@@ -1,13 +1,6 @@
-//! End-to-end proof that the cross-platform window-feature primitives —
-//! `TouchPoint`/`TouchPointVec`, `FullScreenMode`, `AcceleratorKey`,
-//! `VirtualKeyCode::get_lowercase`, and `ScrollResult` — are reachable from
-//! the public API and observable via the `HeadlessWindow` harness.
-//!
-//! These types lived as orphan declarations in `core/src/window.rs` for some
-//! time. The headless test below exists to make sure each one is wired into
-//! a live state path (window state mutation, accelerator match, IME fallback)
-//! so any future refactor that "drops dead code" first has to remove this
-//! test.
+//! End-to-end headless tests verifying cross-platform window primitives (`TouchPoint`,
+//! `FullScreenMode`, `AcceleratorKey`, `VirtualKeyCode::get_lowercase`, and `ScrollResult`)
+//! remain wired to live window state.
 
 use std::{cell::RefCell, sync::Arc};
 
@@ -71,7 +64,7 @@ fn synthesize_character_input_uses_get_lowercase_fallback() {
         next,
     );
 
-    // KeyDown for Escape returns None (no fallback char) and queues nothing.
+    // KeyDown for Escape returns None (no fallback char) and queues no event.
     let synth_none = window.synthesize_character_input(VirtualKeyCode::Escape);
     assert_eq!(synth_none, None);
     assert!(window.poll_event().is_none());
@@ -81,7 +74,7 @@ fn synthesize_character_input_uses_get_lowercase_fallback() {
 fn accelerator_key_matches_individual_modifiers() {
     let mut window = make_window();
 
-    // Initially nothing is pressed.
+    // No modifiers or keys pressed initially.
     assert!(!window.matches_accelerator(&[AcceleratorKey::Ctrl]));
     assert!(!window.matches_accelerator(&[AcceleratorKey::Key(VirtualKeyCode::S)]));
 
@@ -179,20 +172,7 @@ fn touch_points_are_recorded_on_window_state() {
         0
     );
 
-    // Inject a two-finger pinch.
-    // The contact-ellipse fields (`major`/`minor`/`orientation_rad`) and
-    // `tool_type` were added to `TouchPoint` after this test was written, and
-    // it was never updated - so `cargo check --tests -p azul-dll` has been RED
-    // on every target since. `seat_id` (9b-ii-a-i-c) landed the same way and
-    // broke it again; a synthetic pinch is on the one touchscreen the primary
-    // seat owns. `0.0` is the documented "not reported" value and
-    // a synthetic pinch has no contact geometry to report.
-    //
-    // It happened AGAIN with `seat_id` (9b-ii-a-i-c, per-seat touch id spaces),
-    // for the same reason: this target is only built by the dll_tests job, so a
-    // field added to TouchPoint does not break anything anyone runs locally.
-    // `PRIMARY_POINTER_SEAT` is what the struct's own doc names for "the one
-    // touchscreen every other platform has", which is what a synthetic pinch is.
+    // Inject a two-finger pinch on the primary touchscreen (contact ellipse unknown -> 0.0).
     let p1 = TouchPoint {
         id: 1,
         seat_id: PRIMARY_POINTER_SEAT,

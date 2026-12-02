@@ -1,33 +1,9 @@
-//! Presenting a CPU frame to an `ANativeWindow`: which rows changed since the last frame the surface
-//! was given, what to ask of `ANativeWindow_lock`, and which rows to write after it answers.
+//! Row-band damage tracking for CPU frame presentation on `ANativeWindow`.
 //!
-//! # What the system promises
-//!
-//! `ANativeWindow_lock` hands out the next buffer of the surface's pool (two or three, rotating). That
-//! buffer holds an OLD frame. The NDK header (`android/native_window.h`) documents the one mechanism
-//! that makes a partial write sound:
-//!
-//! > Lock the window's next drawing surface for writing. inOutDirtyBounds is used as an in/out
-//! > parameter, upon entering the function, it contains the dirty region, that is, the region the
-//! > caller intends to redraw. When the function returns, inOutDirtyBounds is updated with the actual
-//! > area the caller needs to redraw -- this region is often extended by ANativeWindow_lock.
-//!
-//! The surface keeps what it posted last and, when the new buffer has the same size and format, copies
-//! everything OUTSIDE the dirty region from it into the buffer it hands out. So the shell only has to
-//! (1) say which rows it will redraw, and (2) write exactly the rows that come back. Called without a
-//! rectangle the whole buffer is "dirty" and nothing is carried over.
-//!
-//! The shell used to keep its own per-buffer history instead, keyed by the address the buffer was
-//! mapped at (an address is no identity: gralloc may map a buffer afresh and reuse addresses). Its
-//! bookkeeping never included the rows of the frame being presented, recorded a full copy as "no
-//! damage" for the other buffers, kept only the LAST render's damage of the several one regeneration
-//! can make, and was never reset when the surface was replaced. The overlay scrollbar of a
-//! page that fades out and the grey strip of a relayout stayed on screen (the 2026-11-26 emulator
-//! run of AzWidgets). All of that is gone: the system does the per-buffer work, this module only
-//! accumulates what changed between two presents.
-//!
-//! The blit is row based (a partial row saves no `memcpy`), so damage is kept as ONE band of rows,
-//! the bounding rows of every rect of every render since the last present.
+//! `ANativeWindow_lock` preserves pixels outside `inOutDirtyBounds` across rotating
+//! surface buffers when buffer size and format match, and expands `inOutDirtyBounds` to the
+//! region the caller must redraw. This module merges all render damage since the last
+//! present into one bounding row band (row-granular blit) and reports the lock/write plan.
 
 /// Rows `top..bottom` of a frame, device pixels, `top < bottom`.
 pub type Rows = (u32, u32);
@@ -35,7 +11,7 @@ pub type Rows = (u32, u32);
 /// What changed in the frame, in rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RowDamage {
-    /// Nothing: the previous frame is still right.
+    /// No rows changed; the previous frame remains valid.
     #[default]
     Nothing,
     /// These rows, and no others.
@@ -50,9 +26,8 @@ pub enum RowDamage {
 }
 
 impl RowDamage {
-    /// The rows of device pixel rects `(x, y, width, height)` (what
-    /// `FrameDamage::to_rects_physical` returns): the band from the top of the topmost to the
-    /// bottom of the lowest. No rect is nothing; a rect with no area counts as nothing.
+    /// Bounding row band for physical device-pixel rects `(x, y, width, height)`,
+    /// ignoring empty or zero-area rects.
     #[must_use]
     pub fn from_rects(rects: &[(u32, u32, u32, u32)]) -> Self {
         let mut damage = Self::Nothing;
@@ -108,7 +83,7 @@ pub struct PresentState {
     pending: RowDamage,
     /// The size of the last frame rendered.
     frame_px: Option<(u32, u32)>,
-    /// The size of the last frame posted to the CURRENT surface; `None` while nothing was.
+    /// Size of the last frame posted to the current surface, or `None` if unposted.
     posted_px: Option<(u32, u32)>,
     /// What `ANativeWindow_setBuffersGeometry` was last told for the current surface.
     geometry_px: Option<(u32, u32)>,
@@ -121,7 +96,7 @@ impl Default for PresentState {
 }
 
 impl PresentState {
-    /// A shell that has rendered and posted nothing: the first frame is whole.
+    /// Empty state before any frame is rendered or posted (first frame writes all rows).
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -143,8 +118,8 @@ impl PresentState {
         self.frame_px = Some(frame_px);
     }
 
-    /// The surface was created, replaced or lost (`InitWindow`, `TerminateWindow`, a rotation that
-    /// makes a new one): its buffers hold nothing of ours, and the geometry it was told is gone.
+    /// Resets surface state after creation, replacement, or rotation (`InitWindow`/`TerminateWindow`),
+    /// forcing a full redraw and geometry reconfiguration.
     pub fn surface_changed(&mut self) {
         self.pending = RowDamage::Full;
         self.posted_px = None;
@@ -164,8 +139,7 @@ impl PresentState {
         self.frame_px.is_some()
     }
 
-    /// What the next present has to do, or `None` when there is nothing to post: no frame yet, or no
-    /// change since the one on the surface.
+    /// Computes the next [`PresentPlan`], or `None` when no frame exists or nothing changed.
     #[must_use]
     pub fn plan(&self) -> Option<PresentPlan> {
         let frame_px = self.frame_px?;
@@ -194,17 +168,15 @@ impl PresentState {
         self.pending = RowDamage::Nothing;
     }
 
-    /// The geometry of `plan` could not be set: the surface has none of ours, and nothing was posted.
+    /// Marks `ANativeWindow_setBuffersGeometry` as failed so geometry will be retried.
     pub fn geometry_failed(&mut self) {
         self.geometry_px = None;
     }
 }
 
-/// Whether the CPU frame the shell still holds (`frame_px`, device pixels) can go on a surface of `surface_px` at once:
-/// only when it is exactly that size. The surface of a resume (home and back) is a new one with the same size and
-/// showed black until the layout and the render of the new pass were done (about 130 ms on the emulator, ledger E47):
-/// the frame that was on the screen a moment ago is the right picture to show meanwhile. After a rotation (or any other
-/// size) it is the wrong one, and a frame of another size would be stretched over the surface: nothing is shown early.
+/// Returns whether an existing CPU frame matches `surface_px` exactly so it can be shown
+/// immediately on resume (~130 ms faster than waiting for relayout), avoiding stretched output
+/// after a rotation or size change.
 #[must_use]
 pub const fn retained_frame_fits(frame_px: Option<(u32, u32)>, surface_px: (u32, u32)) -> bool {
     match frame_px {

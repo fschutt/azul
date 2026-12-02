@@ -200,9 +200,7 @@ pub struct Card {
     pub flex_grow: f32,
     /// Optional: Function to call when the card is clicked
     pub on_click: OptionCardOnClick,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme (`AppConfig::with_theme` / `CallbackInfo::set_theme`, defaulting to `Flat`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
@@ -211,6 +209,15 @@ pub(crate) static CARD_CLASS: &[IdOrClass] =
     &[Class(AzString::from_const_str("__azul-native-card"))];
 
 /// Callback function type invoked when the card container is clicked.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type CardOnClickCallbackType = extern "C" fn(RefAny, CallbackInfo) -> Update;
 impl_widget_callback!(
     CardOnClick,
@@ -235,6 +242,14 @@ azul_core::impl_managed_callback! {
 
 impl Card {
     /// Creates a new `Card` wrapping the given content DOM.
+    ///
+    /// # Arguments
+    ///
+    /// * `content` - Content parameter (`Dom`, for example `Dom::create_div()`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Card` instance ready for configuration or use.
     #[must_use]
     pub const fn create(content: Dom) -> Self {
         Self {
@@ -278,6 +293,11 @@ impl Card {
     }
 
     /// Sets the click callback, invoked when the card container is clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `CardOnClickCallback` invoked by `Card::set_on_click` (`CardOnClickCallback` callback wrapper).
     pub fn set_on_click<C: Into<CardOnClickCallback>>(&mut self, data: RefAny, on_click: C) {
         self.on_click = Some(CardOnClick {
             refany: data,
@@ -287,6 +307,15 @@ impl Card {
     }
 
     /// Builder-style setter for the click callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `CardOnClickCallback` invoked by `Card::with_on_click` (`CardOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Card` with `on click` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_click<C: Into<CardOnClickCallback>>(
         mut self,
@@ -297,23 +326,23 @@ impl Card {
         self
     }
 
-    /// Pin the widget theme: the card keeps this look whatever the app
-    /// theme is. Unset (`None`), it follows the app theme.
+    /// Sets the widget theme (uses the default UI theme when unset).
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
         self
     }
 
-    /// Converts this card into its DOM: one box around the content, classed
-    /// `__azul-native-card`. The look comes from the theme module
-    /// (`themes::flat::card` / `themes::flora::card`); `None` carries both
-    /// looks, each in its `@theme(<name>)` block, and the app theme picks.
+    /// Renders this card as a container with class `__azul-native-card` wrapping `content`, using `themes::flat::card` and/or `themes::flora::card` (`@theme(<name>)` blocks when `theme` is `None`).
+    ///
+    /// # Returns
+    ///
+    /// Rendered `Dom` subtree for this `Card`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

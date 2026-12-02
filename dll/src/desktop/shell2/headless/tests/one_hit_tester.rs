@@ -1,10 +1,4 @@
-//! A layout pass rebuilds the CPU hit tester once, and a rebuild that
-//! changed nothing does not.
-//!
-//! The pointer events of a window resolve their node through the window's shared
-//! hit tester (`CommonWindowState::cpu_hit_tester`), which every layout pass
-//! rebuilds. The headless backend rebuilt a second one of its own beside it that
-//! nothing read: a walk over every laid-out node, twice per pass.
+//! Verifies a layout pass rebuilds `CommonWindowState::cpu_hit_tester` once and skips redundant no-op rebuilds.
 
 use azul_layout::probe::Probe;
 

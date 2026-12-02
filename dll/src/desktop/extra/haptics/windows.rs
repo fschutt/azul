@@ -1,32 +1,9 @@
-//! Windows PEN haptics via `SimpleHapticsController` (WinRT).
+//! Windows pen haptics via WinRT `SimpleHapticsController` (`HapticTarget::Pen`).
 //!
-//! # What this actually adds, which is narrower than the item implied
-//!
-//! The 9g-i-c note said this "reaches Surface Pen and some gamepads". The
-//! gamepad half is already done and must NOT be duplicated here: 9g-i-d routes
-//! `HapticTarget::Gamepad` through gilrs, which owns the actuator on Windows
-//! too, and a second path would rumble twice for one request.
-//!
-//! So what is genuinely new is `HapticTarget::Pen` - the Surface Pen's own
-//! actuator, which no backend had ever driven. macOS skips it (only Apple
-//! Pencil Pro has one and there is no public API), Android has no pen
-//! actuator, and this was the remaining platform where a pen can buzz.
-//!
-//! # The pointer id is the awkward part
-//!
-//! `PenDevice::GetFromPointerId` is the only route to a pen's controller, and
-//! it needs a POINTER ID, which exists only while the pen is being tracked.
-//! So the id is remembered from the `WM_POINTER*` stream and the haptic is
-//! addressed to whichever pen most recently reported. A request arriving after
-//! the pen has left proximity finds a stale id and does nothing, which is the
-//! honest outcome - there is no pen to buzz.
-//!
-//! # Waveforms
-//!
-//! `KnownSimpleHapticsControllerWaveforms` offers `Click`, `Press`, `Release`,
-//! `BuzzContinuous` and `RumbleContinuous`. A pen supports a SUBSET, published
-//! through `SupportedFeedback`, so the chosen waveform is looked up in that
-//! list rather than assumed - sending an unsupported one fails at runtime.
+//! Gamepad haptics are handled exclusively by `gilrs` and must not be duplicated here.
+//! `PenDevice::GetFromPointerId` requires an active `WM_POINTER*` ID, so requests use the most
+//! recently tracked pen pointer ID and no-op once the pen leaves proximity. Supported waveforms
+//! are checked against `SupportedFeedback` before playback because unsupported waveforms fail at runtime.
 
 use azul_core::haptics::{HapticPattern, HapticRequest};
 
@@ -40,10 +17,9 @@ pub fn note_pen_pointer(pointer_id: u32) {
     LAST_PEN_POINTER.store(pointer_id, core::sync::atomic::Ordering::Relaxed);
 }
 
-/// Play a haptic on the pen, if there is one and it has an actuator.
+/// Plays a haptic feedback pattern on the most recently tracked pen, if it has an actuator.
 ///
-/// Returns whether anything was sent, so the caller can tell "no pen" from
-/// "played".
+/// Returns `true` if feedback was sent, `false` if no pen or actuator is available.
 pub fn play_pen(request: &HapticRequest) -> bool {
     use windows::Devices::{Haptics::KnownSimpleHapticsControllerWaveforms, Input::PenDevice};
 
@@ -52,9 +28,8 @@ pub fn play_pen(request: &HapticRequest) -> bool {
         return false;
     }
 
-    // Every step is fallible and failure is ORDINARY: a pen that has left
-    // proximity, a pen with no actuator, or a Windows build without the
-    // interface all land here and all mean "no buzz", not "error".
+    // Failure at any step is expected when the pen leaves proximity, lacks an actuator, or runs
+    // on a Windows build without this interface; all mean no feedback rather than an error.
     let Ok(pen) = PenDevice::GetFromPointerId(pointer_id) else {
         return false;
     };
@@ -77,10 +52,8 @@ pub fn play_pen(request: &HapticRequest) -> bool {
         return false;
     };
 
-    // LOOKED UP, not assumed: a pen supports a SUBSET of the known waveforms
-    // and publishes which through `SupportedFeedback`. Sending an unsupported
-    // one fails at runtime, so the fallback to whatever the pen does have is
-    // what makes this work on more than one pen model.
+    // Look up waveforms in `SupportedFeedback` rather than assuming support; sending an
+    // unsupported waveform fails at runtime, so falling back preserves cross-device support.
     let Ok(supported) = controller.SupportedFeedback() else {
         return false;
     };
@@ -103,15 +76,14 @@ pub fn play_pen(request: &HapticRequest) -> bool {
             }
         }
     }
-    // Falling back to the pen's FIRST supported waveform rather than giving
-    // up: a buzz of the wrong texture is closer to the intent than silence,
-    // and matches how `HapticPattern::fallback` degrades everywhere else.
+    // Fall back to the pen's first supported waveform rather than dropping the request entirely,
+    // matching `HapticPattern::fallback`.
     let Some(feedback) = chosen.or(first) else {
         return false;
     };
 
-    // Intensity is honoured only where the pen reports supporting it; the
-    // plain call is not equivalent to intensity 1.0 on hardware that does not.
+    // Intensity is honored only where the pen reports support; the plain call is not equivalent
+    // to intensity 1.0 on hardware that does not.
     let intensity = f64::from(request.intensity_clamped());
     let sent = if controller.IsIntensitySupported().unwrap_or(false) {
         controller

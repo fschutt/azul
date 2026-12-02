@@ -1,14 +1,8 @@
-//! Throwaway certificate authorities and a local TLS server, for tests only.
+//! Ephemeral Ed25519 certificate authorities and loopback TLS test servers (for tests only).
 //!
-//! For the tests of what a TLS connection trusts (layout's HTTP client, the dll's iroh relays
-//! and database sync, the apps' mail, storage and map clients). Nothing here is used by an app:
-//! the keys are made at run time, the certificates live for the test only.
-//!
-//! A [`TestCa`] is an Ed25519 root (`CN=<name>`); [`TestCa::server_for_loopback`] issues a
-//! certificate for 127.0.0.1 under it, and [`serve_tls`] answers TLS on a loopback port with it,
-//! telling the test what each connection did: the request line it read after the handshake, or
-//! why the handshake failed (the client refused the certificate). [`serve_tls_with`] speaks
-//! the opening of the mail protocols instead, so an IMAP or SMTP client gets to its handshake.
+//! [`TestCa`] issues runtime certificates for `127.0.0.1`; [`serve_tls`] and
+//! [`serve_tls_with`] accept loopback connections (including IMAP/SMTP preambles) and
+//! return each connection's handshake error or first post-handshake line.
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -189,13 +183,11 @@ pub type Seen = Result<String, String>;
 pub enum Protocol {
     /// HTTP: the request line is read and answered `200 ok` (what [`serve_tls`] does).
     Http,
-    /// A protocol whose server speaks first once TLS is up (IMAP's `* OK`, SMTP's `220` on
-    /// the implicit-TLS port): the handshake is reported as `Ok("handshake")`, then this
-    /// greeting is written and the connection closed.
+    /// Protocol where the server sends an initial greeting after TLS handshake (e.g. IMAP
+    /// `* OK` or implicit-TLS SMTP `220`), returning `Ok("handshake")`.
     Greeting(&'static str),
-    /// SMTP with STARTTLS: a plain-text greeting, an EHLO answer offering STARTTLS, the upgrade;
-    /// the handshake is reported as `Ok("starttls")`, the EHLO after it answered, then the
-    /// connection closed.
+    /// SMTP STARTTLS upgrade: sends plaintext `220`/EHLO preamble, upgrades to TLS,
+    /// answers post-upgrade EHLO, and returns `Ok("starttls")`.
     SmtpStartTls,
 }
 
@@ -207,12 +199,11 @@ pub fn serve_tls(cert: ServerCert) -> (u16, mpsc::Receiver<Seen>) {
     serve_tls_with(cert, Protocol::Http)
 }
 
-/// [`serve_tls`] speaking `protocol` around the handshake.
+/// Variant of [`serve_tls`] that drives `protocol` around the TLS handshake.
 ///
 /// # Panics
 ///
-/// When the test certificate does not load or no loopback port can be bound: the test cannot
-/// run.
+/// Panics if the test certificate fails to load or no loopback port can be bound.
 #[must_use]
 pub fn serve_tls_with(cert: ServerCert, protocol: Protocol) -> (u16, mpsc::Receiver<Seen>) {
     let provider = Arc::new(rustls_rustcrypto::provider());
@@ -283,12 +274,12 @@ fn answer(
     drop(tls.conn.complete_io(&mut tls.sock));
 }
 
-/// The plain-text part of an SMTP session up to the client's STARTTLS, answered `220`;
-/// `None` when the client hung up or never asked for it.
+/// Drives the plaintext SMTP greeting/EHLO preamble up to `STARTTLS` and replies `220`;
+/// returns `None` if the client disconnects before requesting `STARTTLS`.
 fn smtp_until_starttls(stream: &mut TcpStream) -> Option<()> {
     stream.write_all(b"220 test ESMTP\r\n").ok()?;
-    // The reader is dropped before the handshake: the client sends nothing after STARTTLS
-    // until it has read the 220, so no TLS byte can be in its buffer.
+    // Drop the buffered reader before TLS handshake: the client sends no bytes after
+    // STARTTLS until it reads 220, so no TLS data can be buffered.
     let mut reader = BufReader::new(stream.try_clone().ok()?);
     let mut line = String::new();
     loop {

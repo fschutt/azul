@@ -1,10 +1,7 @@
 #[allow(unused_imports)]
 pub use super::*;
 
-/// The flat builder against the tree `Dom`: the same UI built both ways is the same tree,
-/// the same fingerprints, the same arenas and the same styled DOM; building it allocates
-/// for the arenas only and its fingerprints are read, not hashed. (Audit 2026-11-21, task
-/// dom-builder.)
+/// Equivalence and allocation tests comparing the flat builder against tree `Dom` construction.
 #[cfg(all(test, feature = "std"))]
 mod audit_dom_builder_tests {
     use std::{
@@ -37,7 +34,7 @@ mod audit_dom_builder_tests {
         styled_dom::{convert_dom_into_compact_dom, StyledDom},
     };
 
-    // ---- counting allocator (this test binary only) ----------------------------------
+    // Counting allocator (this test binary only)
 
     std::thread_local! {
         /// How often this thread asked the allocator for memory (a growth counts).
@@ -79,7 +76,7 @@ mod audit_dom_builder_tests {
         (out, ALLOCATIONS.with(Cell::get) - before)
     }
 
-    // ---- a UI described once, built both ways -----------------------------------------
+    // Equivalence fixture built via both Dom and DomBuilder
 
     struct Rng(u64);
 
@@ -128,7 +125,7 @@ mod audit_dom_builder_tests {
         accessibility: Option<String>,
         marker: Option<String>,
         sheets: Vec<Css>,
-        /// Whether the builder takes the node whole BEFORE its classes (the setters then
+        /// Whether the builder takes the node whole before its classes (the setters then
         /// write a `NodeData`) or after its handlers.
         whole_first: bool,
         children: Vec<Spec>,
@@ -282,7 +279,7 @@ mod audit_dom_builder_tests {
         out
     }
 
-    /// A node of `kind` with nothing of its own.
+    /// Plain node of `kind` with no classes, attributes, styles, or callbacks.
     fn plain(kind: Kind) -> Spec {
         Spec {
             kind,
@@ -475,7 +472,7 @@ mod audit_dom_builder_tests {
         1 + spec.children.iter().map(node_count).sum::<usize>()
     }
 
-    // ---- equivalence -----------------------------------------------------------------
+    // Equivalence
 
     /// The same UI built both ways is the same tree (every node, every sheet, every
     /// count), has the same fingerprints and carried values, and flattens to the same
@@ -669,7 +666,7 @@ mod audit_dom_builder_tests {
         );
     }
 
-    // ---- the carrying Dom ------------------------------------------------------------
+    // Carrying Dom
 
     /// A `Dom` that carries its tree flat becomes that tree wherever a tree is needed, and
     /// its root and sheets are the `Dom`'s own.
@@ -755,7 +752,7 @@ mod audit_dom_builder_tests {
         );
     }
 
-    // ---- counts ----------------------------------------------------------------------
+    // Allocation counts
 
     fn left(i: usize) -> CssPropertyWithConditions {
         CssPropertyWithConditions::simple(CssProperty::const_left(LayoutLeft {
@@ -831,8 +828,8 @@ mod audit_dom_builder_tests {
         )
     }
 
-    /// Building n labels through the builder allocates for the growth of its arenas
-    /// and nothing per label; through `Dom` it allocates about ten times per label (the
+    /// Building n labels through the builder allocates only for arena growth (zero
+    /// per-label allocations); through `Dom` it allocates about ten times per label (the
     /// span's rarely-used box, its class string, its attribute list twice, its rule list
     /// and one declaration list per property, its child list, the text's box and
     /// string), eleven with handlers.

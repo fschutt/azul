@@ -247,12 +247,8 @@ pub(crate) fn lower_css_property(p: &crate::props::property::CssProperty) -> Exp
     }
 }
 
-/// The api.json module of EVERY api.json class, sorted by name
-/// (binary-searchable): the lowering produces the CSS closure, and a
-/// component's constructor (`Button::create`, `azul_core`'s
-/// `ComponentCodegen::Call`) may name any class. Printers whose bindings
-/// are split into modules (Rust `azul::css`, `azul::widgets`, ...) import
-/// from it.
+/// Sorted `(class_name, module_name)` lookup table for all `api.json` classes,
+/// used by split-module printers when emitting imports.
 pub(crate) static API_MODULES: &[(&str, &str)] = &[
     ("AboutDialog", "widgets"),
     ("AccessibilityAction", "dom"),

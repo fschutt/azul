@@ -63,8 +63,7 @@ mod tests {
 
     #[test]
     fn own_scroll_shifts_the_content_point_right_by_the_offset() {
-        // A field scrolled 40px right: the pointer sitting on the box's left
-        // edge is 40px into the CONTENT.
+        // A field scrolled 40px right places the box's left edge 40px into the content.
         let c = ContentBoxLocal::new(p(0.0, 5.0));
         let scrolled = c.scrolled_by(ScrollOffset::new(40.0, 0.0));
         assert_eq!(scrolled.get(), p(40.0, 5.0));

@@ -1,14 +1,9 @@
-//! Shared GL function-pointer loading.
-//!
-//! Provides [`load_gl_context`] which populates a [`GenericGlContext`] from
-//! a platform-specific symbol-resolution closure. Used by the Linux, macOS,
-//! and Windows backends to avoid duplicating ~800 field assignments.
+//! Shared OpenGL function-pointer loader for Linux, macOS, and Windows backends.
 
 use gl_context_loader::GenericGlContext;
 
-/// Populates every field of [`GenericGlContext`] by calling `get_func` with
-/// the GL symbol name. Each platform provides its own closure that resolves
-/// symbols via the appropriate mechanism (eglGetProcAddress, dlsym, wglGetProcAddress, etc.).
+/// Populates every field of [`GenericGlContext`] via `get_func` (backed by `eglGetProcAddress`,
+/// `dlsym`, `wglGetProcAddress`, etc.).
 pub fn load_gl_context(
     get_func: impl Fn(&str) -> *mut gl_context_loader::c_void,
 ) -> GenericGlContext {

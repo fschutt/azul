@@ -1,11 +1,5 @@
-//! Space and Enter on a focused button press it, as a pointer does.
-//!
-//! The user's report: the Submit button's click animation plays for a mouse
-//! click, not for Space or Enter. A keyboard activation dispatched the
-//! synthetic click and nothing else, so the button never took its `:active`
-//! face, and the press animation every theme declares for that face never
-//! ran. The control is pressed while the key is down and released when it
-//! comes up.
+//! Verifies that pressing Space or Enter on a focused button sets `:active` while held down and
+//! clears it on key release, matching pointer activation.
 
 use azul_core::{
     dom::{DomId, DomNodeId, NodeId},

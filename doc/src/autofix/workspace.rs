@@ -907,7 +907,7 @@ pub fn generate_patches<T: TypeLookup>(
         let mut classes = BTreeMap::new();
         classes.insert(class_name.clone(), class_patch);
 
-        module_patches.insert(module_name.clone(), ModulePatch { classes });
+        module_patches.insert(module_name.clone(), ModulePatch { doc: None, classes });
 
         let api_patch = ApiPatch {
             versions: BTreeMap::from([(

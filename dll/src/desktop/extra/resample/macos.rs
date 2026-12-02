@@ -1,20 +1,9 @@
-//! Accelerate / vImage whole-frame scaler (macOS).
+//! Accelerate/vImage whole-frame scaler for macOS (`capture_common::register_frame_resampler`).
 //!
-//! `vImageScale_ARGB8888` resamples any interleaved 4 x 8-bit image — it is
-//! channel-order agnostic, so RGBA8 and BGRA8 frames go through it as they
-//! are and come out in their own order (a BGRA capture stays BGRA: no
-//! swizzle on the way to a tile or an encoder). NV12 and the formats with
-//! fewer channels take the portable scaler (NV12 is 1.5 bytes a pixel and is
-//! scaled plane by plane there; a vImage `Planar8` + `CbCr8` path is a
-//! follow-up).
-//!
-//! Contract (see `capture_common::register_frame_resampler`): same inputs
-//! -> same picture as `image_scale::resample_frame_rect` within rounding;
-//! pure; safe to call from any thread (vImage is re-entrant). The default
-//! kernel (no flags) is used: `kvImageHighQualityResampling` (Lanczos5)
-//! costs about twice as much and a live frame at (about) the size it is
-//! shown at gains nothing from it. The temp buffer is `NULL` so vImage
-//! allocates its own scratch.
+//! `vImageScale_ARGB8888` is channel-order agnostic, keeping RGBA8 and BGRA8 frames in their
+//! original byte order without swizzling; NV12 and other formats delegate to the portable scaler.
+//! Uses the default kernel (`kvImageNoFlags`) rather than Lanczos5 (`kvImageHighQualityResampling`,
+//! ~2x slower) and `NULL` temp buffer so vImage allocates its own re-entrant scratch space.
 
 use core::ffi::c_void;
 

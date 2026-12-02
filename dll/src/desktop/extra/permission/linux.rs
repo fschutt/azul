@@ -1,34 +1,11 @@
-//! Linux permission backend: xdg-desktop-portal (MWA-C-permission).
+//! Linux permission backend via `xdg-desktop-portal` (`org.freedesktop.portal.Desktop`).
 //!
-//! ```text
-//! service:   org.freedesktop.portal.Desktop
-//! object:    /org/freedesktop/portal/desktop
-//! interface: org.freedesktop.portal.Camera   (AccessCamera)
-//!            org.freedesktop.portal.Device   (AccessDevice: "microphone",
-//!                                             "speakers", "camera")
-//! ```
-//!
-//! Outside Flatpak / Snap most kernel surfaces are auto-granted to any
-//! process that can open the device file (`/dev/video0` for cameras,
-//! `/dev/input/*` for sensors). When no portal is reachable we therefore
-//! report `Granted{Full}` with a log line so the user knows the platform
-//! is not enforcing anything (this matches the module's long-standing
-//! documented policy).
-//!
-//! Concurrency: a portal Access* call pops an OS dialog and blocks until
-//! the user answers, so `handle_event` (called from the layout diff on the
-//! UI thread) hands the round-trip to a one-shot worker thread — the same
-//! pattern as the ScreenCast handshake in `extra/screencap/linux.rs` — and
-//! the worker parks the outcome via `push_async_result`, where the
-//! capability pump (MWA-A1b) folds it into the `PermissionManager` and
-//! fires `PermissionChanged`. This is the designed "OS-async completion on
-//! an OS/worker thread → channel → pump" seam, not a framework poll thread
-//! (rule 11 targets pump/poll threads; portal prompts are user-interactive
-//! and cannot complete synchronously).
-//!
-//! Geolocation permission is NOT requested here: the geoclue loop in
-//! `extra/geolocation/linux.rs` owns that session and pushes the
-//! `Capability::Geolocation` outcome from its `Start` result.
+//! - Uses `org.freedesktop.portal.Camera::AccessCamera` and `org.freedesktop.portal.Device::AccessDevice`.
+//! - Outside Flatpak/Snap, when no portal is reachable, reports `Granted(Full)` and logs that the
+//!   kernel is not enforcing device-file access.
+//! - Runs blocking portal dialogs on a one-shot worker thread and pushes results into
+//!   `AsyncPermissionResults` for the capability pump.
+//! - Geolocation permission is handled by `extra/geolocation/linux.rs` via GeoClue2 `Start`.
 
 use std::{
     collections::HashMap,
@@ -44,9 +21,8 @@ use azul_layout::managers::permission::{
 const RESPONSE_SUCCESS: u32 = 0;
 const RESPONSE_CANCELLED: u32 = 1;
 
-/// How long to wait for the user to answer the portal dialog before the
-/// one-shot worker gives up (the dialog stays up; a later answer is simply
-/// dropped — the next Subscribe re-asks).
+/// Maximum wait for a portal dialog response before the worker stops waiting
+/// (any later user response is ignored until the next `Subscribe`).
 const PORTAL_DIALOG_TIMEOUT: Duration = Duration::from_secs(120);
 
 static REQUEST_COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -57,28 +33,24 @@ pub fn handle_event(event: &PermissionDiffEvent, results: &AsyncPermissionResult
         PermissionDiffEvent::Subscribe { capability, .. } => match capability {
             Capability::Camera => spawn_portal_request(Capability::Camera, results),
             Capability::Microphone => spawn_portal_request(Capability::Microphone, results),
-            // Geolocation → geoclue (see module doc). ScreenCapture → the
-            // ScreenCast portal handshake in extra/screencap/linux.rs (which
-            // is session-based, not a plain Access call). Everything else
-            // has no Linux permission surface → auto-granted policy applies
-            // once a real consumer runs.
+            // Geolocation is handled by GeoClue, and ScreenCapture by the ScreenCast handshake in
+            // extra/screencap/linux.rs. Other capabilities lack a Linux portal surface and fall
+            // back to the kernel's auto-grant policy when used.
             _ => {}
         },
-        // Portal grants are per-app and persistent; nothing to release.
+        // Portal grants are per-app and persistent; release is a no-op.
         PermissionDiffEvent::Release { .. } | PermissionDiffEvent::Reconfigure { .. } => {}
     }
 }
 
 pub fn probe_status(capability: Capability) -> PermissionState {
-    // The portals expose no non-interactive read-back of a pending grant;
-    // outside sandboxes the kernel enforces nothing. Report NotDetermined so
-    // the async Subscribe path (or the no-portal fallback) fills the manager
-    // cache instead of guessing here.
+    // Portals expose no non-interactive read-back for pending grants; return NotDetermined so
+    // the async Subscribe path (or no-portal fallback) populates the cache.
     let _ = capability;
     PermissionState::NotDetermined
 }
 
-/// One-shot worker: portal round-trip → the app's `results` queue.
+/// One-shot worker that runs the portal round-trip and pushes to `results`.
 fn spawn_portal_request(capability: Capability, results: &AsyncPermissionResults) {
     results.push((capability, PermissionState::Requested));
     let results = results.clone();
@@ -107,9 +79,8 @@ fn portal_access_blocking(capability: Capability) -> PermissionState {
         return no_portal_fallback(capability, "portal proxy unavailable");
     };
 
-    // Request/Response pattern (same as extra/screencap/linux.rs): predict
-    // the Request object path from our unique name + handle_token, subscribe
-    // BEFORE calling (the response can be immediate), then wait.
+    // Predict the Request object path from our unique name + handle_token and subscribe
+    // before calling, since the portal response can arrive immediately.
     let Some(unique) = conn.unique_name().map(|n| n.to_string()) else {
         return no_portal_fallback(capability, "no unique bus name");
     };
@@ -170,8 +141,6 @@ fn portal_access_blocking(capability: Capability) -> PermissionState {
     {
         Ok((code, _results)) => code,
         Err(e) => {
-            // The one previously-unlogged exit in this file: a malformed
-            // portal Response reported NotDetermined with no trace.
             crate::plog_warn!(
                 "[permission] linux: malformed portal Response for {:?} ({}) — reporting \
                  NotDetermined",

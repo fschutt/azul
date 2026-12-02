@@ -1,5 +1,4 @@
-//! The engine's JSON, read with the answers the engine really gave (Whistle in cactus 4.1.4 on
-//! 2026-11-25: a synthetic English and German clip, and a microphone take).
+//! Tests for the speech recognizer JSON parser using captured Whistle (cactus 4.1.4) responses.
 
 use super::{parse, transcript, Value, MAX_JSON_BYTES};
 use super::super::recognizer::Word;

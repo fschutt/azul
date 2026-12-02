@@ -193,9 +193,8 @@ fn test_dom_very_long_text() {
 
 #[test]
 fn test_dom_whitespace_text() {
-    // Whitespace is content: a text node of nothing but spaces, a tab and line feeds keeps
-    // every one of them - the DOM neither trims nor collapses it (that is the white-space
-    // property's job at layout).
+    // Whitespace is preserved as content: text nodes retain spaces, tabs, and line feeds
+    // without trimming or collapsing (handled by the `white-space` property during layout).
     let text = "   \n\t\n   ";
     let dom = Dom::create_text_do_not_use_without_block_level_wrapper(text);
     if let NodeType::Text(content) = &dom.root.node_type {
@@ -207,11 +206,8 @@ fn test_dom_whitespace_text() {
 
 #[test]
 fn test_dom_text_input_rule_turns_carriage_returns_into_line_feeds() {
-    // The one input rule for the characters of every text that comes in
-    // (azul_css::input_chars, 0b1f4dcaf) follows HTML 13.2.3.5 "normalize newlines" and XML
-    // 1.0 2.11: CR LF is one line feed and a lone CR is a line feed. A text node never holds
-    // a CR, so what reads text after it (shaping, line breaking, the accessibility tree)
-    // need not guard against one. This test used to expect the CR of "\r\n" to survive.
+    // Input newline normalization (HTML 13.2.3.5, XML 1.0 2.11) converts CRLF and lone CR
+    // into LF so downstream shaping, line breaking, and accessibility never encounter CR.
     for (given, kept) in [
         ("   \n\t\r\n   ", "   \n\t\n   "),
         ("a\r\nb", "a\nb"),
@@ -377,9 +373,7 @@ fn test_dom_deep_tree() {
     assert_eq!(dom.children.len(), 1);
 }
 
-// ============================================================================
-// Tests for estimated_total_children bug in add_child
-// ============================================================================
+// Tests for estimated_total_children in add_child
 
 #[test]
 fn test_add_child_estimated_total_children_with_nested_children() {

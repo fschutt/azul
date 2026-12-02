@@ -171,8 +171,38 @@ fn as_markdown_heading(paragraph: &[String]) -> Option<&str> {
     Some(text.trim_start())
 }
 
-/// Render one paragraph: a `# Heading` line becomes a small heading instead
-/// of running its literal `#` into the prose.
+fn is_ordered_item(trimmed: &str) -> Option<&str> {
+    let digits_end = trimmed.find(|c: char| !c.is_ascii_digit())?;
+    if digits_end == 0 {
+        return None;
+    }
+    let rest = &trimmed[digits_end..];
+    rest.strip_prefix(". ").map(str::trim_start)
+}
+
+fn is_bullet_item(trimmed: &str) -> Option<&str> {
+    trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+        .map(str::trim_start)
+}
+
+fn as_line_heading(line: &str) -> Option<&str> {
+    let trimmed = line.trim();
+    let hashes = trimmed.chars().take_while(|&c| c == '#').count();
+    if hashes == 0 {
+        return None;
+    }
+    let after = &trimmed[hashes..];
+    if after.starts_with(' ') || after.is_empty() {
+        Some(after.trim_start())
+    } else {
+        None
+    }
+}
+
+/// Render one paragraph: splits headings, prose, unordered bullet lists (`- ` / `* `),
+/// and ordered lists (`1. `) into semantic `<p>`, `<ul>`, and `<ol>` elements (never tables).
 fn render_doc_paragraph(css_class: &str, paragraph: &[String]) -> String {
     if let Some(heading) = as_markdown_heading(paragraph) {
         return format!(
@@ -180,10 +210,84 @@ fn render_doc_paragraph(css_class: &str, paragraph: &[String]) -> String {
             format_doc(heading)
         );
     }
-    format!(
-        "<p class=\"{css_class} doc\">{}</p>",
-        format_doc_paragraph(paragraph)
-    )
+
+    enum ListKind {
+        None,
+        Unordered,
+        Ordered,
+    }
+
+    let mut out = String::new();
+    let mut prose_lines: Vec<String> = Vec::new();
+    let mut list_items: Vec<String> = Vec::new();
+    let mut list_kind = ListKind::None;
+
+    let flush_prose = |out: &mut String, prose: &mut Vec<String>| {
+        if !prose.is_empty() {
+            out.push_str(&format!(
+                "<p class=\"{css_class} doc\">{}</p>",
+                format_doc_paragraph(prose)
+            ));
+            prose.clear();
+        }
+    };
+
+    let flush_list = |out: &mut String, items: &mut Vec<String>, kind: &mut ListKind| {
+        if !items.is_empty() {
+            let tag = match kind {
+                ListKind::Ordered => "ol",
+                _ => "ul",
+            };
+            out.push_str(&format!("<{tag} class=\"{css_class} doc-list\">"));
+            for item in items.iter() {
+                out.push_str(&format!("<li>{}</li>", format_doc(item)));
+            }
+            out.push_str(&format!("</{tag}>"));
+            items.clear();
+        }
+        *kind = ListKind::None;
+    };
+
+    for line in paragraph {
+        let trimmed = line.trim();
+        if let Some(heading) = as_line_heading(line) {
+            flush_prose(&mut out, &mut prose_lines);
+            flush_list(&mut out, &mut list_items, &mut list_kind);
+            if !heading.is_empty() {
+                out.push_str(&format!(
+                    "<p class=\"{css_class} doc doc-heading\"><strong>{}</strong></p>",
+                    format_doc(heading)
+                ));
+            }
+        } else if let Some(body) = is_bullet_item(trimmed) {
+            flush_prose(&mut out, &mut prose_lines);
+            if !matches!(list_kind, ListKind::Unordered) {
+                flush_list(&mut out, &mut list_items, &mut list_kind);
+                list_kind = ListKind::Unordered;
+            }
+            list_items.push(body.to_string());
+        } else if let Some(body) = is_ordered_item(trimmed) {
+            flush_prose(&mut out, &mut prose_lines);
+            if !matches!(list_kind, ListKind::Ordered) {
+                flush_list(&mut out, &mut list_items, &mut list_kind);
+                list_kind = ListKind::Ordered;
+            }
+            list_items.push(body.to_string());
+        } else if !matches!(list_kind, ListKind::None) {
+            if let Some(last) = list_items.last_mut() {
+                if !last.is_empty() {
+                    last.push(' ');
+                }
+                last.push_str(trimmed);
+            }
+        } else {
+            prose_lines.push(line.clone());
+        }
+    }
+
+    flush_prose(&mut out, &mut prose_lines);
+    flush_list(&mut out, &mut list_items, &mut list_kind);
+    out
 }
 
 /// Render a doc comment as a self-contained block: a `<div>` that separates
@@ -207,4 +311,30 @@ pub fn render_doc_block(css_class: &str, doc_lines: &[String]) -> String {
     }
     out.push_str("</div>");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_doc_block;
+
+    #[test]
+    fn render_doc_block_renders_bullets_and_multiline_sections() {
+        let lines = vec![
+            "Routes speech recognition by language:".to_string(),
+            "- English: built-in model".to_string(),
+            "  with lower error rate".to_string(),
+            "- Other languages: system recognizer".to_string(),
+            "".to_string(),
+            "# Behavior".to_string(),
+            "".to_string(),
+            "1. Step one".to_string(),
+            "2. Step two".to_string(),
+        ];
+        let html = render_doc_block("fn", &lines);
+        assert!(html.contains("<p class=\"fn doc\">Routes speech recognition by language:</p>"));
+        assert!(html.contains("<ul class=\"fn doc-list\"><li>English: built-in model with lower error rate</li><li>Other languages: system recognizer</li></ul>"));
+        assert!(html.contains("<p class=\"fn doc doc-heading\"><strong>Behavior</strong></p>"));
+        assert!(html.contains("<ol class=\"fn doc-list\"><li>Step one</li><li>Step two</li></ol>"));
+        assert!(!html.contains("<table"));
+    }
 }

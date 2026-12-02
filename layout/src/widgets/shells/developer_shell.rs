@@ -36,12 +36,9 @@ pub const PANEL_ID: &str = "shell-panel";
 /// The activity bar's width in px.
 pub const ACTIVITY_BAR_WIDTH: f32 = 48.0;
 
-/// S8: activity bar | side bar | editor, the panel under them, a status
-/// bar.
+/// Developer window shell preset (`S8`) arranging an activity bar, side bar, editor, optional bottom panel, and status bar.
 ///
-/// The preset holds its panes and slots; the chrome (title row, status bar, the F6 / splitter hooks, the
-/// theme) is the [`OfficeShell`]'s:
-/// `DeveloperShell::create(activity, side, editor).office_shell().with_status_bar(s)`.
+/// Holds the layout panes while `OfficeShell` provides window chrome (`DeveloperShell::create(activity, side, editor).office_shell().with_status_bar(s)`).
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct DeveloperShell {
@@ -78,7 +75,7 @@ impl DeveloperShell {
         self.panel = OptionDom::Some(panel);
     }
 
-    /// [`Self::set_panel`] for the builder chain.
+    /// Builder method for `set_panel`.
     #[must_use]
     pub fn with_panel(mut self, panel: Dom) -> Self {
         self.set_panel(panel);
@@ -90,7 +87,7 @@ impl DeveloperShell {
         self.side_bar_ratio = ratio;
     }
 
-    /// [`Self::set_side_bar_ratio`] for the builder chain.
+    /// Builder method for `set_side_bar_ratio`.
     #[must_use]
     pub const fn with_side_bar_ratio(mut self, ratio: f32) -> Self {
         self.set_side_bar_ratio(ratio);
@@ -102,7 +99,7 @@ impl DeveloperShell {
         self.panel_ratio = ratio;
     }
 
-    /// [`Self::set_panel_ratio`] for the builder chain.
+    /// Builder method for `set_panel_ratio`.
     #[must_use]
     pub const fn with_panel_ratio(mut self, ratio: f32) -> Self {
         self.set_panel_ratio(ratio);
@@ -117,7 +114,7 @@ impl DeveloperShell {
         s
     }
 
-    /// The [`OfficeShell`] this shell is: the activity bar rail, side bar |
+    /// The `OfficeShell` this shell is: the activity bar rail, side bar |
     /// editor, the panel under the row.
     #[must_use]
     pub fn office_shell(self) -> OfficeShell {

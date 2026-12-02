@@ -1,7 +1,5 @@
-//! The microphone kept open between calls: opened once, found warm by the next call with what came in
-//! between (up to two seconds), closed after its time, at once on a release, when it breaks, when the
-//! call that had it ends badly, and when its owner goes. Driven by a scripted microphone whose sound the
-//! test pushes in from outside, and real (short) times: the thread that keeps it is a real one.
+//! Unit tests for `MicKeeper` idle keep-alive, preroll buffering (up to 2 s), arm/disarm,
+//! error recovery, and drop cleanup using a scripted `MicrophoneSource`.
 
 use std::{
     collections::VecDeque,
@@ -314,8 +312,7 @@ fn an_armed_microphone_is_opened_now_and_waits_until_it_is_disarmed_or_idle_for_
     keeper.arm().expect("armed");
     assert_eq!(room.opened(), 1);
     assert!(keeper.is_held());
-    // Arming again refreshes the wait and opens nothing (the times are wide: a loaded runner
-    // delays a sleep by a hundred milliseconds now and then).
+    // Re-arming refreshes the idle timeout without reopening the device (generous margins for slow CI).
     std::thread::sleep(Duration::from_millis(350));
     keeper.arm().expect("armed again");
     std::thread::sleep(Duration::from_millis(350));
@@ -426,7 +423,7 @@ fn a_lease_can_hand_over_only_the_last_part_of_what_came_in_while_nobody_listene
     // The last 200 ms (3200 samples at 16 kHz), the newest last.
     lease.trim_preroll(200);
     assert_eq!(lease.preroll, samples(8_000 - 3_200, 3_200));
-    // More than is there changes nothing; none leaves nothing.
+    // Clamping past buffer length leaves the buffer intact; zero clears it.
     lease.trim_preroll(5_000);
     assert_eq!(lease.preroll.len(), 3_200);
     lease.trim_preroll(0);

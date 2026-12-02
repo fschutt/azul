@@ -1,25 +1,9 @@
-//! The project API: ONE function family that combines the two generators -
-//! the DOM ([`super::dom`]) and the CSS (`azul_css::codegen`'s `emit_css`).
+//! Project-level code generation combining DOM lowering ([`super::dom`]) and CSS output (`azul_css::codegen::emit_css`).
 //!
-//! The DOM generator turns markup and component instances into render
-//! functions and apps, the CSS generator a stylesheet into named styles; the
-//! project API sits on top of the component API: a component library is one
-//! file of render functions plus the library's registration
-//! (`register_<library>_library`, where the printer can spell it).
-//!
-//! - [`project_files`]: a whole project for one language ("Export > Code",
-//!   the zip): the app (build file, the module with the app's markup and
-//!   every component it calls, a `main`), one file per component library,
-//!   the app's stylesheet as named styles, a README.
-//! - [`fragment_code`]: markup as one render function or an app project
-//!   (`AzBuilder`'s "Subtree → code").
-//! - [`library_code`]: components as one file with their registration
-//!   ("Component → code").
-//! - [`html_code`]: pasted HTML / XHTML as code ("HTML → DOM (code)").
-//!
-//! Every function answers an unknown language with the list of the known
-//! ones, and a language whose printer does not build a DOM with its reason
-//! (a warning; the printed module says why, item by item).
+//! - [`project_files`]: full multi-file project export with app, component libraries, styles, and `README.md`.
+//! - [`fragment_code`]: single render function or app project from markup.
+//! - [`library_code`]: component library module with registration function.
+//! - [`html_code`]: pasted HTML/XHTML converted to code.
 
 use alloc::{
     format,
@@ -69,10 +53,10 @@ pub enum CodeMode {
 }
 
 impl CodeMode {
-    /// `function` (default) or `app`.
+    /// Parses `"function"` (default) or `"app"`.
     ///
     /// # Errors
-    /// Anything else.
+    /// Returns an error for any unrecognized mode string.
     pub fn parse(s: Option<&str>) -> Result<Self, String> {
         match s.unwrap_or("function") {
             "function" | "fn" => Ok(Self::Function),
@@ -122,12 +106,11 @@ pub struct ProjectSpec<'a> {
     pub libraries: Vec<String>,
 }
 
-/// `nodes` (markup; `css` its stylesheet) as code: a render function
-/// `fn_name` or an app titled `title`, component instances as calls of their
-/// functions.
+/// Exports `nodes` and stylesheet `css` as code (either a render function named `fn_name`
+/// or an app titled `title`), emitting component instances as calls to their render functions.
 ///
 /// # Errors
-/// An unknown language.
+/// Returns an error for an unknown target `language`.
 pub fn fragment_code(
     nodes: &[XmlNodeChild],
     css: &str,
@@ -157,16 +140,14 @@ pub fn fragment_code(
     })
 }
 
-/// Pasted HTML / XHTML as code ("HTML → DOM (code)").
+/// Exports pasted HTML/XHTML markup as code ("HTML -> DOM (code)").
 ///
-/// A document (`<html>`, a root `<body>` / `<head>`) is its `<body>`, a
-/// fragment is itself; every `<style>` block is the stylesheet (each node's
-/// `style` attribute its own). `fn_name` (default: `render_ui` for a document,
-/// else named after the single root like a subtree export). `with_styles`: the
-/// stylesheet also as named styles in a file of its own (the CSS generator).
+/// Documents (`<html>` with `<body>`/`<head>`) lower their `<body>` and collect `<style>` blocks
+/// into the stylesheet; fragments lower as-is. `fn_name` defaults to `render_ui` for documents or
+/// the root-derived name otherwise. When `with_styles` is true, also emits a separate styles file.
 ///
 /// # Errors
-/// An unknown language; a document without a body.
+/// Returns an error for an unknown language or a document without a `<body>`.
 pub fn html_code(
     root_nodes: &[XmlNodeChild],
     language: &str,
@@ -207,13 +188,11 @@ pub fn html_code(
     Ok(out)
 }
 
-/// Components `defs` of library `library` as one source file.
-///
-/// Each component's render function once (with the functions of the components
-/// it uses) and the library's registration where the printer spells it.
+/// Exports component definitions `defs` from `library` as a single source file containing
+/// each component's render function and library registration (where supported by the backend).
 ///
 /// # Errors
-/// An unknown language.
+/// Returns an error for an unknown target `language`.
 pub fn library_code(
     library: &str,
     defs: &[&ComponentDef],
@@ -238,18 +217,14 @@ pub fn library_code(
     })
 }
 
-/// Everything a project for `language` holds.
+/// Generates all files and warnings for a project in `language` from `spec`.
 ///
-/// The app (build file, the module with the app's markup and every component it
-/// calls, a `main`), each library of `spec.libraries` as a file of its own
-/// (Rust: `src/components/<lib>.rs` + `mod.rs`; else `components/<lib>.<ext>`),
-/// the app's stylesheet as named styles (Rust: `src/styles.rs`; else
-/// `styles.<ext>`) and a README with the build steps. The warnings: a language
-/// without DOM export, a component without a template, a library that does not
-/// exist.
+/// Emits the app entry/UI/build files, one module per non-empty library in `spec.libraries`,
+/// a stylesheet module (`src/styles.rs` for Rust or `styles.<ext>`), and `README.md`.
+/// Warnings report unsupported DOM backends, missing templates, or missing libraries.
 ///
 /// # Errors
-/// An unknown language; a page without a body.
+/// Returns an error for an unknown language or a page document without a `<body>`.
 pub fn project_files(
     language: &str,
     spec: &ProjectSpec<'_>,
@@ -325,12 +300,8 @@ pub fn project_files(
     Ok((files, warnings))
 }
 
-/// The files of an app module ([`Module::app`]): the printer's project (build
-/// file, the module, a `main` that opens the window).
-///
-/// A printer that does not do DOM export has no app to write: its module alone
-/// (which says why, item by item), not the CSS harness `emit_project_files`
-/// would make.
+/// Returns the generated project files for an app [`Module::app`], or just `ui.<ext>`
+/// when the backend does not export a DOM.
 #[must_use]
 pub fn app_files(b: &dyn CodegenBackend, m: &Module) -> Vec<GeneratedFile> {
     if b.exports_dom() {

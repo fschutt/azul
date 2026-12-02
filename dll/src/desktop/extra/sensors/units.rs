@@ -1,20 +1,8 @@
-//! Unit conversions shared by the four sensor backends.
+//! Shared unit conversions for sensor backends (`azul_core::sensors::SensorKind`).
 //!
-//! # Why this is its own module and not three private helpers
-//!
-//! `azul_core::sensors::SensorKind` fixes ONE unit per kind, and every platform
-//! reports something else: CoreMotion gives acceleration in G, Windows gives
-//! angular velocity in degrees per second, iio gives pressure in kilopascals
-//! and proximity in metres. Each conversion is one multiplication, which is
-//! exactly why getting one wrong is invisible - a barometer reading 101.3
-//! instead of 1013 is a plausible-looking number that is off by an order of
-//! magnitude, and nothing downstream can tell.
-//!
-//! The backends are `cfg`-gated to their own platform, so a test inside
-//! `linux.rs` never runs on a macOS host and a test inside `windows.rs` never
-//! runs at all here. This module is compiled EVERYWHERE, so the arithmetic that
-//! actually goes wrong is covered by tests that run on whatever machine builds
-//! the crate.
+//! Platform APIs report incompatible units (CoreMotion in g, WinRT in deg/s or mm, Linux iio in
+//! kPa or meters). Kept in an unconditional module so unit-conversion tests run on every host
+//! even though platform backends are `cfg`-gated.
 
 /// Standard gravity. CoreMotion and the WinRT `Accelerometer` both report in
 /// G; `SensorKind::Accelerometer` is m/s^2.
@@ -24,12 +12,8 @@ pub const G_TO_MS2: f32 = 9.806_65;
 /// is rad/s.
 pub const DEG_TO_RAD: f32 = core::f32::consts::PI / 180.0;
 
-/// iio reports pressure in kilopascals (`in_pressure_raw` scaled), the WinRT
-/// `Barometer` in hectopascals, and `SensorKind::Barometer` is hPa.
-///
-/// Standard sea-level pressure is 101.325 kPa = 1013.25 hPa, which is the
-/// value the test pins - a backend that skipped this conversion reports a
-/// number that still looks like a pressure.
+/// Converts kilopascals (Linux iio `in_pressure_raw`) to hectopascals for `SensorKind::Barometer`
+/// (e.g., sea-level `101.325 kPa` -> `1013.25 hPa`).
 pub fn kpa_to_hpa(kpa: f32) -> f32 {
     kpa * 10.0
 }
@@ -56,17 +40,8 @@ pub fn mm_to_cm(mm: f32) -> f32 {
 /// microtesla. 1 G = 100 uT.
 pub const GAUSS_TO_UT: f32 = 100.0;
 
-/// Parse an iio sysfs attribute that holds SEVERAL numbers.
-///
-/// Most `_raw` attributes hold one value, but a channel whose driver
-/// implements `read_raw_multi` - the rotation quaternion is the one that
-/// matters here - prints its components space-separated in a single file. A
-/// plain `str::parse::<f32>()` fails on the whole string, which reads as "no
-/// such sensor" rather than as "wrong parser", so this is worth having
-/// explicitly.
-///
-/// Returns an empty vec when nothing parses, so a caller can treat "absent"
-/// and "unparseable" the same way.
+/// Parses a whitespace-separated multi-value iio sysfs attribute (such as a rotation quaternion).
+/// Returns an empty `Vec` if no token parses so absent and unparseable values behave uniformly.
 pub fn parse_multi_value(s: &str) -> Vec<f32> {
     s.split_whitespace()
         .filter_map(|t| t.parse().ok())
@@ -110,7 +85,7 @@ mod tests {
         assert!((0.5 * GAUSS_TO_UT - 50.0).abs() < 1e-4);
     }
 
-    /// THE QUATERNION CASE. One sysfs file, four numbers.
+    /// Quaternion attribute: one sysfs file with four numbers.
     #[test]
     fn a_multi_value_attribute_parses_all_of_its_components() {
         let v = parse_multi_value("0 0 707106781 707106781\n");
@@ -126,8 +101,7 @@ mod tests {
         assert_eq!(v.len(), 4);
         assert_eq!(v[0], -0.5);
 
-        // Garbage yields nothing rather than a partial vector of zeroes: a
-        // caller must be able to tell "no sensor" from "a reading of 0".
+        // Invalid input returns an empty vec rather than zeros to distinguish missing from 0.
         assert!(parse_multi_value("").is_empty());
         assert!(parse_multi_value("n/a").is_empty());
     }

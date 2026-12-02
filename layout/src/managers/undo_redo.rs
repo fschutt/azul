@@ -70,13 +70,12 @@ pub struct NodeStateSnapshot {
 pub struct UndoableOperation {
     /// The changeset that was applied
     pub changeset: TextChangeset,
-    /// Node state BEFORE the changeset was applied
+    /// Node state before the changeset was applied
     pub pre_state: NodeStateSnapshot,
-    /// The SEAT that made the edit (9b-ii-a-i-d-ii-d): 0 is the primary.
-    /// Undo is per person: a seat's Undo pops its own latest edit, and only
-    /// while that edit is still the top of the node's stack (nobody else has
-    /// edited the node since); otherwise it is refused rather than undoing
-    /// someone else's work or clobbering it with a stale snapshot.
+    /// Identifier of the input seat that performed the edit (`0` for the primary seat).
+    ///
+    /// Undo pops only that seat's latest edit when it remains at the top of the node's stack;
+    /// otherwise the undo is refused to avoid reverting another seat's work.
     pub seat_id: u64,
 }
 

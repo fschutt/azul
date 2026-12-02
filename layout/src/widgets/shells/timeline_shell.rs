@@ -46,14 +46,13 @@ pub const TRACKS_CLASS: &str = "__azul-native-timeline-shell-tracks";
 /// The meters host's class.
 pub const METERS_CLASS: &str = "__azul-native-timeline-shell-meters";
 
-/// S3: media | source | program | inspector over the timeline.
+/// Timeline editor shell preset arranging media, source, program, and inspector panes above the timeline.
 ///
-/// The preset holds its panes and slots; the chrome (the F6 / splitter hooks, the theme) is the [`OfficeShell`]'s:
-/// `TimelineShell::create(..).office_shell().with_status_bar(s)`.
+/// Holds the panes and slots; wrap via `TimelineShell::create(..).office_shell().with_status_bar(s)` for `OfficeShell` chrome (F6 focus cycling, splitters, and theme).
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct TimelineShell {
-    /// The in-window menu bar (or nothing under a native one).
+    /// Optional in-window menu bar, or `None` when using a native menu bar.
     pub menu_bar: OptionDom,
     /// The media bin.
     pub media: Dom,
@@ -98,7 +97,7 @@ impl TimelineShell {
         self.menu_bar = OptionDom::Some(menu_bar);
     }
 
-    /// [`Self::set_menu_bar`] for the builder chain.
+    /// Builder method for `set_menu_bar`.
     #[must_use]
     pub fn with_menu_bar(mut self, menu_bar: Dom) -> Self {
         self.set_menu_bar(menu_bar);
@@ -110,7 +109,7 @@ impl TimelineShell {
         self.meters = OptionDom::Some(meters);
     }
 
-    /// [`Self::set_meters`] for the builder chain.
+    /// Builder method for `set_meters`.
     #[must_use]
     pub fn with_meters(mut self, meters: Dom) -> Self {
         self.set_meters(meters);
@@ -122,7 +121,7 @@ impl TimelineShell {
         self.timeline_ratio = ratio;
     }
 
-    /// [`Self::set_timeline_ratio`] for the builder chain.
+    /// Builder method for `set_timeline_ratio`.
     #[must_use]
     pub const fn with_timeline_ratio(mut self, ratio: f32) -> Self {
         self.set_timeline_ratio(ratio);
@@ -143,7 +142,7 @@ impl TimelineShell {
         s
     }
 
-    /// The [`OfficeShell`] this shell is: the menu bar as the title row,
+    /// The `OfficeShell` this shell is: the menu bar as the title row,
     /// the four panes in the row, the timeline (with the meters) under it.
     #[must_use]
     pub fn office_shell(self) -> OfficeShell {

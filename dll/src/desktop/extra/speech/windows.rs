@@ -1,6 +1,5 @@
-//! Windows: SAPI 5's `ISpVoice` says the text, asynchronously, so a call answers at once; WinRT's
-//! `SpeechRecognizer` hears. A COM voice belongs to the thread that made it, so it lives on a
-//! thread of its own and is fed through a channel; that thread also polls whether it talks.
+//! Windows speech backend: SAPI 5 `ISpVoice` on a dedicated COM worker thread for TTS,
+//! plus WinRT `SpeechRecognizer` for speech-to-text.
 
 use std::{
     sync::{
@@ -36,7 +35,7 @@ enum Command {
 /// Whether the voice talks, as its thread last saw it.
 static SPEAKING: AtomicBool = AtomicBool::new(false);
 
-/// The channel to the voice's thread; `None` when SAPI could not make a voice.
+/// Command channel to the voice worker thread (`None` when SAPI failed to create a voice).
 static VOICE: OnceLock<Option<Mutex<mpsc::Sender<Command>>>> = OnceLock::new();
 
 /// The voice's thread, started on first use.
@@ -145,7 +144,7 @@ pub fn is_speaking() -> bool {
     SPEAKING.load(Ordering::Relaxed)
 }
 
-/// Whether SAPI made a voice.
+/// Returns whether a SAPI voice was successfully initialized.
 pub fn is_available() -> bool {
     voice().is_some()
 }

@@ -1,12 +1,5 @@
-//! CSS properties for table layout and styling.
-//!
-//! This module contains properties specific to CSS table formatting:
-//! - `table-layout`: Controls the algorithm used to layout table cells, rows, and columns
-//! - `border-collapse`: Specifies whether cell borders are collapsed into a single border or
-//!   separated
-//! - `border-spacing`: Sets the distance between borders of adjacent cells (separate borders only)
-//! - `caption-side`: Specifies the placement of a table caption
-//! - `empty-cells`: Specifies whether or not to display borders on empty cells in a table
+//! CSS properties for table layout and styling (`table-layout`, `border-collapse`,
+//! `border-spacing`, `caption-side`, and `empty-cells`).
 
 use alloc::{
     string::{String, ToString},
@@ -24,22 +17,15 @@ use crate::{
 
 // table-layout
 
-/// Controls the algorithm used to lay out table cells, rows, and columns.
-///
-/// The `table-layout` property determines whether the browser should use:
-/// - **auto**: Column widths are determined by the content (slower but flexible)
-/// - **fixed**: Column widths are determined by the first row (faster and predictable)
+/// Algorithm used to size table columns (`auto` fits content; `fixed` uses the first row and explicit column widths).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum LayoutTableLayout {
-    /// Use automatic table layout algorithm (content-based, default).
-    /// Column width is set by the widest unbreakable content in the cells.
+    /// Use automatic table layout algorithm (content-based, default). Column width is set by the widest unbreakable content in the cells.
     #[default]
     Auto,
-    /// Use fixed table layout algorithm (first-row-based).
-    /// Column width is set by the width property of the column or first-row cell.
-    /// Renders faster than auto.
+    /// Fixed table layout using the first row and explicit column widths.
     Fixed,
 }
 
@@ -64,21 +50,15 @@ impl FormatAsRustCode for LayoutTableLayout {
 
 // border-collapse
 
-/// Specifies whether cell borders are collapsed into a single border or separated.
-///
-/// The `border-collapse` property determines the border rendering model:
-/// - **separate**: Each cell has its own border (default, uses border-spacing)
-/// - **collapse**: Adjacent cells share borders (ignores border-spacing)
+/// Controls whether adjacent table cell borders are separated (`separate`, using `border-spacing`) or merged into a single border (`collapse`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum StyleBorderCollapse {
-    /// Borders are separated (default). Each cell has its own border.
-    /// The `border-spacing` property defines the distance between borders.
+    /// Borders are separated (default). Each cell has its own border. The `border-spacing` property defines the distance between borders.
     #[default]
     Separate,
-    /// Borders are collapsed. Adjacent cells share a single border.
-    /// Border conflict resolution rules apply when borders differ.
+    /// Borders are collapsed. Adjacent cells share a single border. Border conflict resolution rules apply when borders differ.
     Collapse,
 }
 
@@ -103,14 +83,8 @@ impl FormatAsRustCode for StyleBorderCollapse {
 
 // border-spacing
 
-/// Sets the distance between the borders of adjacent cells.
-///
-/// The `border-spacing` property is only applicable when `border-collapse` is set to `separate`.
-/// It can have one or two values:
-/// - One value: Sets both horizontal and vertical spacing
-/// - Two values: First is horizontal, second is vertical
-///
-/// This struct represents a single spacing value (either horizontal or vertical).
+/// Distance between borders of adjacent table cells when `border-collapse` is `separate`.
+/// Represents a single spacing axis (horizontal or vertical).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LayoutBorderSpacing {
@@ -176,9 +150,7 @@ impl FormatAsRustCode for LayoutBorderSpacing {
 
 // caption-side
 
-/// Specifies the placement of a table caption.
-///
-/// The `caption-side` property positions the caption either above or below the table.
+/// Specifies the placement of a table caption. The `caption-side` property positions the caption either above or below the table.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -211,10 +183,7 @@ impl FormatAsRustCode for StyleCaptionSide {
 
 // empty-cells
 
-/// Specifies whether or not to display borders and background on empty cells.
-///
-/// The `empty-cells` property only applies when `border-collapse` is set to `separate`.
-/// A cell is considered empty if it contains no visible content.
+/// Controls whether borders and backgrounds are drawn on empty table cells when `border-collapse` is `separate`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -451,9 +420,7 @@ mod autotest_generated {
         }
     }
 
-    // ------------------------------------------------------------------------
-    // constructors
-    // ------------------------------------------------------------------------
+    // Constructors
 
     #[test]
     fn new_applies_the_same_spacing_to_both_axes() {
@@ -584,9 +551,7 @@ mod autotest_generated {
         assert_eq!(d.horizontal.metric, SizeMetric::Px);
     }
 
-    // ------------------------------------------------------------------------
-    // keyword parsers: table-layout / border-collapse / caption-side / empty-cells
-    // ------------------------------------------------------------------------
+    // Keyword parsers: table-layout / border-collapse / caption-side / empty-cells
 
     #[test]
     fn keyword_parsers_accept_every_variant() {
@@ -669,10 +634,8 @@ mod autotest_generated {
 
     #[test]
     fn keyword_parsers_also_trim_non_css_unicode_whitespace() {
-        // Characterized leniency: `str::trim` strips everything with the Unicode
-        // White_Space property, but CSS whitespace is only space/tab/LF/CR/FF. So
-        // NBSP- and LINE-SEPARATOR-padded keywords are accepted here even though a
-        // conformant tokenizer would reject them.
+        // `str::trim` strips Unicode `White_Space` (such as NBSP and line separator)
+        // rather than only CSS whitespace (space/tab/LF/CR/FF).
         assert_eq!(
             parse_table_layout("\u{a0}auto\u{a0}").unwrap(),
             LayoutTableLayout::Auto
@@ -709,9 +672,7 @@ mod autotest_generated {
 
     #[test]
     fn keyword_parsers_are_case_sensitive() {
-        // Conformance gap (characterized, matching `parse_pixel_value`): CSS
-        // keywords are ASCII case-insensitive, so `table-layout: AUTO` is valid CSS
-        // -- but the match arms only cover the lowercase spelling.
+        // Parser matches lowercase only (stricter than CSS ASCII case-insensitivity).
         for input in [
             "AUTO", "Auto", "aUtO", "FIXED", "SEPARATE", "Collapse", "TOP", "Bottom", "SHOW",
             "Hide",
@@ -795,7 +756,7 @@ mod autotest_generated {
             "\u{FF41}\u{FF55}\u{FF54}\u{FF4F}", // fullwidth "auto"
             "\u{202E}auto",                     // RTL override prefix
             "\u{FEFF}auto",                     // BOM prefix (not Unicode whitespace)
-            "аuto",                             // leading CYRILLIC A homoglyph
+            "аuto",                             // leading Cyrillic A homoglyph
             "🇩🇪",                               // regional indicator pair
             "e\u{0301}\u{0301}\u{0301}",
             "\u{10FFFF}", // highest scalar value
@@ -842,9 +803,7 @@ mod autotest_generated {
         assert_all_keyword_parsers_reject(&braces, "50k open braces");
     }
 
-    // ------------------------------------------------------------------------
     // border-spacing
-    // ------------------------------------------------------------------------
 
     #[test]
     fn border_spacing_single_value_applies_to_both_axes() {
@@ -925,10 +884,7 @@ mod autotest_generated {
 
     #[test]
     fn border_spacing_splits_on_non_css_unicode_whitespace() {
-        // Characterized leniency (same root cause as the keyword trim):
-        // `split_whitespace` uses the Unicode White_Space property, so a
-        // non-breaking space separates the two components even though CSS would
-        // tokenize `5px\u{a0}10px` as a single (invalid) dimension token.
+        // `split_whitespace` splits on Unicode `White_Space` (including NBSP), unlike CSS.
         let s = parse_border_spacing("5px\u{a0}10px").unwrap();
         assert_eq!(s.horizontal, PixelValue::const_px(5));
         assert_eq!(s.vertical, PixelValue::const_px(10));
@@ -989,8 +945,7 @@ mod autotest_generated {
 
     #[test]
     fn border_spacing_accepts_negative_values() {
-        // Characterized gap: `border-spacing` is a non-negative <length> in CSS,
-        // but nothing here clamps -- the negative value is stored as-is.
+        // `border-spacing` does not clamp negative lengths here; stored as-is.
         let s = parse_border_spacing("-5px -10px").unwrap();
         assert_eq!(raw(s.horizontal), -5000);
         assert_eq!(raw(s.vertical), -10_000);
@@ -1106,9 +1061,7 @@ mod autotest_generated {
         }
     }
 
-    // ------------------------------------------------------------------------
-    // round-trips: print_as_css_value -> parse_* must be the identity
-    // ------------------------------------------------------------------------
+    // Round-trips: print_as_css_value -> parse_*
 
     #[test]
     fn keyword_enums_roundtrip_through_css() {
@@ -1247,9 +1200,7 @@ mod autotest_generated {
         }
     }
 
-    // ------------------------------------------------------------------------
     // FormatAsRustCode
-    // ------------------------------------------------------------------------
 
     #[cfg(feature = "codegen")]
     #[test]
