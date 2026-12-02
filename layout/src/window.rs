@@ -27242,9 +27242,8 @@ impl LayoutWindow {
     pub fn relocalize_laid_out_text(&mut self) -> bool {
         #[cfg(feature = "fluent")]
         {
-            let Some(localizer) = self.fluent_localizer.clone() else {
-                return false;
-            };
+            // A window with no resources of its own still says the engine's words.
+            let localizer = self.fluent_localizer.clone().unwrap_or_default();
             let language = self.active_language();
             let mut changed_doms = Vec::new();
             for (dom_id, layout_result) in self.layout_results.iter_mut() {
@@ -27507,10 +27506,20 @@ impl LayoutWindow {
             }
         }
         #[cfg(feature = "fluent")]
-        if let Some(localizer) = self.fluent_localizer.as_ref() {
+        {
             // The app's `set_locale` choice, else the system language.
             let language = self.active_language();
-            translate_texts_in_dom(&mut dom, localizer, language.id.as_str());
+            match self.fluent_localizer.as_ref() {
+                Some(localizer) => translate_texts_in_dom(&mut dom, localizer, language.id.as_str()),
+                // An app with no resources still hears the engine's own words (a widget declares a key,
+                // `crate::engine_words`): the pass runs with a localizer that has no message and says those keys
+                // alone; every other key stays what it is.
+                None => translate_texts_in_dom(
+                    &mut dom,
+                    &FluentLocalizerHandle::default(),
+                    language.id.as_str(),
+                ),
+            }
         }
         // A flora SPIN (`flora:green`, ...) is flora in another accent stone:
         // the base ramp's colours of the built DOM become the spin's - the

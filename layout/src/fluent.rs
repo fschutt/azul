@@ -1197,6 +1197,28 @@ fn translate_subtree(
     }
 }
 
+/// The message `key` in `locale`: the localizer's, else the engine's own word for the key (`crate::engine_words`: the words of
+/// the engine's widgets, English or German), else the key itself. The localizer answers an id that no message defines with the id,
+/// so an answer that is the key means "not translated".
+pub(crate) fn translate_or_engine_word(
+    localizer: &FluentLocalizerHandle,
+    locale: &str,
+    key: &str,
+    args: crate::fmt::FmtArgVec,
+) -> azul_css::corety::AzString {
+    let said = localizer.translate(
+        azul_css::corety::AzString::from(locale),
+        azul_css::corety::AzString::from(key),
+        args,
+    );
+    if said.as_str() == key {
+        if let Some(word) = crate::engine_words::engine_word(key, locale) {
+            return azul_css::corety::AzString::from(word);
+        }
+    }
+    said
+}
+
 #[inline(always)]
 fn translate_node(
     node: &mut azul_core::dom::NodeData,
@@ -1218,11 +1240,7 @@ fn translate_node(
         (text_box.as_ref().as_str().to_owned(), extract_fluent_args(args))
     };
 
-    let translated = localizer.translate(
-        azul_css::corety::AzString::from(locale),
-        azul_css::corety::AzString::from(key.as_str()),
-        fmt_args,
-    );
+    let translated = translate_or_engine_word(localizer, locale, key.as_str(), fmt_args);
 
     // A translation holds its characters as the input rule has them, as every text does.
     if let azul_core::dom::NodeType::Text(text_box) = &mut node.node_type {
@@ -1279,12 +1297,9 @@ pub fn localize_styled_dom(
             extract_fluent_args(nodes[idx].fluent_args.as_deref().or(parent_args))
         };
         // Compared as the node will hold it: `set_node_type` writes a text by the input rule.
-        let translated =
-            azul_css::input_chars::normalize_input_az_string(localizer.translate(
-                azul_css::corety::AzString::from(locale),
-                azul_css::corety::AzString::from(key.as_str()),
-                fmt_args,
-            ));
+        let translated = azul_css::input_chars::normalize_input_az_string(
+            translate_or_engine_word(localizer, locale, key.as_str(), fmt_args),
+        );
 
         let node = &mut nodes[idx];
         let unchanged = match node.get_node_type() {
