@@ -13,8 +13,10 @@
 #   build       the desktop QA build of AzDrive (scripts/ci/desktop_e2e_build.sh linux AzDrive): the shipped libazul with the debug
 #               server, the e2e executor and the test hooks, and the app linked against it (demo-out/apps/AzDrive-e2e-linux)
 #   tests       the tests of AzDrive's lib (all of them; AZDRIVE_TEST_FILTER narrows), linked against the libazul of the bindings (a debug build-dll)
-#   scenarios   examples/azul-drive/e2e/redesign.json and redesign_phone.json (examples/azul-drive/scripts/e2e_redesign.sh), the
-#               pictures in demo-out/azdrive-shots; redesign_diag*.json assert nothing and print what the windows hold
+#   scenarios   examples/azul-drive/e2e/redesign*.json (examples/azul-drive/scripts/e2e_redesign.sh), the pictures in
+#               demo-out/azdrive-shots; redesign_diag*.json assert nothing and print what the windows hold
+#   py          the older Python battery (scripts/azdrive_e2e.py: file operations, search, sync ...) over the QA build; AZDRIVE_PY_ARGS
+#               hands it switches (--skip 1,1c ...); its log and pictures are in demo-out/azdrive-py
 # A step that fails does not stop the ones after it; the last lines are one `STEP <name> <exit>` each, and the exit code of the script is
 # 0 only when every step that ran passed.
 set -uo pipefail
@@ -110,6 +112,19 @@ scenarios() {
   bash examples/azul-drive/scripts/e2e_redesign.sh demo-out/apps/AzDrive-e2e-linux
 }
 run scenarios scenarios
+
+# the older battery, headless, over the same QA build (its logs stay in the folder the artifacts take)
+pysuite() {
+  mkdir -p demo-out/azdrive-py/tmp
+  # shellcheck disable=SC2086
+  TMPDIR="$PWD/demo-out/azdrive-py/tmp" AZ_BACKEND=headless python3 scripts/azdrive_e2e.py \
+    --bin demo-out/apps/AzDrive-e2e-linux --out demo-out/azdrive-py/shots --keep-logs ${AZDRIVE_PY_ARGS:-} \
+    > demo-out/azdrive-py/suite.log 2>&1
+  local code=$?
+  tail -40 demo-out/azdrive-py/suite.log
+  return "$code"
+}
+run py pysuite
 
 echo
 bad=0

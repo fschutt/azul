@@ -1921,7 +1921,9 @@ def run(args, logs):
         # No status line (SPEC 2.10): the space pie's popover says it, in the usage line's words.
         words = "%s used of %s" % (usage_size(used), usage_size(quota))
         windows_before = len(app.window_ids())
-        app.click(selector="#" + I("space-pie"))
+        # the sidebar's second status pie is the drive's space (the first is the sync)
+        app.press("click", 0, app.nodes_with_class("__azul-native-sidebar-status")[1],
+                  "the space pie")
         pop = e2e.modal_window(app)
         pop.until("the space pie's popover: %s, as the node counts it" % words,
                   lambda: any(words in t for t in pop.texts()))

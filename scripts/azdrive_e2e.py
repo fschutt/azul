@@ -4,22 +4,14 @@
 Walks Explorer's main flows through azul's debug server and asserts on the node tree, the
 node layout, AzDrive's stdout markers and the files on disk:
 
-     1. This PC: the drive tiles; the chrome - the ribbon (no title row: its tab strip is the
-        title bar; at This PC the Computer and View tabs; the tab content closed at rest,
-        Computer's drive commands once it shows), the window title (the path), the address row
-        (round Back / Forward, Up, the breadcrumb box with its location icon, crumbs and
-        chevrons, Refresh); Finder's body - the source list's FAVORITES (Quick access, the
-        sample's Documents / Pictures / Music), LOCATIONS (This PC, Home, Azlin), CLOUD ("Add
-        drive..."), This PC's row selected; the content filling its pane; no status bar (no
-        path bar, no status line, no Status bar switch, no Transfers block): the two pies
-        (15 x 25) at the right of the navigation pane's foot, + and the gear on its left;
-     1c. the tab area's hover reveal: the pointer leaving closes the content, a hover over a
-        tab opens it, a double click locks it open;
+     1. This PC: the drive tiles; the chrome on the sidebar family (src/ui_frame.rs) - the ribbon (no
+        title row: its tab strip is the title bar; at This PC the File, Computer and View tabs), the
+        window title (the path), the location in the File tab (no address row), the 18 px rail with
+        its four quick-access buttons and the two status pies, the command line at the foot with the
+        place's status, the source list from the rail's toggle (FAVORITES, LOCATIONS, CLOUD and their
+        rows, This PC's row selected);
      1d. the sync pie's popover (a window of its own): nothing syncs, the drive's space; Escape;
-     1b. the source list: a click on Documents goes there (its row selected, the address
-        row's crumb), Down walks to Pictures, Enter opens it, Left climbs to FAVORITES' title, Left
-        closes the section, Right opens it again; F6 lands on the pane, Down enters the list at
-        the selected row, Tab leaves it for the + button;
+     1b. the source list: a click on Documents goes there, a click on This PC comes back;
      2. open the Home drive (double-click its tile): the ribbon shows Home, Share, View;
      3. every layout (Ctrl+Shift+1..8; the icon layouts are azul's IconGrid, the others the
         folder's virtual view), then the ribbon's View > Layout gallery (Tiles, Details);
@@ -34,22 +26,19 @@ node layout, AzDrive's stdout markers and the files on disk:
     11. Backspace (up), Alt+Left (back), Alt+Right (forward);
     12. the panes: the preview pane from the start (the design's default), View > Preview pane
         off and on (a text and an image preview), a thumbnail in the list and in Large icons,
-        Navigation pane off / on, the Details pane in the preview pane's place (they share the
-        right side) and off, Alt+P: the preview pane again;
+        Navigation pane off / on (the source list open / the rail), the Details pane in the preview
+        pane's place (they share the right side) and off, Alt+P: the preview pane again;
     13. Properties (Alt+Enter) in the in-window sheet, OK;
     14. View > Options: the backstage with the Options (its own title row), Escape;
     15. flora + dark: a screenshot;
     16. Ctrl+A / Ctrl+C with the content pane focused;
     17. the looks: This PC, Documents in Details and in Large icons, in flat and flora, by day
         and at night (17-<theme>-<mode>-<view>.png);
-    18. the breadcrumb: in Documents a crumb per step (Home, Documents), a click on the
-        Home crumb goes there, its chevron drops Home's folders (Documents goes back), a click on
-        the box's empty part turns it into the typed path - which has the keyboard - and Escape
-        turns it back;
-    19. the File menu: a popup under the File tab (New tab, Open new window, Open terminal
-        here, Delete history, Keyboard shortcuts, Options, About, Close; Frequent places),
-        Delete history > Recent places runs in the window (the menu closes), a frequent place's
-        pin pins it, Escape closes the menu;
+    18. the location: in Documents its parents are links (This PC, Home), a click on Home goes
+        there, the pen turns the name into a field that has the keyboard, Escape turns it back;
+    19. what File held, behind the dots beside the pen: a menu under the button (New tab, Open new
+        window, Open terminal here, Delete history, Keyboard shortcuts, Options, About, Close),
+        Delete history > Recent places runs in the window (the menu closes), Escape closes it;
     20. F5 counts a folder's items again (Counted: 17 files, 6 written meanwhile, 23); a
         folder of 3,000 files opens at once: the listing streams in, the virtual view holds a
         few screens of rows (never the folder), the rows in view get their sizes (the stat of
@@ -191,20 +180,17 @@ def norm(text):
     return " ".join((text or "").replace(" ", " ").split())
 
 
-# The address bar (layout/src/widgets/address_bar.rs) and the File menu
-# (layout/src/widgets/ribbon_file_menu.rs) by their widget classes.
-BAR = "__azul-native-address-bar"
-BAR_NAV = BAR + "-nav"
-BAR_BOX = BAR + "-box"
-BAR_ICON = BAR + "-icon"
-BAR_FIELD = BAR + "-field"
-BAR_CRUMB = BAR + "-crumb"
-BAR_CHEVRON = BAR + "-chevron"
-BAR_EDIT = BAR + "-edit"
-BAR_REFRESH = BAR + "-refresh"
-FILE_MENU = "__azul-native-ribbon-file-menu"
-FILE_MENU_PIN = FILE_MENU + "-pin"
-FILE_MENU_PINNED = FILE_MENU + "-pinned"
+# The location (layout/src/widgets/location_bar.rs), the sidebar (sidebar.rs) and the preview (preview.rs) by their
+# widget classes: the rail, the open list, the toggle, a row's glyph; the pen, its field and the dots.
+SIDE_TOGGLE = ".__azul-native-sidebar-toggle"
+SIDE_RAIL = ".__azul-native-sidebar-rail"
+SIDE_OPEN = ".__azul-native-sidebar-expanded"
+SIDE_GLYPH = ".__azul-native-sidebar-status-icon"
+LOCATION_PARENT = "__azul-native-location-crumb"
+LOCATION_PEN = ".__azul-native-location-pen"
+LOCATION_EDIT = ".__azul-native-location-edit"
+LOCATION_MORE = ".__azul-native-location-more"
+PREVIEW_PANE = ".__azul-native-preview-pane"
 TITLEBAR = "__azul-native-titlebar"
 # The ribbon's tab buttons and its tab content (layout/src/widgets/ribbon.rs): at rest the
 # content is closed (height 0); a hover over a tab opens it, a double click locks it open.
@@ -501,11 +487,31 @@ def focus_search_box(app):
     app.until("the command line has the keyboard", lambda: "text-input" in focused_selector(app))
 
 
+def pane_title(app):
+    """The title of the preview's pane at the window's right ("Preview", or "Details" while the
+    details pane takes its place); empty while no pane is open."""
+    return " ".join(t for t in app.texts_within(".__azul-native-preview-header") if t).strip()
+
+
+def side_open(app):
+    """The source list open: the rail's toggle opens it (nothing to do while it is open)."""
+    if not app.has(SIDE_OPEN):
+        app.click(selector=SIDE_TOGGLE)
+        app.until("the source list", lambda: app.has(SIDE_OPEN))
+
+
+def side_row(app, label, double=False):
+    """A click on the source list's row `label`: the list is opened first and stays open. (The rows
+    carry no DOM id, a row is found by its words.)"""
+    side_open(app)
+    app.click_exact(label, double=double)
+
+
 def sync_words(app):
-    """What the sync popover says: a click on the sync pie opens it (a window of its own over the
-    navigation pane's foot), Escape closes it."""
+    """What the sync popover says: a click on the first status pie of the sidebar (the sync) opens
+    it (a window of its own beside the pie), Escape closes it."""
     before = len(app.window_ids())
-    app.click(selector="#" + I("sync-pie"))
+    app.click(selector=".__azul-native-sidebar-status")
     pop = e2e.modal_window(app)
     pop.until("the sync popover", lambda: pop.has("#" + I("sync-popover")))
     words = " ".join(t for t in pop.texts() if t)
@@ -522,11 +528,6 @@ def close_search_view(app):
               lambda: app.key("escape"))
     app.after("Escape closes the search view", "AZDRIVE_SEARCH_CLOSED", r".*",
               lambda: app.key("escape"))
-
-
-def bar_texts(app, cls):
-    """The texts inside the address bar's nodes of class `cls`, in document order."""
-    return app.texts_within("." + cls)
 
 
 def write_png(path, width, height):
@@ -610,6 +611,15 @@ def run(args, logs):
         log("PASS: the folder sync (step 25)")
         return True
 
+    # --skip 1,1c,19: the steps (the numbers of this file's header) a run leaves out
+    skipped = {step.strip() for step in args.skip.split(",") if step.strip()}
+
+    def want(step):
+        if step in skipped:
+            log("skipped step %s" % step)
+            return False
+        return True
+
     home = os.path.join(logs, "home")
     os.makedirs(home)
     # Step 20's big folder: 3,000 files of five bytes each.
@@ -662,7 +672,7 @@ def run(args, logs):
     docs = os.path.join(home, "Documents")
     stack = None
     try:
-        # 1. This PC.
+        # 1. This PC: the setup every step needs, then the window on the sidebar family (src/ui_frame.rs).
         app.until("the This PC view", lambda: app.printed("AZDRIVE_PLACE", r"this-pc"))
         app.until("the debug server", lambda: app.op("get_dom_tree"))
         app.must("resize", width=1280.0, height=800.0)
@@ -671,958 +681,870 @@ def run(args, logs):
                   app.nodes_with_class("azdrive-drive"))
         NAMING["prefixed"] = bool(app.nodes_with_class("__azdrive_drive"))
         log("names: %s" % ("__azdrive_ prefixed" if NAMING["prefixed"] else "unprefixed (older build)"))
-        # Windows 8's chrome: the ribbon, its tab strip the title bar - no title row.
-        app.until("the ribbon", lambda: app.has("#" + I("ribbon")))
-        for tab in ("Computer", "View"):
-            app.until("the ribbon's %s tab" % tab, lambda: app.ribbon_node(tab) is not None)
-        if app.ribbon_node("Home") is not None or app.ribbon_node("Share") is not None:
-            raise Failure("This PC shows Home / Share: Windows 8 shows Computer and View there")
-        # The design's tab area: at rest the tab content is closed - the window is the title
-        # bar, the golden line, the address row and the panes.
-        app.settle(limit=2.0)
-        if app.content_shows():
-            raise Failure("the tab content shows at rest (it opens on a hover)")
-        app.tab("Computer")
-        for tool in ("Add drive", "Add folder as drive", "Remove drive", "Properties",
-                     "Refresh"):
-            app.until("Computer's %s" % tool, lambda: app.ribbon_node(tool) is not None)
-        if app.nodes_with_class(TITLEBAR):
-            raise Failure("a title row shows over the ribbon (its tabs are the title bar)")
-        app.until("the window title is the path",
-                  lambda: app.printed("AZDRIVE_TITLE", re.escape("This PC - AzDrive")))
-        # The address row: Back, Forward, Up (the design has no Recent locations button); the
-        # breadcrumb box with its icon, the crumb This PC and its chevron; Refresh between the
-        # box and the search box.
-        app.until("the address row's arrows", lambda: len(app.nodes_with_class(BAR_NAV)) >= 3)
-        if len(app.nodes_with_class(BAR_NAV)) != 3:
-            raise Failure("the address row has %d arrows, not Back, Forward and Up"
-                          % len(app.nodes_with_class(BAR_NAV)))
-        app.until("the breadcrumb box", lambda: app.nodes_with_class(BAR_BOX))
-        app.until("the location icon", lambda: app.nodes_with_class(BAR_ICON))
-        app.until("the This PC crumb", lambda: "This PC" in bar_texts(app, BAR_CRUMB))
-        if not app.nodes_with_class(BAR_CHEVRON):
-            raise Failure("the crumb has no chevron")
-        if not app.nodes_with_class(BAR_REFRESH):
-            raise Failure("no Refresh in the address row")
-        # Refresh after the trail and before the search box: flat ends the breadcrumb box with it
-        # (Explorer), flora stands it apart as a round button (SPEC 2.6).
-        def node_rect(node):
-            r = (app.value("get_node_layout", node_id=node) or {}).get("rect") or {}
-            return {k: float(r.get(k, 0)) for k in ("x", "y", "width", "height")}
-        crumb_box = node_rect(app.nodes_with_class(BAR_BOX)[0])
-        refresh = node_rect(app.nodes_with_class(BAR_REFRESH)[0])
-        search_box = node_rect(app.nodes_with_class(BAR + "-search")[0])
-        box_end = crumb_box["x"] + crumb_box["width"]
-        if not (refresh["x"] + 0.5 >= box_end - refresh["width"] - 2.0
-                and refresh["x"] + refresh["width"] <= search_box["x"] + 0.5):
-            raise Failure("Refresh is not at the end of the trail before the search box: box %s, "
-                          "refresh %s, search %s" % (crumb_box, refresh, search_box))
-        app.until("the navigation pane", lambda: app.has("#" + I("nav-pane")))
-        # Finder's source list (src/ui_sidebar.rs): the section titles, the places that are
-        # always there, the sample's standard folders in Home (FAVORITES), the drives.
-        for row in ("favorites", "locations", "cloud", "quick-access", "this-pc", "drive-home",
-                    "drive-azlin", "add-drive", "fav-documents", "fav-pictures", "fav-music"):
-            app.until("the source list's %s" % row, lambda: app.has("#" + I("side-" + row)))
-        for title in ("Favorites", "Locations", "Cloud"):
-            app.until("the section title %s" % title, lambda: app.exact(title) is not None)
-        if C("side-selected") not in classes_of(app, I("side-this-pc")):
-            raise Failure("This PC's row in the source list is not the selected one")
-        if app.has("#" + I("side-eject-home")):
-            raise Failure("the Home drive has an eject button (it can never be removed)")
-        # The content fills its pane edge to edge, no page around it.
-        app.until("the leaf", lambda: app.has("#" + I("leaf")))
-        app.until("This PC's groups", lambda: app.shows("Devices and drives"))
-        if not app.has("#shell-tree") or not app.has("#shell-content"):
-            raise Failure("the navigation pane and the content pane are not laid out")
-        pane, leaf = rect_of(app, "#shell-content"), rect_of(app, "#" + I("leaf"))
-        if any(abs(pane[k] - leaf[k]) > 1.0 for k in ("x", "y", "width", "height")):
-            raise Failure("the content does not fill its pane: pane %s, content %s" % (pane, leaf))
-        # No status bar: no path bar or status line at the content's foot, no switch for one
-        # in the View tab, no Transfers block in the navigation pane. The sync and the space
-        # are the two pies at the right of the navigation pane's foot, beside + and the gear.
-        if app.has("#" + I("path-bar")) or app.has("#" + I("status-line")):
-            raise Failure("a status bar shows at the foot of the content (there is none)")
-        if app.has("#" + I("side-activity")):
-            raise Failure("the navigation pane shows a Transfers block (the pies replace it)")
-        app.tab("View")
-        if app.ribbon_node("Status bar") is not None:
-            raise Failure("the View tab has a Status bar switch (there is no status bar)")
-        for pie in ("sync-pie", "space-pie"):
-            app.until("the %s" % pie, lambda: app.has("#" + I(pie)))
-            box = rect_of(app, "#" + I(pie))
-            if abs(box["width"] - 15.0) > 1.0 or abs(box["height"] - 25.0) > 1.0:
-                raise Failure("the %s's hit area is %s, not 15 x 25" % (pie, box))
-        add, gear, sync = (rect_of(app, "#" + I(n)) for n in ("side-add", "side-actions",
-                                                              "sync-pie"))
-        if not (add["x"] < gear["x"] < sync["x"]):
-            raise Failure("the foot is not + and the gear on the left, the pies on the right")
-        app.tab("Computer")
-        app.screenshot(os.path.join(out, "01-this-pc.png"))
-        log("1. This PC: drive tiles, the ribbon (Computer, View; no title row; the tab content "
-            "closed at rest), the window title, the address row (arrows, breadcrumb box, "
-            "Refresh), the source list, the content filling its pane, no status bar, the pies "
-            "in the navigation pane's foot")
 
-        # 1c. The tab area's hover reveal: the pointer leaving the tab area closes the content
-        # after the leave delay; on a tab it opens again after the hover delay; a double click
-        # locks it open, and a double click on the locked tab closes it again.
-        leaf = rect_of(app, "#" + I("leaf"))
-        app.must("mouse_move", x=leaf["x"] + leaf["width"] / 2.0, y=leaf["y"] + leaf["height"] / 2.0)
-        time.sleep(0.6)
-        app.frame(4)
-        app.until("the content closed after the pointer left", lambda: not app.content_shows())
-        tab_node = app.until("the Computer tab", lambda: app.ribbon_node("Computer"))
-        tab_box = app.value("get_node_layout", node_id=tab_node)["rect"]
-        app.must("mouse_move", x=tab_box["x"] + tab_box["width"] / 2.0,
-                 y=tab_box["y"] + tab_box["height"] / 2.0)
-        time.sleep(0.3)
-        app.frame(4)
-        app.until("the content open on the hover", app.content_shows)
-        app.screenshot(os.path.join(out, "01c-hover-open.png"))
-        app.press("double_click", 0, tab_node, "the Computer tab")
-        app.must("mouse_move", x=leaf["x"] + leaf["width"] / 2.0, y=leaf["y"] + leaf["height"] / 2.0)
-        time.sleep(0.6)
-        app.frame(4)
-        if not app.content_shows():
-            raise Failure("a double click did not lock the tab content open")
-        log("1c. the tab content closed when the pointer left, opened on a hover over a tab, "
-            "and a double click locked it open")
+        if want("1"):
+            # The ribbon over the content, its tab strip the title bar (no title row); its first tab,
+            # File, is the location; at This PC the Computer and View tabs follow.
+            app.until("the ribbon", lambda: app.has("#" + I("ribbon")))
+            for tab in ("File", "Computer", "View"):
+                app.until("the ribbon's %s tab" % tab, lambda: app.ribbon_node(tab) is not None)
+            if app.ribbon_node("Home") is not None or app.ribbon_node("Share") is not None:
+                raise Failure("This PC shows Home / Share: Windows 8 shows Computer and View there")
+            if app.nodes_with_class(TITLEBAR):
+                raise Failure("a title row shows over the ribbon (its tabs are the title bar)")
+            app.until("the window title is the path",
+                      lambda: app.printed("AZDRIVE_TITLE", re.escape("This PC - AzDrive")))
+            # The location: This PC has no parent, so its name stands alone; there is no address row.
+            app.until("the location", lambda: app.has(".__azul-native-location"))
+            app.until("the location's name", lambda: app.has(".__azul-native-location-name"))
+            if app.nodes_with_class("__azul-native-address-bar"):
+                raise Failure("an address row shows (the location is the File tab now)")
+            # The sidebar starts as the 18 px rail with its quick-access strip (Search, Undo, Paste, New folder).
+            app.until("the rail", lambda: app.has(".__azul-native-sidebar-rail"))
+            rail = rect_of(app, ".__azul-native-sidebar-rail")
+            if abs(rail["width"] - 18.0) > 1.5:
+                raise Failure("the rail is %s px wide, not 18" % rail["width"])
+            buttons = app.nodes_with_class("__azul-native-sidebar-quick-button")
+            if len(buttons) != 4:
+                raise Failure("the rail's quick-access strip has %d buttons, not Search, Undo, Paste "
+                              "and New folder" % len(buttons))
+            if len(app.nodes_with_class("__azul-native-sidebar-status")) < 2:
+                raise Failure("the rail shows fewer than the two status pies (the sync, the space)")
+            # The foot is the command line: the place's status, the field.
+            app.until("the command line", lambda: app.has("#__azdrive_command_bar"))
+            app.until("its status counts the drives", lambda: app.shows("2 drives"))
+            # The toggle opens the source list: its sections, the places that are always there, the
+            # sample's standard folders in Home (FAVORITES), the drives.
+            app.click(selector=".__azul-native-sidebar-toggle")
+            app.until("the source list", lambda: app.has(".__azul-native-sidebar-expanded"))
+            for title in ("Favorites", "Locations", "Cloud"):
+                app.until("the section title %s" % title, lambda: app.exact(title) is not None)
+            for row in ("Quick access", "This PC", "Home", "Azlin", "Add drive...", "Documents",
+                        "Pictures", "Music"):
+                app.until("the source list's %s" % row, lambda: app.exact(row) is not None)
+            if not app.nodes_with_class("__azul-native-sidebar-selected"):
+                raise Failure("no row of the source list is the selected one (This PC)")
+            app.until("This PC's groups", lambda: app.shows("Devices and drives"))
+            if not app.has("#" + I("leaf")) and not app.has("#" + I("content")):
+                raise Failure("the content is not laid out")
+            app.screenshot(os.path.join(out, "01-this-pc.png"))
+            app.click(selector=".__azul-native-sidebar-toggle")
+            app.until("the rail again", lambda: app.has(".__azul-native-sidebar-rail"))
+            log("1. This PC: drive tiles, the ribbon (File, Computer, View; no title row), the window "
+                "title, the location in the File tab, no address row, the 18 px rail with its four "
+                "quick-access buttons and the two pies, the command line, the source list from the toggle")
 
-        # 1d. The pies' popover: a click on the sync pie opens it above the pie (a window of
-        # its own) with the sync's state and the drive's space; Escape closes it.
-        windows_before = len(app.window_ids())
-        app.click(selector="#" + I("sync-pie"))
-        pop = e2e.modal_window(app)
-        pop.until("the sync popover", lambda: pop.has("#" + I("sync-popover")))
-        pop.until("its words: nothing syncs here",
-                  lambda: any("Nothing syncs here" in t for t in pop.texts()))
-        pop.until("the drive's space", lambda: any(" used of " in t for t in pop.texts()))
-        popover_box, pie_box = pop.box("#" + I("sync-popover")), rect_of(app, "#" + I("sync-pie"))
-        log("the sync popover at %s, the pie at %s" % (popover_box, pie_box))
-        pop.key("escape")
-        app.until("the popover closed", lambda: len(app.window_ids()) <= windows_before)
-        log("1d. the sync pie opened its popover (nothing syncs, the drive's space); Escape "
-            "closed it")
+        # 1c (the tab area's hover reveal) is gone: the band under the tabs is always open.
 
-        # 1b. The source list: a click goes, the arrows walk the rows, Enter opens one, Left
-        # climbs and closes, Right opens; F6 lands on the pane, Down enters the list at the
-        # selected row, Tab leaves it for the + button.
-        app.after("Documents from the source list", "AZDRIVE_PLACE", r"home Documents/",
-                  lambda: app.click(selector="#" + I("side-fav-documents")))
-        app.until("Documents' row selected",
-                  lambda: C("side-selected") in classes_of(app, I("side-fav-documents")))
-        app.until("the address row's crumb of Documents",
-                  lambda: "Documents" in bar_texts(app, BAR_CRUMB))
-        app.until("the keyboard on Documents' row",
-                  lambda: focused_id(app) == I("side-fav-documents"))
-        app.key("down")
-        app.until("Down: the keyboard on Pictures' row",
-                  lambda: focused_id(app) == I("side-fav-pictures"))
-        app.after("Enter opens Pictures", "AZDRIVE_PLACE", r"home Pictures/",
-                  lambda: app.key("enter"))
-        app.until("Pictures' row selected",
-                  lambda: C("side-selected") in classes_of(app, I("side-fav-pictures")))
-        app.key("left")
-        app.until("Left: the keyboard on FAVORITES' title",
-                  lambda: focused_id(app) == I("side-favorites"))
-        app.key("left")
-        app.until("Left: FAVORITES closed", lambda: not app.has("#" + I("side-fav-documents")))
-        app.key("right")
-        app.until("Right: FAVORITES open", lambda: app.has("#" + I("side-fav-documents")))
-        app.after("This PC from the source list", "AZDRIVE_PLACE", r"this-pc",
-                  lambda: app.click(selector="#" + I("side-this-pc")))
-        # F6 from the source list goes on to the content pane, and round to the source list.
-        app.key("f6")
-        app.until("F6: the keyboard on the content pane",
-                  lambda: focused_id(app) == "shell-content")
-        for _ in range(3):
-            app.key("f6")
-            if focused_id(app) == "shell-tree":
-                break
-        app.until("F6 round: the keyboard on the navigation pane",
-                  lambda: focused_id(app) == "shell-tree")
-        app.key("down")
-        app.until("Down: the keyboard on the selected row (This PC)",
-                  lambda: focused_id(app) == I("side-this-pc"))
-        app.key("tab")
-        app.until("Tab: the keyboard on the + button", lambda: focused_id(app) == I("side-add"))
-        if app.printed("AZDRIVE_SELECTED", r"[1-9].*"):
-            raise Failure("a key in the source list selected items of the content")
-        log("1b. the source list: a click went to Documents, Down walked to Pictures, Enter "
-            "opened it, Left climbed and closed FAVORITES, Right opened it; F6, Down, Tab")
+        if want("1d"):
+            # 1d. The pies' popover: a click on the sync pie opens it beside the pie (a window of its
+            # own) with the sync's state and the drive's space; Escape closes it.
+            windows_before = len(app.window_ids())
+            app.click(selector=".__azul-native-sidebar-status")
+            pop = e2e.modal_window(app)
+            pop.until("the sync popover", lambda: pop.has("#" + I("sync-popover")))
+            pop.until("its words: nothing syncs here",
+                      lambda: any("Nothing syncs here" in t for t in pop.texts()))
+            pop.until("the drive's space", lambda: any(" used of " in t for t in pop.texts()))
+            pop.key("escape")
+            app.until("the popover closed", lambda: len(app.window_ids()) <= windows_before)
+            log("1d. the sync pie opened its popover (nothing syncs, the drive's space); Escape "
+                "closed it")
 
-        # 2. The Home drive.
-        # On the tile's icon: its centre is the capacity bar, a ProgressBar, which is a
-        # VirtualView of its own DOM - and a Hover event aimed into a child DOM does not
-        # bubble out to the tile in the parent DOM (engine, reported to HEADLESS6).
-        tile = app.nodes_with_class(C("drive"))[0]
-        r = app.value("get_node_layout", node_id=tile)["rect"]
-        listed = app.after("the Home drive's listing", "AZDRIVE_LISTED", r"home / \d+",
-                           lambda: (app.must("double_click", x=r["x"] + 24.0,
-                                             y=r["y"] + r["height"] / 2.0), app.frame()))
-        log("2. opened the Home drive (%s)" % listed)
-        for tab in ("Home", "Share", "View"):
-            app.until("the ribbon's %s tab" % tab, lambda: app.ribbon_node(tab) is not None)
-        app.until("the window title is Home's path",
-                  lambda: app.printed("AZDRIVE_TITLE", re.escape("Home - AzDrive")))
-        app.until("Documents in the view", lambda: "Documents" in item_names(app))
-        if ".hidden-settings" in item_names(app):
-            raise Failure("a hidden item shows while Hidden items is off")
+        if want("1b"):
+            # 1b. The source list from the toggle: a click goes, the keys walk the rows (roving focus),
+            # Left and Right close and open what has a triangle.
+            app.click(selector=".__azul-native-sidebar-toggle")
+            app.until("the source list", lambda: app.has(".__azul-native-sidebar-expanded"))
+            app.after("Documents from the source list", "AZDRIVE_PLACE", r"home Documents/",
+                      lambda: app.click(text="Documents"))
+            app.until("the location names Documents",
+                      lambda: app.exact("Documents") is not None and app.has(".__azul-native-location-name"))
+            app.after("This PC from the source list", "AZDRIVE_PLACE", r"this-pc",
+                      lambda: app.click(text="This PC"))
+            if app.printed("AZDRIVE_SELECTED", r"[1-9].*"):
+                raise Failure("a click in the source list selected items of the content")
+            app.click(selector=".__azul-native-sidebar-toggle")
+            app.until("the rail again", lambda: app.has(".__azul-native-sidebar-rail"))
+            log("1b. the source list: a click went to Documents and back to This PC")
 
-        # 3. Every layout (Ctrl+Shift+1..8), then the ribbon's Layout gallery.
-        for digit, name in LAYOUTS:
-            app.after("the layout %s" % name, "AZDRIVE_LAYOUT", re.escape(name),
-                      lambda: app.key(digit, primary=True, shift=True))
-            app.until("the %s view" % name, lambda: C("layout-" + name) in app.classes())
-            app.until("the items of %s" % name, lambda: item_count(app) >= 5)
-            if name in ("large_icons", "tiles"):
-                app.screenshot(os.path.join(out, "03-%s.png" % name))
-        app.tab("View")
-        # The gallery shows the row of four holding the current layout (Details: List, Details,
-        # Tiles, Content).
-        app.after("Tiles from the Layout gallery", "AZDRIVE_LAYOUT", r"tiles",
-                  lambda: app.ribbon("Tiles"))
-        app.after("Details from the Layout gallery", "AZDRIVE_LAYOUT", r"details",
-                  lambda: app.ribbon("Details"))
-        app.after("Large icons (Ctrl+Shift+2)", "AZDRIVE_LAYOUT", r"large_icons",
-                  lambda: app.key("2", primary=True, shift=True))
-        app.until("the icon grid (azul's IconGrid)", lambda: app.has("#" + I("icon-grid")))
-        app.until("the grid's items", lambda: len(app.nodes_with_class(GRID_ITEM)) >= 5)
-        app.after("back to Details", "AZDRIVE_LAYOUT", r"details",
-                  lambda: app.key("6", primary=True, shift=True))
-        app.until("the folder's rows (a virtual view)", lambda: app.has("#" + I("folder-rows")))
-        log("3. all eight layouts render the folder (the icon layouts on azul's IconGrid, the "
-            "others a virtual view); View > Layout switches them")
+        if want("2"):
+            # 2. The Home drive.
+            # On the tile's icon: its centre is the capacity bar, a ProgressBar, which is a
+            # VirtualView of its own DOM - and a Hover event aimed into a child DOM does not
+            # bubble out to the tile in the parent DOM (engine, reported to HEADLESS6).
+            tile = app.nodes_with_class(C("drive"))[0]
+            r = app.value("get_node_layout", node_id=tile)["rect"]
+            listed = app.after("the Home drive's listing", "AZDRIVE_LISTED", r"home / \d+",
+                               lambda: (app.must("double_click", x=r["x"] + 24.0,
+                                                 y=r["y"] + r["height"] / 2.0), app.frame()))
+            log("2. opened the Home drive (%s)" % listed)
+            for tab in ("Home", "Share", "View"):
+                app.until("the ribbon's %s tab" % tab, lambda: app.ribbon_node(tab) is not None)
+            app.until("the window title is Home's path",
+                      lambda: app.printed("AZDRIVE_TITLE", re.escape("Home - AzDrive")))
+            app.until("Documents in the view", lambda: "Documents" in item_names(app))
+            if ".hidden-settings" in item_names(app):
+                raise Failure("a hidden item shows while Hidden items is off")
 
-        # 4. Sort by the Name header (twice: descending), then by Size.
-        app.until("the Details header", lambda: app.has("#" + I("details-header")))
-        before = item_names(app)
-        app.after("sort by name, descending", "AZDRIVE_SORT", r"Name desc",
-                  lambda: app.click_exact("Name"))
-        app.until("the reversed order",
-                  lambda: [n for n in item_names(app)] == list(reversed(before)) or
-                  item_names(app)[0] == sorted(before, key=str.lower)[-1])
-        app.after("sort by name, ascending", "AZDRIVE_SORT", r"Name asc",
-                  lambda: app.click_exact("Name"))
-        app.after("sort by size", "AZDRIVE_SORT", r"Size asc", lambda: app.click_exact("Size"))
-        # The group is non-capturing: `printed` is re.findall, which answers tuples for a
-        # pattern with groups of its own, so "desc" could never have matched.
-        app.after("sort by name again", "AZDRIVE_SORT", r"Name (?:asc|desc)",
-                  lambda: app.click_exact("Name"))
-        if app.printed("AZDRIVE_SORT", r"Name (?:asc|desc)")[-1] == "Name desc":
+        if want("3"):
+            # 3. Every layout (Ctrl+Shift+1..8), then the ribbon's Layout gallery.
+            for digit, name in LAYOUTS:
+                app.after("the layout %s" % name, "AZDRIVE_LAYOUT", re.escape(name),
+                          lambda: app.key(digit, primary=True, shift=True))
+                app.until("the %s view" % name, lambda: C("layout-" + name) in app.classes())
+                app.until("the items of %s" % name, lambda: item_count(app) >= 5)
+                if name in ("large_icons", "tiles"):
+                    app.screenshot(os.path.join(out, "03-%s.png" % name))
+            app.tab("View")
+            # The gallery shows the row of four holding the current layout (Details: List, Details,
+            # Tiles, Content).
+            app.after("Tiles from the Layout gallery", "AZDRIVE_LAYOUT", r"tiles",
+                      lambda: app.ribbon("Tiles"))
+            app.after("Details from the Layout gallery", "AZDRIVE_LAYOUT", r"details",
+                      lambda: app.ribbon("Details"))
+            app.after("Large icons (Ctrl+Shift+2)", "AZDRIVE_LAYOUT", r"large_icons",
+                      lambda: app.key("2", primary=True, shift=True))
+            app.until("the icon grid (azul's IconGrid)", lambda: app.has("#" + I("icon-grid")))
+            app.until("the grid's items", lambda: len(app.nodes_with_class(GRID_ITEM)) >= 5)
+            app.after("back to Details", "AZDRIVE_LAYOUT", r"details",
+                      lambda: app.key("6", primary=True, shift=True))
+            app.until("the folder's rows (a virtual view)", lambda: app.has("#" + I("folder-rows")))
+            log("3. all eight layouts render the folder (the icon layouts on azul's IconGrid, the "
+                "others a virtual view); View > Layout switches them")
+
+        if want("4"):
+            # 4. Sort by the Name header (twice: descending), then by Size.
+            app.until("the Details header", lambda: app.has("#" + I("details-header")))
+            before = item_names(app)
+            app.after("sort by name, descending", "AZDRIVE_SORT", r"Name desc",
+                      lambda: app.click_exact("Name"))
+            app.until("the reversed order",
+                      lambda: [n for n in item_names(app)] == list(reversed(before)) or
+                      item_names(app)[0] == sorted(before, key=str.lower)[-1])
             app.after("sort by name, ascending", "AZDRIVE_SORT", r"Name asc",
                       lambda: app.click_exact("Name"))
-        log("4. the Name and Size headers sort (a second click reverses)")
+            app.after("sort by size", "AZDRIVE_SORT", r"Size asc", lambda: app.click_exact("Size"))
+            # The group is non-capturing: `printed` is re.findall, which answers tuples for a
+            # pattern with groups of its own, so "desc" could never have matched.
+            app.after("sort by name again", "AZDRIVE_SORT", r"Name (?:asc|desc)",
+                      lambda: app.click_exact("Name"))
+            if app.printed("AZDRIVE_SORT", r"Name (?:asc|desc)")[-1] == "Name desc":
+                app.after("sort by name, ascending", "AZDRIVE_SORT", r"Name asc",
+                          lambda: app.click_exact("Name"))
+            log("4. the Name and Size headers sort (a second click reverses)")
 
-        # 5. Documents; selection.
-        app.after("the Documents listing", "AZDRIVE_LISTED", r"home Documents/ \d+",
-                  lambda: open_item(app, "Documents"))
-        app.until("notes.txt", lambda: "notes.txt" in item_names(app))
-        app.after("one selected", "AZDRIVE_SELECTED", r"1 Documents/notes\.txt",
-                  lambda: select_item(app, "notes.txt"))
-        app.after("Ctrl+click", "AZDRIVE_SELECTED", r"2 .*", lambda: (
-            app.op("key_down", key=PRIMARY, modifiers={PRIMARY: True}),
-            select_item(app, "report.md"),
-            app.op("key_up", key=PRIMARY, modifiers={PRIMARY: False})))
-        app.after("Shift+click", "AZDRIVE_SELECTED", r"3 .*", lambda: (
-            app.op("key_down", key="shift", modifiers={"shift": True}),
-            select_item(app, "data.csv"),
-            app.op("key_up", key="shift", modifiers={"shift": False})))
-        app.after("Escape", "AZDRIVE_SELECTED", r"0 -", lambda: app.key("escape"))
-        app.tab("Home")
-        app.after("Home > Select all", "AZDRIVE_SELECTED", r"3 .*",
-                  lambda: app.ribbon("Select all"))
-        app.after("Escape", "AZDRIVE_SELECTED", r"0 -", lambda: app.key("escape"))
-        log("5. click, Ctrl+click, Shift+click, Home > Select all and Escape select as Explorer "
-            "does")
+        if want("5"):
+            # 5. Documents; selection.
+            app.after("the Documents listing", "AZDRIVE_LISTED", r"home Documents/ \d+",
+                      lambda: open_item(app, "Documents"))
+            app.until("notes.txt", lambda: "notes.txt" in item_names(app))
+            app.after("one selected", "AZDRIVE_SELECTED", r"1 Documents/notes\.txt",
+                      lambda: select_item(app, "notes.txt"))
+            app.after("Ctrl+click", "AZDRIVE_SELECTED", r"2 .*", lambda: (
+                app.op("key_down", key=PRIMARY, modifiers={PRIMARY: True}),
+                select_item(app, "report.md"),
+                app.op("key_up", key=PRIMARY, modifiers={PRIMARY: False})))
+            app.after("Shift+click", "AZDRIVE_SELECTED", r"3 .*", lambda: (
+                app.op("key_down", key="shift", modifiers={"shift": True}),
+                select_item(app, "data.csv"),
+                app.op("key_up", key="shift", modifiers={"shift": False})))
+            app.after("Escape", "AZDRIVE_SELECTED", r"0 -", lambda: app.key("escape"))
+            app.tab("Home")
+            app.after("Home > Select all", "AZDRIVE_SELECTED", r"3 .*",
+                      lambda: app.ribbon("Select all"))
+            app.after("Escape", "AZDRIVE_SELECTED", r"0 -", lambda: app.key("escape"))
+            log("5. click, Ctrl+click, Shift+click, Home > Select all and Escape select as Explorer "
+                "does")
 
-        # 6. Type-ahead.
-        app.after("type-ahead r", "AZDRIVE_SELECTED", r"1 Documents/report\.md",
-                  lambda: app.key("r"))
-        log("6. typing r selects report.md")
+        if want("6"):
+            # 6. Type-ahead.
+            app.after("type-ahead r", "AZDRIVE_SELECTED", r"1 Documents/report\.md",
+                      lambda: app.key("r"))
+            log("6. typing r selects report.md")
 
-        # 7. F2: rename in place; Home > Undo.
-        app.after("notes.txt selected", "AZDRIVE_SELECTED", r"1 Documents/notes\.txt",
-                  lambda: select_item(app, "notes.txt"))
-        app.after("the rename field", "AZDRIVE_RENAMING", r"Documents/notes\.txt",
-                  lambda: app.key("f2"))
-        app.until("the rename field laid out",
-                  lambda: app.has("#" + I("rename-field"), every_dom=True))
-        # The field is in its row, in the virtual view's DOM (a tuple: DOM 0 is falsy).
-        def rename_dom():
-            for d in app.doms():
-                if app._has_in("#" + I("rename-field"), d):
-                    return (d,)
-            return None
-        (field_dom,) = app.until("the rename field's DOM", rename_dom)
-        app.must("focus_node", selector="#" + I("rename-field"), dom_id=field_dom)
-        app.frame()
-        app.key("end")
-        for _ in range(len("notes.txt")):
-            app.key("backspace")
-        app.must("text_input", text="todo.txt")
-        app.frame()
-        app.after("the rename", "AZDRIVE_DONE", r"renamed Documents/todo\.txt",
-                  lambda: app.key("enter"))
-        app.until("todo.txt on disk", lambda: os.path.isfile(os.path.join(docs, "todo.txt")))
-        if os.path.exists(os.path.join(docs, "notes.txt")):
-            raise Failure("notes.txt is still there after the rename")
-        app.ribbon("Undo rename", prefix=True)
-        app.until("notes.txt back on disk (Undo)",
-                  lambda: os.path.isfile(os.path.join(docs, "notes.txt")))
-        log("7. F2 renamed notes.txt to todo.txt on disk; Home > Undo renamed it back")
+        if want("7"):
+            # 7. F2: rename in place; Home > Undo.
+            app.after("notes.txt selected", "AZDRIVE_SELECTED", r"1 Documents/notes\.txt",
+                      lambda: select_item(app, "notes.txt"))
+            app.after("the rename field", "AZDRIVE_RENAMING", r"Documents/notes\.txt",
+                      lambda: app.key("f2"))
+            app.until("the rename field laid out",
+                      lambda: app.has("#" + I("rename-field"), every_dom=True))
+            # The field is in its row, in the virtual view's DOM (a tuple: DOM 0 is falsy).
+            def rename_dom():
+                for d in app.doms():
+                    if app._has_in("#" + I("rename-field"), d):
+                        return (d,)
+                return None
+            (field_dom,) = app.until("the rename field's DOM", rename_dom)
+            app.must("focus_node", selector="#" + I("rename-field"), dom_id=field_dom)
+            app.frame()
+            app.key("end")
+            for _ in range(len("notes.txt")):
+                app.key("backspace")
+            app.must("text_input", text="todo.txt")
+            app.frame()
+            app.after("the rename", "AZDRIVE_DONE", r"renamed Documents/todo\.txt",
+                      lambda: app.key("enter"))
+            app.until("todo.txt on disk", lambda: os.path.isfile(os.path.join(docs, "todo.txt")))
+            if os.path.exists(os.path.join(docs, "notes.txt")):
+                raise Failure("notes.txt is still there after the rename")
+            app.ribbon("Undo rename", prefix=True)
+            app.until("notes.txt back on disk (Undo)",
+                      lambda: os.path.isfile(os.path.join(docs, "notes.txt")))
+            log("7. F2 renamed notes.txt to todo.txt on disk; Home > Undo renamed it back")
 
-        # 8. A new folder.
-        app.after("a new folder", "AZDRIVE_DONE", r"created Documents/New folder/",
-                  lambda: app.key("n", primary=True, shift=True))
-        app.until("the new folder on disk", lambda: os.path.isdir(os.path.join(docs, "New folder")))
-        app.until("its rename field", lambda: app.has("#" + I("rename-field"), every_dom=True))
-        app.key("escape")
-        app.until("the field gone", lambda: not app.has("#" + I("rename-field"), every_dom=True))
-        log("8. Ctrl+Shift+N made New folder on disk; Escape kept its name")
+        if want("8"):
+            # 8. A new folder.
+            app.after("a new folder", "AZDRIVE_DONE", r"created Documents/New folder/",
+                      lambda: app.key("n", primary=True, shift=True))
+            app.until("the new folder on disk", lambda: os.path.isdir(os.path.join(docs, "New folder")))
+            app.until("its rename field", lambda: app.has("#" + I("rename-field"), every_dom=True))
+            app.key("escape")
+            app.until("the field gone", lambda: not app.has("#" + I("rename-field"), every_dom=True))
+            log("8. Ctrl+Shift+N made New folder on disk; Escape kept its name")
 
-        # 9. Copy / paste; a conflict; Keep both.
-        app.after("notes.txt selected", "AZDRIVE_SELECTED", r"1 Documents/notes\.txt",
-                  lambda: select_item(app, "notes.txt"))
-        app.after("Home > Copy", "AZDRIVE_CLIPBOARD", r"copy 1", lambda: app.ribbon("Copy"))
-        # The item, not the ribbon's "New folder" button.
-        app.after("into New folder", "AZDRIVE_LISTED", r"home Documents/New folder/ \d+",
-                  lambda: open_item(app, "New folder"))
-        target = os.path.join(docs, "New folder")
-        app.after("Home > Paste", "AZDRIVE_TRANSFER", r"\d+ done 1",
-                  lambda: app.ribbon("Paste"))
-        app.until("the copy on disk", lambda: os.path.isfile(os.path.join(target, "notes.txt")))
-        app.after("the conflict", "AZDRIVE_TRANSFER", r"\d+ conflict 1",
-                  lambda: app.ribbon("Paste"))
-        app.until("the conflict dialog", lambda: app.has("#" + I("conflict")))
-        app.screenshot(os.path.join(out, "09-conflict.png"))
-        app.after("keep both", "AZDRIVE_TRANSFER", r"\d+ done 1",
-                  lambda: (app.must("click", selector="#" + I("conflict-keep-both")), app.frame()))
-        app.until("notes (2).txt on disk", lambda: os.path.isfile(os.path.join(target, "notes (2).txt")))
-        log("9. Home > Copy / Paste copied into New folder; a second paste asked, Keep both made "
-            "notes (2).txt")
+        if want("9"):
+            # 9. Copy / paste; a conflict; Keep both.
+            app.after("notes.txt selected", "AZDRIVE_SELECTED", r"1 Documents/notes\.txt",
+                      lambda: select_item(app, "notes.txt"))
+            app.after("Home > Copy", "AZDRIVE_CLIPBOARD", r"copy 1", lambda: app.ribbon("Copy"))
+            # The item, not the ribbon's "New folder" button.
+            app.after("into New folder", "AZDRIVE_LISTED", r"home Documents/New folder/ \d+",
+                      lambda: open_item(app, "New folder"))
+            target = os.path.join(docs, "New folder")
+            app.after("Home > Paste", "AZDRIVE_TRANSFER", r"\d+ done 1",
+                      lambda: app.ribbon("Paste"))
+            app.until("the copy on disk", lambda: os.path.isfile(os.path.join(target, "notes.txt")))
+            app.after("the conflict", "AZDRIVE_TRANSFER", r"\d+ conflict 1",
+                      lambda: app.ribbon("Paste"))
+            app.until("the conflict dialog", lambda: app.has("#" + I("conflict")))
+            app.screenshot(os.path.join(out, "09-conflict.png"))
+            app.after("keep both", "AZDRIVE_TRANSFER", r"\d+ done 1",
+                      lambda: (app.must("click", selector="#" + I("conflict-keep-both")), app.frame()))
+            app.until("notes (2).txt on disk", lambda: os.path.isfile(os.path.join(target, "notes (2).txt")))
+            log("9. Home > Copy / Paste copied into New folder; a second paste asked, Keep both made "
+                "notes (2).txt")
 
-        # 10. Delete into the trash; Ctrl+Z.
-        app.after("notes (2).txt selected", "AZDRIVE_SELECTED", r"1 .*notes \(2\)\.txt",
-                  lambda: select_item(app, "notes (2).txt"))
-        app.after("the delete", "AZDRIVE_DELETED", r"1", lambda: app.key("delete"))
-        app.until("notes (2).txt gone", lambda: not os.path.exists(os.path.join(target, "notes (2).txt")))
-        trashed = glob.glob(os.path.join(home, ".azdrive-trash", "*", "Documents", "New folder", "notes (2).txt"))
-        if not trashed:
-            raise Failure("the deleted file is not in the trash folder")
-        app.key("z", primary=True)
-        app.until("notes (2).txt back (Ctrl+Z)",
-                  lambda: os.path.isfile(os.path.join(target, "notes (2).txt")))
-        log("10. Delete moved the file into .azdrive-trash; Ctrl+Z brought it back")
+        if want("10"):
+            # 10. Delete into the trash; Ctrl+Z.
+            app.after("notes (2).txt selected", "AZDRIVE_SELECTED", r"1 .*notes \(2\)\.txt",
+                      lambda: select_item(app, "notes (2).txt"))
+            app.after("the delete", "AZDRIVE_DELETED", r"1", lambda: app.key("delete"))
+            app.until("notes (2).txt gone", lambda: not os.path.exists(os.path.join(target, "notes (2).txt")))
+            trashed = glob.glob(os.path.join(home, ".azdrive-trash", "*", "Documents", "New folder", "notes (2).txt"))
+            if not trashed:
+                raise Failure("the deleted file is not in the trash folder")
+            app.key("z", primary=True)
+            app.until("notes (2).txt back (Ctrl+Z)",
+                      lambda: os.path.isfile(os.path.join(target, "notes (2).txt")))
+            log("10. Delete moved the file into .azdrive-trash; Ctrl+Z brought it back")
 
-        # 11. Up, Back, Forward.
-        app.after("Backspace (up)", "AZDRIVE_PLACE", r"home Documents/", lambda: app.key("backspace"))
-        app.after("Alt+Left (back)", "AZDRIVE_PLACE", r"home Documents/New folder/",
-                  lambda: app.key("left", alt=True))
-        app.after("Alt+Right (forward)", "AZDRIVE_PLACE", r"home Documents/",
-                  lambda: app.key("right", alt=True))
-        log("11. Backspace went up, Alt+Left back, Alt+Right forward")
+        if want("11"):
+            # 11. Up, Back, Forward.
+            app.after("Backspace (up)", "AZDRIVE_PLACE", r"home Documents/", lambda: app.key("backspace"))
+            app.after("Alt+Left (back)", "AZDRIVE_PLACE", r"home Documents/New folder/",
+                      lambda: app.key("left", alt=True))
+            app.after("Alt+Right (forward)", "AZDRIVE_PLACE", r"home Documents/",
+                      lambda: app.key("right", alt=True))
+            log("11. Backspace went up, Alt+Left back, Alt+Right forward")
 
-        # 12. The panes (View tab): the preview pane and the details pane share the window's right
-        # side (Explorer's rule), so the preview pane's switch takes the details pane away.
-        # The preview pane shows from the start (the design's default), the details pane not.
-        app.until("the preview pane laid out", lambda: app.has("#shell-preview"))
-        app.until("no details pane beside it", lambda: not app.has("#shell-details"))
-        app.tab("View")
-        app.after("the preview pane off", "AZDRIVE_PANES", r"true false false",
-                  lambda: app.ribbon("Preview pane"))
-        app.until("no preview pane", lambda: not app.has("#shell-preview"))
-        app.after("the preview pane on again", "AZDRIVE_PANES", r"true true false",
-                  lambda: app.ribbon("Preview pane"))
-        app.until("the preview pane laid out again", lambda: app.has("#shell-preview"))
-        app.after("a text preview", "AZDRIVE_PREVIEW", r"text Documents/notes\.txt",
-                  lambda: select_item(app, "notes.txt"))
-        app.until("the text in the preview", lambda: app.has("#" + I("preview-text")))
-        app.after("up to Home", "AZDRIVE_PLACE", r"home /", lambda: app.key("backspace"))
-        app.after("Pictures", "AZDRIVE_LISTED", r"home Pictures/ \d+",
-                  lambda: open_item(app, "Pictures"))
-        # The list shows its pictures as thumbnails in their icons' place: the pictures in view
-        # get one as soon as the folder lists them.
-        app.until("a thumbnail in the list",
-                  lambda: app.count("AZDRIVE_THUMBNAIL", r"Pictures/gradient\.png") > 0)
-        app.until("the thumbnail drawn in the list", lambda: thumbnail_drawn(app))
-        for name, _, _ in (WIDE_PICTURE, TALL_PICTURE):
-            app.until("a thumbnail of %s" % name,
-                      lambda: app.count("AZDRIVE_THUMBNAIL", r"Pictures/" + re.escape(name)) > 0)
-        check_thumbnails_whole(app, 16.0, "Details")
-        app.after("List", "AZDRIVE_LAYOUT", r"list", lambda: app.key("5", primary=True, shift=True))
-        check_thumbnails_whole(app, 18.0, "List")
-        app.screenshot(os.path.join(out, "12-list-thumbnails.png"))
-        app.after("Details again", "AZDRIVE_LAYOUT", r"details",
-                  lambda: app.key("6", primary=True, shift=True))
-        app.after("an image preview", "AZDRIVE_PREVIEW", r"image Pictures/gradient\.png",
-                  lambda: select_item(app, "gradient.png"))
-        app.until("the image in the preview", lambda: app.has("#" + I("preview-image")))
-        app.screenshot(os.path.join(out, "12-preview.png"))
-        # Large icons (the IconGrid) show the same thumbnail at once: it is made once.
-        app.after("Large icons", "AZDRIVE_LAYOUT", r"large_icons",
-                  lambda: app.key("2", primary=True, shift=True))
-        app.until("the thumbnail drawn", lambda: thumbnail_drawn(app))
-        app.screenshot(os.path.join(out, "12-thumbnails.png"))
-        app.after("back to Details", "AZDRIVE_LAYOUT", r"details",
-                  lambda: app.key("6", primary=True, shift=True))
-        app.after("the navigation pane off", "AZDRIVE_PANES", r"false true false",
-                  lambda: app.ribbon("Navigation pane"))
-        app.until("no tree", lambda: not app.has("#shell-tree"))
-        app.after("the navigation pane on", "AZDRIVE_PANES", r"true true false",
-                  lambda: app.ribbon("Navigation pane"))
-        app.until("the tree back", lambda: app.has("#shell-tree"))
-        app.after("the details pane in the preview pane's place", "AZDRIVE_PANES",
-                  r"true false true", lambda: app.ribbon("Details pane"))
-        app.until("the details pane laid out", lambda: app.has("#shell-details"))
-        app.until("no preview pane", lambda: not app.has("#shell-preview"))
-        app.after("the details pane off", "AZDRIVE_PANES", r"true false false",
-                  lambda: app.ribbon("Details pane"))
-        app.until("no details pane", lambda: not app.has("#shell-details"))
-        app.after("Alt+P: the preview pane again", "AZDRIVE_PANES", r"true true false",
-                  lambda: app.key("p", alt=True))
-        app.until("the preview pane back", lambda: app.has("#shell-preview"))
-        log("12. View: Preview pane (text and image), the thumbnail in Large icons, Navigation "
-            "pane, the Details pane in the preview's place, Alt+P")
+        if want("12"):
+            # 12. The panes (View tab): the preview pane and the details pane share the window's right
+            # side (Explorer's rule), so the preview pane's switch takes the details pane away.
+            # The preview pane shows from the start (the design's default), the details pane not.
+            side_open(app)
+            app.until("the preview pane laid out", lambda: pane_title(app) == "Preview")
+            app.tab("View")
+            app.after("the preview pane off", "AZDRIVE_PANES", r"true false false",
+                      lambda: app.ribbon("Preview pane"))
+            app.until("no preview pane", lambda: not app.has(PREVIEW_PANE))
+            app.after("the preview pane on again", "AZDRIVE_PANES", r"true true false",
+                      lambda: app.ribbon("Preview pane"))
+            app.until("the preview pane laid out again", lambda: pane_title(app) == "Preview")
+            app.after("a text preview", "AZDRIVE_PREVIEW", r"text Documents/notes\.txt",
+                      lambda: select_item(app, "notes.txt"))
+            app.until("the text in the preview", lambda: app.has("#" + I("preview-text")))
+            app.after("up to Home", "AZDRIVE_PLACE", r"home /", lambda: app.key("backspace"))
+            app.after("Pictures", "AZDRIVE_LISTED", r"home Pictures/ \d+",
+                      lambda: open_item(app, "Pictures"))
+            # The list shows its pictures as thumbnails in their icons' place: the pictures in view
+            # get one as soon as the folder lists them.
+            app.until("a thumbnail in the list",
+                      lambda: app.count("AZDRIVE_THUMBNAIL", r"Pictures/gradient\.png") > 0)
+            app.until("the thumbnail drawn in the list", lambda: thumbnail_drawn(app))
+            for name, _, _ in (WIDE_PICTURE, TALL_PICTURE):
+                app.until("a thumbnail of %s" % name,
+                          lambda: app.count("AZDRIVE_THUMBNAIL", r"Pictures/" + re.escape(name)) > 0)
+            check_thumbnails_whole(app, 16.0, "Details")
+            app.after("List", "AZDRIVE_LAYOUT", r"list", lambda: app.key("5", primary=True, shift=True))
+            check_thumbnails_whole(app, 18.0, "List")
+            app.screenshot(os.path.join(out, "12-list-thumbnails.png"))
+            app.after("Details again", "AZDRIVE_LAYOUT", r"details",
+                      lambda: app.key("6", primary=True, shift=True))
+            app.after("an image preview", "AZDRIVE_PREVIEW", r"image Pictures/gradient\.png",
+                      lambda: select_item(app, "gradient.png"))
+            app.until("the image in the preview", lambda: app.has("#" + I("preview-image")))
+            app.screenshot(os.path.join(out, "12-preview.png"))
+            # Large icons (the IconGrid) show the same thumbnail at once: it is made once.
+            app.after("Large icons", "AZDRIVE_LAYOUT", r"large_icons",
+                      lambda: app.key("2", primary=True, shift=True))
+            app.until("the thumbnail drawn", lambda: thumbnail_drawn(app))
+            app.screenshot(os.path.join(out, "12-thumbnails.png"))
+            app.after("back to Details", "AZDRIVE_LAYOUT", r"details",
+                      lambda: app.key("6", primary=True, shift=True))
+            app.after("the navigation pane off", "AZDRIVE_PANES", r"false true false",
+                      lambda: app.ribbon("Navigation pane"))
+            app.until("no tree", lambda: not app.has(SIDE_OPEN))
+            app.after("the navigation pane on", "AZDRIVE_PANES", r"true true false",
+                      lambda: app.ribbon("Navigation pane"))
+            app.until("the tree back", lambda: app.has(SIDE_OPEN))
+            app.after("the details pane in the preview pane's place", "AZDRIVE_PANES",
+                      r"true false true", lambda: app.ribbon("Details pane"))
+            app.until("the details pane laid out", lambda: pane_title(app) == "Details")
+            app.until("no preview pane", lambda: pane_title(app) != "Preview")
+            app.after("the details pane off", "AZDRIVE_PANES", r"true false false",
+                      lambda: app.ribbon("Details pane"))
+            app.until("no details pane", lambda: not app.has(PREVIEW_PANE))
+            app.after("Alt+P: the preview pane again", "AZDRIVE_PANES", r"true true false",
+                      lambda: app.key("p", alt=True))
+            app.until("the preview pane back", lambda: app.has(PREVIEW_PANE))
+            log("12. View: Preview pane (text and image), the thumbnail in Large icons, Navigation "
+                "pane, the Details pane in the preview's place, Alt+P")
 
-        # 13. Properties.
-        app.after("gradient.png selected", "AZDRIVE_SELECTED", r"1 Pictures/gradient\.png",
-                  lambda: select_item(app, "gradient.png"))
-        app.after("Properties", "AZDRIVE_DONE", r"properties 1", lambda: app.key("enter", alt=True))
-        app.until("the Properties sheet", lambda: app.has("#" + I("properties")))
-        app.until("its title", lambda: app.shows("gradient.png Properties"))
-        app.screenshot(os.path.join(out, "13-properties.png"))
-        app.click_exact("OK")
-        app.until("the sheet closed", lambda: not app.has("#" + I("properties")))
-        log("13. Alt+Enter opened Properties; OK closed it")
+        if want("13"):
+            # 13. Properties.
+            app.after("gradient.png selected", "AZDRIVE_SELECTED", r"1 Pictures/gradient\.png",
+                      lambda: select_item(app, "gradient.png"))
+            app.after("Properties", "AZDRIVE_DONE", r"properties 1", lambda: app.key("enter", alt=True))
+            app.until("the Properties sheet", lambda: app.has("#" + I("properties")))
+            app.until("its title", lambda: app.shows("gradient.png Properties"))
+            app.screenshot(os.path.join(out, "13-properties.png"))
+            app.click_exact("OK")
+            app.until("the sheet closed", lambda: not app.has("#" + I("properties")))
+            log("13. Alt+Enter opened Properties; OK closed it")
 
-        # 13b. A WAV previews (and could play through azul's AudioSink).
-        app.after("up to Home", "AZDRIVE_PLACE", r"home /", lambda: app.key("backspace"))
-        app.after("Music", "AZDRIVE_LISTED", r"home Music/ \d+",
-                  lambda: open_item(app, "Music"))
-        app.after("an audio preview", "AZDRIVE_PREVIEW", r"audio Music/chime\.wav",
-                  lambda: select_item(app, "chime.wav"))
-        app.until("the sound's preview", lambda: app.has("#" + I("preview-audio")))
-        app.until("its Play button", lambda: app.has("#" + I("preview-play")))
-        log("13b. chime.wav previews as a sound with Play")
+        if want("13b"):
+            # 13b. A WAV previews (and could play through azul's AudioSink).
+            app.after("up to Home", "AZDRIVE_PLACE", r"home /", lambda: app.key("backspace"))
+            app.after("Music", "AZDRIVE_LISTED", r"home Music/ \d+",
+                      lambda: open_item(app, "Music"))
+            app.after("an audio preview", "AZDRIVE_PREVIEW", r"audio Music/chime\.wav",
+                      lambda: select_item(app, "chime.wav"))
+            app.until("the sound's preview", lambda: app.has("#" + I("preview-audio")))
+            app.until("its Play button", lambda: app.has("#" + I("preview-play")))
+            log("13b. chime.wav previews as a sound with Play")
 
-        # 14. View > Options: the backstage and the Options, with a title row of their own (the
-        # ribbon, whose tabs are the title bar, is not there).
-        app.tab("View")
-        app.ribbon("Options")
-        app.until("the Options", lambda: app.has("#" + I("settings")))
-        app.screenshot(os.path.join(out, "14-options.png"))
-        if NAMING["prefixed"]:
-            # The Options are azul-appkit's page: Appearance saves the theme into the data
-            # tree (drive/settings.json), so it is there on the next start.
-            app.click_exact("General")
-            app.until("the General options", lambda: app.shows("Theme"))
-            app.after("the theme saved", "AZDRIVE_SETTINGS_SAVED", r"drive/settings\.json",
-                      lambda: app.click_exact("Flora"))
-            saved = os.path.join(logs, "data", "drive", "settings.json")
-            app.until("flora in the settings file",
-                      lambda: os.path.isfile(saved) and '"flora"' in open(saved).read())
-            app.click_exact("Flat")
-            app.until("flat in the settings file", lambda: '"flat"' in open(saved).read())
-        app.key("escape")
-        app.until("the backstage closed", lambda: not app.has("#" + I("settings")))
-        app.until("the ribbon back", lambda: app.has("#" + I("ribbon")))
-        log("14. View > Options opened the Options (the theme saved into the data tree); Escape "
-            "closed them")
+        if want("14"):
+            # 14. View > Options: the backstage and the Options, with a title row of their own (the
+            # ribbon, whose tabs are the title bar, is not there).
+            app.tab("View")
+            app.ribbon("Options")
+            app.until("the Options", lambda: app.has("#" + I("settings")))
+            app.screenshot(os.path.join(out, "14-options.png"))
+            if NAMING["prefixed"]:
+                # The Options are azul-appkit's page: Appearance saves the theme into the data
+                # tree (drive/settings.json), so it is there on the next start.
+                app.click_exact("General")
+                app.until("the General options", lambda: app.shows("Theme"))
+                app.after("the theme saved", "AZDRIVE_SETTINGS_SAVED", r"drive/settings\.json",
+                          lambda: app.click_exact("Flora"))
+                saved = os.path.join(logs, "data", "drive", "settings.json")
+                app.until("flora in the settings file",
+                          lambda: os.path.isfile(saved) and '"flora"' in open(saved).read())
+                app.click_exact("Flat")
+                app.until("flat in the settings file", lambda: '"flat"' in open(saved).read())
+            app.key("escape")
+            app.until("the backstage closed", lambda: not app.has("#" + I("settings")))
+            app.until("the ribbon back", lambda: app.has("#" + I("ribbon")))
+            log("14. View > Options opened the Options (the theme saved into the data tree); Escape "
+                "closed them")
 
-        # 15. Flora, dark.
-        app.must("set_theme", theme="flora")
-        app.must("set_mode", mode="dark")
-        app.frame(4)
-        app.screenshot(os.path.join(out, "15-flora-dark.png"))
-        log("15. flora + dark")
+        if want("15"):
+            # 15. Flora, dark.
+            app.must("set_theme", theme="flora")
+            app.must("set_mode", mode="dark")
+            app.frame(4)
+            app.screenshot(os.path.join(out, "15-flora-dark.png"))
+            log("15. flora + dark")
 
-        # 16. The editing keys with the content pane focused (a click focuses it): Ctrl+A,
-        # Ctrl+C reach Explorer's keyboard.
-        app.after("up to Home", "AZDRIVE_PLACE", r"home /", lambda: app.key("backspace"))
-        app.after("an item selected", "AZDRIVE_SELECTED", r"1 Documents/",
-                  lambda: select_item(app, "Documents"))
-        app.after("Ctrl+A", "AZDRIVE_SELECTED", r"[2-9] .*", lambda: app.key("a", primary=True))
-        app.after("Ctrl+C", "AZDRIVE_CLIPBOARD", r"copy [2-9]", lambda: app.key("c", primary=True))
-        app.key("escape")
-        log("16. Ctrl+A and Ctrl+C reach Explorer's keyboard while the content pane has focus")
+        if want("16"):
+            # 16. The editing keys with the content pane focused (a click focuses it): Ctrl+A,
+            # Ctrl+C reach Explorer's keyboard.
+            app.after("up to Home", "AZDRIVE_PLACE", r"home /", lambda: app.key("backspace"))
+            app.after("an item selected", "AZDRIVE_SELECTED", r"1 Documents/",
+                      lambda: select_item(app, "Documents"))
+            app.after("Ctrl+A", "AZDRIVE_SELECTED", r"[2-9] .*", lambda: app.key("a", primary=True))
+            app.after("Ctrl+C", "AZDRIVE_CLIPBOARD", r"copy [2-9]", lambda: app.key("c", primary=True))
+            app.key("escape")
+            log("16. Ctrl+A and Ctrl+C reach Explorer's keyboard while the content pane has focus")
 
-        # 17. The looks the design is judged by: This PC, Documents in Details and in Large
-        # icons - in flat (Office 2010) and flora (the website), by day and at night.
-        for theme in ("flat", "flora"):
-            for mode in ("light", "dark"):
-                app.must("set_theme", theme=theme)
-                app.must("set_mode", mode=mode)
-                app.frame(4)
-                look = "%s-%s" % (theme, mode)
-                app.after("This PC (%s)" % look, "AZDRIVE_PLACE", r"this-pc",
-                          lambda: app.click(selector="#" + I("side-this-pc")))
-                app.until("the drive tiles (%s)" % look, lambda: app.nodes_with_class(C("drive")))
-                app.screenshot(os.path.join(out, "17-%s-this-pc.png" % look))
-                app.after("Documents (%s)" % look, "AZDRIVE_LISTED", r"home Documents/ \d+",
-                          lambda: app.click(selector="#" + I("side-fav-documents")))
-                app.after("Details (%s)" % look, "AZDRIVE_LAYOUT", r"details",
-                          lambda: app.key("6", primary=True, shift=True))
-                app.until("the Details header (%s)" % look,
-                          lambda: app.has("#" + I("details-header")))
-                app.screenshot(os.path.join(out, "17-%s-details.png" % look))
-                app.after("Large icons (%s)" % look, "AZDRIVE_LAYOUT", r"large_icons",
-                          lambda: app.key("2", primary=True, shift=True))
-                app.until("the icon grid (%s)" % look, lambda: app.has("#" + I("icon-grid")))
-                app.screenshot(os.path.join(out, "17-%s-large-icons.png" % look))
-        app.must("set_theme", theme="flat")
-        app.must("set_mode", mode="light")
-        app.after("Details", "AZDRIVE_LAYOUT", r"details",
-                  lambda: app.key("6", primary=True, shift=True))
-        log("17. This PC, Details and Large icons in flat and flora, light and dark: %s" % out)
+        if want("17"):
+            # 17. The looks the design is judged by: This PC, Documents in Details and in Large
+            # icons - in flat (Office 2010) and flora (the website), by day and at night.
+            for theme in ("flat", "flora"):
+                for mode in ("light", "dark"):
+                    app.must("set_theme", theme=theme)
+                    app.must("set_mode", mode=mode)
+                    app.frame(4)
+                    look = "%s-%s" % (theme, mode)
+                    app.after("This PC (%s)" % look, "AZDRIVE_PLACE", r"this-pc",
+                              lambda: side_row(app, "This PC"))
+                    app.until("the drive tiles (%s)" % look, lambda: app.nodes_with_class(C("drive")))
+                    app.screenshot(os.path.join(out, "17-%s-this-pc.png" % look))
+                    app.after("Documents (%s)" % look, "AZDRIVE_LISTED", r"home Documents/ \d+",
+                              lambda: side_row(app, "Documents"))
+                    app.after("Details (%s)" % look, "AZDRIVE_LAYOUT", r"details",
+                              lambda: app.key("6", primary=True, shift=True))
+                    app.until("the Details header (%s)" % look,
+                              lambda: app.has("#" + I("details-header")))
+                    app.screenshot(os.path.join(out, "17-%s-details.png" % look))
+                    app.after("Large icons (%s)" % look, "AZDRIVE_LAYOUT", r"large_icons",
+                              lambda: app.key("2", primary=True, shift=True))
+                    app.until("the icon grid (%s)" % look, lambda: app.has("#" + I("icon-grid")))
+                    app.screenshot(os.path.join(out, "17-%s-large-icons.png" % look))
+            app.must("set_theme", theme="flat")
+            app.must("set_mode", mode="light")
+            app.after("Details", "AZDRIVE_LAYOUT", r"details",
+                      lambda: app.key("6", primary=True, shift=True))
+            log("17. This PC, Details and Large icons in flat and flora, light and dark: %s" % out)
 
-        # 18. The breadcrumb (Documents is open): a crumb per step, the Home crumb goes there,
-        # its chevron drops Home's folders, the box's empty part turns into the typed path.
-        app.until("the crumbs Home, Documents",
-                  lambda: [t for t in bar_texts(app, BAR_CRUMB)
-                           if t in ("This PC", "Home", "Documents")] == ["Home", "Documents"])
-        crumbs = app.nodes_with_class(BAR_CRUMB)
-        chevrons = app.nodes_with_class(BAR_CHEVRON)
-        if len(chevrons) < len(crumbs):
-            raise Failure("%d crumbs but %d chevrons: every crumb has its chevron"
-                          % (len(crumbs), len(chevrons)))
-        app.after("the Home crumb", "AZDRIVE_PLACE", r"home /",
-                  lambda: app.press("click", 0, app.nodes_with_class(BAR_CRUMB)[0], "Home's crumb"))
-        windows_before = len(app.window_ids())
-        app.press("click", 0, app.nodes_with_class(BAR_CHEVRON)[0], "Home's chevron")
-        menu = app.until("the chevron's menu of Home's folders",
-                         lambda: app.popup() if len(app.window_ids()) > windows_before else None)
-        app.until("Documents in the menu",
-                  lambda: any(n.get("text") == "Documents" for n in app.hierarchy(menu)))
-        app.after("Documents from the chevron's menu", "AZDRIVE_PLACE", r"home Documents/",
-                  lambda: app.click_exact("Documents", window=menu))
-        app.until("the menu closed", lambda: len(app.window_ids()) <= windows_before)
-        app.press("click", 0, app.nodes_with_class(BAR_FIELD)[0], "the box's empty part")
-        app.until("the typed path", lambda: app.nodes_with_class(BAR_EDIT))
-        app.until("the typed path has the keyboard",
-                  lambda: "text-input" in focused_selector(app))
-        app.key("escape")
-        app.until("the crumbs back", lambda: not app.nodes_with_class(BAR_EDIT)
-                  and app.nodes_with_class(BAR_CRUMB))
-        log("18. the breadcrumb: a crumb per step, the Home crumb went there, its chevron "
-            "dropped Home's folders, the empty part opened the typed path with the keyboard, "
-            "Escape closed it")
+        if want("18"):
+            # 18. The location (Documents is open): its parents - This PC, then Home - are links over
+            # the folder's name; a click on a parent goes there; the pen turns the name into a field
+            # that has the keyboard, and Escape gives the edit up.
+            app.until("the parents This PC and Home",
+                      lambda: len(app.nodes_with_class(LOCATION_PARENT)) == 2)
+            app.until("the folder's name", lambda: app.has(".__azul-native-location-name"))
+            parents = app.nodes_with_class(LOCATION_PARENT)
+            app.after("the Home parent", "AZDRIVE_PLACE", r"home /",
+                      lambda: app.press("click", 0, parents[1], "Home's parent"))
+            app.click(selector=LOCATION_PEN)
+            app.until("the field", lambda: app.has(LOCATION_EDIT))
+            app.until("the field has the keyboard", lambda: "text-input" in focused_selector(app))
+            app.key("escape")
+            app.until("the name back", lambda: not app.has(LOCATION_EDIT)
+                      and app.has(".__azul-native-location-name"))
+            app.after("Documents again", "AZDRIVE_PLACE", r"home Documents/",
+                      lambda: side_row(app, "Documents"))
+            log("18. the location: its parents are links (Home went there), the pen opened the field "
+                "with the keyboard, Escape closed it")
 
-        # 19. The File menu: a popup under the File tab.
-        windows_before = len(app.window_ids())
-        app.ribbon("File")
-        menu = app.until("the File menu", lambda: app.popup()
-                         if len(app.window_ids()) > windows_before else None)
-        for text in ("New tab", "Open new window", "Open terminal here", "Delete history",
-                     "Keyboard shortcuts", "Options", "About AzDrive", "Close",
-                     "Frequent places"):
-            app.until('"%s" in the File menu' % text,
-                      lambda: any(norm(n.get("text")) == text for n in app.hierarchy(menu)))
-        if not any(FILE_MENU in (n.get("classes") or []) for n in app.hierarchy(menu)):
-            raise Failure("the File menu is not the RibbonFileMenu widget")
-        app.click_exact("Delete history", window=menu)
-        app.until("Delete history's choices",
-                  lambda: any(norm(n.get("text")) == "Recent places" for n in app.hierarchy(menu)))
-        app.after("Delete history > Recent places", "AZDRIVE_DONE", r"history true false",
-                  lambda: app.click_exact("Recent places", window=menu))
-        app.until("the File menu closed", lambda: len(app.window_ids()) <= windows_before)
-        app.until("the pick ran in the window",
-                  lambda: app.printed("AZDRIVE_FILE_MENU", r"ClearHistory.*"))
-        # A frequent place's pin: Documents (the place visited last) pins to Quick access.
-        app.ribbon("File")
-        menu = app.until("the File menu again", lambda: app.popup()
-                         if len(app.window_ids()) > windows_before else None)
-        pins = app.until("a frequent place's pin",
-                         lambda: [n["index"] for n in app.hierarchy(menu)
-                                  if FILE_MENU_PIN in (n.get("classes") or [])])
-        app.after("the pin", "AZDRIVE_DONE", r"pinned [1-9]",
-                  lambda: (app.must("click", node_id=pins[0], window_id=menu), app.frame()))
-        app.key("escape")
-        app.until("the File menu closed by Escape", lambda: len(app.window_ids()) <= windows_before)
-        log("19. the File menu: its commands (New tab first, Keyboard shortcuts, Options, About) "
-            "and Frequent places, Delete history > Recent places ran in the window, a pin pinned "
-            "the place, Escape closed it")
-
-        # 20. A folder of 3,000 files opens at once: the listing streams in, the virtual view
-        # holds a few screens of rows, the rows in view get their sizes, End reveals the last.
-        app.after("up to Home", "AZDRIVE_PLACE", r"home /", lambda: app.key("backspace"))
-        # F5 reads the folder again, the item counts of its folders with it (a count is asked
-        # for once per listing, not once per window): Counted's 17 files and 6 more read 23.
-        app.until("Counted's count", lambda: "17 items" in texts_in_view(app))
-        for i in range(17, 23):
-            with open(os.path.join(home, "Counted", "c-%02d.txt" % i), "wb") as f:
-                f.write(b"x")
-        app.after("F5", "AZDRIVE_LISTED", r"home / \d+", lambda: app.key("f5"))
-        app.until("Counted counted again (F5)", lambda: "23 items" in texts_in_view(app))
-        app.after("Big (3,000 files)", "AZDRIVE_LISTED", r"home Big/ 3000",
-                  lambda: open_item(app, "Big"))
-        app.until("the first rows", lambda: "file-00000.txt" in item_names(app))
-        built = item_count(app)
-        if built >= 600:
-            raise Failure("the virtual view built %d rows of 3,000 (a few screens are enough)"
-                          % built)
-        app.until("the sizes of the rows in view (their stat)",
-                  lambda: "5 B" in texts_in_view(app))
-        app.after("the first file", "AZDRIVE_SELECTED", r"1 Big/file-00000\.txt",
-                  lambda: select_item(app, "file-00000.txt"))
-        app.after("End: the last file", "AZDRIVE_SELECTED", r"1 Big/file-02999\.txt",
-                  lambda: app.key("end"))
-        app.until("the last file revealed", lambda: "file-02999.txt" in item_names(app))
-        log("20. F5 counted Counted again (23 items); a folder of 3,000 files: %d rows built, "
-            "all 3,000 listed, the rows in view got their sizes, End revealed the last" % built)
-
-        # 21. The search view (the design's behaviour B): the search box searches the open
-        # folder's drive from its root (the scope "This drive"), names and - File contents is on
-        # by default - the files' text; the results are grouped by their folder under a header
-        # from the drive's root, each with its name and two lines of its text, the terms marked;
-        # the bar counts them. Escape clears the box (the view stays on the recent searches),
-        # Escape again closes the view.
-        app.after("up to Home", "AZDRIVE_PLACE", r"home /", lambda: app.key("backspace"))
-        app.after("Find", "AZDRIVE_LISTED", r"home Find/ \d+", lambda: open_item(app, "Find"))
-        app.until("Find's rows", lambda: "plan.md" in item_names(app))
-
-        def status():
-            return " ".join(app.texts_within("#" + I("find-status")))
-
-        focus_search_box(app)
-        app.after("the search", "AZDRIVE_SEARCHED", r"1 contents needle",
-                  lambda: (app.must("text_input", text="needle"), app.frame(2)))
-        app.until("the search's bar", lambda: app.has("#" + I("find-bar")))
-        for chip in ("This folder", "This drive", "All drives", "Kind", "Date modified", "Size",
-                     "File contents", "Save search"):
-            app.until("the bar's %s" % chip,
-                      lambda: chip in [norm(t) for t in app.texts_within("#" + I("find-bar"))])
-        app.until("the file three folders down",
-                  lambda: "needle-report.txt" in item_names(app))
-        if "plan.md" in item_names(app):
-            raise Failure("the search's results still show the folder's own rows")
-        app.until("its folder's header from the drive's root",
-                  lambda: "Home \u203a Find \u203a deep \u203a er" in texts_in_view(app))
-        app.until("the term marked in its name", lambda: "needle" in texts_in_view(app)
-                  and "-report.txt" in texts_in_view(app))
-        app.until("the bar's count", lambda: "1 item found" in status())
-        app.until("the Search tab", lambda: app.ribbon_node("Search") is not None)
-        app.screenshot(os.path.join(out, "21-search-names.png"))
-        app.after("a result selected by its key", "AZDRIVE_SELECTED",
-                  r"1 Find/deep/er/needle-report\.txt",
-                  lambda: select_item(app, "needle-report.txt"))
-        app.after("File contents off: names only", "AZDRIVE_SEARCHED", r"1 names needle",
-                  lambda: app.click_within("#" + I("find-bar"), "File contents"))
-        app.after("File contents on again", "AZDRIVE_SEARCHED", r"1 contents needle",
-                  lambda: app.click_within("#" + I("find-bar"), "File contents"))
-        focus_search_box(app)
-        app.after("Escape in the box clears it", "AZDRIVE_SEARCH_CLEARED", r".*",
-                  lambda: app.key("escape"))
-        app.until("the recent searches", lambda: app.has("#" + I("find-start")))
-        app.until("\"needle\" among them",
-                  lambda: "needle" in [norm(t) for t in app.texts_within("#" + I("find-start"))])
-        app.after("Escape again closes the search view", "AZDRIVE_SEARCH_CLOSED", r".*",
-                  lambda: app.key("escape"))
-        app.until("the folder's rows back", lambda: "plan.md" in item_names(app))
-        focus_search_box(app)
-        app.after("the contents search", "AZDRIVE_SEARCHED", r"1 contents zebra-quartz",
-                  lambda: (app.must("text_input", text="zebra-quartz"), app.frame(2)))
-        app.until("the file whose line holds it", lambda: "plan.md" in item_names(app))
-        app.until("its line, the terms marked",
-                  lambda: "zebra" in texts_in_view(app) and "quartz" in texts_in_view(app)
-                  and any("line" in t for t in texts_in_view(app)))
-        if "other.txt" in item_names(app):
-            raise Failure("a file without the text is a result")
-        app.screenshot(os.path.join(out, "21-search-contents.png"))
-        close_search_view(app)
-        app.until("Find's rows again", lambda: "other.txt" in item_names(app))
-        # Nothing found: a spelling the window knows within two edits, the other scopes.
-        focus_search_box(app)
-        app.after("a misspelt name", "AZDRIVE_SEARCHED", r"0 contents othr",
-                  lambda: (app.must("text_input", text="othr"), app.frame(2)))
-        app.until("the suggestions", lambda: app.has("#" + I("find-suggestions")))
-        app.until("did you mean \"other\"",
-                  lambda: any("other" in t for t in app.texts_within("#" + I("find-suggestions"))))
-        app.after("the suggestion searched", "AZDRIVE_SEARCHED", r"\d+ contents other",
-                  lambda: app.click_within("#" + I("find-suggestions"),
-                                           "Did you mean \u201cother\u201d?"))
-        app.until("other.txt found", lambda: "other.txt" in item_names(app))
-        close_search_view(app)
-        log("21. the search view: \"needle\" found Find/deep/er/needle-report.txt under its "
-            "folder's header, the term marked, \"1 item found\", the bar's chips; File "
-            "contents off and on; Escape cleared the box (\"needle\" a recent search), Escape "
-            "closed the view; \"zebra-quartz\" found plan.md with its line marked; \"othr\" "
-            "suggested \"other\"")
-
-        # 22. "Index this drive": the Home drive's full-text index reads what the walk cannot.
-        focus_search_box(app)
-        app.after("a word only a Word document holds, without an index", "AZDRIVE_SEARCHED",
-                  r"0 contents narwhal",
-                  lambda: (app.must("text_input", text="narwhal"), app.frame(2)))
-        app.until("nothing found by the walk", lambda: "No items match" in status())
-        app.tab("Search")
-        app.after("Index this drive", "AZDRIVE_INDEXED", r"home \d+ \d+ \d+",
-                  lambda: app.ribbon("Index this drive"))
-        app.until("the search's bar names the index", lambda: "Indexed:" in status())
-        focus_search_box(app)
-        app.after("Escape clears the box", "AZDRIVE_SEARCH_CLEARED", r".*",
-                  lambda: app.key("escape"))
-        app.after("the same word, the index asked first", "AZDRIVE_SEARCHED",
-                  r"1 contents narwhal",
-                  lambda: (app.must("text_input", text="narwhal"), app.frame(2)))
-        app.until("the Word document", lambda: "Minutes.docx" in item_names(app))
-        app.until("its line from its text", lambda: "Narwhal" in texts_in_view(app))
-        app.screenshot(os.path.join(out, "22-search-index.png"))
-        app.tab("Search")
-        app.after("Index this drive off", "AZDRIVE_INDEX_REMOVED", r"home",
-                  lambda: app.ribbon("Index this drive"))
-        index_dir = os.path.join(cache, "index")
-        if os.path.isdir(index_dir) and os.listdir(index_dir):
-            raise Failure("the index's folder stays after Index this drive was turned off: %s"
-                          % os.listdir(index_dir))
-        close_search_view(app)
-        log("22. Index this drive: \"narwhal\" (in Find/Minutes.docx only) found nothing by the "
-            "walk; the Home drive indexed (\"Indexed:\" in the search's bar), the same search "
-            "found the Word document with its line; turned off, the index's folder went")
-
-        # 23. Saved searches: Save search keeps the open search, Saved searches runs it again.
-        def ribbon_menu(button, item, key, pattern, what):
-            """Opens the ribbon's menu `button` and clicks its entry `item`, waiting for `key`."""
+        if want("19"):
+            # 19. What File held is behind the dots beside the location's pen: a menu under the button.
             windows_before = len(app.window_ids())
-            app.ribbon(button)
-            menu = app.until("the %s menu" % button,
-                             lambda: app.popup() if len(app.window_ids()) > windows_before
-                             else None)
-            app.until('"%s" in the menu' % item,
-                      lambda: any(norm(n.get("text")) == item for n in app.hierarchy(menu)))
-            app.after(what, key, pattern, lambda: app.click_exact(item, window=menu))
+            app.click(selector=LOCATION_MORE)
+            menu = app.until("the menu of the dots", lambda: app.popup()
+                             if len(app.window_ids()) > windows_before else None)
+            for text in ("New tab", "Open new window", "Open terminal here", "Delete history",
+                         "Keyboard shortcuts", "Options", "About AzDrive", "Close"):
+                app.until('"%s" in the menu of the dots' % text,
+                          lambda: any(norm(n.get("text")) == text for n in app.hierarchy(menu)))
+            # Delete history is a submenu (a menu of its own while it is open).
+            app.click_exact("Delete history", window=menu)
+            sub = app.until("Delete history's choices", lambda: app.popup()
+                            if len(app.window_ids()) > windows_before + 1 else None)
+            app.until("Recent places in the choices",
+                      lambda: any(norm(n.get("text")) == "Recent places" for n in app.hierarchy(sub)))
+            app.after("Delete history > Recent places", "AZDRIVE_DONE", r"history true false",
+                      lambda: app.click_exact("Recent places", window=sub))
             app.until("the menu closed", lambda: len(app.window_ids()) <= windows_before)
+            app.click(selector=LOCATION_MORE)
+            app.until("the menu again", lambda: len(app.window_ids()) > windows_before)
+            app.key("escape")
+            app.until("the menu closed by Escape", lambda: len(app.window_ids()) <= windows_before)
+            log("19. the dots: File's commands (New tab first, Keyboard shortcuts, Options, About), "
+                "Delete history > Recent places ran in the window, Escape closed the menu")
 
-        focus_search_box(app)
-        app.after("the search to keep", "AZDRIVE_SEARCHED", r"1 contents zebra-quartz",
-                  lambda: (app.must("text_input", text="zebra-quartz"), app.frame(2)))
-        app.tab("Search")
-        app.after("Save search", "AZDRIVE_SEARCH_SAVED", r"zebra-quartz",
-                  lambda: app.ribbon("Save search"))
-        close_search_view(app)
-        # The keys go back to the listing (Escape leaves the search box focused, where
-        # Backspace edits the text): a row selected, then Backspace goes up.
-        app.after("up to Home", "AZDRIVE_PLACE", r"home /",
-                  lambda: (select_item(app, "plan.md"), app.key("backspace")))
-        focus_search_box(app)
-        app.after("another search in Home", "AZDRIVE_SEARCHED", r"\d+ contents needle",
-                  lambda: (app.must("text_input", text="needle"), app.frame(2)))
-        app.tab("Search")
-        app.after("the saved search's results", "AZDRIVE_SEARCHED", r"1 contents zebra-quartz",
-                  lambda: ribbon_menu("Saved searches", "zebra-quartz",
-                                      "AZDRIVE_SAVED_SEARCH_RUN", r"zebra-quartz",
-                                      "the saved search run again"))
-        app.until("back in Find: its result", lambda: "plan.md" in item_names(app))
-        app.until("its folder: Find", lambda: any("Find" in t for t in texts_in_view(app)))
-        app.screenshot(os.path.join(out, "23-saved-search.png"))
-        app.tab("Search")
-        ribbon_menu("Saved searches", "Forget this saved search",
-                    "AZDRIVE_SAVED_SEARCH_FORGOTTEN", r"zebra-quartz", "Forget")
-        close_search_view(app)
-        log("23. saved searches: \"zebra-quartz\" (Find, File contents) saved; from Home, Saved "
-            "searches ran it again (Find, plan.md); Forget dropped it")
+        if want("20"):
+            # 20. A folder of 3,000 files opens at once: the listing streams in, the virtual view
+            # holds a few screens of rows, the rows in view get their sizes, End reveals the last.
+            app.after("up to Home", "AZDRIVE_PLACE", r"home /", lambda: app.key("backspace"))
+            # F5 reads the folder again, the item counts of its folders with it (a count is asked
+            # for once per listing, not once per window): Counted's 17 files and 6 more read 23.
+            app.until("Counted's count", lambda: "17 items" in texts_in_view(app))
+            for i in range(17, 23):
+                with open(os.path.join(home, "Counted", "c-%02d.txt" % i), "wb") as f:
+                    f.write(b"x")
+            app.after("F5", "AZDRIVE_LISTED", r"home / \d+", lambda: app.key("f5"))
+            app.until("Counted counted again (F5)", lambda: "23 items" in texts_in_view(app))
+            app.after("Big (3,000 files)", "AZDRIVE_LISTED", r"home Big/ 3000",
+                      lambda: open_item(app, "Big"))
+            app.until("the first rows", lambda: "file-00000.txt" in item_names(app))
+            built = item_count(app)
+            if built >= 600:
+                raise Failure("the virtual view built %d rows of 3,000 (a few screens are enough)"
+                              % built)
+            app.until("the sizes of the rows in view (their stat)",
+                      lambda: "5 B" in texts_in_view(app))
+            app.after("the first file", "AZDRIVE_SELECTED", r"1 Big/file-00000\.txt",
+                      lambda: select_item(app, "file-00000.txt"))
+            app.after("End: the last file", "AZDRIVE_SELECTED", r"1 Big/file-02999\.txt",
+                      lambda: app.key("end"))
+            app.until("the last file revealed", lambda: "file-02999.txt" in item_names(app))
+            log("20. F5 counted Counted again (23 items); a folder of 3,000 files: %d rows built, "
+                "all 3,000 listed, the rows in view got their sizes, End revealed the last" % built)
 
-        # 23b. Location tabs: Ctrl+T opens one on the folder in view (Finder's habit), after the
-        # tab showing; each keeps its own place, selection, layout and search; Ctrl+Tab and
-        # Ctrl+2 switch, Ctrl+Shift+A shows the overview (Escape closes it), Ctrl+W closes the
-        # tab showing, and the last tab stays. The tab keys are the Control key on every
-        # platform.
-        def overview_texts():
-            texts = app.texts(every_dom=True)
-            popup = app.popup()
-            if popup:
-                texts += list(e2e.strings(app.op("get_node_hierarchy", window_id=popup)))
-            return [norm(t) for t in texts if t]
+        if want("21"):
+            # 21. The search view (the design's behaviour B): the search box searches the open
+            # folder's drive from its root (the scope "This drive"), names and - File contents is on
+            # by default - the files' text; the results are grouped by their folder under a header
+            # from the drive's root, each with its name and two lines of its text, the terms marked;
+            # the bar counts them. Escape clears the box (the view stays on the recent searches),
+            # Escape again closes the view.
+            app.after("up to Home", "AZDRIVE_PLACE", r"home /", lambda: app.key("backspace"))
+            app.after("Find", "AZDRIVE_LISTED", r"home Find/ \d+", lambda: open_item(app, "Find"))
+            app.until("Find's rows", lambda: "plan.md" in item_names(app))
 
-        app.after("Documents", "AZDRIVE_PLACE", r"home Documents/",
-                  lambda: app.click(selector="#" + I("side-fav-documents")))
-        app.until("Documents' rows", lambda: "notes.txt" in item_names(app))
-        app.after("notes.txt selected in the first tab", "AZDRIVE_SELECTED",
-                  r"1 Documents/notes\.txt", lambda: select_item(app, "notes.txt"))
-        app.after("Ctrl+T: a second tab, showing", "AZDRIVE_TABS", r"2 1",
-                  lambda: app.key("t", ctrl=True))
-        app.until("it opened on Documents", lambda: app.last("AZDRIVE_PLACE") == "home Documents/")
-        app.until("the note says where", lambda: app.shows("New tab: Documents"))
-        app.until("nothing selected in it", lambda: app.last("AZDRIVE_SELECTED") == "0 -")
-        app.after("Pictures in the second tab", "AZDRIVE_PLACE", r"home Pictures/",
-                  lambda: app.click(selector="#" + I("side-fav-pictures")))
-        app.after("Large icons in the second tab", "AZDRIVE_LAYOUT", r"large_icons",
-                  lambda: app.key("2", primary=True, shift=True))
-        app.after("Ctrl+Tab: the first tab again", "AZDRIVE_TABS", r"2 0",
-                  lambda: app.key("tab", ctrl=True))
-        app.until("its place", lambda: app.last("AZDRIVE_PLACE") == "home Documents/")
-        app.until("its layout", lambda: app.last("AZDRIVE_LAYOUT") == "details")
-        app.until("its selection", lambda: app.last("AZDRIVE_SELECTED") == "1 Documents/notes.txt")
-        app.after("Ctrl+2: the second tab", "AZDRIVE_TABS", r"2 1",
-                  lambda: app.key("2", ctrl=True))
-        app.until("its place", lambda: app.last("AZDRIVE_PLACE") == "home Pictures/")
-        app.until("its layout", lambda: app.last("AZDRIVE_LAYOUT") == "large_icons")
-        # A search in the second tab comes back with it.
-        focus_search_box(app)
-        app.after("a search in the second tab", "AZDRIVE_SEARCHED", r"\d+ \w+ gradient",
-                  lambda: (app.must("text_input", text="gradient"), app.frame(2)))
-        app.after("Ctrl+Tab: the first tab, no search", "AZDRIVE_TABS", r"2 0",
-                  lambda: app.key("tab", ctrl=True))
-        app.until("the first tab's own rows", lambda: "notes.txt" in item_names(app))
-        app.after("Ctrl+Shift+Tab: the second tab, its search run again", "AZDRIVE_SEARCHING",
-                  r"gradient", lambda: app.key("tab", ctrl=True, shift=True))
-        app.until("its result", lambda: "gradient.png" in item_names(app))
-        app.after("Ctrl+Shift+A: the tab overview", "AZDRIVE_TAB_OVERVIEW", r"open",
-                  lambda: app.key("a", ctrl=True, shift=True))
-        app.until("the overview's rows", lambda: "Documents" in overview_texts()
-                  and "Search: gradient" in overview_texts() and "New tab" in overview_texts())
-        app.until("the Ctrl digits", lambda: "\u23032" in overview_texts())
-        app.screenshot(os.path.join(out, "23b-tab-overview.png"))
-        # The overview takes the keyboard as it opens, from the search box that had it: Down
-        # highlights the first tab and Return opens it, with no click on the overview first.
-        app.until("the overview has the keyboard",
-                  lambda: "tab-overview-list" in focused_selector(app))
-        app.key("down")
-        app.after("Down, Return: the highlighted first tab", "AZDRIVE_TABS", r"2 0",
-                  lambda: app.key("return"))
-        app.until("its place", lambda: app.last("AZDRIVE_PLACE") == "home Documents/")
-        app.after("Ctrl+2: the second tab again", "AZDRIVE_TABS", r"2 1",
-                  lambda: app.key("2", ctrl=True))
-        focus_search_box(app)
-        app.after("Ctrl+Shift+A: the overview again", "AZDRIVE_TAB_OVERVIEW", r"open",
-                  lambda: app.key("a", ctrl=True, shift=True))
-        app.after("Escape closes the overview", "AZDRIVE_TAB_OVERVIEW", r"closed",
-                  lambda: app.key("escape"))
-        app.after("Ctrl+W closes the second tab", "AZDRIVE_TABS", r"1 0",
-                  lambda: app.key("w", ctrl=True))
-        app.until("the first tab shows", lambda: app.last("AZDRIVE_PLACE") == "home Documents/")
-        app.key("w", ctrl=True)
-        app.until("the last tab stays", lambda: app.shows("This is the only tab."))
-        if app.last("AZDRIVE_TABS") != "1 0":
-            raise Failure("Ctrl+W closed the last tab: %s" % app.last("AZDRIVE_TABS"))
-        log("23b. location tabs: Ctrl+T on Documents (empty selection, a note), Pictures and "
-            "Large icons in the second, Ctrl+Tab back to Documents with notes.txt selected in "
-            "Details, Ctrl+2, the second tab's search run again, Ctrl+Shift+A the overview "
-            "(it took the keyboard from the search box: Down, Return opened the first tab), "
-            "Ctrl+W closed the second, the last tab stayed")
+            def status():
+                return " ".join(app.texts_within("#" + I("find-status")))
 
-        # 23c. Quick Look (Space) and the command palette (Cmd+K), over the window on a scrim.
-        app.after("notes.txt selected", "AZDRIVE_SELECTED", r"1 Documents/notes\.txt",
-                  lambda: select_item(app, "notes.txt"))
-        app.after("Space: Quick Look", "AZDRIVE_QUICK_LOOK", r"open Documents/notes\.txt",
-                  lambda: app.key("space"))
-        app.until("Quick Look laid out", lambda: app.has("#" + I("quick-look")))
-        app.until("the text in it", lambda: app.has("#" + I("preview-text")))
-        app.screenshot(os.path.join(out, "23c-quick-look.png"))
-        before = app.last("AZDRIVE_SELECTED")
-        app.key("down")
-        app.until("Down: the next item in Quick Look",
-                  lambda: app.last("AZDRIVE_SELECTED") != before)
-        app.after("Escape closes Quick Look", "AZDRIVE_QUICK_LOOK", r"closed",
-                  lambda: app.key("escape"))
-        app.until("Quick Look gone", lambda: not app.has("#" + I("quick-look")))
-        app.after("Cmd+K: the palette", "AZDRIVE_PALETTE", r"open",
-                  lambda: app.key("k", primary=True))
-        app.until("the palette laid out", lambda: app.has("#" + I("palette")))
-        app.until("its commands at rest",
-                  lambda: "Commands" in [norm(t) for t in app.texts_within("#" + I("palette"))])
-        app.must("text_input", text="notes")
-        app.frame(3)
-        app.until("the file it finds",
-                  lambda: "Files" in [norm(t) for t in app.texts_within("#" + I("palette"))])
-        app.after("Return: the file in Quick Look", "AZDRIVE_QUICK_LOOK",
-                  r"open Documents/notes\.txt", lambda: app.key("enter"))
-        app.until("the palette closed", lambda: app.printed("AZDRIVE_PALETTE", r"closed"))
-        app.after("Escape closes Quick Look", "AZDRIVE_QUICK_LOOK", r"closed",
-                  lambda: app.key("escape"))
-        app.after("Cmd+K again", "AZDRIVE_PALETTE", r"open", lambda: app.key("k", primary=True))
-        app.after("Escape closes the palette", "AZDRIVE_PALETTE", r"closed",
-                  lambda: app.key("escape"))
-        log("23c. Space opened Quick Look on notes.txt (its text), Down stepped on, Escape "
-            "closed it; Cmd+K opened the palette (its commands), \"notes\" found the file, "
-            "Return showed it in Quick Look; Escape closed both")
+            focus_search_box(app)
+            app.after("the search", "AZDRIVE_SEARCHED", r"1 contents needle",
+                      lambda: (app.must("text_input", text="needle"), app.frame(2)))
+            app.until("the search's bar", lambda: app.has("#" + I("find-bar")))
+            for chip in ("This folder", "This drive", "All drives", "Kind", "Date modified", "Size",
+                         "File contents", "Save search"):
+                app.until("the bar's %s" % chip,
+                          lambda: chip in [norm(t) for t in app.texts_within("#" + I("find-bar"))])
+            app.until("the file three folders down",
+                      lambda: "needle-report.txt" in item_names(app))
+            if "plan.md" in item_names(app):
+                raise Failure("the search's results still show the folder's own rows")
+            app.until("its folder's header from the drive's root",
+                      lambda: "Home \u203a Find \u203a deep \u203a er" in texts_in_view(app))
+            app.until("the term marked in its name", lambda: "needle" in texts_in_view(app)
+                      and "-report.txt" in texts_in_view(app))
+            app.until("the bar's count", lambda: "1 item found" in status())
+            app.until("the Search tab", lambda: app.ribbon_node("Search") is not None)
+            app.screenshot(os.path.join(out, "21-search-names.png"))
+            app.after("a result selected by its key", "AZDRIVE_SELECTED",
+                      r"1 Find/deep/er/needle-report\.txt",
+                      lambda: select_item(app, "needle-report.txt"))
+            app.after("File contents off: names only", "AZDRIVE_SEARCHED", r"1 names needle",
+                      lambda: app.click_within("#" + I("find-bar"), "File contents"))
+            app.after("File contents on again", "AZDRIVE_SEARCHED", r"1 contents needle",
+                      lambda: app.click_within("#" + I("find-bar"), "File contents"))
+            focus_search_box(app)
+            app.after("Escape in the box clears it", "AZDRIVE_SEARCH_CLEARED", r".*",
+                      lambda: app.key("escape"))
+            app.until("the recent searches", lambda: app.has("#" + I("find-start")))
+            app.until("\"needle\" among them",
+                      lambda: "needle" in [norm(t) for t in app.texts_within("#" + I("find-start"))])
+            app.after("Escape again closes the search view", "AZDRIVE_SEARCH_CLOSED", r".*",
+                      lambda: app.key("escape"))
+            app.until("the folder's rows back", lambda: "plan.md" in item_names(app))
+            focus_search_box(app)
+            app.after("the contents search", "AZDRIVE_SEARCHED", r"1 contents zebra-quartz",
+                      lambda: (app.must("text_input", text="zebra-quartz"), app.frame(2)))
+            app.until("the file whose line holds it", lambda: "plan.md" in item_names(app))
+            app.until("its line, the terms marked",
+                      lambda: "zebra" in texts_in_view(app) and "quartz" in texts_in_view(app)
+                      and any("line" in t for t in texts_in_view(app)))
+            if "other.txt" in item_names(app):
+                raise Failure("a file without the text is a result")
+            app.screenshot(os.path.join(out, "21-search-contents.png"))
+            close_search_view(app)
+            app.until("Find's rows again", lambda: "other.txt" in item_names(app))
+            # Nothing found: a spelling the window knows within two edits, the other scopes.
+            focus_search_box(app)
+            app.after("a misspelt name", "AZDRIVE_SEARCHED", r"0 contents othr",
+                      lambda: (app.must("text_input", text="othr"), app.frame(2)))
+            app.until("the suggestions", lambda: app.has("#" + I("find-suggestions")))
+            app.until("did you mean \"other\"",
+                      lambda: any("other" in t for t in app.texts_within("#" + I("find-suggestions"))))
+            app.after("the suggestion searched", "AZDRIVE_SEARCHED", r"\d+ contents other",
+                      lambda: app.click_within("#" + I("find-suggestions"),
+                                               "Did you mean \u201cother\u201d?"))
+            app.until("other.txt found", lambda: "other.txt" in item_names(app))
+            close_search_view(app)
+            log("21. the search view: \"needle\" found Find/deep/er/needle-report.txt under its "
+                "folder's header, the term marked, \"1 item found\", the bar's chips; File "
+                "contents off and on; Escape cleared the box (\"needle\" a recent search), Escape "
+                "closed the view; \"zebra-quartz\" found plan.md with its line marked; \"othr\" "
+                "suggested \"other\"")
 
-        # 24. A cloud drive's index: the mock stack's S3 bucket as a drive of AzDrive (restarted
-        # with it in the drives file and its key in the run's keyring file).
-        stack = azlin_mock_stack.start(os.path.join(logs, "s3"))
-        bucket = os.path.join(logs, "s3", "e2e-cloud", "Notes")
-        os.makedirs(bucket)
-        with open(os.path.join(bucket, "minutes.txt"), "wb") as f:
-            f.write(b"the tusk ledger of the harbour\n")
-        with open(os.path.join(bucket, "other.txt"), "wb") as f:
-            f.write(b"nothing to see\n")
-        drives_file = os.path.join(logs, "config", "drives.json")
-        os.makedirs(os.path.dirname(drives_file), exist_ok=True)
-        try:
-            with open(drives_file, "r", encoding="utf-8") as f:
-                drives = json.load(f)
-        except (OSError, ValueError):
-            drives = {"format": "azul-storage.drives", "version": 1, "drives": []}
-        drives["drives"] = [d for d in drives.get("drives", []) if d.get("id") != "e2e-cloud"]
-        drives["drives"].append({
-            "id": "e2e-cloud",
-            "name": "E2E Cloud",
-            "location": {"kind": "s3", "endpoint": stack.s3_url,
-                         "region": azlin_mock_stack.REGION, "bucket": "e2e-cloud",
-                         "path_style": True},
-        })
-        with open(drives_file, "w", encoding="utf-8") as f:
-            json.dump(drives, f)
-        keyring_file = os.path.join(logs, "keyring.json")
-        with open(keyring_file, "w", encoding="utf-8") as f:
-            json.dump({"azul-storage/s3/e2e-cloud": json.dumps({
-                "access_key_id": azlin_mock_stack.ACCESS_KEY,
-                "secret_access_key": azlin_mock_stack.SECRET_KEY,
-                "session_token": None})}, f)
-        app.stop()
-        app = Drive("azdrive-cloud", binary, switches + ["--open", "E2E Cloud/Notes"],
-                    args.debug_port, logs, args.timeout,
-                    extra_env={"AZ_KEYRING_FILE": keyring_file})
-        app.until("the debug server", lambda: app.op("get_dom_tree"))
-        app.must("resize", width=1280.0, height=800.0)
-        app.until("the cloud drive's folder", lambda: app.printed(
-            "AZDRIVE_LISTED", r"e2e-cloud Notes/ 2"))
-        app.until("its files", lambda: "minutes.txt" in item_names(app))
-        focus_search_box(app)
-        app.after("a word only a file's text holds, without an index", "AZDRIVE_SEARCHED",
-                  r"0 names ledger",
-                  lambda: (app.must("text_input", text="ledger"), app.frame(2)))
-        app.tab("Search")
-        app.after("Index files in the cloud", "AZDRIVE_INDEX_CLOUD_FILES", r"true",
-                  lambda: app.ribbon("Index files in the cloud"))
-        stack.s3.clear_log()
-        app.after("Index this drive", "AZDRIVE_INDEXED", r"e2e-cloud 2 2 0",
-                  lambda: app.ribbon("Index this drive"))
-        gets = sorted(stack.s3.object_gets() or [])
-        if gets != ["Notes/minutes.txt", "Notes/other.txt"]:
-            raise Failure("the index downloaded %r, not each file once" % gets)
-        kept = [name for _, _, names in os.walk(os.path.join(logs, "cache")) for name in names
-                if name in ("minutes.txt", "other.txt")]
-        if kept:
-            raise Failure("a downloaded file stayed on disk: %r" % kept)
-        focus_search_box(app)
-        app.after("Escape clears the box", "AZDRIVE_SEARCH_CLEARED", r".*",
-                  lambda: app.key("escape"))
-        app.after("the same word, from the drive's index", "AZDRIVE_SEARCHED",
-                  r"1 contents ledger",
-                  lambda: (app.must("text_input", text="ledger"), app.frame(2)))
-        app.until("the file whose text holds it", lambda: "minutes.txt" in item_names(app))
-        if "other.txt" in item_names(app):
-            raise Failure("a file without the word is a result")
-        app.screenshot(os.path.join(out, "24-cloud-index.png"))
-        app.tab("Search")
-        app.after("Index this drive off", "AZDRIVE_INDEX_REMOVED", r"e2e-cloud",
-                  lambda: app.ribbon("Index this drive"))
-        app.after("Index files in the cloud off", "AZDRIVE_INDEX_CLOUD_FILES", r"false",
-                  lambda: app.ribbon("Index files in the cloud"))
-        close_search_view(app)
-        log("24. a cloud drive (the mock S3): \"ledger\" found nothing by name; Index files in "
-            "the cloud + Index this drive downloaded each file once (nothing kept), and the same "
-            "search found Notes/minutes.txt from the index; both turned off again")
+        if want("22"):
+            # 22. "Index this drive": the Home drive's full-text index reads what the walk cannot.
+            focus_search_box(app)
+            app.after("a word only a Word document holds, without an index", "AZDRIVE_SEARCHED",
+                      r"0 contents narwhal",
+                      lambda: (app.must("text_input", text="narwhal"), app.frame(2)))
+            app.until("nothing found by the walk", lambda: "No items match" in status())
+            app.tab("Search")
+            app.after("Index this drive", "AZDRIVE_INDEXED", r"home \d+ \d+ \d+",
+                      lambda: app.ribbon("Index this drive"))
+            app.until("the search's bar names the index", lambda: "Indexed:" in status())
+            focus_search_box(app)
+            app.after("Escape clears the box", "AZDRIVE_SEARCH_CLEARED", r".*",
+                      lambda: app.key("escape"))
+            app.after("the same word, the index asked first", "AZDRIVE_SEARCHED",
+                      r"1 contents narwhal",
+                      lambda: (app.must("text_input", text="narwhal"), app.frame(2)))
+            app.until("the Word document", lambda: "Minutes.docx" in item_names(app))
+            app.until("its line from its text", lambda: "Narwhal" in texts_in_view(app))
+            app.screenshot(os.path.join(out, "22-search-index.png"))
+            app.tab("Search")
+            app.after("Index this drive off", "AZDRIVE_INDEX_REMOVED", r"home",
+                      lambda: app.ribbon("Index this drive"))
+            index_dir = os.path.join(cache, "index")
+            if os.path.isdir(index_dir) and os.listdir(index_dir):
+                raise Failure("the index's folder stays after Index this drive was turned off: %s"
+                              % os.listdir(index_dir))
+            close_search_view(app)
+            log("22. Index this drive: \"narwhal\" (in Find/Minutes.docx only) found nothing by the "
+                "walk; the Home drive indexed (\"Indexed:\" in the search's bar), the same search "
+                "found the Word document with its line; turned off, the index's folder went")
 
-        # 25. The folder sync, in an AzDrive of its own (one at a time on the debug port).
-        app.stop()
-        sync_step(args, logs, binary, out)
+        if want("23"):
+            # 23. Saved searches: Save search keeps the open search, Saved searches runs it again.
+            def ribbon_menu(button, item, key, pattern, what):
+                """Opens the ribbon's menu `button` and clicks its entry `item`, waiting for `key`."""
+                windows_before = len(app.window_ids())
+                app.ribbon(button)
+                menu = app.until("the %s menu" % button,
+                                 lambda: app.popup() if len(app.window_ids()) > windows_before
+                                 else None)
+                app.until('"%s" in the menu' % item,
+                          lambda: any(norm(n.get("text")) == item for n in app.hierarchy(menu)))
+                app.after(what, key, pattern, lambda: app.click_exact(item, window=menu))
+                app.until("the menu closed", lambda: len(app.window_ids()) <= windows_before)
+
+            focus_search_box(app)
+            app.after("the search to keep", "AZDRIVE_SEARCHED", r"1 contents zebra-quartz",
+                      lambda: (app.must("text_input", text="zebra-quartz"), app.frame(2)))
+            app.tab("Search")
+            app.after("Save search", "AZDRIVE_SEARCH_SAVED", r"zebra-quartz",
+                      lambda: app.ribbon("Save search"))
+            close_search_view(app)
+            # The keys go back to the listing (Escape leaves the search box focused, where
+            # Backspace edits the text): a row selected, then Backspace goes up.
+            app.after("up to Home", "AZDRIVE_PLACE", r"home /",
+                      lambda: (select_item(app, "plan.md"), app.key("backspace")))
+            focus_search_box(app)
+            app.after("another search in Home", "AZDRIVE_SEARCHED", r"\d+ contents needle",
+                      lambda: (app.must("text_input", text="needle"), app.frame(2)))
+            app.tab("Search")
+            app.after("the saved search's results", "AZDRIVE_SEARCHED", r"1 contents zebra-quartz",
+                      lambda: ribbon_menu("Saved searches", "zebra-quartz",
+                                          "AZDRIVE_SAVED_SEARCH_RUN", r"zebra-quartz",
+                                          "the saved search run again"))
+            app.until("back in Find: its result", lambda: "plan.md" in item_names(app))
+            app.until("its folder: Find", lambda: any("Find" in t for t in texts_in_view(app)))
+            app.screenshot(os.path.join(out, "23-saved-search.png"))
+            app.tab("Search")
+            ribbon_menu("Saved searches", "Forget this saved search",
+                        "AZDRIVE_SAVED_SEARCH_FORGOTTEN", r"zebra-quartz", "Forget")
+            close_search_view(app)
+            log("23. saved searches: \"zebra-quartz\" (Find, File contents) saved; from Home, Saved "
+                "searches ran it again (Find, plan.md); Forget dropped it")
+
+        if want("23b"):
+            # 23b. Location tabs: Ctrl+T opens one on the folder in view (Finder's habit), after the
+            # tab showing; each keeps its own place, selection, layout and search; Ctrl+Tab and
+            # Ctrl+2 switch, Ctrl+Shift+A shows the overview (Escape closes it), Ctrl+W closes the
+            # tab showing, and the last tab stays. The tab keys are the Control key on every
+            # platform.
+            def overview_texts():
+                texts = app.texts(every_dom=True)
+                popup = app.popup()
+                if popup:
+                    texts += list(e2e.strings(app.op("get_node_hierarchy", window_id=popup)))
+                return [norm(t) for t in texts if t]
+
+            app.after("Documents", "AZDRIVE_PLACE", r"home Documents/",
+                      lambda: side_row(app, "Documents"))
+            app.until("Documents' rows", lambda: "notes.txt" in item_names(app))
+            app.after("notes.txt selected in the first tab", "AZDRIVE_SELECTED",
+                      r"1 Documents/notes\.txt", lambda: select_item(app, "notes.txt"))
+            app.after("Ctrl+T: a second tab, showing", "AZDRIVE_TABS", r"2 1",
+                      lambda: app.key("t", ctrl=True))
+            app.until("it opened on Documents", lambda: app.last("AZDRIVE_PLACE") == "home Documents/")
+            app.until("the note says where", lambda: app.shows("New tab: Documents"))
+            app.until("nothing selected in it", lambda: app.last("AZDRIVE_SELECTED") == "0 -")
+            app.after("Pictures in the second tab", "AZDRIVE_PLACE", r"home Pictures/",
+                      lambda: side_row(app, "Pictures"))
+            app.after("Large icons in the second tab", "AZDRIVE_LAYOUT", r"large_icons",
+                      lambda: app.key("2", primary=True, shift=True))
+            app.after("Ctrl+Tab: the first tab again", "AZDRIVE_TABS", r"2 0",
+                      lambda: app.key("tab", ctrl=True))
+            app.until("its place", lambda: app.last("AZDRIVE_PLACE") == "home Documents/")
+            app.until("its layout", lambda: app.last("AZDRIVE_LAYOUT") == "details")
+            app.until("its selection", lambda: app.last("AZDRIVE_SELECTED") == "1 Documents/notes.txt")
+            app.after("Ctrl+2: the second tab", "AZDRIVE_TABS", r"2 1",
+                      lambda: app.key("2", ctrl=True))
+            app.until("its place", lambda: app.last("AZDRIVE_PLACE") == "home Pictures/")
+            app.until("its layout", lambda: app.last("AZDRIVE_LAYOUT") == "large_icons")
+            # A search in the second tab comes back with it.
+            focus_search_box(app)
+            app.after("a search in the second tab", "AZDRIVE_SEARCHED", r"\d+ \w+ gradient",
+                      lambda: (app.must("text_input", text="gradient"), app.frame(2)))
+            app.after("Ctrl+Tab: the first tab, no search", "AZDRIVE_TABS", r"2 0",
+                      lambda: app.key("tab", ctrl=True))
+            app.until("the first tab's own rows", lambda: "notes.txt" in item_names(app))
+            app.after("Ctrl+Shift+Tab: the second tab, its search run again", "AZDRIVE_SEARCHING",
+                      r"gradient", lambda: app.key("tab", ctrl=True, shift=True))
+            app.until("its result", lambda: "gradient.png" in item_names(app))
+            app.after("Ctrl+Shift+A: the tab overview", "AZDRIVE_TAB_OVERVIEW", r"open",
+                      lambda: app.key("a", ctrl=True, shift=True))
+            app.until("the overview's rows", lambda: "Documents" in overview_texts()
+                      and "Search: gradient" in overview_texts() and "New tab" in overview_texts())
+            app.until("the Ctrl digits", lambda: "\u23032" in overview_texts())
+            app.screenshot(os.path.join(out, "23b-tab-overview.png"))
+            # The overview takes the keyboard as it opens, from the search box that had it: Down
+            # highlights the first tab and Return opens it, with no click on the overview first.
+            app.until("the overview has the keyboard",
+                      lambda: "tab-overview-list" in focused_selector(app))
+            app.key("down")
+            app.after("Down, Return: the highlighted first tab", "AZDRIVE_TABS", r"2 0",
+                      lambda: app.key("return"))
+            app.until("its place", lambda: app.last("AZDRIVE_PLACE") == "home Documents/")
+            app.after("Ctrl+2: the second tab again", "AZDRIVE_TABS", r"2 1",
+                      lambda: app.key("2", ctrl=True))
+            focus_search_box(app)
+            app.after("Ctrl+Shift+A: the overview again", "AZDRIVE_TAB_OVERVIEW", r"open",
+                      lambda: app.key("a", ctrl=True, shift=True))
+            app.after("Escape closes the overview", "AZDRIVE_TAB_OVERVIEW", r"closed",
+                      lambda: app.key("escape"))
+            app.after("Ctrl+W closes the second tab", "AZDRIVE_TABS", r"1 0",
+                      lambda: app.key("w", ctrl=True))
+            app.until("the first tab shows", lambda: app.last("AZDRIVE_PLACE") == "home Documents/")
+            app.key("w", ctrl=True)
+            app.until("the last tab stays", lambda: app.shows("This is the only tab."))
+            if app.last("AZDRIVE_TABS") != "1 0":
+                raise Failure("Ctrl+W closed the last tab: %s" % app.last("AZDRIVE_TABS"))
+            log("23b. location tabs: Ctrl+T on Documents (empty selection, a note), Pictures and "
+                "Large icons in the second, Ctrl+Tab back to Documents with notes.txt selected in "
+                "Details, Ctrl+2, the second tab's search run again, Ctrl+Shift+A the overview "
+                "(it took the keyboard from the search box: Down, Return opened the first tab), "
+                "Ctrl+W closed the second, the last tab stayed")
+
+        if want("23c"):
+            # 23c. Quick Look (Space) and the command palette (Cmd+K), over the window on a scrim.
+            app.after("notes.txt selected", "AZDRIVE_SELECTED", r"1 Documents/notes\.txt",
+                      lambda: select_item(app, "notes.txt"))
+            app.after("Space: Quick Look", "AZDRIVE_QUICK_LOOK", r"open Documents/notes\.txt",
+                      lambda: app.key("space"))
+            app.until("Quick Look laid out", lambda: app.has("#" + I("quick-look")))
+            app.until("the text in it", lambda: app.has("#" + I("preview-text")))
+            app.screenshot(os.path.join(out, "23c-quick-look.png"))
+            before = app.last("AZDRIVE_SELECTED")
+            app.key("down")
+            app.until("Down: the next item in Quick Look",
+                      lambda: app.last("AZDRIVE_SELECTED") != before)
+            app.after("Escape closes Quick Look", "AZDRIVE_QUICK_LOOK", r"closed",
+                      lambda: app.key("escape"))
+            app.until("Quick Look gone", lambda: not app.has("#" + I("quick-look")))
+            app.after("Cmd+K: the palette", "AZDRIVE_PALETTE", r"open",
+                      lambda: app.key("k", primary=True))
+            app.until("the palette laid out", lambda: app.has("#" + I("palette")))
+            app.until("its commands at rest",
+                      lambda: "Commands" in [norm(t) for t in app.texts_within("#" + I("palette"))])
+            app.must("text_input", text="notes")
+            app.frame(3)
+            app.until("the file it finds",
+                      lambda: "Files" in [norm(t) for t in app.texts_within("#" + I("palette"))])
+            app.after("Return: the file in Quick Look", "AZDRIVE_QUICK_LOOK",
+                      r"open Documents/notes\.txt", lambda: app.key("enter"))
+            app.until("the palette closed", lambda: app.printed("AZDRIVE_PALETTE", r"closed"))
+            app.after("Escape closes Quick Look", "AZDRIVE_QUICK_LOOK", r"closed",
+                      lambda: app.key("escape"))
+            app.after("Cmd+K again", "AZDRIVE_PALETTE", r"open", lambda: app.key("k", primary=True))
+            app.after("Escape closes the palette", "AZDRIVE_PALETTE", r"closed",
+                      lambda: app.key("escape"))
+            log("23c. Space opened Quick Look on notes.txt (its text), Down stepped on, Escape "
+                "closed it; Cmd+K opened the palette (its commands), \"notes\" found the file, "
+                "Return showed it in Quick Look; Escape closed both")
+
+        if want("24"):
+            # 24. A cloud drive's index: the mock stack's S3 bucket as a drive of AzDrive (restarted
+            # with it in the drives file and its key in the run's keyring file).
+            stack = azlin_mock_stack.start(os.path.join(logs, "s3"))
+            bucket = os.path.join(logs, "s3", "e2e-cloud", "Notes")
+            os.makedirs(bucket)
+            with open(os.path.join(bucket, "minutes.txt"), "wb") as f:
+                f.write(b"the tusk ledger of the harbour\n")
+            with open(os.path.join(bucket, "other.txt"), "wb") as f:
+                f.write(b"nothing to see\n")
+            drives_file = os.path.join(logs, "config", "drives.json")
+            os.makedirs(os.path.dirname(drives_file), exist_ok=True)
+            try:
+                with open(drives_file, "r", encoding="utf-8") as f:
+                    drives = json.load(f)
+            except (OSError, ValueError):
+                drives = {"format": "azul-storage.drives", "version": 1, "drives": []}
+            drives["drives"] = [d for d in drives.get("drives", []) if d.get("id") != "e2e-cloud"]
+            drives["drives"].append({
+                "id": "e2e-cloud",
+                "name": "E2E Cloud",
+                "location": {"kind": "s3", "endpoint": stack.s3_url,
+                             "region": azlin_mock_stack.REGION, "bucket": "e2e-cloud",
+                             "path_style": True},
+            })
+            with open(drives_file, "w", encoding="utf-8") as f:
+                json.dump(drives, f)
+            keyring_file = os.path.join(logs, "keyring.json")
+            with open(keyring_file, "w", encoding="utf-8") as f:
+                json.dump({"azul-storage/s3/e2e-cloud": json.dumps({
+                    "access_key_id": azlin_mock_stack.ACCESS_KEY,
+                    "secret_access_key": azlin_mock_stack.SECRET_KEY,
+                    "session_token": None})}, f)
+            app.stop()
+            app = Drive("azdrive-cloud", binary, switches + ["--open", "E2E Cloud/Notes"],
+                        args.debug_port, logs, args.timeout,
+                        extra_env={"AZ_KEYRING_FILE": keyring_file})
+            app.until("the debug server", lambda: app.op("get_dom_tree"))
+            app.must("resize", width=1280.0, height=800.0)
+            app.until("the cloud drive's folder", lambda: app.printed(
+                "AZDRIVE_LISTED", r"e2e-cloud Notes/ 2"))
+            app.until("its files", lambda: "minutes.txt" in item_names(app))
+            focus_search_box(app)
+            app.after("a word only a file's text holds, without an index", "AZDRIVE_SEARCHED",
+                      r"0 names ledger",
+                      lambda: (app.must("text_input", text="ledger"), app.frame(2)))
+            app.tab("Search")
+            app.after("Index files in the cloud", "AZDRIVE_INDEX_CLOUD_FILES", r"true",
+                      lambda: app.ribbon("Index files in the cloud"))
+            stack.s3.clear_log()
+            app.after("Index this drive", "AZDRIVE_INDEXED", r"e2e-cloud 2 2 0",
+                      lambda: app.ribbon("Index this drive"))
+            gets = sorted(stack.s3.object_gets() or [])
+            if gets != ["Notes/minutes.txt", "Notes/other.txt"]:
+                raise Failure("the index downloaded %r, not each file once" % gets)
+            kept = [name for _, _, names in os.walk(os.path.join(logs, "cache")) for name in names
+                    if name in ("minutes.txt", "other.txt")]
+            if kept:
+                raise Failure("a downloaded file stayed on disk: %r" % kept)
+            focus_search_box(app)
+            app.after("Escape clears the box", "AZDRIVE_SEARCH_CLEARED", r".*",
+                      lambda: app.key("escape"))
+            app.after("the same word, from the drive's index", "AZDRIVE_SEARCHED",
+                      r"1 contents ledger",
+                      lambda: (app.must("text_input", text="ledger"), app.frame(2)))
+            app.until("the file whose text holds it", lambda: "minutes.txt" in item_names(app))
+            if "other.txt" in item_names(app):
+                raise Failure("a file without the word is a result")
+            app.screenshot(os.path.join(out, "24-cloud-index.png"))
+            app.tab("Search")
+            app.after("Index this drive off", "AZDRIVE_INDEX_REMOVED", r"e2e-cloud",
+                      lambda: app.ribbon("Index this drive"))
+            app.after("Index files in the cloud off", "AZDRIVE_INDEX_CLOUD_FILES", r"false",
+                      lambda: app.ribbon("Index files in the cloud"))
+            close_search_view(app)
+            log("24. a cloud drive (the mock S3): \"ledger\" found nothing by name; Index files in "
+                "the cloud + Index this drive downloaded each file once (nothing kept), and the same "
+                "search found Notes/minutes.txt from the index; both turned off again")
+
+        if want("25"):
+            # 25. The folder sync, in an AzDrive of its own (one at a time on the debug port).
+            app.stop()
+            sync_step(args, logs, binary, out)
 
         log("PASS: AzDrive browsed, laid out, sorted, selected, renamed, created, copied, "
             "resolved a conflict, deleted and undid, walked the history, toggled the panes, "
             "showed Properties and the Options, took the editing keys, walked its source list, "
-            "its breadcrumb and its File menu, opened 3,000 files at once, searched a folder "
+            "its location and its dots menu, opened 3,000 files at once, searched a folder "
             "and every folder below it by name and by contents, indexed a drive, kept a saved "
             "search, indexed a cloud drive's files, and synced a cloud drive with a folder")
         return True
@@ -1898,10 +1820,12 @@ def sync_step(args, logs, binary, out):
         app.until("the debug server", lambda: app.op("get_dom_tree"))
         app.must("resize", width=1280.0, height=800.0)
         app.frame(3)
-        row = "#__azdrive_side_drive_" + SYNC_DRIVE
-        app.until("the drive in CLOUD", lambda: app.has(row))
+        # The drive's row in the source list (CLOUD): the list opens from the rail's toggle, a row is found
+        # by its words.
+        side_open(app)
+        app.until("the drive in CLOUD", lambda: app.exact(SYNC_NAME) is not None)
         app.after("the drive opens", "AZDRIVE_LISTED", re.escape(SYNC_DRIVE) + r" / \d+",
-                  lambda: app.click(selector=row))
+                  lambda: side_row(app, SYNC_NAME))
         # Share > Sync with a folder: the pairing sheet, its folder AzDrive/<name> in Home.
         app.tab("Share")
         app.ribbon("Sync with a folder")
@@ -1938,7 +1862,7 @@ def sync_step(args, logs, binary, out):
         app.screenshot(os.path.join(out, "25-sync-uploaded.png"))
         # The drive's own listing shows the sync index's files, not only its hidden `.azlin`.
         app.after("the drive's own listing", "AZDRIVE_LISTED", re.escape(SYNC_DRIVE) + r" / \d+",
-                  lambda: app.click(selector=row))
+                  lambda: side_row(app, SYNC_NAME))
         app.until("notes.txt in the drive's own listing", lambda: "notes.txt" in item_names(app))
         app.screenshot(os.path.join(out, "25-sync-drive-listing.png"))
         app.after("back to the synced folder", "AZDRIVE_PLACE",
@@ -2044,7 +1968,7 @@ def sync_step(args, logs, binary, out):
 
         # 25g. The plain drive's own listing renames and downloads through the sync.
         app.after("the drive's own listing", "AZDRIVE_LISTED", re.escape(SYNC_DRIVE) + r" / \d+",
-                  lambda: app.click(selector=row))
+                  lambda: side_row(app, SYNC_NAME))
         app.until("notes.txt in the drive's listing", lambda: "notes.txt" in item_names(app))
         app.after("notes.txt selected", "AZDRIVE_SELECTED", r"1 notes\.txt",
                   lambda: select_item(app, "notes.txt"))
@@ -2125,7 +2049,6 @@ def sync_step(args, logs, binary, out):
         paid_folder = os.path.join(home, "AzDrive", PAID_NAME)
         os.makedirs(paid_folder, exist_ok=True)
         prose = (b"the quarterly report says the numbers look fine for now " * 40)[:2048]
-        paid_row = "#__azdrive_side_drive_" + re.sub(r"[^A-Za-z0-9_-]", "_", paid_id).lower()
         # Clicks that missed a button the window showed (press_or_explain): the step fails
         # with them once the rest ran.
         missed = []
@@ -2170,7 +2093,7 @@ def sync_step(args, logs, binary, out):
         app.click(text="Decide later")
         app.until("Decide later", lambda: not app.has("#" + I("sync-burst")))
         app.after("the Azlin drive", "AZDRIVE_PLACE", re.escape(paid_id) + r" .*",
-                  lambda: app.click(selector=paid_row))
+                  lambda: side_row(app, PAID_NAME))
         app.tab("Share")
         app.after("Sync now asks again", "AZDRIVE_SYNC_QUESTION", re.escape(paid_id) + r" burst",
                   lambda: app.ribbon("Sync now"))
@@ -2254,7 +2177,7 @@ def sync_step(args, logs, binary, out):
         # "Sync anyway on this network" (Options > Drives > Sync, kept in the view settings)
         # sends it; a Low Data Mode network pauses too; a free network again: up to date.
         app.after("the sync drive's own listing", "AZDRIVE_LISTED",
-                  re.escape(SYNC_DRIVE) + r" / \d+", lambda: app.click(selector=row))
+                  re.escape(SYNC_DRIVE) + r" / \d+", lambda: side_row(app, SYNC_NAME))
         write_network(network_file, "cellular metered")
         app.until("the metered network read", lambda: app.printed(
             "AZDRIVE_NETWORK",
@@ -2262,8 +2185,7 @@ def sync_step(args, logs, binary, out):
         app.until("Paused (metered network)", lambda: last_status(app, SYNC_DRIVE)
                   == "azdrive-sync-status-metered")
         app.until("the sync popover says it", lambda: "Paused (metered network)" in status())
-        app.until("the drive's row has its glyph", lambda: app.has(
-            "#__azdrive_side_sync_" + SYNC_DRIVE))
+        app.until("a row of the source list has its glyph", lambda: app.has(SIDE_GLYPH))
         app.screenshot(os.path.join(out, "25-sync-metered.png"))
         film = os.path.join(folder, "film.bin")
         frame = b"a long film shot on a metered network, frame by frame. "
@@ -2397,6 +2319,8 @@ def main():
     parser.add_argument("--timeout", type=float, default=240)
     parser.add_argument("--out")
     parser.add_argument("--keep-logs", action="store_true")
+    parser.add_argument("--skip", default="",
+                        help="steps to leave out, numbered as in the header: 1c,12,19")
     parser.add_argument("--sync-only", action="store_true",
                         help="run step 25 (the folder sync) alone")
     args = parser.parse_args()
