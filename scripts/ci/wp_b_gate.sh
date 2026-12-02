@@ -12,7 +12,7 @@
 #   plain        the plain crates: azul-pim, azul-contacts-core, azul-appkit without the azul feature (their tests need no libazul)
 #   apps         the three apps over the bindings: cargo check --lib --tests, their unit tests and azul-appkit's own (feature azul)
 #                with the zero-test guard
-#   apps_clippy  clippy -D warnings (--no-deps: the path dependencies are not these apps' to lint) of the three apps and azul-appkit
+#   apps_clippy  clippy -D warnings (--no-deps: the path dependencies are not these apps' to lint) of the three apps; of azul-appkit: this work's modules (arrive, follow, form, list) must have no finding, the lints of the rest of the kit are listed only
 #   layout       the widget family's tests in azul-layout that the apps lean on (location_bar, preview, sidebar, app_frame, ribbon)
 #   autofix      api.json through azul-doc for the functions this work added (LocationBar's (?) buttons), a second round that must change
 #                nothing: upload api.json and api.diff
@@ -177,8 +177,14 @@ apps_clippy() {
   cargo run -r -p azul-doc -- codegen all || return 1
   # --no-deps: the path dependencies of the apps (azul-routing, azul-search, the dll's build scripts) are not these apps' to lint.
   local code=0
-  cargo clippy -p azul-appkit --features azul --all-targets --no-deps -- -D warnings 2>&1 | tee appkit-clippy.txt
+  # azul-appkit has lints of its own that are other work's (qr.rs, files.rs, l10n.rs, ui.rs on clippy 1.91; the CI does not lint the kit): they are
+  # listed, not failed on; the kit modules of THIS work (arrive, follow, form, list and their tests) must have none.
+  cargo clippy -p azul-appkit --features azul --all-targets --no-deps 2>&1 | tee appkit-clippy.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  if grep -E -- '--> examples/azul-appkit/src/(arrive|follow|form|list)(_test)?\.rs' appkit-clippy.txt; then
+    echo "clippy finds something in this work's kit modules (above)"
+    code=1
+  fi
   local app
   for app in ${WPB_APPS:-AzNotes AzContacts AzTasks}; do
     cargo clippy -p "$app" --all-targets --no-deps -- -D warnings 2>&1 | tee "$app-clippy.txt"

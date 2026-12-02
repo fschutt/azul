@@ -162,6 +162,74 @@ class GeneratorTests(unittest.TestCase):
         self.assertNotIn('four', words)
 
 
+class VariantFunctionTests(unittest.TestCase):
+    """Every generated binding has a function per enum variant and a `create_default` per Default (doc/src/codegen/v2/ir_builder.rs): the code calls them."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.dir.name)
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def stub(self, source, classes):
+        api = small_api()
+        api['dom']['classes'].update(classes)
+        write(self.root / 'src.rs', source)
+        return tool.generate(api, [self.root / 'src.rs'])[0]
+
+    def test_a_variants_function_is_named_as_the_generator_names_it(self):
+        self.assertEqual(tool.variant_ctor_name('Id'), 'id')
+        self.assertEqual(tool.variant_ctor_name('Draggable'), 'draggable')
+        self.assertEqual(tool.variant_ctor_name('ContentEditable'), 'content_editable')
+        self.assertEqual(tool.variant_ctor_name('CheckedTrue'), 'checked_true')
+        self.assertEqual(tool.variant_ctor_name('None'), 'none')
+        # an underscore before every capital but the first letter, as lang_rust.rs does it
+        self.assertEqual(tool.variant_ctor_name('RGBA'), 'r_g_b_a')
+
+    def test_a_variant_that_takes_the_name_of_a_trait_function_is_given_variant_after_it(self):
+        self.assertEqual(tool.variant_ctor_name('Default'), 'default_variant')
+        self.assertEqual(tool.variant_ctor_name('Clone'), 'clone_variant')
+        self.assertEqual(tool.variant_ctor_name('Hash'), 'hash_variant')
+        self.assertEqual(tool.variant_ctor_name('PartialEq'), 'partial_eq_variant')
+        self.assertEqual(tool.variant_ctor_name('Cmp'), 'cmp_variant')
+
+    def test_an_enum_has_a_function_per_variant_with_the_payload_as_the_argument(self):
+        text = self.stub('struct X(Attr);', {'Attr': {'enum_fields': [{
+            'Id': {'type': 'String'}, 'Draggable': {'type': 'bool'}, 'Required': {}, 'ContentEditable': {'type': 'bool'}, 'Default': {}}],
+            'derive': ['Debug', 'Clone']}})
+        self.assertIn('pub fn id<I0: Into<AzString>>(payload: I0) -> AzAttr {', text)
+        self.assertIn('pub fn draggable(payload: bool) -> AzAttr {', text)
+        self.assertIn('pub fn content_editable(payload: bool) -> AzAttr {', text)
+        self.assertIn('pub fn required() -> AzAttr {', text)
+        self.assertIn('pub fn default_variant() -> AzAttr {', text)
+
+    def test_an_option_has_none_and_some_and_a_plain_enum_has_a_function_per_variant_too(self):
+        write(self.root / 'src.rs', 'struct X(Button, Update);')
+        text = tool.generate(small_api(), [self.root / 'src.rs'])[0]
+        self.assertIn('pub fn none() -> AzOptionString {', text)
+        self.assertIn('pub fn some<I0: Into<AzString>>(payload: I0) -> AzOptionString {', text)
+        self.assertIn('pub fn do_nothing() -> AzUpdate {', text)
+        self.assertIn('pub fn refresh_dom() -> AzUpdate {', text)
+
+    def test_a_function_api_json_lists_under_the_same_name_is_the_only_one(self):
+        text = self.stub('struct X(Mode);', {'Mode': {
+            'enum_fields': [{'A': {}, 'B': {}}], 'derive': ['Debug'],
+            'functions': {'a': {'fn_args': [{'self': 'ref'}], 'returns': {'type': 'bool'}}}}})
+        self.assertEqual(text.count('pub fn a('), 1)
+        self.assertIn('pub fn a(&self) -> bool {', text)
+        self.assertIn('pub fn b() -> AzMode {', text)
+
+    def test_a_type_with_a_default_has_create_default_and_one_without_has_none(self):
+        text = self.stub('struct X(WithDefault, Without);', {
+            'WithDefault': {'struct_fields': [{'x': {'type': 'u8'}}], 'derive': ['Debug']},
+            'Without': {'struct_fields': [{'x': {'type': 'u8'}}], 'derive': ['Debug']}})
+        self.assertNotIn('pub fn create_default', text)
+        text = self.stub('struct X(WithDefault);', {
+            'WithDefault': {'struct_fields': [{'x': {'type': 'u8'}}], 'derive': ['Debug'], 'custom_impls': ['Default']}})
+        self.assertIn('pub fn create_default() -> AzWithDefault {', text)
+
+
 class AliasTests(unittest.TestCase):
     """The aliases of api.json (`PhysicalPositionI32 = PhysicalPosition<i32>`) become types of their own."""
 
@@ -282,6 +350,10 @@ class PlanTests(unittest.TestCase):
                                       '-A', 'improper_ctypes_definitions', '-A', 'improper_ctypes'])
         self.assertEqual(plan[2][1], ['cargo', 'check', '-p', 'AzNotes', '--lib', '--tests'])
 
+    def test_a_package_that_is_not_to_be_linted_is_checked_only(self):
+        plan = tool.commands([('azul-appkit', 'azul'), ('AzNotes', '')], no_clippy=['azul-appkit'])
+        self.assertEqual([label for label, _ in plan], ['azul-appkit check', 'AzNotes check', 'AzNotes clippy'])
+
     def test_a_target_adds_a_library_check_of_that_platform_before_clippy(self):
         plan = tool.commands([('AzNotes', '')], ['x86_64-linux-android'])
         self.assertEqual([label for label, _ in plan], ['AzNotes check', 'AzNotes check x86_64-linux-android', 'AzNotes clippy'])
@@ -369,6 +441,13 @@ class CommandLineTests(unittest.TestCase):
         self.assertIn('App check: cargo check -p App --lib --tests', out)
         self.assertEqual((self.root / 'dll' / 'Cargo.toml').read_text(), before)
 
+    def test_no_clippy_names_the_packages_that_are_checked_and_not_linted(self):
+        code, out, _ = self.run_main('check', 'Kit', 'App', '--no-clippy', 'Kit', '--dry-run')
+        self.assertEqual(code, 0)
+        self.assertIn('Kit check: cargo check -p Kit', out)
+        self.assertNotIn('Kit clippy', out)
+        self.assertIn('App clippy: cargo clippy -p App', out)
+
     def test_an_extra_file_is_appended_inside_the_stub(self):
         extra = self.root / 'extra.rs'
         extra.write_text('// extra marker\n', encoding='utf-8')
@@ -423,6 +502,8 @@ class RepositoryTests(unittest.TestCase):
         self.assertGreater(stats['full'], 50)
         self.assertIn('pub mod widgets {', text)
         self.assertIn('pub mod prelude {', text)
+        if 'AzTasks' in names:
+            self.assertIn('pub fn draggable(payload: bool) -> AzAttributeType {', text)
         self.assertEqual(text.count('{'), text.count('}'), 'braces balance')
         self.assertIn('"link-dynamic" = []', manifest)
         self.assertTrue(any(p.name == 'azul-appkit' for p in scanned))

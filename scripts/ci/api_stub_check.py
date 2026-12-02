@@ -15,7 +15,8 @@ the one api.json says) costs that hour each time it is found, and the apps are w
     scripts/remote.sh run <full sha> ubuntu-22.04 'bash scripts/ci/api_stub_check.sh azul-appkit AzNotes AzContacts AzTasks'
     python3 scripts/ci/api_stub_check.py gen <out dir> azul-appkit AzNotes     # the stub crate alone, to read (no build, no swap)
 
-A package is `name` or `name:feature,feature` (`azul-appkit` means `azul-appkit:azul`). What this proves: the names, the arity, the types and the lints of the code as
+A package is `name` or `name:feature,feature` (`azul-appkit` means `azul-appkit:azul`); `--no-clippy PACKAGE` checks a package without linting it (a crate with lints of its
+own that are not this work's). Every enum variant has its function and every Default its `create_default`, as the generated bindings have them. What this proves: the names, the arity, the types and the lints of the code as
 api.json describes the engine. What it does not: the engine's behaviour, hand-written parts of the real bindings that api.json does not list (a gap of the stub shows as an
 error that names an item api.json has: add it to EXTRA_RS), and a platform the runner is not (`--target` checks one more).
 
@@ -311,6 +312,43 @@ def emit_fn(fname, f, kind, lines, taken, owner=None):
     lines.append('    pub fn %s%s(%s)%s { unimplemented!() }' % (rn(fname), gen, ', '.join(params), ret))
 
 
+# The names the binding generator keeps for its trait functions (doc/src/codegen/v2/ir.rs `FunctionKind::c_suffix`): a variant that would take one is
+# given `Variant` after it (ir_builder.rs `variant_constructor_method_name`).
+RESERVED_VARIANT_NAMES = {'default', 'delete', 'clone', 'partialEq', 'partialCmp', 'cmp', 'hash', 'createDefault', 'toDbgString'}
+
+
+def variant_ctor_name(variant):
+    """The Rust name of the function the generator writes for an enum variant: the first letter lowered (`Variant` after a reserved name), then
+    snake_case as lang_rust.rs does it (an underscore before every capital but the first letter): ContentEditable -> content_editable."""
+    method = variant[:1].lower() + variant[1:]
+    if method in RESERVED_VARIANT_NAMES:
+        method += 'Variant'
+    out = []
+    for i, ch in enumerate(method):
+        if ch.isupper():
+            if i > 0:
+                out.append('_')
+            out.append(ch.lower())
+        else:
+            out.append(ch)
+    return ''.join(out)
+
+
+def variant_fns(name, c, lines, taken):
+    """One function per variant of an enum, as every generated binding has them (`AttributeType::draggable(true)`, `OptionString::some(s)`,
+    `Update::do_nothing()`): no argument for a unit variant, `payload` for a tuple variant; a function api.json lists under that name wins."""
+    for fd in c.get('enum_fields', []):
+        for k, v in fd.items():
+            args = [{'payload': v['type']}] if v and 'type' in v else []
+            emit_fn(variant_ctor_name(k), {'fn_args': args, 'returns': {'type': name}}, 'constructors', lines, taken, name)
+
+
+def trait_fns(name, traits, lines, taken):
+    """The functions the generator writes for the traits of a type (`create_default` for a Default)."""
+    if 'Default' in traits:
+        emit_fn('create_default', {'fn_args': [], 'returns': {'type': name}}, 'constructors', lines, taken, name)
+
+
 KEYWORDS = {'type', 'ref', 'mut', 'move', 'match', 'fn', 'in', 'as', 'box', 'loop', 'where', 'use', 'mod', 'impl', 'trait', 'dyn', 'self', 'super', 'crate', 'static', 'const', 'let', 'if', 'else', 'for', 'while', 'return', 'break', 'continue', 'async', 'await', 'true', 'false', 'struct', 'enum', 'pub', 'unsafe', 'extern', 'yield', 'try', 'macro', 'priv', 'abstract', 'become', 'do', 'final', 'override', 'typeof', 'unsized', 'virtual'}
 
 
@@ -368,12 +406,26 @@ def emit_class(name, full, out, option_elem, vec_elem):
         out.append('pub enum %s { None, Some(%s) }\n%s' % (n, e, impls(n, ds or ['Debug', 'Clone'])))
         out.append('impl From<Option<%s>> for %s { fn from(o: Option<%s>) -> Self { match o { Some(v) => Self::Some(v), None => Self::None } } }' % (e, n, e))
         out.append('impl %s {\n    pub fn into_option(self) -> Option<%s> { match self { Self::Some(v) => Some(v), Self::None => None } }\n    pub fn as_ref(&self) -> Option<&%s> { match self { Self::Some(v) => Some(v), Self::None => None } }\n    pub fn is_some(&self) -> bool { matches!(self, Self::Some(_)) }\n    pub fn is_none(&self) -> bool { matches!(self, Self::None) }\n    pub fn to_option(&self) -> Option<%s> { unimplemented!() }\n}' % (n, e, e, e))
+        lines = ['impl %s {' % n]
+        taken = {'into_option', 'as_ref', 'is_some', 'is_none', 'to_option'}
+        variant_fns(name, c, lines, taken)
+        trait_fns(name, ds or ['Debug', 'Clone'], lines, taken)
+        lines.append('}')
+        if len(lines) > 2:
+            out.append('\n'.join(lines))
         return
     if name.startswith('Result') and 'enum_fields' in c and len(c['enum_fields']) == 1 and set(c['enum_fields'][0].keys()) == {'Ok', 'Err'}:
         ok = rust_type(c['enum_fields'][0]['Ok']['type']) if c['enum_fields'][0]['Ok'] and 'type' in c['enum_fields'][0]['Ok'] else '()'
         er = rust_type(c['enum_fields'][0]['Err']['type'])
         out.append('pub enum %s { Ok(%s), Err(%s) }\n%s' % (n, ok, er, impls(n, ds or ['Debug', 'Clone'])))
         out.append('impl %s {\n    pub fn into_result(self) -> Result<%s, %s> { match self { Self::Ok(v) => Ok(v), Self::Err(e) => Err(e) } }\n    pub fn as_ref(&self) -> Result<&%s, &%s> { match self { Self::Ok(v) => Ok(v), Self::Err(e) => Err(e) } }\n}' % (n, ok, er, ok, er))
+        lines = ['impl %s {' % n]
+        taken = {'into_result', 'as_ref'}
+        variant_fns(name, c, lines, taken)
+        trait_fns(name, ds or ['Debug', 'Clone'], lines, taken)
+        lines.append('}')
+        if len(lines) > 2:
+            out.append('\n'.join(lines))
         return
     if 'enum_fields' in c:
         vs = []
@@ -397,6 +449,9 @@ def emit_class(name, full, out, option_elem, vec_elem):
     for kind in ('constructors', 'functions'):
         for fn, f in (c.get(kind) or {}).items():
             emit_fn(fn, f, kind, lines, taken, name)
+    if 'enum_fields' in c:
+        variant_fns(name, c, lines, taken)
+    trait_fns(name, ds, lines, taken)
     lines.append('}')
     if len(lines) > 2:
         out.append('\n'.join(lines))
@@ -522,9 +577,6 @@ EXTRA_RS = r'''
     // ---- hand-written extras of the real bindings that api.json does not list as functions ----
     impl<'a> From<&'a [u8]> for AzU8VecRef {
         fn from(bytes: &'a [u8]) -> AzU8VecRef { unimplemented!() }
-    }
-    impl AzSystemStyle {
-        pub fn create_default() -> AzSystemStyle { unimplemented!() }
     }
 '''
 
@@ -809,14 +861,17 @@ def parse_packages(specs):
     return out
 
 
-def commands(packages, targets=()):
-    """The gate's own commands for every package: check of the library and the tests, and clippy of every target, -D warnings; then a library check per extra target."""
+def commands(packages, targets=(), no_clippy=()):
+    """The gate's own commands for every package: check of the library and the tests, and clippy of every target, -D warnings (not of a package named in
+    `no_clippy`: a crate whose lints are not this work's); then a library check per extra target."""
     plan = []
     for name, feats in packages:
         feature_args = ['--features', feats] if feats else []
         plan.append(('%s check' % name, ['cargo', 'check', '-p', name] + feature_args + ['--lib', '--tests']))
         for target in targets:
             plan.append(('%s check %s' % (name, target), ['cargo', 'check', '-p', name] + feature_args + ['--lib', '--target', target]))
+        if name in no_clippy:
+            continue
         # the stub's types are no `repr(C)`: the FFI-safety lints of the `extern "C"` callbacks are the stub's and are allowed
         plan.append(('%s clippy' % name, ['cargo', 'clippy', '-p', name] + feature_args + ['--all-targets', '--no-deps', '--', '-D', 'warnings', '-A', 'improper_ctypes_definitions', '-A', 'improper_ctypes']))
     return plan
@@ -890,6 +945,7 @@ def main(argv=None, runner=None):
     chk.add_argument('packages', nargs='+')
     chk.add_argument('--extra-rs', action='append', default=[], help='a file of Rust items appended inside the stub (a function the sources have and api.json does not list yet: the gate\'s autofix step adds it)')
     chk.add_argument('--target', action='append', default=[], help='also `cargo check --lib --target <triple>` (the platform the runner is not)')
+    chk.add_argument('--no-clippy', action='append', default=[], metavar='PACKAGE', help='check this package but do not lint it (a crate whose lints are another work\'s, e.g. a kit with lints of its own); may be repeated')
     chk.add_argument('--in-place', action='store_true', help='allow changing this checkout (dll/Cargo.toml, dll/src/lib.rs, Cargo.lock) outside CI')
     chk.add_argument('--dry-run', action='store_true', help='print the plan and write nothing')
     ap.add_argument('--root', default=str(ROOT))
@@ -905,7 +961,7 @@ def main(argv=None, runner=None):
         (out / 'src' / 'lib.rs').write_text(text, encoding='utf-8')
         print('stub: %(classes)d classes (%(full)d full), %(lines)d lines, from %(n)d crates that use azul, in %(out)s' % dict(stats, n=len(scanned), out=out))
         return 0
-    plan = commands(parse_packages(args.packages), args.target)
+    plan = commands(parse_packages(args.packages), args.target, args.no_clippy)
     if args.dry_run:
         for label, cmd in plan:
             print('%s: %s' % (label, ' '.join(cmd)))
