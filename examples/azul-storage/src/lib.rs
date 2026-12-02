@@ -23,6 +23,9 @@
 //!   virtual-host style, every request signed with AWS SigV4 ([`sigv4`]). It builds its requests
 //!   itself and sends them through a [`Transport`]; the apps use `AzulTransport` (feature `azul`),
 //!   which goes through azul's `HttpRequestConfig`, the tests a fake.
+//! - [`saf::SafDrive`]: a folder the system granted to the app (Android's storage access framework, a folder an iOS app was
+//!   granted): a tree of documents with no path, walked by their listings. [`saf::DocumentTree`] is what it needs of the platform;
+//!   `AzulDocuments` (feature `azul`) is that over azul's `Documents`.
 //! - [`ScopedDrive`]: any drive seen through a grant (a key prefix, read-only or writable). This is
 //!   the seam for RBAC and the access links the database hands out.
 //! - `OpendalDrive` (feature `opendal`): a data source Apache OpenDAL reaches - WebDAV, FTP,
