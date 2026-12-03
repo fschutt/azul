@@ -1691,6 +1691,47 @@ impl DomLayoutResult {
     }
 }
 
+/// What the edits landed in the layout tree so far owe the display lists of the DOMs they touched
+/// ([`LayoutWindow::build_owed_lists`] pays it): per DOM the boxes the edits can have changed, or the whole list.
+///
+/// An edit is landed by writing its re-shaped text into the layout tree. Edits landed in a row (those a layout pass lays
+/// out again from the app's text) owe ONE list per DOM, built after the last of them: a list built between two of them is
+/// made from a tree in which the later one is not landed yet, and it copies that edit's runs from the list before, which
+/// show the text it was typed to - the list and the tree it is made from disagree until the last edit is in.
+#[derive(Debug, Default)]
+struct ListOwed {
+    by_dom: BTreeMap<DomId, Owed>,
+}
+
+/// What the landings owe the display list of one DOM.
+#[derive(Debug)]
+enum Owed {
+    /// The boxes of the layout tree to paint anew; every other box's run is copied from the list before.
+    Boxes(BTreeSet<usize>),
+    /// The whole list: a landing found nothing to re-shape (the list still paints the caret, the selection and the
+    /// composition its caller has just changed), or the tree was not there to name the boxes.
+    Everything,
+}
+
+impl ListOwed {
+    /// A landing in `dom_id` owes the boxes `repaint` (`None`: the tree was not there to name them, the whole list).
+    fn boxes(&mut self, dom_id: DomId, repaint: Option<BTreeSet<usize>>) {
+        let Some(repaint) = repaint else {
+            self.everything(dom_id);
+            return;
+        };
+        match self.by_dom.entry(dom_id).or_insert_with(|| Owed::Boxes(BTreeSet::new())) {
+            Owed::Boxes(owed) => owed.extend(repaint),
+            Owed::Everything => {}
+        }
+    }
+
+    /// A landing in `dom_id` owes the whole list.
+    fn everything(&mut self, dom_id: DomId) {
+        self.by_dom.insert(dom_id, Owed::Everything);
+    }
+}
+
 /// An inline formatting context as a relayout after an edit lays it out:
 /// the node its style comes from, and its atomic inline children by where
 /// the edited content holds them.
@@ -5431,17 +5472,15 @@ impl LayoutWindow {
                     self.regenerate_display_list_for_dom(dom_id);
                 }
             }
-            for (dom_id, node_id) in dirty_entries {
-                self.reapply_dirty_text_node(dom_id, node_id);
-            }
+            self.reapply_dirty_text_nodes(&dirty_entries);
         }
 
-        // Mirror AGAIN after the tail: `reapply_dirty_text_node` runs
-        // `regenerate_display_list_for_dom` (a full emission) for every dirty
-        // overlay node, so on a typing pass the pre-tail mirror above reports
-        // "patched" while the build that actually ships is a full one - any
-        // test asserting on the report during typing measured the wrong
-        // build.
+        // Mirror AGAIN after the tail: `reapply_dirty_text_nodes` re-emits the
+        // list of the DOMs that hold dirty overlay nodes (a full emission, once
+        // per DOM, after every node is landed), so on a typing pass the pre-tail
+        // mirror above reports "patched" while the build that actually ships is
+        // a full one - any test asserting on the report during typing measured
+        // the wrong build.
         self.frame_report.last_dl_build_patched = self.layout_cache.last_build_was_patched;
 
         // PUBLISH BEFORE CONSUME. The reveal below clamps against
@@ -16519,15 +16558,13 @@ impl LayoutWindow {
     /// was laid out again from its own text by a path the funnel's
     /// overlay-reapply tail does not run on (a view's child).
     fn reapply_overlay_text_of(&mut self, dom: DomId) {
-        let dirty: Vec<NodeId> = self
+        let dirty: Vec<(DomId, NodeId)> = self
             .content_overlay
             .iter_text()
             .filter(|((d, _), _)| *d == dom)
-            .map(|((_, n), _)| *n)
+            .map(|((d, n), _)| (*d, *n))
             .collect();
-        for n in dirty {
-            self.reapply_dirty_text_node(dom, n);
-        }
+        self.reapply_dirty_text_nodes(&dirty);
     }
 
     /// A view the relayout KEEPS (its host node unchanged: the funnel's
@@ -31031,19 +31068,58 @@ impl LayoutWindow {
     /// it re-shaped (the list is built from the layout tree it just wrote), and
     /// does not when it found nothing to re-shape and changed nothing. A caller
     /// that owes the list after it builds it on `false` only
-    /// (`reshape_text_node_and_list`): the list of the whole page built twice
+    /// (`land_text_node_and_owe_list`): the list of the whole page built twice
     /// from the same tree is the wholesale emission twice.
-    #[allow(clippy::needless_pass_by_value)]
-    #[allow(clippy::too_many_lines, clippy::cognitive_complexity)] // large but cohesive:
-                                                                   // single-purpose
-                                                                   // layout/render/parse routine
-                                                                   // (one branch per case)
     pub fn reshape_text_node(
         &mut self,
         dom_id: DomId,
         node_id: NodeId,
         new_inline_content: Vec<InlineContent>,
     ) -> bool {
+        let mut owed = ListOwed::default();
+        let landed = self.land_text_node(dom_id, node_id, new_inline_content, &mut owed);
+        self.build_owed_lists(owed);
+        landed
+    }
+
+    /// [`Self::reshape_text_node`] without the display list: the re-shaped text is written into the layout tree and the boxes
+    /// of the list it can have changed are entered in `owed`. Answers whether it re-shaped.
+    ///
+    /// For a caller that lands SEVERAL edits in a row (the edits a layout pass lays out again from the app's text,
+    /// [`Self::reapply_dirty_text_nodes`]): a list built after the first of them is built from a tree in which the others
+    /// are not landed yet, and it copies their runs from the list before, which shows the text they were typed to - the two
+    /// disagree until the last is landed, and the check of `AZ_PATCH_VERIFY` (the patched list is the wholesale list of the
+    /// same layout) sees exactly that. One list after the last is also the cheaper one: every edit but the last paid
+    /// for a list that the next one painted over.
+    fn land_text_node(
+        &mut self,
+        dom_id: DomId,
+        node_id: NodeId,
+        new_inline_content: Vec<InlineContent>,
+        owed: &mut ListOwed,
+    ) -> bool {
+        match self.shape_text_node_into_tree(dom_id, node_id, new_inline_content) {
+            Some(ifc_layout_index) => {
+                owed.boxes(dom_id, self.boxes_an_edit_can_repaint(dom_id, ifc_layout_index));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The re-shape of [`Self::reshape_text_node`], up to and including the write into the layout tree: the layout index
+    /// of the inline formatting context it wrote, `None` when it found nothing to re-shape and changed nothing.
+    #[allow(clippy::needless_pass_by_value)]
+    #[allow(clippy::too_many_lines, clippy::cognitive_complexity)] // large but cohesive:
+                                                                   // single-purpose
+                                                                   // layout/render/parse routine
+                                                                   // (one branch per case)
+    fn shape_text_node_into_tree(
+        &mut self,
+        dom_id: DomId,
+        node_id: NodeId,
+        new_inline_content: Vec<InlineContent>,
+    ) -> Option<usize> {
         use crate::solver3::layout_tree::CachedInlineLayout;
 
         // B4: record the topmost changed document Y for the embedder's paged
@@ -31057,7 +31133,7 @@ impl LayoutWindow {
         // contenteditable) — caret-owning block first, then document order.
         let (mut constraints, ifc_layout_index) = {
             let Some(ifc_idx) = self.ifc_layout_index_for_edit(dom_id, node_id) else {
-                return false;
+                return None;
             };
             let Some(cached_layout) = self
                 .layout_results
@@ -31065,13 +31141,13 @@ impl LayoutWindow {
                 .and_then(|lr| lr.layout_tree.warm(LayoutNodeId::new(ifc_idx)))
                 .and_then(|w| w.inline_layout_result.as_deref())
             else {
-                return false;
+                return None;
             };
 
             match &cached_layout.constraints {
                 Some(c) => (c.clone(), ifc_idx),
                 None => {
-                    return false;
+                    return None;
                 }
             }
         };
@@ -31168,7 +31244,7 @@ impl LayoutWindow {
         // its atomic inline children, by where the edited content holds them.
         let Some(edited_ifc) = self.edited_ifc(dom_id, ifc_layout_index, &mut new_inline_content)
         else {
-            return false;
+            return None;
         };
 
         // An SVG `<text>` is laid out at its `<svg>`'s scale: the edit model,
@@ -31200,7 +31276,7 @@ impl LayoutWindow {
         let Some((new_layout, finished)) =
             self.relayout_text_node_internal(&edited_ifc, &new_inline_content, &constraints)
         else {
-            return false;
+            return None;
         };
 
         // 4. Update the layout cache with the new layout
@@ -31582,30 +31658,37 @@ impl LayoutWindow {
         // The layout tree was written in place: the DOM is another one (`DomGenerations`).
         self.note_dom_changed(dom_id);
 
-        // CRITICAL: Regenerate the display list after updating the inline layout.
-        // Without this, the old display list (with old text glyphs) is sent to WebRender,
-        // so the screen still shows the old text even though the layout tree is updated.
-        //
-        // Only the boxes the edit can have repainted are painted again; every other box's run is copied from the
-        // list before (E78: the whole list is 4 us a node of the page).
-        match self.boxes_an_edit_can_repaint(dom_id, ifc_layout_index) {
-            Some(repaint) => self.regenerate_display_list_repainting(dom_id, &repaint),
-            None => self.regenerate_display_list_for_dom(dom_id),
-        }
-        true
+        // The display list is the caller's to build ([`Self::build_owed_lists`], after the boxes this edit can have
+        // changed are owed): without it the old display list (with the old text glyphs) is sent to WebRender and the
+        // screen still shows the old text although the layout tree is updated. Only those boxes are painted again;
+        // every other box's run is copied from the list before (E78: the whole list is 4 us a node of the page).
+        Some(ifc_layout_index)
     }
 
-    /// [`Self::reshape_text_node`] and the display list of the document after it, built ONCE: by the re-shape when it
-    /// re-shaped, and here when it found nothing to re-shape (the list still paints the caret, the selection and the
-    /// composition the caller has just changed).
-    fn reshape_text_node_and_list(
+    /// [`Self::land_text_node`], and the whole list owed when it found nothing to re-shape (the list still paints the
+    /// caret, the selection and the composition the caller has just changed): the display list of the document after a
+    /// landing is built ONCE, by the re-shape ([`Self::build_owed_lists`]) when it re-shaped, and whole when it did not.
+    fn land_text_node_and_owe_list(
         &mut self,
         dom_id: DomId,
         node_id: NodeId,
         new_inline_content: Vec<InlineContent>,
+        owed: &mut ListOwed,
     ) {
-        if !self.reshape_text_node(dom_id, node_id, new_inline_content) {
-            self.regenerate_display_list_for_dom(dom_id);
+        if !self.land_text_node(dom_id, node_id, new_inline_content, owed) {
+            owed.everything(dom_id);
+        }
+    }
+
+    /// The display lists the landings of `owed` leave to build, one per DOM: the boxes the edits can have changed painted
+    /// anew and every other run copied from the list before ([`Self::regenerate_display_list_repainting`]), or the whole
+    /// list for a DOM that owes it ([`Self::regenerate_display_list_for_dom`]).
+    fn build_owed_lists(&mut self, owed: ListOwed) {
+        for (dom_id, owes) in owed.by_dom {
+            match owes {
+                Owed::Boxes(repaint) => self.regenerate_display_list_repainting(dom_id, &repaint),
+                Owed::Everything => self.regenerate_display_list_for_dom(dom_id),
+            }
         }
     }
 
@@ -31723,6 +31806,13 @@ impl LayoutWindow {
     }
 
     pub fn apply_preedit_to_text_cache(&mut self, dom_id: DomId, node_id: NodeId) {
+        let mut owed = ListOwed::default();
+        self.land_preedit(dom_id, node_id, &mut owed);
+        self.build_owed_lists(owed);
+    }
+
+    /// [`Self::apply_preedit_to_text_cache`] without the display list: what it owes is entered in `owed`.
+    fn land_preedit(&mut self, dom_id: DomId, node_id: NodeId, owed: &mut ListOwed) {
         let has_preedit = self
             .text_edit_manager
             .preedit_text
@@ -31730,7 +31820,7 @@ impl LayoutWindow {
             .is_some_and(|p| !p.is_empty());
         if !has_preedit {
             if self.preedit_shaped_node == Some((dom_id, node_id)) {
-                self.end_preedit_shaping();
+                self.land_end_of_preedit_shaping(owed);
             }
             return;
         }
@@ -31739,7 +31829,7 @@ impl LayoutWindow {
         }
         self.preedit_shaped_node = Some((dom_id, node_id));
         let content = self.spliced_text_with_preedits(dom_id, node_id);
-        self.reshape_text_node_and_list(dom_id, node_id, content);
+        self.land_text_node_and_owe_list(dom_id, node_id, content, owed);
     }
 
     /// A seat's composition shaped at ITS caret (9b-ii-a-i-d-ii-c) - together
@@ -31750,8 +31840,21 @@ impl LayoutWindow {
         dom_id: DomId,
         node_id: NodeId,
     ) {
+        let mut owed = ListOwed::default();
+        self.land_seat_preedit(seat_id, dom_id, node_id, &mut owed);
+        self.build_owed_lists(owed);
+    }
+
+    /// [`Self::apply_seat_preedit_to_text_cache`] without the display list: what it owes is entered in `owed`.
+    fn land_seat_preedit(
+        &mut self,
+        seat_id: u64,
+        dom_id: DomId,
+        node_id: NodeId,
+        owed: &mut ListOwed,
+    ) {
         if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
-            return self.apply_preedit_to_text_cache(dom_id, node_id);
+            return self.land_preedit(dom_id, node_id, owed);
         }
         let has_preedit = self
             .text_edit_manager
@@ -31759,7 +31862,7 @@ impl LayoutWindow {
             .is_some_and(|p| !p.text.is_empty());
         if !has_preedit {
             if self.seat_preedit_shaped.get(&seat_id) == Some(&(dom_id, node_id)) {
-                self.end_seat_preedit_shaping(seat_id);
+                self.land_end_of_seat_preedit_shaping(seat_id, owed);
             }
             return;
         }
@@ -31773,25 +31876,39 @@ impl LayoutWindow {
         }
         self.seat_preedit_shaped.insert(seat_id, (dom_id, node_id));
         let content = self.spliced_text_with_preedits(dom_id, node_id);
-        self.reshape_text_node_and_list(dom_id, node_id, content);
+        self.land_text_node_and_owe_list(dom_id, node_id, content, owed);
     }
 
     pub fn end_seat_preedit_shaping(&mut self, seat_id: u64) {
+        let mut owed = ListOwed::default();
+        self.land_end_of_seat_preedit_shaping(seat_id, &mut owed);
+        self.build_owed_lists(owed);
+    }
+
+    /// [`Self::end_seat_preedit_shaping`] without the display list: what it owes is entered in `owed`.
+    fn land_end_of_seat_preedit_shaping(&mut self, seat_id: u64, owed: &mut ListOwed) {
         let Some((dom_id, node_id)) = self.seat_preedit_shaped.remove(&seat_id) else {
             return;
         };
         // The OTHER compositions on the node stay shaped (9b-ii-a-i-d-ii-c-iii).
         let base = self.spliced_text_with_preedits(dom_id, node_id);
-        self.reshape_text_node_and_list(dom_id, node_id, base);
+        self.land_text_node_and_owe_list(dom_id, node_id, base, owed);
     }
 
     pub fn end_preedit_shaping(&mut self) {
+        let mut owed = ListOwed::default();
+        self.land_end_of_preedit_shaping(&mut owed);
+        self.build_owed_lists(owed);
+    }
+
+    /// [`Self::end_preedit_shaping`] without the display list: what it owes is entered in `owed`.
+    fn land_end_of_preedit_shaping(&mut self, owed: &mut ListOwed) {
         let Some((dom_id, node_id)) = self.preedit_shaped_node.take() else {
             return;
         };
         // The seats' compositions on the node stay shaped (9b-ii-a-i-d-ii-c-iii).
         let base = self.spliced_text_with_preedits(dom_id, node_id);
-        self.reshape_text_node_and_list(dom_id, node_id, base);
+        self.land_text_node_and_owe_list(dom_id, node_id, base, owed);
     }
 
     /// Re-apply a dirty text node's content to the layout cache after a full DOM rebuild.
@@ -31799,7 +31916,28 @@ impl LayoutWindow {
     /// Called by `regenerate_layout()` after `layout_and_generate_display_list()`.
     /// The layout just ran on the stale DOM text, so we re-shape the edited text
     /// from `dirty_text_nodes` and update the inline layout result + display list.
+    ///
+    /// A pass with several edited nodes lands them through [`Self::reapply_dirty_text_nodes`]: one call per node would
+    /// build the list after each, from a tree in which the nodes after it are not landed yet.
     pub fn reapply_dirty_text_node(&mut self, dom_id: DomId, node_id: NodeId) {
+        self.reapply_dirty_text_nodes(&[(dom_id, node_id)]);
+    }
+
+    /// [`Self::reapply_dirty_text_node`] for every node of `entries`: all are landed in the layout tree, then the list of
+    /// each DOM is built once, from the tree in which every one of them stands. (Built after each, the list that follows
+    /// the first copies the runs of the others from the list before - the text they were typed to - while the tree it is
+    /// built from still holds the text the pass laid them out from: the two lists a build of the whole page and a patched
+    /// one make from one layout differ, `AZ_PATCH_VERIFY` stops there, and every build but the last is painted over.)
+    pub fn reapply_dirty_text_nodes(&mut self, entries: &[(DomId, NodeId)]) {
+        let mut owed = ListOwed::default();
+        for &(dom_id, node_id) in entries {
+            self.land_dirty_text_node(dom_id, node_id, &mut owed);
+        }
+        self.build_owed_lists(owed);
+    }
+
+    /// [`Self::reapply_dirty_text_node`] without the display list: what it owes is entered in `owed`.
+    fn land_dirty_text_node(&mut self, dom_id: DomId, node_id: NodeId, owed: &mut ListOwed) {
         let mut content = match self.content_overlay.text_for_node(dom_id, node_id) {
             Some(dirty) => dirty.content.clone(),
             None => return,
@@ -31832,13 +31970,13 @@ impl LayoutWindow {
         if let Some(entry) = self.content_overlay.text_for_node_mut(dom_id, node_id) {
             entry.needs_ancestor_relayout = false;
         }
-        self.reshape_text_node_and_list(dom_id, node_id, content);
+        self.land_text_node_and_owe_list(dom_id, node_id, content, owed);
 
         // The re-shape above ran on the CLEAN base, which is all the store
         // holds; a composition in flight lives only in the shaping, so put it
         // back or a rebuild mid-composition would blank the composed glyphs.
         if self.preedit_shaped_node == Some((dom_id, node_id)) {
-            self.apply_preedit_to_text_cache(dom_id, node_id);
+            self.land_preedit(dom_id, node_id, owed);
         }
         let seats: Vec<u64> = self
             .seat_preedit_shaped
@@ -31847,7 +31985,7 @@ impl LayoutWindow {
             .map(|(seat, _)| *seat)
             .collect();
         for seat in seats {
-            self.apply_seat_preedit_to_text_cache(seat, dom_id, node_id);
+            self.land_seat_preedit(seat, dom_id, node_id, owed);
         }
     }
 

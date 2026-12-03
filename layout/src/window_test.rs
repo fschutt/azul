@@ -103,3 +103,173 @@ fn an_environment_pin_of_the_scroll_direction_outranks_the_app() {
     unpinned.scroll_manager.adopt_app_natural_scroll(NaturalScroll::Enabled);
     assert!(unpinned.scroll_manager.is_natural_scroll(), "without a pin the app decides");
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// The edits a layout pass lands again (E78): every one is in the layout tree before the display list is built.
+
+use azul_core::{
+    dom::{Dom, DomId, DomNodeId, IdOrClass, NodeId},
+    geom::LogicalSize,
+    resources::RendererResources,
+    selection::{CursorAffinity, GraphemeClusterId, TextCursor},
+    styled_dom::{NodeHierarchyItemId, StyledDom},
+};
+
+use crate::{
+    callbacks::ExternalSystemCallbacks, solver3::display_list::DisplayListItem,
+    window_state::FullWindowState,
+};
+
+/// Two fields side by side in the page, each `div[contenteditable] > div.p > text`: the shape the text widgets use. The
+/// blocks that hold the texts have a size of their own, so that what is typed in them moves no box: the list a layout pass
+/// makes copies their runs, as it copies those of every box that kept its place.
+const TWO_FIELDS_CSS: &str = "* { margin: 0; padding: 0; } body { font-size: 14px; width: 600px; } \
+                              .p { display: block; width: 200px; height: 40px; }";
+
+/// The block of the first field that holds its text (`body(0) > div(1) > div.p(2) > text(3)`), the node the edits go to.
+const FIRST_FIELD: usize = 2;
+/// The block of the second field (`div(4) > div.p(5) > text(6)`).
+const SECOND_FIELD: usize = 5;
+
+fn field(text: &str) -> Dom {
+    let ids: azul_core::dom::IdOrClassVec = vec![IdOrClass::Class("p".into())].into();
+    Dom::create_div().with_contenteditable(true).with_child(
+        Dom::create_div()
+            .with_ids_and_classes(ids)
+            .with_child(Dom::create_text_do_not_use_without_block_level_wrapper(text)),
+    )
+}
+
+fn two_fields() -> StyledDom {
+    let mut dom = Dom::create_body().with_child(field("alpha")).with_child(field("beta"));
+    let (css, _) = azul_css::parser2::new_from_str(TWO_FIELDS_CSS);
+    StyledDom::create(&mut dom, css)
+}
+
+fn two_fields_window_state() -> FullWindowState {
+    let mut state = FullWindowState::default();
+    state.size.dimensions = LogicalSize::new(800.0, 600.0);
+    state
+}
+
+fn lay_out(lw: &mut LayoutWindow, styled_dom: StyledDom) {
+    lw.layout_and_generate_display_list(
+        styled_dom,
+        &two_fields_window_state(),
+        &RendererResources::default(),
+        &ExternalSystemCallbacks::rust_internal(),
+        &mut Some(Vec::new()),
+    )
+    .expect("a layout pass");
+}
+
+/// The page of the two fields, laid out, in a window that compares every patched display list with the whole list of the same
+/// layout (`AZ_PATCH_VERIFY`, which the e2e suites turn on).
+fn two_fields_window() -> LayoutWindow {
+    let mut lw = LayoutWindow::new(FcFontCache::build()).expect("a layout window");
+    lw.settings.window.patch_verify = true;
+    lw.current_window_state = two_fields_window_state();
+    lay_out(&mut lw, two_fields());
+    lw
+}
+
+/// A layout pass of the DOM the window shows, as a shell runs it after anything that is no new DOM of the app (a resize, a
+/// field that asks for room): the page laid out again from its own text, which holds none of what was typed.
+fn lay_the_page_out_again(lw: &mut LayoutWindow) {
+    let styled_dom = lw
+        .layout_results
+        .remove(&DomId::ROOT_ID)
+        .map(|result| result.styled_dom)
+        .expect("a page laid out before");
+    lay_out(lw, styled_dom);
+}
+
+fn type_into(lw: &mut LayoutWindow, field_block: usize, text: &str) {
+    let start = TextCursor {
+        cluster_id: GraphemeClusterId { source_run: 0, start_byte_in_run: 0 },
+        affinity: CursorAffinity::Leading,
+    };
+    lw.focus_manager.set_focused_node(Some(DomNodeId {
+        dom: DomId::ROOT_ID,
+        node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(field_block))),
+    }));
+    assert!(
+        lw.start_editing_at(start, DomId::ROOT_ID, NodeId::new(field_block), 0),
+        "premise: an editing session opens in the field"
+    );
+    let _ = lw.record_text_input(text);
+    let _ = lw.apply_text_changeset();
+}
+
+fn display_list_items(lw: &LayoutWindow) -> Vec<String> {
+    lw.get_layout_result(&DomId::ROOT_ID)
+        .expect("layout result")
+        .display_list
+        .items
+        .iter()
+        .map(|item| format!("{item:?}"))
+        .collect()
+}
+
+fn glyphs_on_screen(lw: &LayoutWindow) -> usize {
+    lw.get_layout_result(&DomId::ROOT_ID)
+        .expect("layout result")
+        .display_list
+        .items
+        .iter()
+        .map(|item| match item {
+            DisplayListItem::Text { glyphs, .. } => glyphs.len(),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// How many display lists of the whole document `step` built (`FrameReport::dl_rebuilds`).
+fn lists_built_by(lw: &mut LayoutWindow, step: impl FnOnce(&mut LayoutWindow)) -> u32 {
+    let before = lw.frame_report.dl_rebuilds;
+    step(lw);
+    lw.frame_report.dl_rebuilds - before
+}
+
+/// Two fields hold an edit the app has not been handed; a layout pass lays the page out from the app's text (which holds
+/// neither) and lands both edits again. The list of the page is built ONCE, from the tree in which both are landed.
+///
+/// Built after each, the list that follows the first edit copies the run of the second from the list before - the text it was
+/// typed to, wider than the text the pass laid it out from - while the tree it is built from holds the narrower one: the list
+/// and the whole list of the same layout differ in that run and in the width of its hit-test area (`AZ_PATCH_VERIFY`, on in
+/// this window, stops the pass there), and the list of the first was painted over by the second's anyway.
+///
+/// Mutation: land the nodes one `reapply_dirty_text_node` at a time (the funnel's loop of before E78's fix): the pass stops at
+/// the check, and without it builds two lists more than a pass of an unedited page.
+#[test]
+fn a_layout_pass_lands_all_its_edits_before_it_builds_the_list() {
+    let mut untouched = two_fields_window();
+    let at_rest = lists_built_by(&mut untouched, lay_the_page_out_again);
+
+    let mut lw = two_fields_window();
+    type_into(&mut lw, FIRST_FIELD, "x");
+    type_into(&mut lw, SECOND_FIELD, "z");
+    assert_eq!(
+        lw.content_overlay.iter_text().count(),
+        2,
+        "premise: both fields hold an edit the app has not been handed"
+    );
+    let glyphs = glyphs_on_screen(&lw);
+    assert_eq!(glyphs, "xalpha".len() + "zbeta".len(), "premise: both edits are on the screen");
+
+    let built = lists_built_by(&mut lw, lay_the_page_out_again);
+
+    assert_eq!(glyphs_on_screen(&lw), glyphs, "both edits are on the screen after the pass");
+    assert_eq!(
+        built,
+        at_rest + 1,
+        "the pass builds the list once more for the two edits (the pass of a page nobody edited builds {at_rest})"
+    );
+    let as_left = display_list_items(&lw);
+    lw.regenerate_display_list_for_dom(DomId::ROOT_ID);
+    assert_eq!(
+        as_left,
+        display_list_items(&lw),
+        "the list the pass leaves is the list of a build of the whole page from the same layout"
+    );
+}
