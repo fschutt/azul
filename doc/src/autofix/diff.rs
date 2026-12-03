@@ -2962,7 +2962,7 @@ mod api_json_declared_derives {
             };
         if is_stale {
             panic!(
-                "{gen} is OLDER than the codegen sources that produce it, so this test would \
+                "{gen} is older than the codegen sources that produce it, so this test would \
                  report on a build that no longer exists. Re-run `azul-doc codegen all` and try \
                  again. (Refusing to pass or fail on a stale artifact: the result would be about \
                  a different program.)",

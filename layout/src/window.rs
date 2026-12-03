@@ -9728,11 +9728,16 @@ impl LayoutWindow {
     /// [`Self::safe_area_moved_since_layout`].
     #[must_use]
     pub fn root_insets(&self, window_state: &FullWindowState) -> [f32; 4] {
-        if window_state.flags.extend_into_safe_area {
+        let mut insets = if window_state.flags.extend_into_safe_area {
             [0.0; 4]
         } else {
             Self::safe_area_px(&self.effective_safe_area_insets(window_state))
+        };
+        if window_state.flags.resize_by_keyboard {
+            // The keyboard covers the window from its bottom edge, the bar there with it: it replaces the bottom inset, it does not add to it.
+            insets[1] = insets[1].max(Self::keyboard_px(&self.safe_area_insets));
         }
+        insets
     }
 
     /// The safe-area insets a window in `window_state` stands on: those of the simulated device
@@ -9762,6 +9767,126 @@ impl LayoutWindow {
             );
         }
         insets
+    }
+
+    /// How much of the window the on-screen keyboard covers, in logical px (0 while none is up).
+    fn keyboard_px(insets: &azul_css::system::SafeAreaInsets) -> f32 {
+        insets
+            .keyboard
+            .into_option()
+            .and_then(|p| p.to_pixels_absolute().into_option())
+            .unwrap_or(0.0)
+            .max(0.0)
+    }
+
+    /// The window-space y of the on-screen keyboard's top edge (logical px), `None` while none is up.
+    ///
+    /// The keyboard covers the window from its bottom edge, so the edge is the window's height less
+    /// the keyboard's. The height is the one of the last layout pass, read at every reveal: a rotation
+    /// changes it without a word to the insets.
+    #[must_use]
+    pub fn keyboard_top_edge(&self) -> Option<f32> {
+        let keyboard = Self::keyboard_px(&self.safe_area_insets);
+        (keyboard > 0.0)
+            .then_some((self.current_window_state.size.dimensions.height - keyboard).max(0.0))
+    }
+
+    /// Where the viewport of the scroll box `node` of `dom` starts on the window and how high it is (logical px), for the keyboard's cut.
+    ///
+    /// `scrollport` is the box's scrollport in its dom. In the window's own dom that is its place less the scroll of the boxes above
+    /// it; in a nested dom the box is taken where it is drawn and lifted through the `VirtualView` that mounts the dom. `None` when
+    /// that cannot be told.
+    fn scroll_box_viewport_on_window(&self, dom: DomId, node: NodeId, scrollport: LogicalRect) -> Option<(f32, f32)> {
+        if dom == DomId::ROOT_ID {
+            let outside = self.scroll_manager.ancestor_scroll_offset(dom, node).y;
+            return Some((scrollport.origin.y - outside, scrollport.size.height));
+        }
+        let drawn = self.get_node_laid_out_bounds_on_screen(DomNodeId {
+            dom,
+            node: NodeHierarchyItemId::from_crate_internal(Some(node)),
+        })?;
+        let window = crate::headless::nested_dom_rect_to_window(
+            &self.layout_results,
+            dom,
+            drawn,
+            &|d, n| self.scroll_manager.get_current_offset(d, n),
+            &|d, n| self.painted_transform_of(d, n),
+        )?;
+        Some((window.origin.y, window.size.height))
+    }
+
+    /// Store the insets a shell reports; the ONE writer of [`Self::safe_area_insets`] for a shell.
+    ///
+    /// When the keyboard comes up or changes height and a node is focused, that node is scrolled
+    /// into the part of the window the keyboard does not cover. The keyboard overlays the window and
+    /// is no part of any scroll container, so a field in the lower half of a scrolling page was
+    /// covered by it and nothing moved. The reveal is the focus path's (`nearest`); a keyboard that
+    /// goes away asks for none. Returns whether a scroll container is to move. A desktop has no
+    /// keyboard inset and never scrolls here.
+    ///
+    /// `animate` is how the page follows. `false` for a shell that reports every frame of the
+    /// keyboard's animation (Android's `onApplyWindowInsets` does): the page moves in step with the
+    /// keyboard. `true` for one that reports the final frame once, when the animation starts (iOS's
+    /// `UIKeyboardWillChangeFrameNotification`): the page glides to its place on the scroll physics,
+    /// as the caret does, unless the system's animations are off.
+    pub fn set_safe_area_insets(
+        &mut self,
+        insets: azul_css::system::SafeAreaInsets,
+        now: Instant,
+        animate: bool,
+    ) -> bool {
+        let before = Self::keyboard_px(&self.safe_area_insets);
+        self.safe_area_insets = insets;
+        let keyboard = Self::keyboard_px(&insets);
+        self.scroll_manager.set_covered_below(self.keyboard_top_edge());
+        if keyboard <= 0.0 || (keyboard - before).abs() < f32::EPSILON {
+            return false;
+        }
+        let Some(focused) = self.focus_manager.get_focused_node().copied() else {
+            return false;
+        };
+        let options = crate::managers::scroll_into_view::ScrollIntoViewOptions {
+            behavior: crate::managers::scroll_into_view::ScrollIntoViewBehavior::Instant,
+            ..crate::managers::scroll_into_view::ScrollIntoViewOptions::nearest()
+        };
+        if !(animate && self.effective_system_animations().caret_scroll_glide) {
+            return !self.scroll_node_into_view(focused, options, now).is_empty();
+        }
+        // The glide: where the reveal would leave each container (worked out on a copy, clamped to what the
+        // content allows), handed to the scroll physics as the absolute targets to seek.
+        let adjustments = self.scroll_into_view_dry_run_clamped(focused, options, now.clone());
+        for adjustment in &adjustments {
+            let (dom_id, node_id) = (adjustment.scroll_container_dom_id, adjustment.scroll_container_node_id);
+            let at = self.scroll_manager.get_current_offset(dom_id, node_id).unwrap_or_default();
+            self.scroll_manager.scroll_input_queue.push(crate::managers::scroll_state::ScrollInput {
+                dom_id,
+                node_id,
+                delta: LogicalPosition {
+                    x: at.x + adjustment.delta.x,
+                    y: at.y + adjustment.delta.y,
+                },
+                timestamp: now.clone(),
+                source: crate::managers::scroll_state::ScrollInputSource::AnimateTo,
+                device: crate::managers::scroll_state::ScrollInputDevice::Keyboard,
+            });
+        }
+        !adjustments.is_empty()
+    }
+
+    /// [`Self::set_safe_area_insets`] with only the keyboard's height replaced: the debug op `set_keyboard_inset`.
+    ///
+    /// The bars stay as they are. A keyboard that covers nothing is stored as `None`, not `Some(0)`: the
+    /// field's own docs tell "no keyboard" from "a keyboard covering nothing".
+    pub fn set_keyboard_inset(&mut self, height: f32, now: Instant, animate: bool) -> bool {
+        let mut insets = self.safe_area_insets;
+        insets.keyboard = if height.is_finite() && height > 0.0 {
+            azul_css::props::basic::pixel::OptionPixelValue::Some(
+                azul_css::props::basic::pixel::PixelValue::px(height),
+            )
+        } else {
+            azul_css::props::basic::pixel::OptionPixelValue::None
+        };
+        self.set_safe_area_insets(insets, now, animate)
     }
 
     /// How this window presents the windows an app and its widgets ask for
@@ -9878,7 +10003,13 @@ impl LayoutWindow {
         full: &LogicalRect,
         insets: &azul_css::system::SafeAreaInsets,
     ) -> LogicalRect {
-        let [top, bottom, left, right] = Self::safe_area_px(insets);
+        Self::inset_by_px(full, Self::safe_area_px(insets))
+    }
+
+    /// `full` shrunk by `[top, bottom, left, right]` logical px, as [`Self::inset_by_safe_area`] does for
+    /// the safe area: the root layout takes [`Self::root_insets`] from the window with it.
+    #[must_use]
+    pub const fn inset_by_px(full: &LogicalRect, [top, bottom, left, right]: [f32; 4]) -> LogicalRect {
         LogicalRect {
             origin: LogicalPosition {
                 x: full.origin.x + left,
@@ -10339,11 +10470,8 @@ impl LayoutWindow {
                 origin: LogicalPosition::zero(),
                 size: window_state.size.dimensions,
             };
-            if root_insets == [0.0; 4] {
-                full
-            } else {
-                Self::inset_by_safe_area(&full, &self.effective_safe_area_insets(window_state))
-            }
+            // Exactly what `root_insets` says, the on-screen keyboard of a window that resizes by it included.
+            Self::inset_by_px(&full, root_insets)
         };
         // The canvas background is painted under the WHOLE window, safe area
         // included (CSS 2.2 §14.2 - the inset moves where the root is laid
@@ -16881,6 +17009,7 @@ impl LayoutWindow {
         // immutably while `scroll_manager` is borrowed mutably below.
         let hops = self.nested_dom_hops();
         let hop = move |d: DomId| hops.get(&d).copied();
+        self.scroll_manager.set_covered_below(self.keyboard_top_edge());
         crate::managers::scroll_into_view::scroll_node_into_view(
             node_id,
             &self.layout_results,
@@ -16904,6 +17033,7 @@ impl LayoutWindow {
         let hops = self.nested_dom_hops();
         let hop = move |d: DomId| hops.get(&d).copied();
         let mut scroll_manager = self.scroll_manager.clone();
+        scroll_manager.set_covered_below(self.keyboard_top_edge());
         crate::managers::scroll_into_view::scroll_node_into_view(
             node_id,
             &self.layout_results,
@@ -16928,6 +17058,7 @@ impl LayoutWindow {
         let hops = self.nested_dom_hops();
         let hop = move |d: DomId| hops.get(&d).copied();
         let mut scroll_manager = self.scroll_manager.clone();
+        scroll_manager.set_covered_below(self.keyboard_top_edge());
         let mut adjustments = crate::managers::scroll_into_view::scroll_node_into_view(
             node_id,
             &self.layout_results,
@@ -25859,7 +25990,8 @@ impl LayoutWindow {
             padding_box
         };
 
-        // Calculate visible area (container rect adjusted by scroll offset)
+        // Calculate visible area (container rect adjusted by scroll offset), less what the on-screen keyboard
+        // covers: a caret that follows typing stays above it, as a field revealed by the focus does.
         let visible_area = LogicalRect::new(
             LogicalPosition::new(
                 container_rect.origin.x + scroll_state.current_offset.x,
@@ -25867,6 +25999,16 @@ impl LayoutWindow {
             ),
             container_rect.size,
         );
+        let visible_area = self
+            .scroll_box_viewport_on_window(scroll_container.dom, scrollable_node_internal, container_rect)
+            .map_or(visible_area, |(top, height)| {
+                crate::managers::scroll_into_view::visible_rect_above_the_keyboard(
+                    visible_area,
+                    top,
+                    height,
+                    self.keyboard_top_edge(),
+                )
+            });
 
         // WHAT to reveal. A range is shown whole while it fits the
         // scrollport (with the reveal padding on both sides); a wider one
@@ -31539,6 +31681,45 @@ impl LayoutWindow {
         }
         // The node's text: the reshape puts the generated items back in front.
         content.split_off(generated)
+    }
+
+    /// An input method's preedit, as every shell's IME client sets it: the
+    /// manager records it (the first opens the composition, later ones update
+    /// it) and the edited node is reshaped with the preedit spliced in at the
+    /// caret. Empty text cancels the composition, as AppKit's empty
+    /// `setMarkedText:` does. The offsets are bytes inside `text`, stored as
+    /// given: an IME can send any, so the readers must cope.
+    pub fn ime_set_preedit(&mut self, text: String, cursor_begin: i32, cursor_end: i32) {
+        if text.is_empty() {
+            self.ime_cancel();
+            return;
+        }
+        self.text_edit_manager
+            .set_preedit(text, cursor_begin, cursor_end);
+        let editing = self
+            .text_edit_manager
+            .get_editing_dom_id()
+            .zip(self.text_edit_manager.get_editing_node_id());
+        if let Some((dom_id, node_id)) = editing {
+            self.apply_preedit_to_text_cache(dom_id, node_id);
+        }
+    }
+
+    /// An input method commits `text`: the composition ends with `text` as its
+    /// data and the composed glyphs are taken out again, so the caller can
+    /// insert `text` through the typed-text path (`CreateTextInput`) without
+    /// it landing beside them. Returns whether there is text to insert.
+    pub fn ime_commit(&mut self, text: &str) -> bool {
+        self.text_edit_manager.commit_composition(text.to_string());
+        self.end_preedit_shaping();
+        !text.is_empty()
+    }
+
+    /// An input method cancels its composition: the preedit and its glyphs
+    /// go away and nothing is inserted.
+    pub fn ime_cancel(&mut self) {
+        self.text_edit_manager.clear_preedit();
+        self.end_preedit_shaping();
     }
 
     pub fn apply_preedit_to_text_cache(&mut self, dom_id: DomId, node_id: NodeId) {

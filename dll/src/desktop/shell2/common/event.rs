@@ -6205,6 +6205,14 @@ pub trait PlatformWindow {
                 ProcessEventResult::ShouldReRenderCurrentWindow
             }
 
+            CallbackChange::SetKeyboardInset { height } => {
+                // The debug op `set_keyboard_inset`: a keyboard the shell did not report, through the window's own writer.
+                if let Some(lw) = self.get_layout_window_mut() {
+                    lw.set_keyboard_inset(*height, azul_core::task::Instant::now(), false);
+                }
+                ProcessEventResult::ShouldRegenerateDomCurrentWindow
+            }
+
             CallbackChange::ScrollActiveCursorIntoView => {
                 // The app (or an assistive technology) asks for the caret:
                 // an input like any other, performed now.
@@ -6944,6 +6952,44 @@ pub trait PlatformWindow {
                 }
 
                 result
+            }
+
+            // An input method's composition, from a caller that holds only a
+            // `CallbackInfo` (the E2E ops). The same `LayoutWindow` calls the
+            // platform IME clients make; a commit inserts through the typed
+            // text arm above, and the pass after it fires the Composition*
+            // event the step queued.
+            CallbackChange::ImePreedit {
+                text,
+                cursor_begin,
+                cursor_end,
+            } => {
+                if let Some(lw) = self.get_layout_window_mut() {
+                    lw.ime_set_preedit(text.as_str().to_string(), *cursor_begin, *cursor_end);
+                }
+                self.process_window_events(0)
+                    .max(ProcessEventResult::ShouldReRenderCurrentWindow)
+            }
+            CallbackChange::ImeCommit { text } => {
+                let insert = self
+                    .get_layout_window_mut()
+                    .is_some_and(|lw| lw.ime_commit(text.as_str()));
+                let mut result = ProcessEventResult::ShouldReRenderCurrentWindow;
+                if insert {
+                    result = result.max(
+                        self.apply_user_change(&CallbackChange::CreateTextInput {
+                            text: text.clone(),
+                        }),
+                    );
+                }
+                result.max(self.process_window_events(0))
+            }
+            CallbackChange::ImeCancel => {
+                if let Some(lw) = self.get_layout_window_mut() {
+                    lw.ime_cancel();
+                }
+                self.process_window_events(0)
+                    .max(ProcessEventResult::ShouldReRenderCurrentWindow)
             }
 
             // === Window Move ===

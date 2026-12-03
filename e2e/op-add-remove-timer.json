@@ -23,40 +23,123 @@
         "#t    { font-family: \"Azul Mock Mono\"; font-size: 20px; color: black; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 200 },
-    { "op": "assert_exists", "selector": "#t" },
-
-    { "op": "reset_frame_counters" },
-    { "op": "snapshot_frame", "as": "before_timer" },
-    { "op": "add_timer", "timer_id": 4242, "interval_ms": 200, "node_id": 10, "text": "tick" },
-    { "op": "tick_ms", "ms": 300 },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-    { "op": "get_frame_report" },
-    { "op": "assert_changed", "vs": "before_timer", "min_damage_rects": 1 },
-
-    { "op": "reset_frame_counters" },
-    { "op": "snapshot_frame", "as": "after_first_tick" },
-    { "op": "tick_ms", "ms": 300 },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-    { "op": "get_frame_report" },
-    { "op": "assert_changed", "vs": "after_first_tick", "min_damage_rects": 1 },
-
-    { "op": "remove_timer", "timer_id": 4242 },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-
-    { "op": "reset_frame_counters" },
-    { "op": "snapshot_frame", "as": "after_remove" },
-    { "op": "tick_ms", "ms": 400 },
-    { "op": "wait_frame" },
-    { "op": "tick_ms", "ms": 400 },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-    { "op": "get_frame_report" },
-    { "op": "assert_damage", "which": "paint", "kind": "none" },
-    { "op": "assert_idle_stable", "vs": "after_remove" }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 200
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#t"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_timer"
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 4242,
+      "interval_ms": 200,
+      "node_id": 10,
+      "text": "tick"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "get_frame_report"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_timer",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after_first_tick"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "get_frame_report"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "after_first_tick",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "remove_timer",
+      "timer_id": 4242
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after_remove"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 400
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 400
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "get_frame_report"
+    },
+    {
+      "op": "assert_damage",
+      "which": "paint",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after_remove"
+    }
   ]
 }

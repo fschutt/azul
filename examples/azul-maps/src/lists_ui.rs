@@ -10,7 +10,7 @@
 
 use std::{
     collections::BTreeSet,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -20,7 +20,7 @@ use std::{
 use azul::{
     callbacks::{ButtonOnClickCallbackType, TextInputOnTextInputCallbackType},
     css::ColorU,
-    dialog::{FileDialog, FileOpenResult},
+    dialog::{FileDialog, FileOpenResult, ShareItem, ShareRequest},
     option::{OptionFileTypeList, OptionString},
     prelude::*,
     str::String as AzString,
@@ -116,6 +116,8 @@ pub(crate) struct ListsState {
     pub export_note: String,
     /// The file or folder `--import` names, imported once the lists are read.
     pub pending_import: Option<String>,
+    /// An export the system's share sheet takes once it is written (a phone has no save dialog): the file's key, its name and its type.
+    pub pending_share: Option<(String, String, String)>,
     /// The addresses of places the search knows (a dropped pin's card shows its address), by
     /// the place to about 10 m.
     pub addresses: std::collections::BTreeMap<String, String>,
@@ -144,6 +146,7 @@ impl ListsState {
             link_text: String::new(),
             export_note: String::new(),
             pending_import,
+            pending_share: None,
             addresses: std::collections::BTreeMap::new(),
             addresses_asked: BTreeSet::new(),
         }
@@ -230,6 +233,7 @@ extern "C" fn on_files(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo)
         return Update::DoNothing;
     };
     let mut start_import = None;
+    let mut start_share = None;
     {
         let Some(mut s) = app.downcast_mut::<MapState>() else {
             return Update::DoNothing;
@@ -272,6 +276,9 @@ extern "C" fn on_files(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo)
             TAG_EXPORT => {
                 if let Some(why) = reply.outcomes.iter().find_map(FileOutcome::error) {
                     s.lists.export_note = t_args("azmaps-export-failed", &[("why", Arg::from(why))]);
+                    s.lists.pending_share = None;
+                } else if let Some((key, name, mime)) = s.lists.pending_share.take() {
+                    start_share = Some((azul_appkit::data::local_path(&s.data_root, &key), name, mime));
                 }
             }
             _ => {
@@ -284,6 +291,9 @@ extern "C" fn on_files(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo)
     }
     if let Some(path) = start_import {
         import_from(&app, &mut info, Some(PathBuf::from(path)), None);
+    }
+    if let Some((path, name, mime)) = start_share {
+        share_export(&app, &mut info, &path, &name, &mime);
     }
     Update::RefreshDom
 }
@@ -649,8 +659,19 @@ fn imported_link(link: &str) -> Result<Imported, String> {
 }
 
 /// Imports `path` (a file or a folder) or `link` on the import worker.
+/// The largest file an import reads, bytes: the engine copies a whole file it is handed and a parser reads all of it again, so a file over
+/// this is refused before it is read, with a diagnostic and a note (the kit's cap of what a document app opens).
+const IMPORT_MAX_BYTES: u64 = azul_appkit::docs::MAX_OPEN_BYTES;
+
 pub(crate) fn import_from(app: &RefAny, info: &mut CallbackInfo, path: Option<PathBuf>, link: Option<String>) {
     let mut state = app.clone();
+    if let Some(sentence) = path.as_deref().and_then(|p| azul_appkit::share::open_refusal_at(p, IMPORT_MAX_BYTES)) {
+        println!("AZMAPS_LIMIT import-file {IMPORT_MAX_BYTES}");
+        if let Some(mut s) = state.downcast_mut::<MapState>() {
+            s.lists.import_note = sentence;
+        }
+        return;
+    }
     let request = {
         let Some(mut s) = state.downcast_mut::<MapState>() else {
             return;
@@ -1026,9 +1047,10 @@ fn stamp() -> i64 {
 
 /// Exports `bytes` as `name`: offered to the system's save dialog, and kept in the data
 /// folder (`maps/exports/`) either way; the note says which of the two happened (a phone's save dialog answers false).
-// TODO(WP-F): on a phone share the kept file once it is written: `info.share(ShareRequest::file(path))` (on_files, TAG_EXPORT).
+/// Where the platform has no save dialog (a phone answers false) but a share sheet, the written file is handed to the sheet ([`share_export`]).
 fn export(app: &RefAny, info: &mut CallbackInfo, name: &str, mime: &str, bytes: Vec<u8>) {
     let offered = FileDialog::save_bytes(name, mime, bytes.clone());
+    let share_after = !offered && info.can_share();
     let mut state = app.clone();
     let Some((root, key)) = state.downcast_mut::<MapState>().map(|mut s| {
         let key = format!("{}{}-{}", s.lists.exports_prefix, stamp(), name.replace(' ', "-"));
@@ -1036,12 +1058,31 @@ fn export(app: &RefAny, info: &mut CallbackInfo, name: &str, mime: &str, bytes: 
             if offered { "azmaps-export-offered" } else { "azmaps-export-kept" },
             &[("file", Arg::from(key.clone()))],
         );
+        if share_after {
+            s.lists.pending_share = Some((key.clone(), name.to_string(), mime.to_string()));
+        }
         (s.data_root.clone(), key)
     }) else {
         return;
     };
     println!("AZMAPS_EXPORTED {key}");
     kit::spawn_file_jobs(info, &root, vec![FileJob::Put { key, bytes }], app.clone(), TAG_EXPORT, on_files);
+}
+
+/// The export is written: the system's share sheet takes the file (under its own name and type); a sheet that could not come up says why in the
+/// export's note, the file stays where it was written.
+fn share_export(app: &RefAny, info: &mut CallbackInfo, path: &Path, name: &str, mime: &str) {
+    let item = ShareItem::file(path.to_string_lossy().as_ref()).with_name(name).with_mime(mime);
+    let status = info.share(ShareRequest::create().with_item(item).with_title(name));
+    let Some(why) = crate::share_refusal(&status) else {
+        println!("AZMAPS_EXPORT_SHARED {name}");
+        return;
+    };
+    println!("AZMAPS_SHARE_FAILED {why}");
+    let mut state = app.clone();
+    if let Some(mut s) = state.downcast_mut::<MapState>() {
+        s.lists.export_note = t_args("azmaps-share-failed", &[("why", Arg::from(why))]);
+    };
 }
 
 extern "C" fn on_export_gpx(mut app: RefAny, mut info: CallbackInfo) -> Update {

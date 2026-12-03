@@ -262,6 +262,110 @@ pub fn parse_place(text: &str) -> Option<(f64, f64)> {
     parse_coordinates(text)
 }
 
+/// The name a `geo:` link asks to search for (Android's "find this": `geo:0,0?q=Stuttgart`, `?q=Caf%C3%A9+Stuttgart`).
+/// `None` for a link that names a place ([`parse_geo_place`] reads it), has no `q`, or is another scheme.
+#[must_use]
+pub fn geo_search(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.chars().nth(MAX_GEO_LINK_CHARS).is_some() {
+        return None;
+    }
+    let scheme = text.get(..4)?;
+    if !scheme.eq_ignore_ascii_case("geo:") {
+        return None;
+    }
+    let (_, query) = text[4..].split_once('?')?;
+    let q = percent_decoded(query.split('&').find_map(|pair| pair.strip_prefix("q="))?);
+    // `q=Name(label)`: the name is what is searched for, the label what the sender calls it
+    let name = q.split('(').next().unwrap_or("").trim().to_string();
+    (!name.is_empty() && parse_coordinates(&name).is_none()).then_some(name)
+}
+
+/// The kinds of thing an open request holds (the engine's `OpenedKind`, without the engine, so the choice below is tested without it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenKind {
+    /// A file: its working copy is read.
+    File,
+    /// A link (`geo:48.5,8.6`).
+    Url,
+    /// A text shared to the app.
+    Text,
+}
+
+/// Why an item of an open request is left alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenRefusal {
+    /// A file with no working copy to read.
+    NoCopy,
+    /// A link that is no place and asks for no search.
+    NotAPlace,
+    /// A text with nothing in it.
+    Empty,
+    /// A text or a search name longer than the search takes ([`crate::geocode::MAX_QUERY_CHARS`]).
+    TooLong,
+}
+
+impl OpenRefusal {
+    /// The key of the words that say it (resources/en.ftl).
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::NoCopy => "azmaps-open-no-copy",
+            Self::NotAPlace => "azmaps-open-not-a-place",
+            Self::Empty => "azmaps-open-empty",
+            Self::TooLong => "azmaps-search-too-long",
+        }
+    }
+}
+
+/// What AzMaps does with one thing the system asks it to open.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Opened {
+    /// A place on the map: its card opens and the map goes there (a `geo:` link, or coordinates); the link's label names the card.
+    Place { at: (f64, f64), label: Option<String> },
+    /// A name to search for (a `geo:0,0?q=...` link, or a text sent to the app).
+    Search(String),
+    /// A place file to import into the saved lists: the path of its working copy.
+    File(String),
+    /// Nothing to do, and why.
+    Refused(OpenRefusal),
+}
+
+/// What AzMaps does with one item of an open request: a function of its kind, its text (a link or a text) and the path of its working copy
+/// (a file), so every case is tested without the engine.
+#[must_use]
+pub fn opened_as(kind: OpenKind, text: &str, path: Option<&str>) -> Opened {
+    let searched = |name: &str| {
+        let name = name.trim();
+        if name.is_empty() {
+            Opened::Refused(OpenRefusal::Empty)
+        } else if !crate::geocode::query_fits(name) {
+            Opened::Refused(OpenRefusal::TooLong)
+        } else {
+            Opened::Search(name.to_string())
+        }
+    };
+    match kind {
+        OpenKind::File => match path.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(path) => Opened::File(path.to_string()),
+            None => Opened::Refused(OpenRefusal::NoCopy),
+        },
+        OpenKind::Url => {
+            if let Some((at, label)) = parse_geo_place(text) {
+                Opened::Place { at, label }
+            } else if let Some(name) = geo_search(text) {
+                searched(&name)
+            } else {
+                Opened::Refused(OpenRefusal::NotAPlace)
+            }
+        }
+        OpenKind::Text => match parse_place(text) {
+            Some(at) => Opened::Place { at, label: None },
+            None => searched(text),
+        },
+    }
+}
+
 /// The coordinates written as numbers (the part of [`parse_place`] that is no link).
 fn parse_coordinates(text: &str) -> Option<(f64, f64)> {
     let cleaned: String = text
@@ -773,3 +877,7 @@ mod geo_link_test;
 #[cfg(test)]
 #[path = "closed_list_test.rs"]
 mod closed_list_test;
+
+#[cfg(test)]
+#[path = "open_test.rs"]
+mod open_test;

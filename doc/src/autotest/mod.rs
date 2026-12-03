@@ -132,7 +132,7 @@ pub fn run(project_root: &Path, opts: &AutotestOptions) -> Result<()> {
         .unwrap_or_else(|| project_root.join("target").join("autotest"));
     let tasks_dir = out_dir.join("tasks");
 
-    println!("[AUTOTEST] Adversarial test-generation harness\n");
+    println!("[autotest] Adversarial test-generation harness\n");
 
     // 1. Collect the set of files to scan.
     let files = collect_target_files(project_root, opts)?;
@@ -556,7 +556,7 @@ fn print_summary(
     .collect::<Vec<_>>()
     .join(" ");
     println!(
-        "\nSUMMARY: {} files scanned, {} functions found ({}), {} task files written",
+        "\nsummary: {} files scanned, {} functions found ({}), {} task files written",
         scanned.len(),
         total_fns,
         cat_line,

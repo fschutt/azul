@@ -480,7 +480,7 @@ pub fn apply_patches_from_directory(api_data: &mut ApiData, dir_path: &Path) -> 
     // A patch that reported "[OK]" but whose functions a later patch of the
     // round dropped is an error too
     for (filename, entry) in dropped_entries(&patches, api_data) {
-        println!("  [DROPPED] {}: {}", filename, entry);
+        println!("  [dropped] {}: {}", filename, entry);
         stats.patch_errors.push((
             filename,
             format!("{entry} was written but is not in api.json after the round (a later patch dropped it)"),
@@ -619,7 +619,7 @@ pub fn explain_patches(dir_path: &Path) -> Result<()> {
 
     // Show path-only patches
     if !path_only_patches.is_empty() {
-        println!("\n[FIX] PATH-ONLY PATCHES ({})", path_only_patches.len());
+        println!("\n[FIX] PATH-ONLY patches ({})", path_only_patches.len());
         println!(
             "   These patches only update external paths and are safe to apply automatically.\n"
         );
@@ -649,7 +649,7 @@ pub fn explain_patches(dir_path: &Path) -> Result<()> {
     // Show structural patches
     if !structural_patches.is_empty() {
         println!(
-            "\n[BUILD]  STRUCTURAL PATCHES ({})",
+            "\n[build]  structural patches ({})",
             structural_patches.len()
         );
         println!("   These patches add new types or modify structures.\n");
@@ -706,7 +706,7 @@ pub fn explain_patches(dir_path: &Path) -> Result<()> {
         }
     }
 
-    println!("\n[TIP] NEXT STEPS:");
+    println!("\n[TIP] next steps:");
     if !path_only_patches.is_empty() {
         println!(
             "  1. Apply safe patches: azul-doc patch safe {}",
@@ -762,7 +762,7 @@ pub fn remove_duplicate_types(api_data: &mut ApiData) -> usize {
                     if let Some(module_data) = version_data.api.get_mut(module_name) {
                         if module_data.classes.shift_remove(&class_name).is_some() {
                             println!(
-                                "  [DEDUP] Removed duplicate {} from '{}' (correct: '{}')",
+                                "  [dedup] Removed duplicate {} from '{}' (correct: '{}')",
                                 class_name, module_name, correct_module
                             );
                             removed += 1;
@@ -857,7 +857,7 @@ pub fn apply_path_only_patches(api_data: &mut ApiData, dir_path: &Path) -> Resul
     // Delete successfully applied patches
     if stats.successful > 0 {
         println!(
-            "\n[DELETE]  Deleting {} successfully applied patch files...",
+            "\n[delete]  Deleting {} successfully applied patch files...",
             stats.successful
         );
 
@@ -877,7 +877,7 @@ pub fn apply_path_only_patches(api_data: &mut ApiData, dir_path: &Path) -> Resul
     }
 
     // Summary
-    println!("\n[STATS] Path-only patches summary:");
+    println!("\n[stats] Path-only patches summary:");
     println!("  Applied and deleted: {}", stats.successful);
     println!("  Failed: {}", stats.failed);
     println!("  Total changes made: {}", stats.total_changes);
@@ -946,13 +946,13 @@ pub fn normalize_az_prefixes(api_data: &mut ApiData) -> usize {
             for (old_name, new_name) in types_to_rename {
                 if !module_data.classes.contains_key(&new_name) {
                     if let Some(class_data) = module_data.classes.swap_remove(&old_name) {
-                        println!("  [RENAME] {} -> {}", old_name, new_name);
+                        println!("  [rename] {} -> {}", old_name, new_name);
                         module_data.classes.insert(new_name, class_data);
                         renamed_count += 1;
                     }
                 } else {
                     // Target name already exists - just remove the Az* version
-                    println!("  [REMOVE] Duplicate {} (keeping {})", old_name, new_name);
+                    println!("  [remove] Duplicate {} (keeping {})", old_name, new_name);
                     module_data.classes.swap_remove(&old_name);
                     renamed_count += 1;
                 }
@@ -1130,7 +1130,7 @@ fn apply_version_patch(version_data: &mut VersionData, patch: &VersionPatch) -> 
 
             target_module.classes.insert(class_name.clone(), class_data);
             println!(
-                "  [MOVE] Moved class {} from '{}' to '{}'",
+                "  [move] Moved class {} from '{}' to '{}'",
                 class_name, from_module, to_module
             );
             result.patches_applied += 1;
@@ -1207,7 +1207,7 @@ fn apply_version_patch(version_data: &mut VersionData, patch: &VersionPatch) -> 
                 for class_name in &to_remove_from_misc {
                     misc_module.classes.shift_remove(class_name);
                     println!(
-                        "  [DEDUP] Removed '{}' from 'misc' (exists in another module)",
+                        "  [dedup] Removed '{}' from 'misc' (exists in another module)",
                         class_name
                     );
                     result.patches_applied += 1;
@@ -1240,7 +1240,7 @@ fn apply_module_patch(
         if class_patch.is_removal() {
             if module_data.classes.shift_remove(class_name).is_some() {
                 println!(
-                    "  [REMOVE] Removed class {}.{} from API",
+                    "  [remove] Removed class {}.{} from API",
                     module_name, class_name
                 );
                 patches_applied += 1;
@@ -1372,7 +1372,7 @@ fn apply_class_patch(
 
     if let Some(new_external) = &patch.external {
         println!(
-            "  [NOTE] Patching {}.{}: external path",
+            "  [note] Patching {}.{}: external path",
             module_name, class_name
         );
         println!("     Old: {:?}", class_data.external);
@@ -1383,7 +1383,7 @@ fn apply_class_patch(
 
     if let Some(new_doc) = &patch.doc {
         println!(
-            "  [NOTE] Patching {}.{}: documentation",
+            "  [note] Patching {}.{}: documentation",
             module_name, class_name
         );
         class_data.doc = if new_doc.is_empty() {
@@ -1515,7 +1515,7 @@ fn apply_class_patch(
                 }
             }
             println!(
-                "  [NOTE] Patching {}.{}: derive attributes (merge)",
+                "  [note] Patching {}.{}: derive attributes (merge)",
                 module_name, class_name
             );
             println!("     Old: {:?}", class_data.derive);
@@ -1525,7 +1525,7 @@ fn apply_class_patch(
         } else {
             // Replace mode: replace all derives
             println!(
-                "  [NOTE] Patching {}.{}: derive attributes",
+                "  [note] Patching {}.{}: derive attributes",
                 module_name, class_name
             );
             println!("     Old: {:?}", class_data.derive);
@@ -1544,7 +1544,7 @@ fn apply_class_patch(
                 .cloned()
                 .collect();
             println!(
-                "  [NOTE] Patching {}.{}: derive attributes (remove)",
+                "  [note] Patching {}.{}: derive attributes (remove)",
                 module_name, class_name
             );
             println!("     Old: {:?}", class_data.derive);
@@ -1561,7 +1561,7 @@ fn apply_class_patch(
 
     if let Some(new_is_boxed) = patch.is_boxed_object {
         println!(
-            "  [NOTE] Patching {}.{}: is_boxed_object",
+            "  [note] Patching {}.{}: is_boxed_object",
             module_name, class_name
         );
         println!("     Old: {}", class_data.is_boxed_object);
@@ -1571,7 +1571,7 @@ fn apply_class_patch(
     }
 
     if let Some(new_clone) = patch.clone {
-        println!("  [NOTE] Patching {}.{}: clone", module_name, class_name);
+        println!("  [note] Patching {}.{}: clone", module_name, class_name);
         println!("     Old: {:?}", class_data.clone);
         println!("     New: {}", new_clone);
         class_data.clone = Some(new_clone);
@@ -1580,7 +1580,7 @@ fn apply_class_patch(
 
     if let Some(new_custom_destructor) = patch.custom_destructor {
         println!(
-            "  [NOTE] Patching {}.{}: custom_destructor",
+            "  [note] Patching {}.{}: custom_destructor",
             module_name, class_name
         );
         println!("     Old: {:?}", class_data.custom_destructor);
@@ -1600,7 +1600,7 @@ fn apply_class_patch(
             }
             existing_impls.sort();
             println!(
-                "  [NOTE] Patching {}.{}: custom_impls (merge)",
+                "  [note] Patching {}.{}: custom_impls (merge)",
                 module_name, class_name
             );
             println!("     Old: {:?}", class_data.custom_impls);
@@ -1610,7 +1610,7 @@ fn apply_class_patch(
         } else {
             // Replace mode: replace all custom_impls
             println!(
-                "  [NOTE] Patching {}.{}: custom_impls",
+                "  [note] Patching {}.{}: custom_impls",
                 module_name, class_name
             );
             println!("     Old: {:?}", class_data.custom_impls);
@@ -1629,7 +1629,7 @@ fn apply_class_patch(
                 .cloned()
                 .collect();
             println!(
-                "  [NOTE] Patching {}.{}: custom_impls (remove)",
+                "  [note] Patching {}.{}: custom_impls (remove)",
                 module_name, class_name
             );
             println!("     Old: {:?}", class_data.custom_impls);
@@ -1645,7 +1645,7 @@ fn apply_class_patch(
     }
 
     if let Some(new_serde) = &patch.serde {
-        println!("  [NOTE] Patching {}.{}: serde", module_name, class_name);
+        println!("  [note] Patching {}.{}: serde", module_name, class_name);
         println!("     Old: {:?}", class_data.serde);
         println!("     New: {}", new_serde);
         class_data.serde = Some(new_serde.clone());
@@ -1653,7 +1653,7 @@ fn apply_class_patch(
     }
 
     if let Some(new_repr) = &patch.repr {
-        println!("  [NOTE] Patching {}.{}: repr", module_name, class_name);
+        println!("  [note] Patching {}.{}: repr", module_name, class_name);
         println!("     Old: {:?}", class_data.repr);
         println!("     New: {}", new_repr);
         class_data.repr = Some(new_repr.clone());
@@ -1662,7 +1662,7 @@ fn apply_class_patch(
 
     if let Some(new_const_value_type) = &patch.const_value_type {
         println!(
-            "  [NOTE] Patching {}.{}: const value type",
+            "  [note] Patching {}.{}: const value type",
             module_name, class_name
         );
         println!("     Old: {:?}", class_data.const_value_type);
@@ -1673,7 +1673,7 @@ fn apply_class_patch(
 
     if let Some(new_constants) = &patch.constants {
         println!(
-            "  [NOTE] Patching {}.{}: constants",
+            "  [note] Patching {}.{}: constants",
             module_name, class_name
         );
         class_data.constants = Some(new_constants.clone());
@@ -1684,13 +1684,13 @@ fn apply_class_patch(
         // Check if this is a removal (empty vec)
         if new_struct_fields.is_empty() || new_struct_fields.iter().all(|m| m.is_empty()) {
             println!(
-                "  [NOTE] Patching {}.{}: struct_fields (remove - type changed to enum)",
+                "  [note] Patching {}.{}: struct_fields (remove - type changed to enum)",
                 module_name, class_name
             );
             class_data.struct_fields = None;
         } else if patch.add_struct_fields.unwrap_or(false) {
             println!(
-                "  [NOTE] Patching {}.{}: struct_fields (merge)",
+                "  [note] Patching {}.{}: struct_fields (merge)",
                 module_name, class_name
             );
             // Merge new fields into existing fields
@@ -1715,7 +1715,7 @@ fn apply_class_patch(
             }
         } else {
             println!(
-                "  [NOTE] Patching {}.{}: struct_fields (replace)",
+                "  [note] Patching {}.{}: struct_fields (replace)",
                 module_name, class_name
             );
             class_data.struct_fields = Some(new_struct_fields.clone());
@@ -1727,13 +1727,13 @@ fn apply_class_patch(
         // Check if this is a removal (empty vec)
         if new_enum_fields.is_empty() || new_enum_fields.iter().all(|m| m.is_empty()) {
             println!(
-                "  [NOTE] Patching {}.{}: enum_fields (remove - type changed to struct)",
+                "  [note] Patching {}.{}: enum_fields (remove - type changed to struct)",
                 module_name, class_name
             );
             class_data.enum_fields = None;
         } else if patch.add_enum_fields.unwrap_or(false) {
             println!(
-                "  [NOTE] Patching {}.{}: enum_fields (merge)",
+                "  [note] Patching {}.{}: enum_fields (merge)",
                 module_name, class_name
             );
             // Merge new variants into existing variants
@@ -1758,7 +1758,7 @@ fn apply_class_patch(
             }
         } else {
             println!(
-                "  [NOTE] Patching {}.{}: enum_fields (replace)",
+                "  [note] Patching {}.{}: enum_fields (replace)",
                 module_name, class_name
             );
             class_data.enum_fields = Some(new_enum_fields.clone());
@@ -1768,7 +1768,7 @@ fn apply_class_patch(
 
     if let Some(new_callback_typedef) = &patch.callback_typedef {
         println!(
-            "  [NOTE] Patching {}.{}: callback_typedef",
+            "  [note] Patching {}.{}: callback_typedef",
             module_name, class_name
         );
         class_data.callback_typedef = Some(new_callback_typedef.clone());
@@ -1784,14 +1784,14 @@ fn apply_class_patch(
                 existing.insert(name.clone(), data.clone());
             }
             println!(
-                "  [NOTE] Patching {}.{}: constructors (merge)",
+                "  [note] Patching {}.{}: constructors (merge)",
                 module_name, class_name
             );
             class_data.constructors = Some(existing);
         } else {
             // Replace mode
             println!(
-                "  [NOTE] Patching {}.{}: constructors",
+                "  [note] Patching {}.{}: constructors",
                 module_name, class_name
             );
             class_data.constructors = Some(new_constructors.clone());
@@ -1814,7 +1814,7 @@ fn apply_class_patch(
             let count_after = existing_constructors.len();
             if count_before != count_after {
                 println!(
-                    "  [NOTE] Patching {}.{}: constructors (remove)",
+                    "  [note] Patching {}.{}: constructors (remove)",
                     module_name, class_name
                 );
                 println!("     Removing: {:?}", constructors_to_remove);
@@ -1836,14 +1836,14 @@ fn apply_class_patch(
                 existing.insert(name.clone(), data.clone());
             }
             println!(
-                "  [NOTE] Patching {}.{}: functions (merge)",
+                "  [note] Patching {}.{}: functions (merge)",
                 module_name, class_name
             );
             class_data.functions = Some(existing);
         } else {
             // Replace mode
             println!(
-                "  [NOTE] Patching {}.{}: functions",
+                "  [note] Patching {}.{}: functions",
                 module_name, class_name
             );
             class_data.functions = Some(new_functions.clone());
@@ -1866,7 +1866,7 @@ fn apply_class_patch(
             let count_after = existing_functions.len();
             if count_before != count_after {
                 println!(
-                    "  [NOTE] Patching {}.{}: functions (remove)",
+                    "  [note] Patching {}.{}: functions (remove)",
                     module_name, class_name
                 );
                 println!("     Removing: {:?}", functions_to_remove);
@@ -1881,7 +1881,7 @@ fn apply_class_patch(
 
     if let Some(new_type_alias) = &patch.type_alias {
         println!(
-            "  [NOTE] Patching {}.{}: type_alias",
+            "  [note] Patching {}.{}: type_alias",
             module_name, class_name
         );
         println!("     Old: {:?}", class_data.type_alias);
@@ -1892,7 +1892,7 @@ fn apply_class_patch(
 
     if let Some(new_generic_params) = &patch.generic_params {
         println!(
-            "  [NOTE] Patching {}.{}: generic_params",
+            "  [note] Patching {}.{}: generic_params",
             module_name, class_name
         );
         println!("     Old: {:?}", class_data.generic_params);
@@ -2372,7 +2372,7 @@ pub fn normalize_class_names(api_data: &mut ApiData) -> Result<usize> {
         return Ok(0);
     }
 
-    println!("\n[REFRESH] Normalizing {} class names...", rename_count);
+    println!("\n[refresh] Normalizing {} class names...", rename_count);
 
     // Second pass: apply renames
     for (version_name, module_name, old_name, new_name) in renames {

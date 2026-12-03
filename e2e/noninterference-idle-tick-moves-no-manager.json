@@ -21,34 +21,76 @@
         ".item { width: 120px; height: 30px; background: silver; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-    { "op": "assert_exists", "selector": "#f1" },
-
-    { "op": "focus_node", "selector": "#f1" },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 100 },
-    { "op": "get_focus_state" },
-    { "op": "assert_response", "contains": "f1" },
-
-    { "op": "tick_ms", "ms": 2000 },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 100 },
-    { "op": "assert_state_machines_idle" },
-
-    { "op": "snapshot_managers", "as": "settled" },
-
-    { "op": "tick_ms", "ms": 500 },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 100 },
-
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#f1"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#f1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "f1"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 2000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 500
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
     {
       "op": "assert_only_managers_changed",
       "vs": "settled",
       "changed": [],
       "min_populated": 1
     },
-    { "op": "assert_manager_invariants", "min_checked": 1 },
-    { "op": "assert_state_machines_idle" }
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
   ]
 }
