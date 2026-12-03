@@ -2296,7 +2296,8 @@ impl Runner {
                 // (caret blink's "idle frame does no work") into FULL damage.
                 let had_work = !self.layout_window.animations.is_empty()
                     || self.layout_window.has_zombies()
-                    || self.layout_window.has_track_work();
+                    || self.layout_window.has_track_work()
+                    || self.layout_window.scroll_manager.has_active_animations();
                 if !had_work {
                     return ProcessEventResult::DoNothing;
                 }
@@ -2304,6 +2305,18 @@ impl Runner {
                 for _ in 0..(*steps).max(1) {
                     self.layout_window.tick_animations(dt);
                 }
+                // The easing of a smooth scroll (`scroll_into_view` smooth, a programmatic `scroll_to`) is advanced by the
+                // scroll manager's own tick, which every shell calls once per rendered frame ("Advance easing-based scroll
+                // animations"). The runner never did: a smooth scroll stayed at its start offset for ever and `wait_settled`
+                // reported "a scroll easing" until its timeout.
+                let scroll_ticked = {
+                    let now = self.now();
+                    let tick = self.layout_window.scroll_manager.tick(now);
+                    if tick.needs_repaint {
+                        self.layout_window.scroll_manager.calculate_scrollbar_states();
+                    }
+                    tick.needs_repaint
+                };
                 // Sample the tracks for THIS frame — may invoke COMPONENT
                 // animation functions with a full TimerCallbackInfo; their
                 // queued changes apply exactly like timer changes.
@@ -2339,7 +2352,12 @@ impl Runner {
                 // key (a transform tween, a FLIP slide) only re-render - the
                 // DL / GPU-value diff turns them into bounded damage; anything
                 // else rebuilds the display list.
-                extra.max(self.layout_window.take_animation_frame_work())
+                let frame_work = extra.max(self.layout_window.take_animation_frame_work());
+                if scroll_ticked {
+                    frame_work.max(ProcessEventResult::ShouldReRenderCurrentWindow)
+                } else {
+                    frame_work
+                }
             }
 
             CallbackChange::StopE2eJson { .. } => ProcessEventResult::DoNothing,
@@ -2536,17 +2554,23 @@ impl Runner {
                     &out_of_scope,
                 ) {
                     Ok(FocusResolution::Resolved(new_focus)) => {
+                        // Both ends are restyled, as in the DLL's arm: `:focus` begins on the node that takes the focus and ends on
+                        // the one that loses it. Without it a focus an app (or `focus_node`, `focus_next`) set was invisible.
+                        let old_focus = lw.focus_manager.get_focused_node().copied();
                         lw.focus_manager.set_focused_node(Some(new_focus));
                         lw.scroll_node_into_view(new_focus, ScrollIntoViewOptions::nearest(), now);
                         arm_caret_for_focus(lw, Some(new_focus), &window_state);
                         lw.finalize_pending_focus_changes();
-                        ProcessEventResult::ShouldReRenderCurrentWindow
+                        apply_focus_restyle(lw, old_focus, Some(new_focus))
+                            .max(ProcessEventResult::ShouldReRenderCurrentWindow)
                     }
                     Ok(FocusResolution::ClearRequested) => {
+                        let old_focus = lw.focus_manager.get_focused_node().copied();
                         lw.focus_manager.set_focused_node(None);
                         arm_caret_for_focus(lw, None, &window_state);
                         lw.finalize_pending_focus_changes();
-                        ProcessEventResult::ShouldReRenderCurrentWindow
+                        apply_focus_restyle(lw, old_focus, None)
+                            .max(ProcessEventResult::ShouldReRenderCurrentWindow)
                     }
                     // A MISS is not a clear: a selector that matched nothing
                     // (e.g. a VirtualView that has not materialized yet) must
@@ -2842,43 +2866,9 @@ impl Runner {
                 ProcessEventResult::ShouldIncrementalRelayout
             }
 
+            // The DLL's arm is the same call: one definition of what a deleted node leaves behind.
             CallbackChange::DeleteNode { dom_id, node_id } => {
-                let lw = &mut self.layout_window;
-                if let Some(layout_result) = lw.layout_results.get_mut(dom_id) {
-                    let idx = node_id.index();
-                    let node_count = layout_result.styled_dom.node_data.as_ref().len();
-                    if idx < node_count && idx != 0 {
-                        // Tombstone: set node to empty Div and unlink it.
-                        layout_result.styled_dom.node_data.as_container_mut()[*node_id]
-                            .set_node_type(azul_core::dom::NodeType::Div);
-                        layout_result.styled_dom.node_data.as_container_mut()[*node_id]
-                            .set_ids_and_classes(Vec::new().into());
-                        layout_result.styled_dom.node_data.as_container_mut()[*node_id]
-                            .set_callbacks(Vec::new().into());
-
-                        let hierarchy = &mut layout_result.styled_dom.node_hierarchy;
-                        let prev_sib = hierarchy.as_container()[*node_id].previous_sibling_id();
-                        let next_sib = hierarchy.as_container()[*node_id].next_sibling_id();
-                        let parent = hierarchy.as_container()[*node_id].parent_id();
-
-                        if let Some(prev) = prev_sib {
-                            hierarchy.as_container_mut()[prev].next_sibling =
-                                NodeId::into_raw(&next_sib);
-                        }
-                        if let Some(next) = next_sib {
-                            hierarchy.as_container_mut()[next].previous_sibling =
-                                NodeId::into_raw(&prev_sib);
-                        } else if let Some(p) = parent {
-                            hierarchy.as_container_mut()[p].last_child =
-                                NodeId::into_raw(&prev_sib);
-                        }
-
-                        hierarchy.as_container_mut()[*node_id].parent = 0;
-                        hierarchy.as_container_mut()[*node_id].previous_sibling = 0;
-                        hierarchy.as_container_mut()[*node_id].next_sibling = 0;
-                        hierarchy.as_container_mut()[*node_id].last_child = 0;
-                    }
-                }
+                self.layout_window.delete_node(*dom_id, *node_id);
                 ProcessEventResult::ShouldIncrementalRelayout
             }
 
@@ -3378,8 +3368,15 @@ impl Runner {
                 self.update_hit_test_at(*position);
                 ProcessEventResult::DoNothing
             }
-            CallbackChange::InjectNativeGesture { .. } => {
-                self.unsupported("InjectNativeGesture", "no platform gesture source")
+            // PORT of the DLL's arm (`common::event::apply_user_change`): the drag manager takes the
+            // gesture the platform would have reported, THEN the event pass runs at once so a latched
+            // gesture (a DoubleClick, a LongPress) dispatches before the next change. The gesture
+            // needs no platform here: the manager is the layout window's own.
+            CallbackChange::InjectNativeGesture { gesture } => {
+                self.layout_window
+                    .gesture_drag_manager
+                    .inject_native_gesture(*gesture);
+                self.process_window_events(0)
             }
 
             // Accessibility action, i.e. what a screen reader asks for.

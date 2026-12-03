@@ -4937,46 +4937,21 @@ fn resolve_node_target(
 
 /// Resolve a CSS selector to **all** matching `NodeIds` (not just the first).
 ///
-/// Used by `assert_node_count` and also internally by the assertion engine
-/// to verify existence / non-existence of nodes.
+/// Used by `assert_node_count`, `assert_exists` and `assert_not_exists`: the nodes the selector
+/// finds IN THE DOCUMENT, by the rule every mutation op has ([`strict_matches`]): a tombstone
+/// `delete_node` left, and everything that hung below it, is no node of the document. Counting the
+/// dead children (they keep their ids, the flat node list still holds them) made
+/// `assert_node_count` report a node a scenario had just deleted with its whole subtree.
+///
+/// A missing document or a selector that does not parse has no matches.
 #[cfg(feature = "std")]
 fn resolve_all_matching_nodes(
     callback_info: &azul_layout::callbacks::CallbackInfo,
     dom_id: azul_core::dom::DomId,
     selector: &str,
 ) -> Vec<azul_core::id::NodeId> {
-    use azul_core::{dom::DomId, id::NodeId, style::matches_html_element};
-    use azul_css::parser2::parse_css_path;
-    let layout_window = callback_info.get_layout_window();
-
-    let Some(layout_result) = layout_window.layout_results.get(&dom_id) else {
-        return Vec::new();
-    };
-
-    let Ok(css_path) = parse_css_path(selector) else {
-        return Vec::new();
-    };
-
-    let styled_dom = &layout_result.styled_dom;
-    let node_hierarchy = styled_dom.node_hierarchy.as_container();
-    let node_data = styled_dom.node_data.as_container();
-    let cascade_info = styled_dom.cascade_info.as_container();
-
-    let mut results = Vec::new();
-    for i in 0..node_data.len() {
-        let node_id = NodeId::new(i);
-        if matches_html_element(
-            &css_path,
-            node_id,
-            &node_hierarchy,
-            &node_data,
-            &cascade_info,
-            None,
-        ) {
-            results.push(node_id);
-        }
-    }
-    results
+    strict_matches(callback_info, dom_id, "resolve_all_matching_nodes", "selector", selector)
+        .unwrap_or_default()
 }
 
 // ==================== Strict target resolution ====================
@@ -16530,7 +16505,7 @@ fn resume_e2e_continuation_inner(
                             cont.step_idx = step_index + 1;
                             // What the command changed reaches the window
                             // before the next step reads it.
-                            if callback_info.has_pending_relayout_change() || step_needs_update {
+                            if callback_info.has_pending_changes() || step_needs_update {
                                 cont.app_data = app_data;
                                 if cont.current_test_failed && !continue_on_failure {
                                     // Let the runner finish the test on its
@@ -16566,18 +16541,42 @@ fn resume_e2e_continuation_inner(
                         // `tick_ms`, `wait_frame` — ran every following step
                         // against the state from before it, which is exactly the
                         // trap `has_pending_relayout_change` exists to avoid.
-                        if frame_barrier || callback_info.has_pending_relayout_change() {
-                            // Yield: save progress and return
+                        if frame_barrier || callback_info.has_pending_changes() {
+                            // Yield: save progress and return. The op's ANSWER is read first, as the step that does not yield reads
+                            // it: an op that changes something and answers (`delete_node`, `focus_node`, `click`, `get_state`) lost
+                            // its payload here (`assert_response` then found none) and, worse, a refusal of such an op went by
+                            // as a pass.
+                            let (status, error, response) = match step_rx.try_recv().map(DebugResponseData::into_ready) {
+                                Ok(DebugResponseData::Ok { data, .. }) => (
+                                    "pass",
+                                    None,
+                                    data.as_ref().and_then(|d| super::float_words::to_json_value(d).ok()),
+                                ),
+                                Ok(DebugResponseData::Err(msg)) if step.may_refuse => {
+                                    ("pass", None, Some(serde_json::json!({ "refused": msg })))
+                                }
+                                Ok(DebugResponseData::Err(msg)) => {
+                                    cont.current_test_failed = true;
+                                    ("fail", Some(msg), None)
+                                }
+                                _ => ("pass", None, None),
+                            };
                             cont.current_step_results.push(E2eStepResult {
                                 step_index,
                                 op: op.to_string(),
-                                status: "pass".into(),
+                                status: status.into(),
                                 duration_ms: step_start.elapsed().as_millis() as u64,
                                 logs: vec![format!("Executed: {} (yield for relayout)", op)],
                                 screenshot: None,
-                                error: None,
-                                response: None,
+                                error,
+                                response,
                             });
+                            if cont.current_test_failed && !continue_on_failure {
+                                cont.step_idx = test.steps.len();
+                                cont.app_data = app_data;
+                                session.pending = Some(cont);
+                                return needs_update;
+                            }
                             cont.step_idx = step_index + 1;
                             cont.app_data = app_data;
                             session.pending = Some(cont);
