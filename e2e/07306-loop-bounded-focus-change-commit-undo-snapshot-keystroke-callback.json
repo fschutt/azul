@@ -1,0 +1,122 @@
+{
+  "_source_hash": "640e65d03a84314f",
+  "_source": "[loop/bounded] trigger a focus change that responds by calling commit_undo_snapshot on every keystroke callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "focus_change_undo_snapshot_per_keystroke_reaches_fixpoint_640e65d0",
+  "description": "Change focus between two contenteditable nodes and call commit_undo_snapshot on every keystroke; the engine must stay under the relayout cap, never hit the depth cap, and settle to no damage instead of redrawing forever.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"a\" class=\"ed\" contenteditable=\"true\">alpha</div>",
+        "  <div id=\"b\" class=\"ed\" contenteditable=\"true\">beta</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; background: white; }",
+        ".ed { width: 200px; height: 40px; background: #ddeeff; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#a"
+    },
+    {
+      "op": "commit_undo_snapshot"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "text_input",
+      "text": "x"
+    },
+    {
+      "op": "commit_undo_snapshot"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "y",
+      "text": "y"
+    },
+    {
+      "op": "key_up",
+      "key": "y"
+    },
+    {
+      "op": "commit_undo_snapshot"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#b"
+    },
+    {
+      "op": "commit_undo_snapshot"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "text_input",
+      "text": "z"
+    },
+    {
+      "op": "commit_undo_snapshot"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 16
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}
