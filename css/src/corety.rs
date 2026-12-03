@@ -2453,6 +2453,28 @@ mod localizable_flag_tests {
     }
 }
 
+#[cfg(test)]
+mod static_slice_cow_tests {
+    use super::*;
+
+    #[test]
+    fn as_mut_on_a_const_slice_copies_first() {
+        let mut v = U8Vec::from_const_slice(b"abc");
+        v.as_mut()[0] = b'x';
+        assert_eq!(v.as_ref(), b"xbc");
+        assert_eq!(U8Vec::from_const_slice(b"abc").as_ref(), b"abc");
+    }
+
+    #[test]
+    fn pop_then_push_on_a_const_slice_does_not_write_static_memory() {
+        let mut v = U8Vec::from_const_slice(b"abc");
+        assert_eq!(v.pop(), Some(b'c'));
+        v.push(b'z');
+        assert_eq!(v.as_ref(), b"abz");
+        assert_eq!(U8Vec::from_const_slice(b"abc").as_ref(), b"abc");
+    }
+}
+
 /// A secret (`AzString::set_secret`, `U8Vec::set_secret`) is zeroed before
 /// its buffer is freed, it stays a secret through its clones, and `zeroize`
 /// wipes it at once: KEYS9's keyring secrets and password fields.
