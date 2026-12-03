@@ -243,10 +243,12 @@ fn lists_built_by(lw: &mut LayoutWindow, step: impl FnOnce(&mut LayoutWindow)) -
 /// Built after each, the list that follows the first edit copies the run of the second from the list before - the text it was
 /// typed to, wider than the text the pass laid it out from - while the tree it is built from holds the narrower one: the list
 /// and the whole list of the same layout differ in that run and in the width of its hit-test area (`AZ_PATCH_VERIFY`, on in
-/// this window, stops the pass there), and the list of the first was painted over by the second's anyway.
+/// this window and in the e2e suites, stops the pass there), and the list of the first was painted over by the second's anyway.
+/// The first pass after the edits lays both fields out again; the next ones find the boxes where they were and copy the runs
+/// of the list before, which is where the two differ.
 ///
-/// Mutation: land the nodes one `reapply_dirty_text_node` at a time (the funnel's loop of before E78's fix): the pass stops at
-/// the check, and without it builds two lists more than a pass of an unedited page.
+/// Mutation: land the nodes one `reapply_dirty_text_node` at a time (the funnel's loop of before the fix of E78): the pass
+/// stops at the check, and without it builds two lists for the two edits.
 #[test]
 fn a_layout_pass_lands_all_its_edits_before_it_builds_the_list() {
     let mut untouched = two_fields_window();
@@ -265,13 +267,16 @@ fn a_layout_pass_lands_all_its_edits_before_it_builds_the_list() {
     let glyphs = glyphs_on_screen(&lw);
     assert_eq!(glyphs, vec![6, 5], "premise: both edits are on the screen, one run of glyphs each");
 
-    let built = lists_built_by(&mut lw, lay_the_page_out_again);
+    let mut built = Vec::new();
+    for _ in 0..3 {
+        built.push(lists_built_by(&mut lw, lay_the_page_out_again));
+        assert_eq!(glyphs_on_screen(&lw), glyphs, "both edits are on the screen after the pass");
+    }
 
-    assert_eq!(glyphs_on_screen(&lw), glyphs, "both edits are on the screen after the pass");
     assert_eq!(
         built,
-        at_rest + 1,
-        "the pass builds the list once more for the two edits (the pass of a page nobody edited builds {at_rest})"
+        vec![at_rest + 1; 3],
+        "each pass builds the list once more for the two edits (the pass of a page nobody edited builds {at_rest})"
     );
     let as_left = display_list_items(&lw);
     lw.regenerate_display_list_for_dom(DomId::ROOT_ID);
