@@ -2503,6 +2503,13 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
             _ => {}
         }
 
+        // A finger is a pointer of its own: its key and where it is, taken before the touch state is rebuilt from the event.
+        let fingers: Vec<(u64, LogicalPosition)> = update
+            .touch_points
+            .iter()
+            .map(|tp| (azul_core::window::touch_point_key(tp.seat_id, tp.id), tp.position))
+            .collect();
+        let finger_gone = matches!(update.action, MotionAction::Up | MotionAction::Cancel);
         let hit_pos = {
             let ms = window.common.mouse_state_mut();
             // Record active pointer device ID for `get_pointer_device_id()`.
@@ -2585,6 +2592,14 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                         azul_core::hit_test::FullHitTest::empty(None),
                     );
                 }
+            }
+        }
+        // The node under each finger, for ITS touch events (`TouchStart` / `TouchMove` / `TouchEnd`), also where the mouse's hit test
+        // was just taken away: the lift of a pan is a cancelled mouse gesture (no click), and its end must still find the node the
+        // finger was on (a pull of the tab panel never heard its end, and stayed pulled on the screen).
+        if !finger_gone {
+            for (key, position) in &fingers {
+                window.update_touch_hit_test_at(*key, *position);
             }
         }
 
@@ -2698,6 +2713,11 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 );
             }
             r = r.max(window.process_window_events(0));
+        }
+        // The fingers that left the screen: their ends have been delivered, their hit tests are done with.
+        if finger_gone {
+            let keys: Vec<u64> = fingers.iter().map(|(key, _)| *key).collect();
+            window.forget_touch_hit_tests(&keys);
         }
         log_debug!(
             LogCategory::Input,

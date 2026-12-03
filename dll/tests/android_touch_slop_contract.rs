@@ -76,3 +76,34 @@ fn the_lift_of_a_pan_is_an_aborted_gesture_to_the_mouse() {
         "the hit test follows `mouse_action` too (a cancel hits nothing)"
     );
 }
+
+/// The mouse's hit test is taken away where a pan lifts, and the touch events fall back to the mouse's target where no hit test
+/// was published for the finger: the end of every pan then had no node to go to, and a pull of the tab panel stayed pulled on a
+/// phone (QA's held pull on the Pixel 8 image: 100 px, released, the same picture 1.5 s later). A finger has a hit test of its own.
+#[test]
+fn a_finger_has_a_hit_test_of_its_own_so_the_end_of_a_pan_finds_its_node() {
+    let code = shell();
+    assert!(
+        code.contains("touch_point_key(tp.seat_id,tp.id)"),
+        "every finger of the motion is named by the key the touch events are determined by"
+    );
+    let published = code
+        .find("window.update_touch_hit_test_at(*key,*position)")
+        .expect("the node under each finger is published");
+    let pan = code
+        .find("record_scroll_from_hit_test(")
+        .expect("the pan is recorded from the mouse's hit test");
+    let events = code[published..]
+        .find("window.process_window_events(0)")
+        .map(|at| at + published)
+        .expect("the events of the motion are determined");
+    assert!(published < pan && pan < events, "the finger's hit test is published before the pan and before the events");
+    assert!(
+        code.contains("if!finger_gone{"),
+        "a finger that left the screen publishes nothing new: the hit test of its last move stands for its end"
+    );
+    let forgotten = code
+        .find("window.forget_touch_hit_tests(&keys)")
+        .expect("the hit tests of the fingers that left are forgotten");
+    assert!(forgotten > events, "they are forgotten after the pass that delivered the ends");
+}
