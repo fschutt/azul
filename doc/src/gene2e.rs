@@ -2907,17 +2907,60 @@ fn is_generated_artifact(path: &std::path::Path) -> bool {
         && rest != ".json"
 }
 
-fn slug(tag: &str, desc: &str) -> String {
-    let base = format!("{tag} {desc}");
-    let mut s = String::new();
-    for c in base.chars() {
-        if c.is_ascii_alphanumeric() {
-            s.extend(c.to_lowercase());
-        } else if !s.ends_with('-') {
-            s.push('-');
+/// The words of a line worth a file name: the lowercase words of three or more
+/// characters, `snake_case` names kept whole.
+fn name_words(desc: &str) -> Vec<String> {
+    const FILLER: &[&str] = &[
+        "the", "and", "are", "its", "had", "has", "was", "were", "both", "unless", "then", "with",
+        "from", "that", "this", "into", "before", "after", "two", "each", "every", "one", "all",
+        "for", "not", "any", "but", "than", "when", "while", "still", "only", "must", "may",
+        "assert", "asserts", "call", "calls", "mount", "step", "steps", "earlier", "later",
+    ];
+    desc.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map(|w| w.trim_matches('_').to_ascii_lowercase())
+        .filter(|w| w.len() >= 3 && !FILLER.contains(&w.as_str()))
+        .collect()
+}
+
+/// A line's file name after its tag: the words that make it differ from the other lines of its
+/// tag. The lines of one family share a long opening ("mount a single grey button with a :hover
+/// rule and change its ..."), so the first characters name the family, not the line. Instead the
+/// words rarest within the tag (`df`: in how many of its lines each word occurs) are kept, in
+/// the line's own order, up to about 60 characters (`lines`: how many lines the tag has).
+fn slug(tag: &str, desc: &str, df: &BTreeMap<String, usize>, lines: usize) -> String {
+    const ROOM: usize = 60;
+    let words = name_words(desc);
+    let mut seen = BTreeSet::new();
+    let mut ranked: Vec<(usize, usize, &str)> = words
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| seen.insert(w.as_str()))
+        .map(|(pos, w)| (df.get(w).copied().unwrap_or(0), pos, w.as_str()))
+        // a word every line of the family has says nothing about this one
+        .filter(|&(n, _, _)| lines < 2 || n < lines)
+        .collect();
+    ranked.sort();
+    let mut keep: Vec<(usize, &str)> = Vec::new();
+    let mut len = 0;
+    for (_, pos, w) in ranked {
+        if len + w.len() + 1 > ROOM {
+            continue;
         }
-        if s.len() >= 60 {
-            break;
+        len += w.len() + 1;
+        keep.push((pos, w));
+    }
+    keep.sort();
+    let mut s = String::new();
+    for part in std::iter::once(tag).chain(keep.iter().map(|(_, w)| *w)) {
+        for c in part.chars() {
+            if c.is_ascii_alphanumeric() {
+                s.push(c.to_ascii_lowercase());
+            } else if !s.ends_with('-') {
+                s.push('-');
+            }
+        }
+        if !s.ends_with('-') {
+            s.push('-');
         }
     }
     s.trim_matches('-').to_string()
@@ -2926,6 +2969,20 @@ fn slug(tag: &str, desc: &str) -> String {
 /// Corpus text -> work items. Blank / `#` lines are skipped. PURE (given the
 /// out-dir), so the id + filename scheme is unit-testable.
 pub fn parse_corpus(corpus: &str, out_dir: &Path) -> Vec<Work> {
+    // For the file names: in how many lines of each tag every word occurs.
+    let mut df: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+    let mut lines_of: BTreeMap<String, usize> = BTreeMap::new();
+    for line in corpus.lines().map(str::trim) {
+        let Some((tag, desc)) = line.strip_prefix('[').and_then(|r| r.split_once(']')) else {
+            continue;
+        };
+        *lines_of.entry(tag.to_string()).or_default() += 1;
+        let counts = df.entry(tag.to_string()).or_default();
+        for w in name_words(desc).into_iter().collect::<BTreeSet<_>>() {
+            *counts.entry(w).or_default() += 1;
+        }
+    }
+    let none = BTreeMap::new();
     let mut work = Vec::new();
     for (i, raw) in corpus.lines().enumerate() {
         let line = raw.trim();
@@ -2942,7 +2999,16 @@ pub fn parse_corpus(corpus: &str, out_dir: &Path) -> Vec<Work> {
         work.push(Work {
             index,
             hash: line_hash(line),
-            out: out_dir.join(format!("{:05}-{}.json", index, slug(&tag, desc))),
+            out: out_dir.join(format!(
+                "{:05}-{}.json",
+                index,
+                slug(
+                    &tag,
+                    desc,
+                    df.get(&tag).unwrap_or(&none),
+                    lines_of.get(&tag).copied().unwrap_or(0)
+                )
+            )),
             tag,
             line: line.to_string(),
         });
@@ -5697,6 +5763,21 @@ mod tests {
         let parked = parked_hashes(failed);
         assert!(parked.contains("aa"));
         assert!(!parked.contains("bb"), "two failures are not enough");
+    }
+
+    #[test]
+    fn a_file_is_named_after_what_sets_its_line_apart_from_its_family() {
+        let corpus = "[css/none] mount a single grey button with a hover rule and change its cursor from default to pointer\n\
+                      [css/none] mount a single grey button with a hover rule and change its visibility from visible to hidden\n";
+        let w = parse_corpus(corpus, Path::new("/out"));
+        let names: Vec<String> = w
+            .iter()
+            .map(|w| w.out.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(names[0].starts_with("00001-css-none-"), "{names:?}");
+        assert!(names[0].contains("cursor") && names[0].contains("pointer"), "{names:?}");
+        assert!(names[1].contains("visibility") && names[1].contains("hidden"), "{names:?}");
+        assert!(!names[0].contains("grey"), "the words every line shares say nothing: {names:?}");
     }
 
     #[test]
