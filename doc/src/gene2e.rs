@@ -1537,12 +1537,14 @@ Concretely:
   `<method>` op (callback API section) runs that method on a real `CallbackInfo`, exactly as a
   callback would, so call it at the point the line names. "pending" only when the method has
   no op: "pending": "no op calls CallbackInfo::<method>". Never invent an op for it.
-- `"which": "present"` is for a control or a bound on boxes that are only MOVED by a blit. A
-  change that repaints pixels in place (padding, border, overflow, clip, background, size of the
-  painted box itself) is checked on PAINT damage: leave `which` out, and use
+- `assert_damage_sound` and `assert_damage_covers_changes` judge a change by the PRESENT damage
+  (what reached the screen) unless `"which": "paint"` asks for the re-rasterised rects: a box a
+  neighbour only MOVES is moved by a blit, its pixels are right and they are in no re-rasterised
+  rect. Leave `which` out, and use
   `assert_damage_sound {{"vs": …, "forbid_full": true, "pixel_identity": true}}` when the line
-  says the damage covers every changed pixel or that nothing is left stale. `present` there
-  hides an under-paint.
+  says the damage covers every changed pixel or that no pixel is left stale: `pixel_identity`
+  is what catches a pixel a blit carried wrong. A control or a bound that reads the damage
+  (`assert_changed`, `assert_damage`) is on PAINT damage unless it says `"which": "present"`.
 - Add only the assertions the line names. An `assert_exists`, an extra `assert_idle_stable`
   or a bound the line did not state (`exact_dom_regens` next to `max_dom_regens`) is a step
   the line did not ask for.
@@ -1791,8 +1793,9 @@ invalidation path completely broken. Only the ops listed above exist; use nothin
      frame reports zero paint damage" is therefore {{"op":"assert_damage","kind":"none","frame":"last"}};
      a plain `assert_damage none` after an input that legitimately repainted once (a :hover
      restyle, a scrollbar that appeared) fails on the repaint that was supposed to happen.
-   - `which` is exactly "paint" (default: the rects re-rasterised) or "present" (what changed
-     on screen) and `frame` is exactly "accumulated" (default) or "last"; any other value is
+   - `which` is exactly "paint" (the rects re-rasterised; the default of every damage assertion
+     but `assert_damage_sound` and `assert_damage_covers_changes`) or "present" (what changed
+     on screen; the default of those two) and `frame` is exactly "accumulated" (default) or "last"; any other value is
      refused, and "last" is a value of `frame`, never of `which`. A box displaced by a
      neighbour's size change is moved by a blit: it appears in PRESENT damage and not in PAINT
      damage, so for that case use "which":"present" on `assert_damage_covers_changes`, on

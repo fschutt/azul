@@ -2,7 +2,7 @@
   "_source_hash": "c15beadb84757a92",
   "_source": "[scroll/programmatic] perform a programmatic scroll_node_to on a horizontally scrolling strip, assert the exposed strip is the only region PAINTED while the present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly",
   "name": "scroll_node_to_damage_pixel_identity_horizontal_strip_c15beadb",
-  "description": "Programmatic scroll_node_to on a horizontally scrolling strip: only the exposed strip is painted, the present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Programmatic scroll_node_to on a horizontally scrolling strip: only the exposed strip is painted, the present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -131,6 +131,5 @@
       "which": "present",
       "min_rects": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

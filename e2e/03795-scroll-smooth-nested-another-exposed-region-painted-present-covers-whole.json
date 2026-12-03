@@ -2,7 +2,7 @@
   "_source_hash": "2bef51dbfa25e80e",
   "_source": "[scroll/smooth] perform a smooth animated scroll on a scroll container nested inside another scroll container, assert the exposed strip is the only region PAINTED while the present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly",
   "name": "smooth_scroll_nested_paints_strip_present_covers_clip_nested_scrollers_2bef51db",
-  "description": "Smooth animated scroll on a scroll container nested inside another scroll container: only the exposed strip is painted, present damage covers the whole memmoved clip, and the damage-driven buffer equals a full repaint exactly. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Smooth animated scroll on a scroll container nested inside another scroll container: only the exposed strip is painted, present damage covers the whole memmoved clip, and the damage-driven buffer equals a full repaint exactly.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -145,6 +145,5 @@
       "forbid_full": true,
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -2,7 +2,7 @@
   "_source_hash": "39ce82eb073ce40c",
   "_source": "[css/layout] mount a table with 20 rows and 5 columns and change its border-width from 2px to 10px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
   "name": "border_width_override_repaints_soundly_table_20x5_39ce82eb",
-  "description": "Mount a 20-row, 5-column table, change its border-width from 2px to 10px with set_node_css_override, and assert the change is repainted, the damage covers every changed pixel, and no stale region is left on screen. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Mount a 20-row, 5-column table, change its border-width from 2px to 10px with set_node_css_override, and assert the change is repainted, the damage covers every changed pixel, and no stale region is left on screen.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -84,6 +84,5 @@
       "vs": "before",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

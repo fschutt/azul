@@ -2,7 +2,7 @@
   "_source_hash": "00142b8e849ad565",
   "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then wheel-scroll the container hard enough that momentum keeps it moving, then re-run the interaction against the subtree that replaced the old one, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "tab_switch_wheel_momentum_damage_pixel_identity_scroll_container_00142b8e",
-  "description": "Switch a tab so a whole subtree is replaced, wheel-scroll the container with momentum, then repeat the switch and the scroll against the replacing subtree, checking at each checkpoint that damage-driven pixels equal the full-repaint oracle. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Switch a tab so a whole subtree is replaced, wheel-scroll the container with momentum, then repeat the switch and the scroll against the replacing subtree, checking at each checkpoint that damage-driven pixels equal the full-repaint oracle.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -230,6 +230,5 @@
       "vs": "s3",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

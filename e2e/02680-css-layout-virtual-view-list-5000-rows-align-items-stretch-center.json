@@ -2,7 +2,7 @@
   "_source_hash": "32a84fe466f5e9c4",
   "_source": "[css/layout] mount a virtual-view list with 5000 virtual rows and change its align-items from stretch to center via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
   "name": "align_items_override_damage_sound_virtual_view_flex_row_32a84fe4",
-  "description": "Mount a 5000-row virtual-view list in a flex row, switch the row's align-items from stretch to center via set_node_css_override, and assert the change is repainted, the damage covers every changed pixel, and nothing stale is left on screen. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Mount a 5000-row virtual-view list in a flex row, switch the row's align-items from stretch to center via set_node_css_override, and assert the change is repainted, the damage covers every changed pixel, and nothing stale is left on screen.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -76,6 +76,5 @@
       "vs": "before",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

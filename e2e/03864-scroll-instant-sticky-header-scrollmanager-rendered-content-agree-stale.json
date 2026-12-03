@@ -2,7 +2,7 @@
   "_source_hash": "743c16c6ee205785",
   "_source": "[scroll/instant] perform an instant scroll on a scroll container with a sticky header, assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset",
   "name": "scroll_instant_offset_matches_render_sticky_header_743c16c6",
-  "description": "Perform an instant scroll on a scroll container with a sticky header; assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Perform an instant scroll on a scroll container with a sticky header; assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -139,6 +139,5 @@
         "scroll"
       ]
     }
-  ],
-  "expect": "fail"
+  ]
 }

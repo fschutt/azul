@@ -2,7 +2,7 @@
   "_source_hash": "d5cc07b509b77bb4",
   "_source": "[manager/scroll_state] exercise the scroll_state manager by scrolling a container, then assert it does not force a full redraw when only it changed",
   "name": "scroll_container_patch_not_full_redraw_overflow_list_d5cc07b5",
-  "description": "Scroll a container so the scroll_state manager changes, then assert only scroll state moved, the scroll offset is real, and the repaint is not a full redraw. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Scroll a container so the scroll_state manager changes, then assert only scroll state moved, the scroll offset is real, and the repaint is not a full redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -95,6 +95,5 @@
       ],
       "min_populated": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -2,7 +2,7 @@
   "_source_hash": "a93964e36615e790",
   "_source": "[scroll/smooth] perform a smooth animated scroll on a horizontally scrolling strip, assert the exposed strip is the only region PAINTED while the present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly",
   "name": "smooth_scroll_damage_sound_horizontal_strip_a93964e3",
-  "description": "Perform a smooth animated scroll on a horizontally scrolling strip; the exposed strip is the only region painted, present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Perform a smooth animated scroll on a horizontally scrolling strip; the exposed strip is the only region painted, present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -161,6 +161,5 @@
       "forbid_full": true,
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

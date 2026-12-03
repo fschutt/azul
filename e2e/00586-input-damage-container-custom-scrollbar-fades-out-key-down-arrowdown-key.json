@@ -2,7 +2,7 @@
   "_source_hash": "addb90406d9edc23",
   "_source": "[input/damage] mount a container of 40 rows with a custom scrollbar that fades out and deliver a key_down of the ArrowDown key to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
   "name": "key_down_arrow_scroll_damage_sound_tight_fading_scrollbar_list_addb9040",
-  "description": "Mount a 40-row scroll container with a fading custom scrollbar, deliver ArrowDown to it, and assert the repaint is sound and tight against the pre-event snapshot: changed pixels lie inside the damage, the damage-driven buffer equals the full-repaint oracle, and the repaint is a bounded patch. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Mount a 40-row scroll container with a fading custom scrollbar, deliver ArrowDown to it, and assert the repaint is sound and tight against the pre-event snapshot: changed pixels lie inside the damage, the damage-driven buffer equals the full-repaint oracle, and the repaint is a bounded patch.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -114,6 +114,5 @@
       "op": "assert_damage_incremental",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

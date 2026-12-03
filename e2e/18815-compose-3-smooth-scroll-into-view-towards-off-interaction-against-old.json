@@ -2,7 +2,7 @@
   "_source_hash": "93597d6fadb4bdff",
   "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then start a smooth scroll_into_view towards an off-screen node, then re-run the interaction against the subtree that replaced the old one, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "scroll_into_view_smooth_damage_pixel_identical_tab_switch_subtree_93597d6f",
-  "description": "Switch a tab so a whole subtree is replaced, start a smooth scroll_into_view toward an off-screen node, then switch again and re-run the scroll against the replacing subtree, asserting the damage-driven buffer is pixel-identical to the full-repaint oracle at every checkpoint. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Switch a tab so a whole subtree is replaced, start a smooth scroll_into_view toward an off-screen node, then switch again and re-run the scroll against the replacing subtree, asserting the damage-driven buffer is pixel-identical to the full-repaint oracle at every checkpoint.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -281,6 +281,5 @@
       "vs": "sc2_mid",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -2,7 +2,7 @@
   "_source_hash": "bc9e9a88914f3b9e",
   "_source": "[op/incremental] drive the scroll_node_to debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
   "name": "scroll_node_to_damage_is_rects_patch_scroll_box_bc9e9a88",
-  "description": "Drive scroll_node_to on a mounted scrollable box and assert the repaint it causes is a Rects patch, never a Full repaint, with sound damage. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Drive scroll_node_to on a mounted scrollable box and assert the repaint it causes is a Rects patch, never a Full repaint, with sound damage.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -142,6 +142,5 @@
       "vs": "before",
       "forbid_full": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

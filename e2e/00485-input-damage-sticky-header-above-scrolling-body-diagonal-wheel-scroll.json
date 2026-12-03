@@ -2,7 +2,7 @@
   "_source_hash": "240de2ea3451cb00",
   "_source": "[input/damage] mount a sticky header above a scrolling body and deliver a diagonal wheel scroll to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
   "name": "wheel_diagonal_damage_sound_tight_sticky_header_240de2ea",
-  "description": "Mount a sticky header above a scrolling body, deliver a diagonal wheel scroll, and assert the repaint is sound and tight against the pre-event snapshot: all changed pixels inside damage, damage-driven buffer equals full repaint, and not a full-window redraw. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Mount a sticky header above a scrolling body, deliver a diagonal wheel scroll, and assert the repaint is sound and tight against the pre-event snapshot: all changed pixels inside damage, damage-driven buffer equals full repaint, and not a full-window redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -134,6 +134,5 @@
       "op": "assert_damage_incremental",
       "max_area_ratio": 0.9
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -2,7 +2,7 @@
   "_source_hash": "d303b770f14eb449",
   "_source": "[css/layout] mount a 10x10 grid of coloured boxes and change its flex-grow from 0 to 1 via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
   "name": "flex_grow_override_repaints_sound_grid_10x10_d303b770",
-  "description": "Mount a 10x10 grid of coloured boxes, override one box's flex-grow from 0 to 1, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left on screen. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Mount a 10x10 grid of coloured boxes, override one box's flex-grow from 0 to 1, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left on screen.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -75,6 +75,5 @@
       "vs": "before",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

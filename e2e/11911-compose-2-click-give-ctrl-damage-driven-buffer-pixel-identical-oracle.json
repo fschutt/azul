@@ -2,7 +2,7 @@
   "_source_hash": "b1909439d9acc5a6",
   "_source": "[compose/2] in one timeline, click into a text node to give it focus and select the whole paragraph with ctrl+a, then drag the scrollbar thumb, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "compose_damage_pixel_identity_select_all_scrollbar_drag_b1909439",
-  "description": "Click into an editable paragraph to focus it, select all with ctrl+a, then drag the scrollbar thumb, and at each checkpoint assert the damage-driven frame is pixel-identical to the full-repaint oracle. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Click into an editable paragraph to focus it, select all with ctrl+a, then drag the scrollbar thumb, and at each checkpoint assert the damage-driven frame is pixel-identical to the full-repaint oracle.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -172,6 +172,5 @@
       "vs": "cp3",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

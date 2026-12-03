@@ -2,7 +2,7 @@
   "_source_hash": "fab5021cbd5e56c1",
   "_source": "[op/incremental] drive the wheel debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
   "name": "wheel_scroll_damage_is_rects_not_full_scroll_list_fab5021c",
-  "description": "Drive the wheel debug op against a mounted scrollable DOM and assert the repaint it causes is a Rects patch, never a Full frame damage, since a wheel scroll is not structural. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Drive the wheel debug op against a mounted scrollable DOM and assert the repaint it causes is a Rects patch, never a Full frame damage, since a wheel scroll is not structural.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -143,6 +143,5 @@
       "op": "assert_damage_covers_changes",
       "vs": "before"
     }
-  ],
-  "expect": "fail"
+  ]
 }

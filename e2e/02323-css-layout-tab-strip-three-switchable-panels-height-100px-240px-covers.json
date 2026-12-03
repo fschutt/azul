@@ -2,7 +2,7 @@
   "_source_hash": "7deba77d5f9bab3a",
   "_source": "[css/layout] mount a tab strip with three switchable panels and change its height from 100px to 240px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
   "name": "tab_strip_height_override_repaints_sound_7deba77d",
-  "description": "Mount a tab strip with three switchable panels, change its height from 100px to 240px via set_node_css_override, and assert it is repainted, the damage covers every changed pixel, and no stale region is left. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Mount a tab strip with three switchable panels, change its height from 100px to 240px via set_node_css_override, and assert it is repainted, the damage covers every changed pixel, and no stale region is left.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -74,6 +74,5 @@
       "forbid_full": true,
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

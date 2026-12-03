@@ -2,7 +2,7 @@
   "_source_hash": "0bbf1cfbddfa3562",
   "_source": "[compose/3] in one timeline, change the DPI, then start a smooth scroll_into_view towards an off-screen node, then let the scroll animation run to a stop, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "dpi_then_smooth_scroll_into_view_damage_pixel_identical_scroller_0bbf1cfb",
-  "description": "Change the DPI, then smooth scroll_into_view an off-screen node, let the animation stop, and at each checkpoint assert the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Change the DPI, then smooth scroll_into_view an off-screen node, let the animation stop, and at each checkpoint assert the damage-driven buffer is pixel-identical to the full-repaint oracle.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -136,6 +136,5 @@
       "vs": "s1",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

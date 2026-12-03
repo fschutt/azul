@@ -2,7 +2,7 @@
   "_source_hash": "3a0c44053a43ce3e",
   "_source": "[op/incremental] drive the scroll_node_by debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
   "name": "scroll_node_by_damage_rects_not_full_scroll_list_3a0c4405",
-  "description": "Drive scroll_node_by on a scrollable list and assert the repaint it causes is a Rects patch, never a Full frame, and that the scroll really happened. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Drive scroll_node_by on a scrollable list and assert the repaint it causes is a Rects patch, never a Full frame, and that the scroll really happened.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -87,6 +87,5 @@
       "op": "assert_damage_covers_changes",
       "vs": "before"
     }
-  ],
-  "expect": "fail"
+  ]
 }

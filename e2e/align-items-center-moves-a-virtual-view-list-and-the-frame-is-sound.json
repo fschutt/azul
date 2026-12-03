@@ -1,0 +1,85 @@
+{
+  "name": "align_items_center_moves_a_virtual_view_list_and_the_frame_is_sound",
+  "description": "A virtual-view list in a flex row is moved down by align-items: center, and the frame is judged by what reached the screen: the list is moved by a blit, its pixels are in the present damage and in no re-rasterised rect, so the check that read the paint damage called the moved list stale. The list is where it is laid out, the damage-driven frame is a full repaint's, and the change lies inside what was presented.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"wrap\"><div id=\"list\"></div></div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#wrap { display: flex; flex-direction: row; align-items: stretch; width: 400px; height: 300px; }",
+        "#list { width: 200px; height: 100px; overflow: auto; background: blue; flex-shrink: 0; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; background: #cde; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#wrap",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#list"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "equals": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

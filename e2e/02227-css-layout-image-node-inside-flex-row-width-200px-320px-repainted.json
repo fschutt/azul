@@ -2,7 +2,7 @@
   "_source_hash": "5a07e72bad1bfd94",
   "_source": "[css/layout] mount an image node inside a flex row and change its width from 200px to 320px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
   "name": "width_override_repaints_image_flex_row_5a07e72b",
-  "description": "Mount an image node in a flex row, change its width from 200px to 320px with set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left on screen. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Mount an image node in a flex row, change its width from 200px to 320px with set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left on screen.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -81,6 +81,5 @@
       "vs": "before",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -2,7 +2,7 @@
   "_source_hash": "cc57b097e641a1c9",
   "_source": "[css/layout] mount a form with three focusable fields and a submit button and change its flex-grow from 0 to 1 via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
   "name": "flex_grow_override_damage_sound_form_row_cc57b097",
-  "description": "Mount a form row with three focusable fields and a submit button, change one field's flex-grow from 0 to 1 via set_node_css_override, and assert it is repainted with damage that covers every changed pixel and leaves no stale region. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Mount a form row with three focusable fields and a submit button, change one field's flex-grow from 0 to 1 via set_node_css_override, and assert it is repainted with damage that covers every changed pixel and leaves no stale region.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -67,6 +67,5 @@
       "forbid_full": true,
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -9678,15 +9678,17 @@ pub const ASSERTIONS: &[(&str, &str, &str)] = &[
       default 2)"),
     ("assert_damage_covers_changes", "vs, threshold?, slack_px?, which?, frame?",
      "no under-paint: every pixel that differs from the `snapshot_frame` named `vs` lies \
-      inside the damage rects (`slack_px` inflates them, default 1). A full repaint passes \
-      trivially; `assert_damage_sound` does not"),
+      inside the damage rects (`slack_px` inflates them, default 1; `which` is `present` by \
+      default: what reached the screen, a blit's moved boxes included; `paint` asks for the \
+      re-rasterised rects). A full repaint passes trivially; `assert_damage_sound` does not"),
     ("assert_damage_incremental", "max_area_ratio?, which?, frame?",
      "the repaint is a patch, not a full redraw: damaged area / window area <= \
       `max_area_ratio` (default 0.5)"),
     ("assert_damage_sound", "vs, threshold?, slack_px?, max_overpaint_ratio?, forbid_full?, which?, pixel_identity?",
      "damage is right in both directions against the `snapshot_frame` named `vs`: it covers \
-      every changed pixel, present covers paint, damaged area <= `max_overpaint_ratio` x the \
-      bounding box of the changed pixels; `forbid_full: true` rejects a full repaint, \
+      every changed pixel (`which`: `present` by default, what reached the screen; `paint` asks \
+      for the re-rasterised rects), present covers paint, damaged area <= `max_overpaint_ratio` \
+      x the bounding box of the changed pixels; `forbid_full: true` rejects a full repaint, \
       `pixel_identity: true` also compares the damage-driven frame with a full repaint"),
     ("assert_idle_stable", "vs?, threshold?, max_frames?",
      "with no input the latest frame produced no damage (and, with `vs`, its pixels equal \
@@ -9867,9 +9869,21 @@ fn damage_of(
     params: &serde_json::Value,
     callback_info: &azul_layout::callbacks::CallbackInfo,
 ) -> Result<(azul_layout::window::FrameDamage, &'static str), AssertionResult> {
+    damage_of_by_default(op, params, callback_info, "paint")
+}
+
+/// [`damage_of`] for an assertion whose default `which` is `default`: the coverage checks ask what reached the
+/// screen (`"present"`), the others what was re-rasterised.
+#[cfg(feature = "std")]
+fn damage_of_by_default(
+    op: &str,
+    params: &serde_json::Value,
+    callback_info: &azul_layout::callbacks::CallbackInfo,
+    default: &'static str,
+) -> Result<(azul_layout::window::FrameDamage, &'static str), AssertionResult> {
     let which = match params.get("which") {
         Some(v) => closed_value(op, "which", v).map_err(AssertionResult::fail)?,
-        None => "paint",
+        None => default,
     };
     let frame = match params.get("frame") {
         Some(v) => closed_value(op, "frame", v).map_err(AssertionResult::fail)?,
@@ -11378,11 +11392,14 @@ fn eval_assert_changed(
 /// `assert_damage_covers_changes` — SOUNDNESS (coverage / under-paint).
 ///
 /// Every pixel that differs between the named snapshot and the current
-/// full-repaint render must lie inside the union of the paint-damage rects.
-/// An uncovered changed pixel is a stale pixel on a real screen.
+/// full-repaint render must lie inside the union of the rects that reached the
+/// screen (`which`, default `present`: what was re-rasterised and the boxes a
+/// blit moved, see [`eval_assert_damage_sound`]). An uncovered changed pixel is
+/// a stale pixel on a real screen.
 ///
-/// Parameters: `vs` (snapshot name, required), `threshold`, `slack_px`
-/// (rect inflation, default 1 — damage is logical, pixels are physical).
+/// Parameters: `vs` (snapshot name, required), `which` (default `present`),
+/// `frame`, `threshold`, `slack_px` (rect inflation, default 1 — damage is
+/// logical, pixels are physical).
 #[cfg(feature = "std")]
 fn eval_assert_damage_covers_changes(
     params: &serde_json::Value,
@@ -11414,10 +11431,11 @@ fn eval_assert_damage_covers_changes(
             .and_then(serde_json::Value::as_f64)
             .unwrap_or(1.0) as f32;
 
-        let (damage, _) = match damage_of("assert_damage_covers_changes", params, callback_info) {
-            Ok(picked) => picked,
-            Err(refused) => return refused,
-        };
+        let (damage, _) =
+            match damage_of_by_default("assert_damage_covers_changes", params, callback_info, "present") {
+                Ok(picked) => picked,
+                Err(refused) => return refused,
+            };
         if damage.is_full() {
             return AssertionResult::pass(
                 "assert_damage_covers_changes: full repaint trivially covers every changed pixel \
@@ -15325,20 +15343,25 @@ pub fn e2e_presented_frame(
 ///
 /// # Which damage must cover the change (`which`)
 ///
-/// `paint` (the default) is the rects the frame RE-RASTERISED; `present` is
-/// what reached the screen ([`DAMAGE_WHICH_VALUES`], the same closed set as
+/// `present` (the default) is what reached the screen; `paint` is the rects the
+/// frame RE-RASTERISED ([`DAMAGE_WHICH_VALUES`], the same closed set as
 /// `assert_damage_covers_changes`). A box a neighbour's size change pushes
 /// aside is moved by a blit (`cpurender::execute_translate_blit`): its pixels
 /// change on screen and are in the PRESENT damage, but nothing re-rasterised
 /// them, so the PAINT damage does not hold them and a paint-covering check
-/// rejects a frame that is right (`gen-e2e` batch 1, R11). `which: "present"`
-/// asks the change to lie inside what was presented. Everything else keeps
+/// rejects a frame that is right (`gen-e2e` batch 1, R11). The default was
+/// `paint`, and every scenario that did not ask for `present` called a
+/// blitted box (a list pushed down by an `align-items` change, a flex item
+/// pushed aside by a border) stale: most of the stale-pixel failures of the
+/// generated scenarios were that. The
+/// change must lie inside what was presented; a scenario that wants the
+/// re-rasterised rects to hold it says `which: "paint"`. Everything else keeps
 /// reading the paint damage - `forbid_full`, the tightness bound and the
 /// `present ⊇ paint` check - and `pixel_identity` still compares the frame the
 /// damage produced with an independent full repaint, which is what catches a
 /// pixel the blit carried wrong.
 ///
-/// Parameters: `vs` (snapshot name, required), `which` (default `paint`),
+/// Parameters: `vs` (snapshot name, required), `which` (default `present`),
 /// `max_overpaint_ratio` (default 4.0), `forbid_full` (default false),
 /// `threshold` (default 2), `slack_px` (default 1), `pixel_identity` (default
 /// false).
@@ -15399,7 +15422,7 @@ fn eval_assert_damage_sound(
                 Ok(which) => which,
                 Err(refused) => return AssertionResult::fail(refused),
             },
-            None => "paint",
+            None => "present",
         };
 
         let report = frame_report_of(callback_info);

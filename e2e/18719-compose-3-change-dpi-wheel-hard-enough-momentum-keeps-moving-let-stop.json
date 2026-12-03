@@ -2,7 +2,7 @@
   "_source_hash": "53c9a1ad352f7e88",
   "_source": "[compose/3] in one timeline, change the DPI, then wheel-scroll the container hard enough that momentum keeps it moving, then let the scroll animation run to a stop, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "damage_pixel_identity_dpi_then_momentum_wheel_scroll_53c9a1ad",
-  "description": "Change the DPI, wheel-scroll the container hard enough that momentum keeps it moving, let the scroll animation run to a stop, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Change the DPI, wheel-scroll the container hard enough that momentum keeps it moving, let the scroll animation run to a stop, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -134,6 +134,5 @@
       "vs": "c3",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

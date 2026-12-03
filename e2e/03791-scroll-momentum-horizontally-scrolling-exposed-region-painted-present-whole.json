@@ -2,7 +2,7 @@
   "_source_hash": "a58c103faf1d165e",
   "_source": "[scroll/momentum] perform a wheel scroll with momentum on a horizontally scrolling strip, assert the exposed strip is the only region PAINTED while the present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly",
   "name": "wheel_momentum_damage_sound_horizontal_strip_a58c103f",
-  "description": "Wheel-scroll with momentum on a horizontally scrolling strip, assert only the exposed strip is painted, present damage covers the whole moved clip, and the damage-driven buffer matches a full repaint exactly. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Wheel-scroll with momentum on a horizontally scrolling strip, assert only the exposed strip is painted, present damage covers the whole moved clip, and the damage-driven buffer matches a full repaint exactly.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -127,6 +127,5 @@
       "vs": "before",
       "which": "present"
     }
-  ],
-  "expect": "fail"
+  ]
 }
