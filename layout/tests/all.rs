@@ -1555,3 +1555,5 @@ mod a_step_of_text_editing_builds_the_list_of_the_page_once;
 mod every_css_string_of_the_widget_family_keeps_all_its_declarations;
 #[path = "an_edit_of_text_paints_only_the_boxes_it_changed.rs"]
 mod an_edit_of_text_paints_only_the_boxes_it_changed;
+#[path = "a_pill_the_scrolled_strip_shows_leaves_a_page_that_scrolls_sideways_alone.rs"]
+mod a_pill_the_scrolled_strip_shows_leaves_a_page_that_scrolls_sideways_alone;
