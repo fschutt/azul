@@ -11,7 +11,7 @@ use azul::{
     callbacks::{IconGridDataSourceCallbackType, IconGridOnEventCallbackType},
     image::{ImageRef, RawImage},
     prelude::*,
-    widgets::{IconGrid, IconGridEvent, IconGridItem, IconGridView},
+    widgets::{IconGrid, IconGridEvent, IconGridItem, IconGridView, UiTheme},
 };
 
 use crate::{captioned, keep, section};
@@ -137,9 +137,10 @@ pub(crate) fn icon_grid_section(data: &RefAny, demo: &IconGridDemo, theme: UiThe
         let columns = ((GRID_WIDTH / cell_w).floor() as usize).max(1);
         items.div_ceil(columns)
     };
+    // the viewport holds the rows whole (a px more: a float that comes out just under a whole row would make a scroll bar)
     let glyph_rows = rows(glyph_w, FILES.len());
     let picture_rows = rows(CELL.0, PICTURES);
-    let glyphs = IconGrid::create(FILES.len(), GRID_WIDTH, glyph_h * glyph_rows as f32)
+    let glyphs = IconGrid::create(FILES.len(), GRID_WIDTH, glyph_h * glyph_rows as f32 + 1.0)
         .with_id("icon-grid-glyphs")
         .with_accessibility_name("Files with glyph icons")
         .with_cell_size(glyph_w, glyph_h, ICON_PX)
@@ -148,7 +149,7 @@ pub(crate) fn icon_grid_section(data: &RefAny, demo: &IconGridDemo, theme: UiThe
         .with_on_event(data.clone(), on_glyph_event as IconGridOnEventCallbackType)
         .with_theme(theme)
         .dom();
-    let pictures = IconGrid::create(PICTURES, GRID_WIDTH, picture_h * picture_rows as f32)
+    let pictures = IconGrid::create(PICTURES, GRID_WIDTH, picture_h * picture_rows as f32 + 1.0)
         .with_id("icon-grid-pictures")
         .with_accessibility_name("Photos")
         .with_cell_size(CELL.0, picture_h, ICON_PX)
