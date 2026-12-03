@@ -140,6 +140,45 @@ permissions = ["android.permission.ACCESS_FINE_LOCATION"]
 [app.ios.usage]
 NSLocationWhenInUseUsageDescription = "AzMaps shows where you are on the map while the app is open."
 
+# What AzMaps opens ("Open with" and links; src/lib.rs `on_open`): the place files it imports (GPX, KML, KMZ, GeoJSON: viewers, it reads the
+# working copy into its saved lists and writes nothing back) and geo: links (a place on the map). CSV is not declared (a generic type: AzMaps
+# would claim every spreadsheet), nor the unpacked Google Takeout folder (a folder, the import dialog's), nor https map links (the browser's).
+# None of these types is the system's own, so each has a uti_conforms_to (an imported type declaration on iOS).
+[[app.documents]]
+name = "GPX track or places"
+role = "viewer"
+extensions = ["gpx"]
+mime = ["application/gpx+xml"]
+uti = "com.topografix.gpx"
+uti_conforms_to = ["public.xml"]
+
+[[app.documents]]
+name = "KML places"
+role = "viewer"
+extensions = ["kml"]
+mime = ["application/vnd.google-earth.kml+xml"]
+uti = "com.google.earth.kml"
+uti_conforms_to = ["public.xml"]
+
+[[app.documents]]
+name = "KMZ places"
+role = "viewer"
+extensions = ["kmz"]
+mime = ["application/vnd.google-earth.kmz"]
+uti = "com.google.earth.kmz"
+uti_conforms_to = ["public.zip-archive"]
+
+[[app.documents]]
+name = "GeoJSON places"
+role = "viewer"
+extensions = ["geojson"]
+mime = ["application/geo+json", "application/vnd.geo+json"]
+uti = "org.geojson.geojson"
+uti_conforms_to = ["public.json"]
+
+[app.links]
+schemes = ["geo"]
+
 [[app]]
 package = "AzPaint"
 dir = "examples/azul-paint"
