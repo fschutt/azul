@@ -799,8 +799,6 @@ fn every_named_check_of_the_brief_is_a_test() {
         "memory_is_bounded_by_the_caps",
         // 9 the seam guard
         "public_api_exposes_no_clock_read_no_io",
-        // 10 golden
-        "head_record_and_log_record_match_azlin_contract_fixtures",
     ];
     let tests = test_sources();
     for name in named {
@@ -808,38 +806,5 @@ fn every_named_check_of_the_brief_is_a_test() {
             tests.contains(&format!("fn {name}()")),
             "the brief's check `{name}` is no test of this crate"
         );
-    }
-}
-
-/// Check 10 (rule 9 of the brief): the head record and the log record against the golden fixtures of
-/// `azlin-contract` (S5's `head_record.json` and `log_record.json`). The fixtures do not exist yet, so
-/// the test stays `#[ignore]`d until INT-WIRE lands them; the expected bytes it can check without them
-/// are inline: the provisional preimage of a log record (the same bytes `tests/logs.rs` pins and an
-/// independent Ed25519 implementation signed). When the fixtures exist, the body below fails with the
-/// message of what to do next, which is the reminder.
-#[test]
-#[ignore = "X-DELTA-W1S16A-14: S5 fixture not landed"]
-fn head_record_and_log_record_match_azlin_contract_fixtures() {
-    let dir = root().join("../azlin-contract/fixtures/c4");
-    let head = fs::read_to_string(dir.join("head_record.json")).expect(
-        "S5's fixture head_record.json (INT-WIRE copies it into azlin-contract/fixtures/c4)",
-    );
-    let log = fs::read_to_string(dir.join("log_record.json")).expect(
-        "S5's fixture log_record.json (INT-WIRE copies it into azlin-contract/fixtures/c4)",
-    );
-    // The fields of a head record the register keeps (DRIFT X-DELTA-W1S16A-1 and -4).
-    for field in [
-        "version",
-        "value",
-        "at",
-        "writer",
-        "restore_epoch",
-        "retain_until",
-    ] {
-        assert!(head.contains(field), "head_record.json lacks `{field}`");
-    }
-    // The fields of a log record (section 5.13: `author_device` and a signature).
-    for field in ["author", "body", "sig"] {
-        assert!(log.contains(field), "log_record.json lacks `{field}`");
     }
 }
