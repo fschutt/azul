@@ -21,21 +21,48 @@
         ".box  { width: 60px; height: 40px; background: blue; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-
-    { "op": "assert_exists", "selector": "#root" },
-
-    { "op": "get_dom" },
-    { "op": "assert_response", "type": "dom" },
-    { "op": "assert_response", "contains": "GET_DOM_BEFORE" },
-    { "op": "assert_response", "contains": "\"children\"" },
-
-    { "op": "assert_dom", "min_node_count": 4 },
-    { "op": "assert_dom", "contains": "GET_DOM_BEFORE" },
-    { "op": "assert_dom", "contains": "root" },
-    { "op": "assert_dom", "contains": "box" },
-
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "get_dom"
+    },
+    {
+      "op": "assert_response",
+      "type": "dom"
+    },
+    {
+      "op": "assert_response",
+      "contains": "GET_DOM_BEFORE"
+    },
+    {
+      "op": "assert_response",
+      "contains": "\"children\""
+    },
+    {
+      "op": "assert_dom",
+      "min_node_count": 4
+    },
+    {
+      "op": "assert_dom",
+      "contains": "GET_DOM_BEFORE"
+    },
+    {
+      "op": "assert_dom",
+      "contains": "root"
+    },
+    {
+      "op": "assert_dom",
+      "contains": "box"
+    },
     {
       "op": "mount",
       "html": [
@@ -51,17 +78,43 @@
         ".card  { width: 50px; height: 30px; background: orange; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 200 },
-
-    { "op": "assert_exists", "selector": "#root2" },
-    { "op": "get_dom" },
-    { "op": "assert_response", "type": "dom" },
-    { "op": "assert_response", "contains": "GET_DOM_AFTER" },
-
-    { "op": "assert_dom", "contains": "GET_DOM_AFTER" },
-    { "op": "assert_dom", "not_contains": "GET_DOM_BEFORE" },
-    { "op": "assert_dom", "contains": "card" },
-    { "op": "assert_dom", "min_node_count": 5 }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 200
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root2"
+    },
+    {
+      "op": "get_dom"
+    },
+    {
+      "op": "assert_response",
+      "type": "dom"
+    },
+    {
+      "op": "assert_response",
+      "contains": "GET_DOM_AFTER"
+    },
+    {
+      "op": "assert_dom",
+      "contains": "GET_DOM_AFTER"
+    },
+    {
+      "op": "assert_dom",
+      "not_contains": "GET_DOM_BEFORE"
+    },
+    {
+      "op": "assert_dom",
+      "contains": "card"
+    },
+    {
+      "op": "assert_dom",
+      "min_node_count": 5
+    }
   ]
 }

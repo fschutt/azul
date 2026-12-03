@@ -576,7 +576,7 @@ impl GenerationTargets {
         )?;
 
         // 33. COBOL (GnuCOBOL) bindings — universal-framework showcase.
-        println!("[33/35] Generating COBOL bindings...");
+        println!("[33/35] Generating cobol bindings...");
         Self::write_string(
             super::lang_cobol::generate(ir, &CodegenConfig::c_header())?,
             &codegen_dir.join("azul.cpy"),

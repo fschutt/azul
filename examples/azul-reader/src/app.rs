@@ -132,6 +132,10 @@ pub struct AppState {
     pub area: Option<(f32, f32)>,
     /// The marker that finds the reading area's node.
     pub area_marker: AzString,
+    /// The marker of the first live column of the view (the node whose height on screen is compared with the pagination's: [`crate::position::column_report`]).
+    pub column_marker: AzString,
+    /// The layout key whose column heights were last reported (`AZREADER_COLUMN`: once per layout).
+    pub column_reported: Option<String>,
     /// The image-cache names the open chapter registered (removed when it goes).
     pub registered_images: Vec<String>,
     /// The window is in the dark mode (from the last layout).
@@ -192,6 +196,8 @@ impl AppState {
             window: (1180.0, 820.0),
             area: None,
             area_marker: azul::uuid::Uuid::short(),
+            column_marker: azul::uuid::Uuid::short(),
+            column_reported: None,
             registered_images: Vec::new(),
             dark: false,
             flora: false,

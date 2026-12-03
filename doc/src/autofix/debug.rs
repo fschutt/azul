@@ -183,7 +183,7 @@ pub fn debug_type_in_index(index: &TypeIndex, type_name: &str) {
             }
         }
         None => {
-            println!("  NOT FOUND in index");
+            println!("  not found in index");
 
             // Try to find similar names
             let similar: Vec<_> = index
@@ -250,14 +250,14 @@ pub fn debug_api_type(index: &TypeIndex, api_data: &ApiData, type_name: &str) {
                 // Check if paths match
                 if let Some(def) = index.resolve(type_name, None) {
                     if api_path != def.full_path {
-                        println!("\n  PATH MISMATCH:");
+                        println!("\n  PATH mismatch:");
                         println!("    api.json:  {}", api_path);
                         println!("    workspace: {}", def.full_path);
                     } else {
                         println!("\n  Paths match: OK");
                     }
                 } else {
-                    println!("\n  TYPE NOT FOUND IN WORKSPACE - should generate REMOVAL patch");
+                    println!("\n  type not found in workspace - should generate removal patch");
                 }
 
                 return;
@@ -265,7 +265,7 @@ pub fn debug_api_type(index: &TypeIndex, api_data: &ApiData, type_name: &str) {
         }
     }
 
-    println!("  NOT FOUND in api.json");
+    println!("  not found in api.json");
 }
 
 /// Debug: Parse a specific file and show extracted types
@@ -326,7 +326,7 @@ pub fn debug_parse_file(file_path: &Path) -> Result<()> {
         println!("  - {}", t);
     }
 
-    println!("\nUse imports ({}) - SHOULD BE SKIPPED:", use_imports.len());
+    println!("\nUse imports ({}) - should be skipped:", use_imports.len());
     for u in use_imports.iter().take(10) {
         println!("  - {}", u);
     }
@@ -797,7 +797,7 @@ pub fn analyze_ffi_difficulty(api_data: &ApiData) {
     // Print results
     if let Some(impossible) = by_difficulty.get(&FfiDifficulty::Impossible) {
         println!(
-            "🚫 IMPOSSIBLE ({} types) - Requires complete redesign:",
+            "🚫 impossible ({} types) - Requires complete redesign:",
             impossible.len()
         );
         for (path, name, _, fields) in impossible.iter().take(20) {
@@ -814,7 +814,7 @@ pub fn analyze_ffi_difficulty(api_data: &ApiData) {
 
     if let Some(very_hard) = by_difficulty.get(&FfiDifficulty::VeryHard) {
         println!(
-            "⛔ VERY HARD ({} types) - Contains BTreeMap/HashMap/Arc:",
+            "⛔ very hard ({} types) - Contains BTreeMap/HashMap/Arc:",
             very_hard.len()
         );
         for (path, name, _, fields) in very_hard.iter().take(30) {
@@ -836,7 +836,7 @@ pub fn analyze_ffi_difficulty(api_data: &ApiData) {
 
     if let Some(hard) = by_difficulty.get(&FfiDifficulty::Hard) {
         println!(
-            "⚠️  HARD ({} types) - Contains Vec/String (needs wrapper):",
+            "⚠️  hard ({} types) - Contains Vec/String (needs wrapper):",
             hard.len()
         );
         for (path, _, _, _) in hard.iter().take(20) {
@@ -1318,7 +1318,7 @@ pub fn analyze_function_dependencies(api_data: &ApiData) {
 
     // Print report
     println!("═══════════════════════════════════════════════════════════════════════════════");
-    println!("                    TRULY DIFFICULT TYPES (BTreeMap/HashMap/Arc)");
+    println!("                    truly difficult types (BTreeMap/HashMap/Arc)");
     println!("═══════════════════════════════════════════════════════════════════════════════\n");
 
     if by_problem_type.is_empty() {
@@ -1368,7 +1368,7 @@ pub fn analyze_function_dependencies(api_data: &ApiData) {
 
     // Now show FUNCTIONS ranked by how many problems they have
     println!("═══════════════════════════════════════════════════════════════════════════════");
-    println!("                    FUNCTIONS RANKED BY PROBLEM COUNT");
+    println!("                    functions ranked by problem count");
     println!("═══════════════════════════════════════════════════════════════════════════════\n");
 
     let mut sorted_functions: Vec<_> = function_problems.iter().collect();
@@ -1400,7 +1400,7 @@ pub fn analyze_function_dependencies(api_data: &ApiData) {
 
     // Summary
     println!("\n═══════════════════════════════════════════════════════════════════════════════");
-    println!("                                  SUMMARY");
+    println!("                                  summary");
     println!("═══════════════════════════════════════════════════════════════════════════════\n");
 
     let internal_count = by_problem_type
@@ -1439,7 +1439,7 @@ pub fn analyze_function_dependencies(api_data: &ApiData) {
         }
 
         println!();
-        println!("RECOMMENDATIONS:");
+        println!("recommendations:");
         println!(
             "  1. Remove internal-only types (🔒) from api.json - they contain BTreeMap/HashMap"
         );

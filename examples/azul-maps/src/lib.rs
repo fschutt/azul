@@ -120,6 +120,7 @@ use azul::{
         ColorU, CssProperty, CssPropertyWithConditions, DarkLightMode, LayoutMaxWidth, LayoutWidth, PixelValue,
         SystemColorRef,
     },
+    dialog::{OpenedKind, ShareStatus},
     dom::{DomId, GeolocationProbeConfig, VirtualKeyCode},
     misc::{Capability, PermissionState, SettingsOpened},
     option::OptionString,
@@ -752,6 +753,20 @@ impl MapState {
         self.selected = self.selected.and_then(|i| i.checked_sub(extra));
         println!("AZMAPS_LIMIT pins {}", model::MAX_PINS);
         self.toast = (t_args("azmaps-pins-capped", &[("max", Arg::from(model::MAX_PINS as i64))]), TOAST_TICKS);
+    }
+
+    /// A search for `text` starts at the next tick, as if it had just been typed into the destination field (a chip's query, a name a link or
+    /// a text sent to the app asks for): the place and the selection go, the sheet comes up to half.
+    fn search_text(&mut self, text: &str) {
+        self.flow.clear();
+        self.selected = None;
+        self.travel.to = text.to_string();
+        self.travel.to_pick = None;
+        self.suggestions = None;
+        self.suggestions_closed = None;
+        // The search starts at the next tick: the text counts as typed a while ago.
+        self.typed = Some((End::To, rested()));
+        self.sheet = SheetDetent::Half;
     }
 
     /// The search's text and results go, and the place with its pin: the search field's clear key.
@@ -2501,6 +2516,8 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
         return Update::DoNothing;
     };
     kit::on_window_created(&kit_ref, &mut info);
+    // What the system asks AzMaps to open ("Open with", a geo: link): ONE handler, whichever the platform
+    info.set_open_handler(app.clone(), on_open);
     info.add_timer(
         TimerId::unique(),
         Timer::create(app.clone(), tick, info.get_system_time_fn())
@@ -2510,6 +2527,76 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     lists_ui::load(&app, &mut info);
     drive_ui::start_source(&app, &mut info);
     Update::DoNothing
+}
+
+/// How far in the map goes to a place a link or a text names: a street.
+const OPENED_PLACE_ZOOM: f32 = 15.0;
+
+/// The reason the system's share sheet did not come up, or `None` when it did (the status is never silent).
+pub(crate) fn share_refusal(status: &ShareStatus) -> Option<String> {
+    match status {
+        ShareStatus::Shown => None,
+        ShareStatus::Unsupported(why) | ShareStatus::Failed(why) | ShareStatus::Refused(why) => Some(why.as_str().to_string()),
+    }
+}
+
+/// What the system asks AzMaps to open: a place file ("Open with": GPX, KML, KMZ, GeoJSON), a `geo:` link, a text sent to the app. Each item is
+/// one [`model::Opened`]: a place opens its card and the map goes there, a name is searched, a file is imported into the saved lists (its
+/// working copy, within the size cap), and what is none of these is said in a notice, never dropped silently.
+extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(request) = info.get_open_request().into_option() else {
+        return Update::DoNothing;
+    };
+    println!("AZMAPS_OPEN request {} item(s), launched_app {}", request.items.as_ref().len(), request.launched_app);
+    let mut update = Update::DoNothing;
+    for item in request.items.as_ref() {
+        let kind = match item.kind {
+            OpenedKind::File => model::OpenKind::File,
+            OpenedKind::Url => model::OpenKind::Url,
+            OpenedKind::Text => model::OpenKind::Text,
+        };
+        // A file the engine could not copy says why: its words are the notice.
+        let copy_failed = item.error.clone().into_option().map(|why| why.as_str().to_string());
+        let opened = match (kind, copy_failed) {
+            (model::OpenKind::File, Some(why)) => {
+                println!("AZMAPS_OPEN refused {why}");
+                update = with_map(&mut data, |s| s.toast = (why, TOAST_TICKS));
+                continue;
+            }
+            _ => model::opened_as(kind, item.text.as_str(), item.path.clone().into_option().as_ref().map(|p| p.as_str())),
+        };
+        update = open_one(&mut data, &mut info, opened);
+    }
+    update
+}
+
+/// One item of an open request, done.
+fn open_one(data: &mut RefAny, info: &mut CallbackInfo, opened: model::Opened) -> Update {
+    match opened {
+        model::Opened::Place { at, label } => with_map(data, |s| {
+            println!("AZMAPS_OPEN place {:.5} {:.5}", at.0, at.1);
+            s.open_place(PlaceCard { name: label.unwrap_or_default(), kind: "", at, pin: None });
+            s.show_place_at(at, OPENED_PLACE_ZOOM);
+        }),
+        model::Opened::Search(name) => {
+            let update = with_map(data, |s| {
+                println!("AZMAPS_OPEN search {name}");
+                s.search_text(&name);
+            });
+            adopt_field_texts(info);
+            update
+        }
+        model::Opened::File(path) => {
+            println!("AZMAPS_OPEN file {path}");
+            lists_ui::import_from(data, info, Some(PathBuf::from(path)), None);
+            Update::RefreshDom
+        }
+        model::Opened::Refused(why) => with_map(data, |s| {
+            println!("AZMAPS_OPEN refused {why:?}");
+            let max = Arg::from(geocode::MAX_QUERY_CHARS as i64);
+            s.toast = (t_args(why.key(), &[("max", max)]), TOAST_TICKS);
+        }),
+    }
 }
 
 // ==== Entry ====

@@ -211,7 +211,7 @@ pub fn run_reftests(config: RunRefTestsConfig) -> anyhow::Result<ReftestOutcome>
     if !is_chrome_installed {
         eprintln!("ERROR: Chrome not found. Tests will not be run.");
         eprintln!(
-            "Please ensure Chrome is installed or set the CHROME environment variable to the \
+            "Please ensure Chrome is installed or set the chrome environment variable to the \
              correct path."
         );
 
@@ -630,7 +630,7 @@ pub fn run_single_reftest_headless(
 
     let chrome_path = get_chrome_path(settings);
     if get_chrome_version(&chrome_path).contains("Unknown") {
-        return Err(anyhow::anyhow!("Chrome not found. Set CHROME env var."));
+        return Err(anyhow::anyhow!("Chrome not found. Set chrome env var."));
     }
 
     // Use unified pipeline (shared font cache + persistent CDP)

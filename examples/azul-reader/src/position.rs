@@ -119,6 +119,18 @@ impl PageMap {
         self.total
     }
 
+    /// The line a run prints (`AZREADER_COLUMN`) about the column that is on screen: its height there beside the height the pagination laid it out at, and
+    /// the difference. The pagination breaks the pages from ITS layout of the column and the screen clips each page from its own: when the two differ, a page
+    /// ends in the middle of a line or leaves room under it.
+    #[must_use]
+    pub fn column_report(&self, screen_height: f32) -> String {
+        format!(
+            "screen={screen_height:.1} pagination={:.1} delta={:.1}",
+            self.total,
+            screen_height - self.total
+        )
+    }
+
     /// Where each page starts and how tall it is, as `top:height` in px with one decimal, the pages joined by `;`: the line a run prints
     /// (`AZREADER_SPANS`) so that the pagination's idea of a page can be set beside what the screen drew.
     #[must_use]

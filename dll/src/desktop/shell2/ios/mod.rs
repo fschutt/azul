@@ -975,7 +975,7 @@ extern "C" fn layout_subviews(this: &Object, _cmd: Sel) {
                 insets.right,
             );
             let changed = after != lw.safe_area_insets;
-            lw.safe_area_insets = after;
+            lw.set_safe_area_insets(after, azul_core::task::Instant::now(), false);
             changed
         });
         // Recompute display cutout / corner / system-bar features; changes require relayout.
@@ -3074,11 +3074,13 @@ extern "C" fn ui_keyboard_frame_changed(this: &Object, _cmd: Sel, notification: 
     if let Some(lw) = window.common.layout_window.as_mut() {
         let previous = lw.safe_area_insets.keyboard;
         // Store `None` (not `Some(0)`) when uncovered so callers can distinguish absent keyboards.
-        lw.safe_area_insets.keyboard =
-            crate::desktop::shell2::common::ios_logic::keyboard_inset(covered);
-        if previous == lw.safe_area_insets.keyboard {
+        let mut after = lw.safe_area_insets;
+        after.keyboard = crate::desktop::shell2::common::ios_logic::keyboard_inset(covered);
+        if previous == after.keyboard {
             return;
         }
+        // The one writer of the insets: it also scrolls the focused field above a keyboard that comes up.
+        lw.set_safe_area_insets(after, azul_core::task::Instant::now(), true);
         log_debug!(
             LogCategory::Input,
             "[iOS] keyboard inset -> {:?}",

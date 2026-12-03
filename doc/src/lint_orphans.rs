@@ -259,7 +259,7 @@ mod tests {
     fn the_general_lint_stays_small_enough_to_read() {
         let found = unreferenced_public_fns(&root());
         for o in &found {
-            println!("  UNREFERENCED {}:{} {}", o.file, o.line, o.symbol);
+            println!("  unreferenced {}:{} {}", o.file, o.line, o.symbol);
         }
         assert!(
             found.is_empty(),

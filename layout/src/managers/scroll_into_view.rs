@@ -74,6 +74,19 @@ struct ScrollableAncestor {
     target_lift: LogicalPosition,
     /// The visible rect of the scroll container (content area)
     visible_rect: LogicalRect,
+    /// The scrollport's own top edge and height, in the static layout space of its dom
+    /// (what `visible_rect` is before the container's own scroll offset is added): where the
+    /// container stands on the screen, which the keyboard's top edge is compared with.
+    scrollport_top: f32,
+    scrollport_height: f32,
+    /// How far this container is scrolled NOW: its content is shown that much to the left and up of where
+    /// layout put it, so the next container out sees the target that much to the left and up as well, and a
+    /// container inside it stands that much higher on the screen.
+    offset: LogicalPosition,
+    /// Whether [`Self::offset`] is part of `target_lift` already: this is the host of the `VirtualView` the walk came out of, and the lift
+    /// is where the view's content is DRAWN in it (the content's place less the host's scroll). The containers outside the host see the
+    /// target there, so the host's scroll must not take it out of place a second time.
+    offset_in_lift: bool,
     /// Whether horizontal scroll is enabled
     scroll_x: bool,
     /// Whether vertical scroll is enabled
@@ -141,22 +154,46 @@ pub(crate) fn scroll_rect_into_view(
     // Transform target_rect relative to each scroll container and calculate deltas
     let mut current_rect = target_rect;
 
-    for ancestor in scroll_ancestors {
+    // The keyboard covers the window below `keyboard_top`: a reveal aims at the part of each container that lies above it.
+    // Where each container's viewport starts on the window is told before the walk moves any of them: it goes from the
+    // innermost out, so the boxes outside a container have not scrolled yet when it is measured.
+    let keyboard_top = scroll_manager.covered_below();
+    let viewport_tops: Vec<Option<f32>> = (0..scroll_ancestors.len())
+        .map(|i| viewport_top_on_window(&scroll_ancestors, i, hop))
+        .collect();
+
+    for (index, ancestor) in scroll_ancestors.into_iter().enumerate() {
         // Express the target in THIS ancestor's dom before comparing. Zero
         // within one dom; non-zero once the walk has left a nested one.
         let mut compare_rect = current_rect;
         compare_rect.origin.x += ancestor.target_lift.x;
         compare_rect.origin.y += ancestor.target_lift.y;
 
+        // The part of the container that the keyboard does not cover: a reveal aims at that.
+        let visible_rect = viewport_tops[index].map_or(ancestor.visible_rect, |top| {
+            visible_rect_above_the_keyboard(ancestor.visible_rect, top, ancestor.scrollport_height, keyboard_top)
+        });
+
         // Calculate the scroll delta based on options
         let delta = calculate_scroll_delta(
             compare_rect,
-            ancestor.visible_rect,
+            visible_rect,
             options.block,
             options.inline_axis,
             ancestor.scroll_x,
             ancestor.scroll_y,
         );
+
+        // The target as the NEXT container out sees it: this container's content is shown `offset` to the left
+        // and up of where layout put it (a strip that is already scrolled to its far pills shows them near its
+        // own start), and moves by the delta applied below. Only the delta was subtracted before, so a click on a
+        // pill of a strip that had been scrolled before scrolled the PAGE to reveal a pill the strip already
+        // showed (the iPhone SE: the page went to its end, 215 pt, and the pill left the window).
+        let mut moved = if ancestor.offset_in_lift {
+            LogicalPosition::zero()
+        } else {
+            ancestor.offset
+        };
 
         // Only add adjustment if there's actual scrolling to do
         if delta.x.abs() > SCROLL_DELTA_THRESHOLD || delta.y.abs() > SCROLL_DELTA_THRESHOLD {
@@ -185,10 +222,13 @@ pub(crate) fn scroll_rect_into_view(
                 behavior,
             });
 
-            // Adjust current_rect for next iteration (relative to new scroll position)
-            current_rect.origin.x -= delta.x;
-            current_rect.origin.y -= delta.y;
+            moved.x += delta.x;
+            moved.y += delta.y;
         }
+
+        // Adjust current_rect for the next iteration (relative to this container's scroll position)
+        current_rect.origin.x -= moved.x;
+        current_rect.origin.y -= moved.y;
     }
 
     adjustments
@@ -335,6 +375,7 @@ fn find_scrollable_ancestors(
                 check_if_scrollable(current_dom, candidate, layout_result, scroll_manager)
             {
                 ancestor.target_lift = lift;
+                ancestor.offset_in_lift = host == Some(candidate);
                 ancestors.push(ancestor);
             }
         }
@@ -449,9 +490,64 @@ fn check_if_scrollable(
         // boundaries were crossed to reach this ancestor.
         target_lift: LogicalPosition::zero(),
         visible_rect,
+        scrollport_top: scroll_state.container_rect.origin.y,
+        scrollport_height: scroll_state.container_rect.size.height,
+        offset: scroll_state.current_offset,
+        // Filled in by the walk, together with the lift.
+        offset_in_lift: false,
         scroll_x: scroll_x && has_overflow_x,
         scroll_y: scroll_y && has_overflow_y,
     })
+}
+
+/// Where the viewport of `ancestors[i]` starts on the window (logical px); `None` when that cannot be told.
+///
+/// Its scrollport's place in its own dom, less the scroll of the boxes outside it in that dom, lifted to the window through the
+/// `VirtualView` its dom is mounted in (the host's place and content offset, less the scroll of the window's own boxes outside the
+/// host: the host's own scroll is in its content offset already). A view inside a view is not lifted: `None`, and the container is
+/// not cut.
+fn viewport_top_on_window(ancestors: &[ScrollableAncestor], i: usize, hop: NestedDomHop<'_>) -> Option<f32> {
+    let this = &ancestors[i];
+    let outside = &ancestors[i + 1..];
+    let scrolled_in_dom: f32 = outside.iter().filter(|o| o.dom_id == this.dom_id).map(|o| o.offset.y).sum();
+    let top = this.scrollport_top - scrolled_in_dom;
+    if this.dom_id == DomId::ROOT_ID {
+        return Some(top);
+    }
+    let (parent, _host, offset) = hop(this.dom_id)?;
+    if parent != DomId::ROOT_ID {
+        return None;
+    }
+    let scrolled_in_window: f32 = outside
+        .iter()
+        .filter(|o| o.dom_id == DomId::ROOT_ID && !o.offset_in_lift)
+        .map(|o| o.offset.y)
+        .sum();
+    Some(top + offset.y - scrolled_in_window)
+}
+
+/// The part of a container's visible rect that the on-screen keyboard does not cover.
+///
+/// The container's viewport starts at `viewport_top` on the window and is `viewport_height` high; `keyboard_top` is the window-space y
+/// of the keyboard's top edge (`None` while no keyboard is up). The rect loses the height of the viewport that lies below the
+/// keyboard's top edge, never more than all but a pixel of it: a keyboard higher than the container leaves it something to aim at.
+#[must_use]
+pub(crate) const fn visible_rect_above_the_keyboard(
+    visible: LogicalRect,
+    viewport_top: f32,
+    viewport_height: f32,
+    keyboard_top: Option<f32>,
+) -> LogicalRect {
+    let mut visible = visible;
+    let Some(keyboard_top) = keyboard_top else {
+        return visible;
+    };
+    let viewport_bottom = viewport_top + viewport_height;
+    if keyboard_top < viewport_bottom {
+        let covered = viewport_bottom - keyboard_top.max(viewport_top);
+        visible.size.height = (visible.size.height - covered).max(1.0);
+    }
+    visible
 }
 
 /// Calculate the scroll delta needed to bring target into view within container
@@ -634,6 +730,10 @@ fn get_node_rect(
 
     Some(LogicalRect::new(position, size))
 }
+
+#[cfg(test)]
+#[path = "scroll_into_view_keyboard_test.rs"]
+mod scroll_into_view_keyboard_test;
 
 #[cfg(test)]
 mod autotest_generated {
@@ -2025,6 +2125,67 @@ mod autotest_generated {
         let outer_offset = sm.get_current_offset(dom_id(0), nid(OUTER)).unwrap();
         assert!(close(inner_offset.y, 500.0), "{inner_offset:?}");
         assert!(close(outer_offset.y, 400.0), "{outer_offset:?}");
+    }
+
+    /// The iPhone SE (2 Dec 2026, QA run 46141904523): a strip of twelve pills in a 291 pt row, already scrolled so that the pill
+    /// "Review" is on show, inside a page that is wider than its 375 pt window. A click reveals its target first
+    /// (`reveal_click_target`): the strip needs nothing, and the page must need nothing either, because the pill shows at
+    /// 927 - 650 = 277 pt, inside the window. The page was scrolled to its end instead (the pill's UNscrolled x, 927, was compared with the window).
+    #[test]
+    fn a_target_the_scrolled_inner_container_already_shows_does_not_scroll_the_outer_one() {
+        let lrs = window(layout_result(chain_dom(SCROLL_CSS)));
+        let mut sm = ScrollManager::new();
+        register(&mut sm, INNER, rect(42.0, 0.0, 291.0, 48.0), size(1149.0, 48.0));
+        register(&mut sm, OUTER, rect(0.0, 0.0, 375.0, 600.0), size(590.0, 600.0));
+        apply_scroll_adjustment(&mut sm, dom_id(0), nid(INNER), pos(650.0, 0.0), ScrollIntoViewBehavior::Instant, now());
+
+        let adjustments = scroll_rect_into_view(
+            rect(927.0, 10.0, 52.0, 30.0),
+            dom_id(0),
+            nid(TARGET),
+            &lrs,
+            &mut sm,
+            opts(
+                ScrollLogicalPosition::Nearest,
+                ScrollLogicalPosition::Nearest,
+                ScrollIntoViewBehavior::Instant,
+            ),
+            now(),
+            &no_hop,
+        );
+
+        assert!(adjustments.is_empty(), "nothing has to move: {adjustments:?}");
+        let outer_offset = sm.get_current_offset(dom_id(0), nid(OUTER)).unwrap_or_default();
+        assert!(close(outer_offset.x, 0.0) && close(outer_offset.y, 0.0), "the page stays: {outer_offset:?}");
+    }
+
+    /// The same strip NOT yet scrolled: the strip moves to show the pill and the page needs nothing (the case that always worked).
+    #[test]
+    fn a_target_far_along_an_unscrolled_inner_container_scrolls_only_that_container() {
+        let lrs = window(layout_result(chain_dom(SCROLL_CSS)));
+        let mut sm = ScrollManager::new();
+        register(&mut sm, INNER, rect(42.0, 0.0, 291.0, 48.0), size(1149.0, 48.0));
+        register(&mut sm, OUTER, rect(0.0, 0.0, 375.0, 600.0), size(590.0, 600.0));
+
+        let adjustments = scroll_rect_into_view(
+            rect(927.0, 10.0, 52.0, 30.0),
+            dom_id(0),
+            nid(TARGET),
+            &lrs,
+            &mut sm,
+            opts(
+                ScrollLogicalPosition::Center,
+                ScrollLogicalPosition::Center,
+                ScrollIntoViewBehavior::Instant,
+            ),
+            now(),
+            &no_hop,
+        );
+
+        assert_eq!(adjustments.len(), 1, "{adjustments:?}");
+        assert_eq!(adjustments[0].scroll_container_node_id, nid(INNER));
+        // centred: the pill's middle (953) is put at the strip's middle (42 + 145.5 = 187.5): 953 - 187.5 = 765.5
+        assert!(close(adjustments[0].delta.x, 765.5), "{:?}", adjustments[0]);
     }
 
     // ==================================================================

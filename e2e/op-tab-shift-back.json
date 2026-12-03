@@ -22,25 +22,76 @@
         ".item { width: 120px; height: 30px; background: silver; font-family: \"Azul Mock Mono\"; font-size: 20px; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 200 },
-
-    { "op": "assert_exists", "selector": "#f2" },
-
-    { "op": "key_down", "key": "tab" },
-    { "op": "key_up", "key": "tab" },
-    { "op": "wait", "ms": 100 },
-    { "op": "key_down", "key": "tab" },
-    { "op": "key_up", "key": "tab" },
-    { "op": "wait", "ms": 100 },
-    { "op": "get_focus_state" },
-    { "op": "assert_response", "contains": "f2" },
-
-    { "op": "key_down", "key": "tab", "modifiers": { "shift": true } },
-    { "op": "key_up", "key": "tab", "modifiers": { "shift": true } },
-    { "op": "wait", "ms": 100 },
-    { "op": "get_focus_state" },
-    { "op": "assert_response", "type": "focus_state" },
-    { "op": "assert_response", "contains": "f1" }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 200
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#f2"
+    },
+    {
+      "op": "key_down",
+      "key": "tab"
+    },
+    {
+      "op": "key_up",
+      "key": "tab"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "key_down",
+      "key": "tab"
+    },
+    {
+      "op": "key_up",
+      "key": "tab"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "f2"
+    },
+    {
+      "op": "key_down",
+      "key": "tab",
+      "modifiers": {
+        "shift": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "tab",
+      "modifiers": {
+        "shift": true
+      }
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "focus_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "f1"
+    }
   ]
 }

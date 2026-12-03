@@ -22,9 +22,12 @@
         "#card { flex-grow: 1; height: 100%; background: #e8484f; animation: move 500ms ease-out; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "take_screenshot" },
-
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "take_screenshot"
+    },
     {
       "op": "mount",
       "html": [
@@ -39,36 +42,93 @@
         "#card { flex-grow: 1; height: 100%; background: #e8484f; animation: move 500ms ease-out; }"
       ]
     },
-    { "op": "wait_frame" },
-
-    { "op": "get_animations" },
-    { "op": "assert_response", "type": "animations", "contains": "\"finished\":false" },
-    { "op": "take_screenshot" },
-
-    { "op": "tick_animations", "dt_micros": 16666, "steps": 2 },
-    { "op": "wait_frame" },
-    { "op": "take_screenshot" },
-
-    { "op": "tick_animations", "dt_micros": 16666, "steps": 2 },
-    { "op": "wait_frame" },
-    { "op": "take_screenshot" },
-
-    { "op": "tick_animations", "dt_micros": 16666, "steps": 4 },
-    { "op": "wait_frame" },
-    { "op": "take_screenshot" },
-
-    { "op": "tick_animations", "dt_micros": 16666, "steps": 8 },
-    { "op": "wait_frame" },
-    { "op": "take_screenshot" },
-
-    { "op": "tick_animations", "dt_micros": 16666, "steps": 200 },
-    { "op": "wait_frame" },
-    { "op": "take_screenshot" },
-
-    { "op": "get_animations" },
-    { "op": "assert_response", "type": "animations", "contains": "\"active\":0" },
-    { "op": "assert_exists", "selector": "#card" },
-    { "op": "assert_not_exists", "selector": "#sidebar" },
-    { "op": "assert_manager_invariants" }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_animations"
+    },
+    {
+      "op": "assert_response",
+      "type": "animations",
+      "contains": "\"finished\":false"
+    },
+    {
+      "op": "take_screenshot"
+    },
+    {
+      "op": "tick_animations",
+      "dt_micros": 16666,
+      "steps": 2
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "take_screenshot"
+    },
+    {
+      "op": "tick_animations",
+      "dt_micros": 16666,
+      "steps": 2
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "take_screenshot"
+    },
+    {
+      "op": "tick_animations",
+      "dt_micros": 16666,
+      "steps": 4
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "take_screenshot"
+    },
+    {
+      "op": "tick_animations",
+      "dt_micros": 16666,
+      "steps": 8
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "take_screenshot"
+    },
+    {
+      "op": "tick_animations",
+      "dt_micros": 16666,
+      "steps": 200
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "take_screenshot"
+    },
+    {
+      "op": "get_animations"
+    },
+    {
+      "op": "assert_response",
+      "type": "animations",
+      "contains": "\"active\":0"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#card"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#sidebar"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
   ]
 }

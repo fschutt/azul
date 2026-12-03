@@ -21,14 +21,35 @@
         "#root { display: flex; flex-direction: column; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 200 },
-
-    { "op": "get_accessibility_tree" },
-    { "op": "assert_response", "contains": "\"role\":\"Window\"" },
-    { "op": "assert_response", "contains": "\"name\":\"Search\"" },
-    { "op": "assert_response", "contains": "\"name\":\"Save\"" },
-    { "op": "assert_response", "contains": "\"role\":\"Heading\"" },
-    { "op": "assert_response", "contains": "\"focus\":0" }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 200
+    },
+    {
+      "op": "get_accessibility_tree"
+    },
+    {
+      "op": "assert_response",
+      "contains": "\"role\":\"Window\""
+    },
+    {
+      "op": "assert_response",
+      "contains": "\"name\":\"Search\""
+    },
+    {
+      "op": "assert_response",
+      "contains": "\"name\":\"Save\""
+    },
+    {
+      "op": "assert_response",
+      "contains": "\"role\":\"Heading\""
+    },
+    {
+      "op": "assert_response",
+      "contains": "\"focus\":0"
+    }
   ]
 }

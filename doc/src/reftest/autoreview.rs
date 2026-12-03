@@ -1336,7 +1336,7 @@ fn dispatch_review_agents(config: &AutoreviewConfig, only: &BTreeSet<PathBuf>) -
         );
         if kinds.logic() {
             println!(
-                "  NOT CHECKED: `idioms` / `everything` may change logic. Read the diff and run \
+                "  not checked: `idioms` / `everything` may change logic. Read the diff and run \
                  the tests before keeping any of it."
             );
         }
@@ -1348,7 +1348,7 @@ fn dispatch_review_agents(config: &AutoreviewConfig, only: &BTreeSet<PathBuf>) -
             .filter(|f| !changed_before.contains(f) && !accepted.contains(f))
             .collect();
         if !foreign.is_empty() {
-            println!("\nWARNING: these files changed during the run outside the checked files:");
+            println!("\nwarning: these files changed during the run outside the checked files:");
             for f in &foreign {
                 println!("  {}", f);
             }
@@ -1781,7 +1781,7 @@ fn run_process(config: AutoreviewConfig) -> Result<(), String> {
         println!("\n\nProcess complete!");
     } else {
         println!(
-            "\n\nProcess FAILED: {}",
+            "\n\nProcess failed: {}",
             result.error.as_deref().unwrap_or("unknown")
         );
         return Err("Process agent failed".into());
@@ -2522,7 +2522,7 @@ fn show_status(run: &Path, retry_failed: bool) -> Result<(), String> {
                 } else if ext == "failed" {
                     let c = fs::read_to_string(&p).unwrap_or_default();
                     let first = c.lines().next().unwrap_or("unknown");
-                    println!("  FAILED: {} — {}", name, first);
+                    println!("  failed: {} — {}", name, first);
                 }
             }
         }
@@ -2566,7 +2566,7 @@ fn preflight_checks(
             _ => return Err("claude CLI not found.".into()),
         }
     } else {
-        println!("  [SKIP] Agent checks skipped (--dry-run)");
+        println!("  [skip] Agent checks skipped (--dry-run)");
     }
 
     println!("  [OK] Working directory: {}", project_root.display());
@@ -2734,7 +2734,7 @@ fn run_summarize_highlevel(config: AutoreviewConfig) -> Result<(), String> {
                             &superplan,
                             &format!("- {}  _(from {})_", bullet, name),
                         )?;
-                        println!("  → RELEVANT: {}", bullet);
+                        println!("  → relevant: {}", bullet);
                         relevant += 1;
                     }
                     Some(HighlevelVerdict::Uncertain(bullet)) => {
@@ -2742,11 +2742,11 @@ fn run_summarize_highlevel(config: AutoreviewConfig) -> Result<(), String> {
                             &superplan,
                             &format!("- [UNCERTAIN] {}  _(from {})_", bullet, name),
                         )?;
-                        println!("  → UNCERTAIN: {}", bullet);
+                        println!("  → uncertain: {}", bullet);
                         uncertain += 1;
                     }
                     Some(HighlevelVerdict::Obsolete(reason)) => {
-                        println!("  → OBSOLETE: {}", reason);
+                        println!("  → obsolete: {}", reason);
                         obsolete += 1;
                     }
                     None => {
@@ -2760,7 +2760,7 @@ fn run_summarize_highlevel(config: AutoreviewConfig) -> Result<(), String> {
                                 name, name
                             ),
                         )?;
-                        println!("  → no VERDICT line parsed; recorded as UNCERTAIN");
+                        println!("  → no verdict line parsed; recorded as uncertain");
                         uncertain += 1;
                     }
                 }

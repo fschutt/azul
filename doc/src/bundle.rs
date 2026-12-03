@@ -914,7 +914,7 @@ fn bundle_macos(
         Some(p) => user_path(project_root, p),
         None => settings
             .home_dir()
-            .ok_or_else(|| anyhow::anyhow!("HOME is not set; pass --out <dir>"))?
+            .ok_or_else(|| anyhow::anyhow!("home is not set; pass --out <dir>"))?
             .join("Applications"),
     };
     if is_refused_location(&out_dir) {

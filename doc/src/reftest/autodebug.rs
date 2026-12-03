@@ -1683,7 +1683,7 @@ pub fn build_autodebug_prompt(test: &FailingTestData) -> String {
         if !dd.xhtml_source.is_empty() {
             writeln!(
                 prompt,
-                "### XHTML Source\n```xml\n{}\n```\n",
+                "### xhtml Source\n```xml\n{}\n```\n",
                 dd.xhtml_source
             )
             .unwrap();
@@ -2144,7 +2144,7 @@ fn preflight_checks(
             }
         }
     } else {
-        println!("  [SKIP] Agent checks skipped (--dry-run)");
+        println!("  [skip] Agent checks skipped (--dry-run)");
     }
 
     // Verify working directory
@@ -2340,7 +2340,7 @@ fn show_status(project_root: &Path, retry_failed: bool) -> Result<(), String> {
                 // Read first line of failure
                 let content = fs::read_to_string(entry).unwrap_or_default();
                 let first_line = content.lines().next().unwrap_or("unknown error");
-                println!("  FAILED: {} — {}", name, first_line);
+                println!("  failed: {} — {}", name, first_line);
             }
         }
     }

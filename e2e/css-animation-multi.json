@@ -22,7 +22,9 @@
         "#card { flex-grow: 1; height: 100%; background: #cc3333; }"
       ]
     },
-    { "op": "wait_frame" },
+    {
+      "op": "wait_frame"
+    },
     {
       "op": "mount",
       "html": [
@@ -38,29 +40,100 @@
         "#card { flex-grow: 1; height: 100%; background: #cc3333; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "get_animations" },
-    { "op": "assert_response", "type": "animations", "contains": "\"transitions\":2" },
-    { "op": "get_node_layout", "selector": "#sidebar" },
-    { "op": "assert_response", "type": "node_layout", "contains": "\"width\":200.0" },
-    { "op": "tick_animations", "dt_micros": 16666, "steps": 30 },
-    { "op": "wait_frame" },
-    { "op": "get_node_layout", "selector": "#sidebar" },
-    { "op": "assert_response", "type": "node_layout", "contains": "\"width\":120.0" },
-    { "op": "get_animations" },
-    { "op": "assert_response", "type": "animations", "contains": "\"transitions\":2" },
-    { "op": "tick_animations", "dt_micros": 16666, "steps": 36 },
-    { "op": "wait_frame" },
-    { "op": "get_animations" },
-    { "op": "assert_response", "type": "animations", "contains": "\"transitions\":1" },
-    { "op": "get_node_layout", "selector": "#sidebar" },
-    { "op": "assert_response", "type": "node_layout", "contains": "\"width\":40.0" },
-    { "op": "tick_animations", "dt_micros": 16666, "steps": 60 },
-    { "op": "wait_frame" },
-    { "op": "get_animations" },
-    { "op": "assert_response", "type": "animations", "contains": "\"transitions\":0" },
-    { "op": "assert_manager_invariants" },
-    { "op": "wait_frame" },
-    { "op": "assert_state_machines_idle" }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_animations"
+    },
+    {
+      "op": "assert_response",
+      "type": "animations",
+      "contains": "\"transitions\":2"
+    },
+    {
+      "op": "get_node_layout",
+      "selector": "#sidebar"
+    },
+    {
+      "op": "assert_response",
+      "type": "node_layout",
+      "contains": "\"width\":200.0"
+    },
+    {
+      "op": "tick_animations",
+      "dt_micros": 16666,
+      "steps": 30
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_layout",
+      "selector": "#sidebar"
+    },
+    {
+      "op": "assert_response",
+      "type": "node_layout",
+      "contains": "\"width\":120.0"
+    },
+    {
+      "op": "get_animations"
+    },
+    {
+      "op": "assert_response",
+      "type": "animations",
+      "contains": "\"transitions\":2"
+    },
+    {
+      "op": "tick_animations",
+      "dt_micros": 16666,
+      "steps": 36
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_animations"
+    },
+    {
+      "op": "assert_response",
+      "type": "animations",
+      "contains": "\"transitions\":1"
+    },
+    {
+      "op": "get_node_layout",
+      "selector": "#sidebar"
+    },
+    {
+      "op": "assert_response",
+      "type": "node_layout",
+      "contains": "\"width\":40.0"
+    },
+    {
+      "op": "tick_animations",
+      "dt_micros": 16666,
+      "steps": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_animations"
+    },
+    {
+      "op": "assert_response",
+      "type": "animations",
+      "contains": "\"transitions\":0"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
   ]
 }

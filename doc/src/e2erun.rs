@@ -26,7 +26,10 @@ use std::path::PathBuf;
 
 use anyhow::{bail, Context};
 use azul_layout::{
-    e2e::{load_e2e_tests, render_report, run_e2e_test_with_settings, E2eTest, E2eTestResult},
+    e2e::{
+        load_e2e_tests, render_report, run_e2e_test_with_settings, E2eStepResult, E2eTest,
+        E2eTestResult,
+    },
     settings::LayoutSettings,
 };
 use rayon::prelude::*;
@@ -165,9 +168,49 @@ pub fn run_tests_in_order(
     Ok(pool.install(|| {
         tests
             .par_iter()
-            .map(|test| run_e2e_test_with_settings(test, layout))
+            .map(|test| run_caught(test, layout))
             .collect::<Vec<_>>()
     }))
+}
+
+/// Run one scenario; an engine panic is that scenario's red result, not the
+/// end of the run. Only a build that unwinds can catch one: under the release
+/// profile's `panic = "abort"` the process still ends, so run a corpus that
+/// hunts for panics with `--profile e2e-unwind`.
+fn run_caught(test: &E2eTest, layout: &LayoutSettings) -> E2eTestResult {
+    let run = std::panic::AssertUnwindSafe(|| run_e2e_test_with_settings(test, layout));
+    match std::panic::catch_unwind(run) {
+        Ok(result) => result,
+        Err(payload) => {
+            let message = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "a panic with no message".to_string());
+            E2eTestResult {
+                name: test.name.clone(),
+                status: "fail".to_string(),
+                skip_reason: None,
+                duration_ms: 0,
+                step_count: test.steps.len(),
+                steps_passed: 0,
+                steps_failed: 1,
+                steps: vec![E2eStepResult {
+                    step_index: 0,
+                    op: "panic".to_string(),
+                    status: "fail".to_string(),
+                    duration_ms: 0,
+                    logs: Vec::new(),
+                    screenshot: None,
+                    error: Some(format!(
+                        "the engine panicked (its location is on stderr): {message}"
+                    )),
+                    response: None,
+                }],
+                final_screenshot: None,
+            }
+        }
+    }
 }
 
 /// Run `tests` in parallel on `jobs` threads (`None` = available parallelism)

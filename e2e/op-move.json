@@ -17,26 +17,78 @@
         "#root { width: 100%; height: 100%; background: teal; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-    { "op": "assert_exists", "selector": "#root" },
-
-    { "op": "resize", "width": 320, "height": 240 },
-    { "op": "wait", "ms": 150 },
-
-    { "op": "move", "x": 120, "y": 64 },
-    { "op": "wait", "ms": 150 },
-    { "op": "assert_window_state", "property": "position_x", "expected": 120 },
-    { "op": "assert_window_state", "property": "position_y", "expected": 64 },
-
-    { "op": "move", "x": -30, "y": 900 },
-    { "op": "wait", "ms": 150 },
-    { "op": "assert_window_state", "property": "position_x", "expected": -30 },
-    { "op": "assert_window_state", "property": "position_y", "expected": 900 },
-
-    { "op": "assert_window_state", "property": "logical_width", "expected": 320 },
-    { "op": "assert_window_state", "property": "logical_height", "expected": 240 },
-
-    { "op": "assert_work_bounded", "max_relayouts": 8, "max_dom_regens": 8 }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "resize",
+      "width": 320,
+      "height": 240
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "move",
+      "x": 120,
+      "y": 64
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_window_state",
+      "property": "position_x",
+      "expected": 120
+    },
+    {
+      "op": "assert_window_state",
+      "property": "position_y",
+      "expected": 64
+    },
+    {
+      "op": "move",
+      "x": -30,
+      "y": 900
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_window_state",
+      "property": "position_x",
+      "expected": -30
+    },
+    {
+      "op": "assert_window_state",
+      "property": "position_y",
+      "expected": 900
+    },
+    {
+      "op": "assert_window_state",
+      "property": "logical_width",
+      "expected": 320
+    },
+    {
+      "op": "assert_window_state",
+      "property": "logical_height",
+      "expected": 240
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 8,
+      "max_dom_regens": 8
+    }
   ]
 }

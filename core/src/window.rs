@@ -1714,6 +1714,11 @@ pub struct WindowFlags {
     ///
     /// A window of compact height (a phone held sideways: a touch platform, or a window that simulates a phone, under 480 dp high) starts with it set by the engine, a ribbon draws the chevron there whether it asked for it or not, and the engine clears it again when the window is tall, but only while it is the one that set it: the value an app starts with and a person's choice with the chevron hold for the session.
     pub tab_content_hidden: bool,
+    /// Whether the root layout ends above the on-screen keyboard instead of running under it (default: `false`).
+    ///
+    /// - `false`: The keyboard overlays the window. A scroll container reveals the focused field above it, and `get_safe_area_insets().keyboard` tells the app how much of the window it covers.
+    /// - `true` (like Android's `adjustResize`): The root viewport loses the keyboard's height at its bottom edge, so a bottom bar or a chat input sits above the keyboard on its own. An app that sets it keeps its bottom bar where it is and does not lift it by the keyboard as well.
+    pub resize_by_keyboard: bool,
     /// Requested appearance and cutout behavior for mobile system bars (status bar and navigation bar); ignored on desktop shells. Defaults to system defaults.
     pub system_bars: crate::display_features::SystemBarsOptions,
     /// Overrides display geometry (insets, cutouts, bars, rounded corners, sensors) to simulate a mobile device such as a Pixel 8 or iPhone on desktop hosts for testing and screenshots. Defaults to `Off`.
@@ -1834,6 +1839,7 @@ impl Default for WindowFlags {
             },
             display_preset: crate::display_features::DisplayPreset::Off,
             tab_content_hidden: false,
+            resize_by_keyboard: false,
         }
     }
 }

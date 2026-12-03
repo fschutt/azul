@@ -455,7 +455,7 @@ fn process_commit(
     );
 
     // Checkout this commit in the temp directory
-    print!("│  [CHECKOUT] ");
+    print!("│  [checkout] ");
     std::io::stdout().flush()?;
 
     let output = Command::new("git")
@@ -468,7 +468,7 @@ fn process_commit(
             "Checkout failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        println!("FAILED");
+        println!("failed");
         fs::write(commit_dir.join("BUILD_ERROR.txt"), &err)?;
         println!("└─ Skipped (checkout error)\n");
         return Ok(());
@@ -476,7 +476,7 @@ fn process_commit(
     println!("OK");
 
     // Run reftest (this will build azul-doc and run all tests in /doc/working)
-    print!("│  [REFTEST] cargo run --release -p azul-doc -- reftest ");
+    print!("│  [reftest] cargo run --release -p azul-doc -- reftest ");
     std::io::stdout().flush()?;
 
     let reftest_output_dir = temp_dir.join("doc").join("target").join("reftest");
@@ -515,7 +515,7 @@ fn process_commit(
             error_summary
         };
 
-        println!("FAILED");
+        println!("failed");
         fs::write(commit_dir.join("BUILD_ERROR.txt"), &err)?;
         println!("└─ Skipped (build/reftest error)\n");
         return Ok(());
@@ -523,7 +523,7 @@ fn process_commit(
     println!("OK");
 
     // Copy screenshots to regression folder
-    print!("│  [COPY] ");
+    print!("│  [copy] ");
     std::io::stdout().flush()?;
 
     let mut count = 0;
@@ -622,7 +622,7 @@ fn ensure_chrome_references(
                 generated += 1;
             }
             Err(e) => {
-                println!("FAILED: {}", e);
+                println!("failed: {}", e);
             }
         }
     }
@@ -983,7 +983,7 @@ fn generate_diff_report(
     let worst_regressions = calculate_worst_regressions(commit_data, azul_root, 5);
 
     if !worst_regressions.is_empty() {
-        println!("## WORST REGRESSIONS (Top {})", worst_regressions.len());
+        println!("## worst regressions (Top {})", worst_regressions.len());
         println!();
         println!("These commits caused the largest total regression (sum of all diff deltas):");
         println!();
@@ -1002,7 +1002,7 @@ fn generate_diff_report(
         println!();
     }
 
-    println!("## PART 1: Summary of Changes (sorted by date, oldest first)");
+    println!("## part 1: Summary of Changes (sorted by date, oldest first)");
     println!();
 
     // Collect all detailed comparisons for Part 2
@@ -1045,10 +1045,10 @@ fn generate_diff_report(
 
             if !diffs.is_empty() {
                 println!("═══════════════════════════════════════════════════════════════");
-                println!("COMMIT: {} -> {}", prev_c.short_hash, commit.short_hash);
-                println!("MESSAGE: {}", commit.message);
-                println!("DATE: {}", commit.date);
-                println!("AUTHOR: {}", commit.author);
+                println!("commit: {} -> {}", prev_c.short_hash, commit.short_hash);
+                println!("message: {}", commit.message);
+                println!("date: {}", commit.date);
+                println!("author: {}", commit.author);
                 println!("───────────────────────────────────────────────────────────────");
 
                 for diff in &diffs {
@@ -1069,7 +1069,7 @@ fn generate_diff_report(
     // Part 2: Detailed analysis with log diffs
     if !all_detailed.is_empty() {
         println!();
-        println!("## PART 2: Detailed Regression Analysis");
+        println!("## part 2: Detailed Regression Analysis");
         println!();
         println!("This section shows what changed in the layout engine output between commits.");
         println!();
@@ -1088,13 +1088,13 @@ fn generate_diff_report(
             println!(
                 "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
             );
-            println!("REGRESSION: {} -> {}", prev_c.short_hash, curr_c.short_hash);
+            println!("regression: {} -> {}", prev_c.short_hash, curr_c.short_hash);
             println!(
                 "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
             );
             println!();
             println!(
-                "BEFORE ({}, {}):",
+                "before ({}, {}):",
                 prev_c.short_hash,
                 prev_c
                     .date
@@ -1106,7 +1106,7 @@ fn generate_diff_report(
             println!("  Message: {}", prev_c.message);
             println!();
             println!(
-                "AFTER ({}, {}):",
+                "after ({}, {}):",
                 curr_c.short_hash,
                 curr_c
                     .date
@@ -1120,12 +1120,12 @@ fn generate_diff_report(
 
             for comp in regressions {
                 println!(
-                    "┌─── TEST: {} [{}] ───────────────────────────────",
+                    "┌─── test: {} [{}] ───────────────────────────────",
                     comp.test_name, comp.status
                 );
                 println!("│");
                 println!(
-                    "│ DIFF COUNT: {} -> {} (delta: {:+})",
+                    "│ diff count: {} -> {} (delta: {:+})",
                     comp.prev_diff,
                     comp.curr_diff,
                     comp.curr_diff - comp.prev_diff
@@ -1134,13 +1134,13 @@ fn generate_diff_report(
 
                 // Show solved_layout diff if different
                 if comp.prev_solved_layout != comp.curr_solved_layout {
-                    println!("│ SOLVED LAYOUT:");
+                    println!("│ solved layout:");
                     println!(
-                        "│   BEFORE: {}",
+                        "│   before: {}",
                         comp.prev_solved_layout.lines().next().unwrap_or("")
                     );
                     println!(
-                        "│   AFTER:  {}",
+                        "│   after:  {}",
                         comp.curr_solved_layout.lines().next().unwrap_or("")
                     );
                     println!("│");
@@ -1158,15 +1158,15 @@ fn generate_diff_report(
                     .find(|l| l.contains("Items:"))
                     .unwrap_or("");
                 if prev_items != curr_items {
-                    println!("│ DISPLAY LIST:");
-                    println!("│   BEFORE: {}", prev_items.trim());
-                    println!("│   AFTER:  {}", curr_items.trim());
+                    println!("│ display list:");
+                    println!("│   before: {}", prev_items.trim());
+                    println!("│   after:  {}", curr_items.trim());
                     println!("│");
                 }
 
                 // Show log changes
                 if !comp.log_changes.is_empty() {
-                    println!("│ LOG CHANGES (by source location):");
+                    println!("│ log changes (by source location):");
                     for change in &comp.log_changes {
                         println!("│   {}", change);
                     }
@@ -1178,7 +1178,7 @@ fn generate_diff_report(
             }
 
             // Show git diff for layout directory
-            println!("GIT DIFF (layout/):");
+            println!("GIT diff (layout/):");
             println!("```diff");
             let git_diff = std::process::Command::new("git")
                 .args([

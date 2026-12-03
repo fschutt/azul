@@ -372,7 +372,7 @@ fn print_subcommand_help(cmd: &str) -> Result<(), String> {
             println!("azul-doc spec review-md [options] <dir|commit-hash>");
             println!();
             println!("Generate a Gemini review prompt from patches or commits.");
-            println!("Categorizes each patch as CODE (functional) or ANNOT (comment-only).");
+            println!("Categorizes each patch as code (functional) or annot (comment-only).");
             println!();
             println!("Arguments:");
             println!("  <dir>             Directory of .patch files");
@@ -577,7 +577,7 @@ pub(crate) fn cmd_build_all(
         let paragraphs = match extract_for_skill_node(&node, &config.spec_dir) {
             Ok(p) => p,
             Err(e) => {
-                println!("  [SKIP] {}: {}", node_id, e);
+                println!("  [skip] {}: {}", node_id, e);
                 continue;
             }
         };

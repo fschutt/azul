@@ -304,13 +304,13 @@ pub fn run(config: Config) -> Result<(), String> {
         println!("Auto-apply mode: no human in the loop. The analyzer classifies every");
         println!("  un-processed commit and acts on its tag automatically:");
         println!(
-            "    [KEEP]/[WIRE]/[REFACTOR] → apply (unattended, up to {} attempts)",
+            "    [keep]/[wire]/[refactor] → apply (unattended, up to {} attempts)",
             config.retries
         );
-        println!("    [DONE]    → skip (bug already fixed in the drifted tree)");
-        println!("    [REJECT]  → reject");
+        println!("    [done]    → skip (bug already fixed in the drifted tree)");
+        println!("    [reject]  → reject");
         println!(
-            "    [UNCLEAR] → {}",
+            "    [unclear] → {}",
             if config.auto_unclear_apply {
                 "apply (--auto-apply-unclear)"
             } else {
@@ -318,7 +318,7 @@ pub fn run(config: Config) -> Result<(), String> {
             }
         );
         println!(
-            "  Re-run to resume; [UNCLEAR]/[DONE] skips are recorded so they're not redone.\n"
+            "  Re-run to resume; [unclear]/[done] skips are recorded so they're not redone.\n"
         );
     } else if !progress.pending.is_empty() {
         println!(
@@ -526,7 +526,7 @@ pub fn run(config: Config) -> Result<(), String> {
                 pd.comment.clone()
             };
             if plan.latest_plan().is_some() {
-                println!("[pending] restored AGREED PLAN from triage:");
+                println!("[pending] restored agreed plan from triage:");
                 if let Some(p) = plan.latest_plan() {
                     for line in p.lines() {
                         println!("  | {}", line);

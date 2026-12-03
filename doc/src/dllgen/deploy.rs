@@ -2878,7 +2878,7 @@ pub fn generate_nfpm_yaml(version: &str, api_data: &ApiData, output_dir: &Path) 
     let output_path = output_dir.join("nfpm.yaml");
     fs::write(&output_path, &yaml)?;
 
-    println!("Generated NFPM config: {}", output_path.display());
+    println!("Generated nfpm config: {}", output_path.display());
     Ok(output_path)
 }
 

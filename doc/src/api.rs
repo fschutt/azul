@@ -2555,7 +2555,7 @@ pub fn remove_empty_modules(api_data: &mut ApiData) -> usize {
 
         for module_name in &empty_modules {
             version_data.api.shift_remove(module_name);
-            println!("  [REMOVE] Removed empty module: {}", module_name);
+            println!("  [remove] Removed empty module: {}", module_name);
             total_removed += 1;
         }
     }

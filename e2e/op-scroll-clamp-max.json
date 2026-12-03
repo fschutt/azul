@@ -29,15 +29,35 @@
         ".row { width: 100%; height: 50px; background: purple; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-
-    { "op": "assert_exists", "selector": "#scroller" },
-
-    { "op": "scroll_node_to", "selector": "#scroller", "x": 0, "y": 99999 },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-
-    { "op": "assert_scroll", "selector": "#scroller", "y": 400, "tolerance": 1.0 }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#scroller"
+    },
+    {
+      "op": "scroll_node_to",
+      "selector": "#scroller",
+      "x": 0,
+      "y": 99999
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 400,
+      "tolerance": 1.0
+    }
   ]
 }

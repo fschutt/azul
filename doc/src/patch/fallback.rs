@@ -27,7 +27,7 @@ type CrateNameCache = BTreeMap<PathBuf, String>;
 /// 6. Reconstructs the full type path (e.g., azul_core::callbacks::TypeName)
 pub fn find_type_in_workspace(project_root: &Path, type_name: &str) -> Result<(String, String)> {
     println!(
-        "    [SEARCH] Fallback: searching workspace for type '{}'...",
+        "    [search] Fallback: searching workspace for type '{}'...",
         type_name
     );
 

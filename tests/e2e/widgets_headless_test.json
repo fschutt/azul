@@ -22,8 +22,14 @@
     "name": "widgets_tab_to_first_widget",
     "description": "Tab to first interactive widget — should show focus ring",
     "steps": [
-      { "op": "key_down", "key": "Tab" },
-      { "op": "wait", "ms": 200 },
+      {
+        "op": "key_down",
+        "key": "Tab"
+      },
+      {
+        "op": "wait",
+        "ms": 200
+      },
       {
         "op": "get_focus_state"
       },
@@ -48,7 +54,10 @@
         "op": "click",
         "text": "Increase counter"
       },
-      { "op": "wait", "ms": 300 },
+      {
+        "op": "wait",
+        "ms": 300
+      },
       {
         "op": "assert_screenshot",
         "reference": "layout/tests/reference_images/widgets_headless/03_after_click.png",
@@ -62,11 +71,26 @@
     "name": "widgets_text_input",
     "description": "Tab to text input and type text",
     "steps": [
-      { "op": "key_down", "key": "Tab" },
-      { "op": "key_down", "key": "Tab" },
-      { "op": "wait", "ms": 100 },
-      { "op": "text_input", "text": "Hello E2E Test" },
-      { "op": "wait", "ms": 300 },
+      {
+        "op": "key_down",
+        "key": "Tab"
+      },
+      {
+        "op": "key_down",
+        "key": "Tab"
+      },
+      {
+        "op": "wait",
+        "ms": 100
+      },
+      {
+        "op": "text_input",
+        "text": "Hello E2E Test"
+      },
+      {
+        "op": "wait",
+        "ms": 300
+      },
       {
         "op": "get_focus_state"
       },
@@ -83,10 +107,22 @@
     "name": "widgets_checkbox_toggle",
     "description": "Tab to checkbox and toggle it with space",
     "steps": [
-      { "op": "key_down", "key": "Tab" },
-      { "op": "wait", "ms": 100 },
-      { "op": "key_down", "key": "Space" },
-      { "op": "wait", "ms": 300 },
+      {
+        "op": "key_down",
+        "key": "Tab"
+      },
+      {
+        "op": "wait",
+        "ms": 100
+      },
+      {
+        "op": "key_down",
+        "key": "Space"
+      },
+      {
+        "op": "wait",
+        "ms": 300
+      },
       {
         "op": "assert_screenshot",
         "reference": "layout/tests/reference_images/widgets_headless/05_checkbox_toggled.png",
@@ -100,8 +136,15 @@
     "name": "widgets_resize_small",
     "description": "Resize to small window — verify responsive layout",
     "steps": [
-      { "op": "resize", "width": 300, "height": 200 },
-      { "op": "wait", "ms": 200 },
+      {
+        "op": "resize",
+        "width": 300,
+        "height": 200
+      },
+      {
+        "op": "wait",
+        "ms": 200
+      },
       {
         "op": "assert_screenshot",
         "reference": "layout/tests/reference_images/widgets_headless/06_small_resize.png",
@@ -115,8 +158,15 @@
     "name": "widgets_resize_back",
     "description": "Resize back to original — layout should restore",
     "steps": [
-      { "op": "resize", "width": 800, "height": 600 },
-      { "op": "wait", "ms": 200 },
+      {
+        "op": "resize",
+        "width": 800,
+        "height": 600
+      },
+      {
+        "op": "wait",
+        "ms": 200
+      },
       {
         "op": "assert_screenshot",
         "reference": "layout/tests/reference_images/widgets_headless/07_resize_back.png",

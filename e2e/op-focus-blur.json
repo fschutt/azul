@@ -17,27 +17,77 @@
         "#root { width: 100%; height: 100%; background: green; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-
-    { "op": "assert_exists", "selector": "#root" },
-    { "op": "assert_window_state", "property": "focused", "expected": true },
-    { "op": "assert_window_state", "property": "window_focused", "expected": true },
-
-    { "op": "blur" },
-    { "op": "wait", "ms": 150 },
-    { "op": "assert_window_state", "property": "focused", "expected": false },
-    { "op": "assert_window_state", "property": "window_focused", "expected": false },
-
-    { "op": "focus" },
-    { "op": "wait", "ms": 150 },
-    { "op": "assert_window_state", "property": "focused", "expected": true },
-    { "op": "assert_window_state", "property": "window_focused", "expected": true },
-
-    { "op": "blur" },
-    { "op": "wait", "ms": 150 },
-    { "op": "assert_window_state", "property": "window_focused", "expected": false },
-
-    { "op": "assert_work_bounded", "max_relayouts": 8, "max_dom_regens": 8 }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "focused",
+      "expected": true
+    },
+    {
+      "op": "assert_window_state",
+      "property": "window_focused",
+      "expected": true
+    },
+    {
+      "op": "blur"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_window_state",
+      "property": "focused",
+      "expected": false
+    },
+    {
+      "op": "assert_window_state",
+      "property": "window_focused",
+      "expected": false
+    },
+    {
+      "op": "focus"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_window_state",
+      "property": "focused",
+      "expected": true
+    },
+    {
+      "op": "assert_window_state",
+      "property": "window_focused",
+      "expected": true
+    },
+    {
+      "op": "blur"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_window_state",
+      "property": "window_focused",
+      "expected": false
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 8,
+      "max_dom_regens": 8
+    }
   ]
 }

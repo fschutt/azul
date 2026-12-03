@@ -22,29 +22,95 @@
         "#t    { font-size: 20px; color: black; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-    { "op": "assert_exists", "selector": "#pic" },
-
-    { "op": "reset_frame_counters" },
-    { "op": "snapshot_frame", "as": "before_swap" },
-    { "op": "snapshot_managers", "as": "managers_before" },
-    { "op": "set_node_image", "node_id": 5, "width": 80, "height": 60, "color": "red" },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 200 },
-    { "op": "get_frame_report" },
-    { "op": "capture_damage_png", "path": "target/e2e/op_image_swap_repaints.png" },
-
-    { "op": "assert_changed", "vs": "before_swap", "min_damage_rects": 1 },
-    { "op": "assert_damage_covers_changes", "vs": "before_swap" },
-    { "op": "assert_work_bounded", "max_relayouts": 2, "max_dom_regens": 0 },
-    { "op": "assert_only_managers_changed", "vs": "managers_before", "changed": [], "min_populated": 1 },
-
-    { "op": "snapshot_frame", "as": "after_swap" },
-    { "op": "set_node_image", "node_id": 5, "width": 80, "height": 60, "color": "lime" },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 200 },
-    { "op": "assert_changed", "vs": "after_swap", "min_damage_rects": 1 },
-    { "op": "assert_damage_covers_changes", "vs": "after_swap" }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#pic"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_swap"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "managers_before"
+    },
+    {
+      "op": "set_node_image",
+      "node_id": 5,
+      "width": 80,
+      "height": 60,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 200
+    },
+    {
+      "op": "get_frame_report"
+    },
+    {
+      "op": "capture_damage_png",
+      "path": "target/e2e/op_image_swap_repaints.png"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_swap",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before_swap"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 2,
+      "max_dom_regens": 0
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "managers_before",
+      "changed": [],
+      "min_populated": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after_swap"
+    },
+    {
+      "op": "set_node_image",
+      "node_id": 5,
+      "width": 80,
+      "height": 60,
+      "color": "lime"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 200
+    },
+    {
+      "op": "assert_changed",
+      "vs": "after_swap",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "after_swap"
+    }
   ]
 }

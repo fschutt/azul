@@ -161,7 +161,7 @@ pub fn print_class(
                 print_class_detail(class_data);
 
                 // 2. Print import path
-                println!("\n[LINK] Import Path:");
+                println!("\n[link] Import Path:");
                 if let Some(external) = &class_data.external {
                     println!("  {}", external);
 
@@ -233,7 +233,7 @@ pub fn print_function(
 
                         if let Some(external) = &class_data.external {
                             let full_path = format!("{}::{}", external, function_name);
-                            println!("\n[LINK] Import Path:");
+                            println!("\n[link] Import Path:");
                             println!("  {}", full_path);
 
                             match match_function_with_source(project_root, &full_path, func_data) {
@@ -260,7 +260,7 @@ pub fn print_function(
 
                         if let Some(external) = &class_data.external {
                             let full_path = format!("{}::{}", external, function_name);
-                            println!("\n[LINK] Import Path:");
+                            println!("\n[link] Import Path:");
                             println!("  {}", full_path);
 
                             match match_function_with_source(project_root, &full_path, func_data) {
@@ -421,7 +421,7 @@ pub fn print_function_detail(func_data: &FunctionData, is_constructor: bool) {
     println!();
 
     if let Some(body) = &func_data.fn_body {
-        println!("\n[NOTE] Body:");
+        println!("\n[note] Body:");
         println!("  {}", body);
     }
 

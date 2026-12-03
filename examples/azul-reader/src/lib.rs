@@ -334,6 +334,7 @@ extern "C" fn area_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerC
     if let Some(area) = measured {
         st.area = Some(area);
     }
+    report_column(st, &mut info);
     // `ensure_layout` asks only for what is missing or stale (a chapter waiting for the fonts,
     // one laid out for other settings or another page size, the first one).
     commands::ensure_layout(st, &mut info.callback_info, &app);
@@ -341,6 +342,29 @@ extern "C" fn area_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerC
     // now: they were added a callback ago).
     commands::ensure_pages_drawn(st, &mut info.callback_info, &app);
     TimerCallbackReturn::continue_unchanged()
+}
+
+/// Prints once per layout the height the open chapter's column has on screen beside the one the pagination made its pages from (`AZREADER_COLUMN`; the
+/// column of the first live page: a view of pictures drawn ahead has none, and says so).
+fn report_column(st: &mut AppState, info: &mut TimerCallbackInfo) {
+    let Some(chapter) = st.chapter.as_ref() else {
+        return;
+    };
+    let key = chapter.layout_key.clone();
+    if st.column_reported.as_deref() == Some(key.as_str()) {
+        return;
+    }
+    let height = info
+        .callback_info
+        .get_node_id_by_marker(st.column_marker.clone())
+        .into_option()
+        .and_then(|node| info.callback_info.get_node_rect(node).into_option())
+        .map(|rect| rect.size.height);
+    match height {
+        Some(h) => println!("AZREADER_COLUMN {} {key} {}", chapter.chapter, chapter.pages.column_report(h)),
+        None => println!("AZREADER_COLUMN {} {key} no live column (a view of pictures drawn ahead)", chapter.chapter),
+    }
+    st.column_reported = Some(key);
 }
 
 /// The window's keys: the kit's first (settings, F1), then the reader's and the library's.

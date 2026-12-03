@@ -15,7 +15,9 @@ publish = false
 [dependencies]
 serde = { version = "1", default-features = false, features = ["derive"] }
 serde_derive = { version = "1", default-features = false }
-serde_json = { version = "1", default-features = false, features = ["std"] }
+# `preserve_order`: gen-e2e re-emits model replies with serde and keeps the model's key order
+# (`op` before `css`) instead of sorting keys alphabetically.
+serde_json = { version = "1", default-features = false, features = ["std", "preserve_order"] }
 anyhow = "1.0"
 brotli = "8"
 # FONT const → brotli-compressed to target/codegen/material_icons.ttf.br, which

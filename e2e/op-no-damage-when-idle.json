@@ -22,18 +22,46 @@
         "#t    { font-size: 20px; color: black; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 200 },
-    { "op": "assert_exists", "selector": "#root" },
-
-    { "op": "reset_frame_counters" },
-    { "op": "snapshot_frame", "as": "idle_before" },
-    { "op": "tick_ms", "ms": 16 },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-    { "op": "get_frame_report" },
-
-    { "op": "assert_idle_stable", "vs": "idle_before" },
-    { "op": "assert_work_bounded", "max_relayouts": 1, "max_dom_regens": 1 }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 200
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "idle_before"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "get_frame_report"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "idle_before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "max_dom_regens": 1
+    }
   ]
 }

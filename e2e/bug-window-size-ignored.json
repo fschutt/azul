@@ -17,11 +17,30 @@
         "#root { width: 100%; height: 100%; background: blue; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-
-    { "op": "assert_exists", "selector": "#root" },
-    { "op": "assert_layout", "selector": "#root", "property": "width", "expected": 800, "tolerance": 1 },
-    { "op": "assert_layout", "selector": "#root", "property": "height", "expected": 900, "tolerance": 1 }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_layout",
+      "selector": "#root",
+      "property": "width",
+      "expected": 800,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_layout",
+      "selector": "#root",
+      "property": "height",
+      "expected": 900,
+      "tolerance": 1
+    }
   ]
 }
