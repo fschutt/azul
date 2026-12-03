@@ -64,6 +64,17 @@
         "timeout_ms": 5000
       },
       {
+        "op": "get_accessibility_tree"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Opened from outside\""
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Imported open_me.md\""
+      },
+      {
         "op": "take_screenshot"
       }
     ]

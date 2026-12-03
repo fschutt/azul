@@ -71,6 +71,17 @@
         "timeout_ms": 5000
       },
       {
+        "op": "get_accessibility_tree"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"1 Handed over by the system\""
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Opened Handed over by the system\""
+      },
+      {
         "op": "take_screenshot"
       }
     ]

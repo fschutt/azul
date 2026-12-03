@@ -64,6 +64,17 @@
         "timeout_ms": 5000
       },
       {
+        "op": "get_accessibility_tree"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"open_me, Unsaved changes\""
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Opened open_me\""
+      },
+      {
         "op": "take_screenshot"
       }
     ]
