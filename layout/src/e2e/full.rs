@@ -4797,7 +4797,7 @@ fn nodes_by_accessible_name(
             (dom == dom_id).then_some(node)
         })
         .collect();
-    found.sort_by_key(|node| node.index());
+    found.sort_by_key(azul_core::id::NodeId::index);
     found
 }
 
