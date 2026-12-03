@@ -2086,6 +2086,36 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
         (px(style.min_size.height), px(style.max_size.height))
     }
 
+    /// Whether the min-content `calculate_intrinsic_sizes` stored for `node_idx` is the box's own `width` and not its content's: that is
+    /// the css-sizing contribution of a box with a definite preferred size, which it stores for a length that needs no containing block
+    /// (`px`, `em`, ... not `%` or a viewport unit) and not for a table cell. Read from the CSS, not from the taffy style: a flex item
+    /// with a `flex-basis` has the `width` of that style cleared (`definite_basis_takes_the_width`), and its stored min-content is
+    /// still its width.
+    fn stored_min_content_is_the_own_width(&self, node_idx: usize) -> bool {
+        use azul_css::props::layout::dimensions::LayoutWidth;
+        let Some(node) = self.tree.get(LayoutNodeId::new(node_idx)) else {
+            return false;
+        };
+        if node.formatting_context == FormattingContext::TableCell {
+            return false;
+        }
+        let Some(dom_id) = node.dom_node_id else {
+            return false;
+        };
+        let state = &self.ctx.styled_dom.styled_nodes.as_container()[dom_id].styled_node_state;
+        match get_css_width(self.ctx.styled_dom, dom_id, state) {
+            MultiValue::Exact(LayoutWidth::Px(px)) => !matches!(
+                px.metric,
+                SizeMetric::Percent
+                    | SizeMetric::Vw
+                    | SizeMetric::Vh
+                    | SizeMetric::Vmin
+                    | SizeMetric::Vmax
+            ),
+            _ => false,
+        }
+    }
+
     /// The BORDER-BOX width the node's own style fixes: its `width` - a
     /// length, or a percentage of a known `parent_width` - clamped by its
     /// `min-width` / `max-width` of the same kinds, content-box sizing adding
@@ -3213,7 +3243,10 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
             AvailableSpace::MaxContent => false,
             AvailableSpace::Definite(_) => return None,
         };
-        if content_size_query && min_content && own.is_some() {
+        if content_size_query
+            && min_content
+            && (own.is_some() || self.stored_min_content_is_the_own_width(node_idx))
+        {
             return None;
         }
         if let Some(dom_id) = node.dom_node_id {
@@ -3660,36 +3693,26 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
                     && inputs.known_dimensions.width.is_none();
 
                 let effective_content_width = match inputs.available_space.width {
-                    // A content-size query of a box with its own width: the
-                    // stored min-content is that width (its css-sizing
-                    // contribution); the content's own is what this layout
-                    // at min-content just measured.
-                    //
-                    // KNOWN DEVIATION (SIDEBAR ledger S27, the open-items
-                    // ledger "Flex: automatic minimum of an EMPTY box with its
-                    // own width"): the automatic minimum size of a flex item is
-                    // min(content size suggestion, specified size suggestion)
-                    // (CSS Flexbox 4.5), and the content size suggestion of a
-                    // box with no content is 0. `content_width > 0.0` sends an
-                    // EMPTY box to the next arm, `intrinsic.min_content_width`,
-                    // which `calculate_intrinsic_sizes` set to the box's OWN
-                    // width (its min-content CONTRIBUTION, not its content): a
-                    // row item `width: 200px; flex-basis: 50px` is 200 wide
-                    // here, 50 in Chrome (the engine ledger, E90, has the two
-                    // tests that carried the numbers). Allowing
-                    // 0 here changes the minimum of every empty box with its
-                    // own width in every flex row (spacers, swatches): its own
-                    // commit behind the golden corpus, WPT and the reftests.
+                    // A content-size query of a box with its own width: taffy
+                    // asks for the CONTENT SIZE SUGGESTION of a flex item (its
+                    // automatic minimum is min(that, the specified size), CSS
+                    // Flexbox 4.5). The stored min-content is the box's own
+                    // width (its css-sizing CONTRIBUTION, not its content), so
+                    // the content's own width - what this layout at min-content
+                    // just measured - answers, and an EMPTY box, which has no
+                    // content, answers 0: a row item `width: 200px;
+                    // flex-basis: 50px` is 50 wide, as in Chrome, and an empty
+                    // spacer or swatch with a width may shrink to nothing.
                     AvailableSpace::MinContent
                         if content_size_query
-                            && content_width > 0.0
-                            && self
-                                .own_definite_width(
-                                    node_idx,
-                                    inputs.parent_size.width,
-                                    node_padding_width + node_border_width,
-                                )
-                                .is_some() =>
+                            && (self.stored_min_content_is_the_own_width(node_idx)
+                                || self
+                                    .own_definite_width(
+                                        node_idx,
+                                        inputs.parent_size.width,
+                                        node_padding_width + node_border_width,
+                                    )
+                                    .is_some()) =>
                     {
                         content_width
                     }
