@@ -2942,17 +2942,8 @@ impl Runner {
 
             CallbackChange::ScrollIntoView { node_id, options } => {
                 let now = self.now();
-                let lw = &mut self.layout_window;
-                let hops = lw.nested_dom_hops();
-                let hop = move |d: DomId| hops.get(&d).copied();
-                azul_layout::managers::scroll_into_view::scroll_node_into_view(
-                    *node_id,
-                    &lw.layout_results,
-                    &mut lw.scroll_manager,
-                    *options,
-                    now,
-                    &hop,
-                );
+                // The window's own reveal, as the shells call it: it knows where the on-screen keyboard's top edge is.
+                self.layout_window.scroll_node_into_view(*node_id, *options, now);
                 ProcessEventResult::ShouldReRenderCurrentWindow
             }
 
