@@ -2086,6 +2086,36 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
         (px(style.min_size.height), px(style.max_size.height))
     }
 
+    /// Whether the min-content `calculate_intrinsic_sizes` stored for `node_idx` is the box's own `width` and not its content's: that is
+    /// the css-sizing contribution of a box with a definite preferred size, which it stores for a length that needs no containing block
+    /// (`px`, `em`, ... not `%` or a viewport unit) and not for a table cell. Read from the CSS, not from the taffy style: a flex item
+    /// with a `flex-basis` has the `width` of that style cleared (`definite_basis_takes_the_width`), and its stored min-content is
+    /// still its width.
+    fn stored_min_content_is_the_own_width(&self, node_idx: usize) -> bool {
+        use azul_css::props::layout::dimensions::LayoutWidth;
+        let Some(node) = self.tree.get(LayoutNodeId::new(node_idx)) else {
+            return false;
+        };
+        if node.formatting_context == FormattingContext::TableCell {
+            return false;
+        }
+        let Some(dom_id) = node.dom_node_id else {
+            return false;
+        };
+        let state = &self.ctx.styled_dom.styled_nodes.as_container()[dom_id].styled_node_state;
+        match get_css_width(self.ctx.styled_dom, dom_id, state) {
+            MultiValue::Exact(LayoutWidth::Px(px)) => !matches!(
+                px.metric,
+                SizeMetric::Percent
+                    | SizeMetric::Vw
+                    | SizeMetric::Vh
+                    | SizeMetric::Vmin
+                    | SizeMetric::Vmax
+            ),
+            _ => false,
+        }
+    }
+
     /// The BORDER-BOX width the node's own style fixes: its `width` - a
     /// length, or a percentage of a known `parent_width` - clamped by its
     /// `min-width` / `max-width` of the same kinds, content-box sizing adding
@@ -3252,7 +3282,10 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
             AvailableSpace::MaxContent => false,
             AvailableSpace::Definite(_) => return None,
         };
-        if content_size_query && min_content && own.is_some() {
+        if content_size_query
+            && min_content
+            && (own.is_some() || self.stored_min_content_is_the_own_width(node_idx))
+        {
             return None;
         }
         if let Some(dom_id) = node.dom_node_id {
@@ -3711,13 +3744,14 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
                     // spacer or swatch with a width may shrink to nothing.
                     AvailableSpace::MinContent
                         if content_size_query
-                            && self
-                                .own_definite_width(
-                                    node_idx,
-                                    inputs.parent_size.width,
-                                    node_padding_width + node_border_width,
-                                )
-                                .is_some() =>
+                            && (self.stored_min_content_is_the_own_width(node_idx)
+                                || self
+                                    .own_definite_width(
+                                        node_idx,
+                                        inputs.parent_size.width,
+                                        node_padding_width + node_border_width,
+                                    )
+                                    .is_some()) =>
                     {
                         content_width
                     }

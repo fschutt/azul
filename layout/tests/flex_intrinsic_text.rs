@@ -483,7 +483,7 @@ fn overflow_hidden_item_shrinks_below_min_content() {
 fn nested_scroll_container_layout(frame_css: &str) -> (azul_core::geom::LogicalRect, azul_core::geom::LogicalRect, azul_core::geom::LogicalRect) {
     let css = format!(
         r#"
-        body {{ display: flex; flex-direction: row; }}
+        body {{ display: flex; flex-direction: row; margin: 0; }}
         .frame {{ display: flex; flex-direction: row; flex-grow: 1; {frame_css} }}
         .strip {{ display: flex; flex-direction: row; overflow: hidden; flex-grow: 1; }}
         .cell {{ width: 120px; height: 40px; flex-grow: 0; flex-shrink: 0; background: #ccc; }}
