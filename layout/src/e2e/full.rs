@@ -9912,6 +9912,32 @@ fn damage_of_by_default(
     })
 }
 
+/// The rects of a damage as text: `rects[(x, y, w, h), ...]` in logical px, or its kind when it
+/// names none. What a failing pixel check prints next to the pixels that differ.
+#[cfg(feature = "std")]
+fn damage_rects_summary(damage: &azul_layout::window::FrameDamage) -> String {
+    match damage.rects() {
+        Some(rects) => {
+            let mut text = String::from("rects[");
+            for (i, r) in rects.iter().take(12).enumerate() {
+                if i > 0 {
+                    text.push_str(", ");
+                }
+                text.push_str(&format!(
+                    "({:.1}, {:.1}, {:.1}, {:.1})",
+                    r.origin.x, r.origin.y, r.size.width, r.size.height
+                ));
+            }
+            if rects.len() > 12 {
+                text.push_str(&format!(", ... {} more", rects.len() - 12));
+            }
+            text.push(']');
+            text
+        }
+        None => damage_kind_str(damage).to_string(),
+    }
+}
+
 #[cfg(feature = "std")]
 const fn damage_kind_str(d: &azul_layout::window::FrameDamage) -> &'static str {
     if d.is_none() {
@@ -13125,31 +13151,24 @@ fn eval_assert_manager_invariants(
         }
     }
 
-    // ---- X6: an editing session needs a live focus ------------------------
+    // ---- X6: a session never holds a focus that is gone --------------------
     //
-    // The session in `multi_cursor` is also how a selection of static text lives: a drag over
-    // a paragraph, Ctrl+A in a page and an app's `set_selection` on a label all open one, and
-    // none of them has a focus to hold (a browser keeps such a selection with the body as the
-    // active element). Only a session inside a contenteditable host belongs to a focus, and
-    // blur ends it. A focus on a node that is gone is wrong for either kind.
+    // The session in `multi_cursor` is how every selection lives: a drag over a paragraph,
+    // Ctrl+A in a page, and an app's `set_selection`, `add_cursor` or `move_cursor` all open
+    // one, in static text or in an editing host, with or without the focus on it. Typing goes
+    // to the focused node, so a session beside the focus is not a stale caret. Blur ends the
+    // session of the node that lost the focus; the scenario `blur-ends-the-editing-session`
+    // holds that. What cannot be is a session next to a focus on a node that no longer exists.
     if cross.iter().any(|c| c == "X6") {
-        if let Some(mc) = lw.text_edit_manager.multi_cursor.as_ref() {
+        if lw.text_edit_manager.multi_cursor.is_some() {
             checked += 1;
-            let in_editing_host = lw
-                .find_contenteditable_host(mc.block.container_dom_node())
-                .is_some();
-            match lw.focus_manager.focused_node {
-                None if in_editing_host => violations.push(
-                    "X6: text_edit_manager.multi_cursor is Some in an editing host but \
-                     focus_manager.focused_node is None — blur must clear both"
-                        .to_string(),
-                ),
-                None => {}
-                Some(f) if !dom_node_is_live(lw, f) => violations.push(
-                    "X6: multi_cursor is Some and focus points at a node that no longer exists"
-                        .to_string(),
-                ),
-                Some(_) => {}
+            if let Some(f) = lw.focus_manager.focused_node {
+                if !dom_node_is_live(lw, f) {
+                    violations.push(
+                        "X6: multi_cursor is Some and focus points at a node that no longer exists"
+                            .to_string(),
+                    );
+                }
             }
         }
     }
@@ -15633,9 +15652,16 @@ fn eval_assert_damage_sound(
             let ad2 = after.data();
             let mut diff = 0u64;
             let mut firstd: Option<usize> = None;
+            // The box around every pixel that differs, in frame pixels.
+            let mut diff_box: Option<(usize, usize, usize, usize)> = None;
             for (i, (a, b)) in data.iter().zip(ad2.iter()).enumerate() {
                 if a.abs_diff(*b) > threshold {
                     diff += 1;
+                    let (px, py) = ((i / 4) % w, (i / 4) / w);
+                    diff_box = Some(match diff_box {
+                        None => (px, py, px, py),
+                        Some((x0, y0, x1, y1)) => (x0.min(px), y0.min(py), x1.max(px), y1.max(py)),
+                    });
                     if firstd.is_none() {
                         firstd = Some(i / 4);
                     }
@@ -15669,11 +15695,21 @@ fn eval_assert_damage_sound(
                      independent full repaint — the incremental path produced different pixels"
                         .to_string(),
                     "pixel-identical".to_string(),
-                    format!(
-                        "{diff} channel(s) differ, first at pixel ({}, {})",
-                        p % w,
-                        p / w
-                    ),
+                    {
+                        let (x0, y0, x1, y1) = diff_box.unwrap_or((0, 0, 0, 0));
+                        let at = p * 4;
+                        format!(
+                            "{diff} channel(s) differ, first at pixel ({}, {}) (damage-driven {:?}, \
+                             full repaint {:?}), differing pixels within ({x0}, {y0})-({x1}, {y1}), \
+                             paint damage {}, present damage {}",
+                            p % w,
+                            p / w,
+                            &data[at..at + 4],
+                            &ad2[at..at + 4],
+                            damage_rects_summary(&paint),
+                            damage_rects_summary(&present),
+                        )
+                    },
                 );
             }
             String::from(", pixel-identical to a full repaint")
