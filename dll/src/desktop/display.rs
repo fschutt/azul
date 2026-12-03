@@ -2051,4 +2051,58 @@ mod tests {
         assert!(primary_display(none).is_none());
         assert!(primary_display(Vec::new()).is_none());
     }
+
+    // The three tests below ask the system for its monitors (`get_displays`): on Linux a machine with no X
+    // server still answers with its fallback display, so they run there; AppKit wants the main thread,
+    // and a test does not run on it.
+
+    #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "asks the system for its monitors: AppKit wants the main thread, which a test does not run on, and the other systems are not checked")]
+    fn test_get_displays() {
+        let displays = get_displays();
+        assert!(!displays.is_empty(), "Should have at least one display");
+
+        // Should have exactly one primary display
+        let primary_count = displays.iter().filter(|d| d.is_primary).count();
+        assert_eq!(primary_count, 1, "Should have exactly one primary display");
+
+        // All displays should have valid dimensions
+        for display in &displays {
+            assert!(display.bounds.size.width > 0.0);
+            assert!(display.bounds.size.height > 0.0);
+            assert!(display.scale_factor > 0.0);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "asks the system for its monitors: AppKit wants the main thread, which a test does not run on, and the other systems are not checked")]
+    fn test_get_primary_display() {
+        let primary = get_primary_display();
+        assert!(primary.is_some(), "Should have a primary display");
+
+        if let Some(display) = primary {
+            assert!(display.is_primary);
+            assert!(display.bounds.size.width > 0.0);
+            assert!(display.bounds.size.height > 0.0);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "asks the system for its monitors: AppKit wants the main thread, which a test does not run on, and the other systems are not checked")]
+    fn test_get_display_at_point() {
+        let displays = get_displays();
+        if displays.is_empty() {
+            return;
+        }
+
+        // Test point in the middle of the first display
+        let first = &displays[0];
+        let center = ScreenPoint::new(
+            first.bounds.origin.x + first.bounds.size.width / 2.0,
+            first.bounds.origin.y + first.bounds.size.height / 2.0,
+        );
+
+        let found = get_display_at_point(center);
+        assert!(found.is_some(), "Should find display at center point");
+    }
 }

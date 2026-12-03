@@ -502,3 +502,161 @@ fn nothing_is_advertised_unless_the_app_set_a_text() {
         .iter()
         .all(|data| data.user_data().is_none()));
 }
+
+/// Garbage a hostile neighbour can multicast to the mDNS group of every computer on the link. None
+/// of it may take an endpoint down, and none of it is an announcement.
+fn hostile_datagrams() -> usize {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").expect("a socket");
+    let mut packets: Vec<Vec<u8>> = vec![
+        vec![],
+        vec![0],
+        vec![0xff; 11],
+        vec![0xff; 12],
+        vec![0; 1472],
+        (0..1472u32).map(|n| (n * 7 + 3) as u8).collect(),
+        // Header claiming 65535 records in every section with an empty payload
+        [
+            &[
+                0u8, 0, 0x84, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            ][..],
+            &[0u8; 20],
+        ]
+        .concat(),
+        // an answer whose name, and whose data, are a compression pointer to itself
+        vec![
+            0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0xc0, 0x0c, 0, 12, 0, 1, 0, 0, 0, 0, 0, 2, 0xc0,
+            0x0c,
+        ],
+        // a label that is longer than the packet
+        [
+            &[0u8, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0, 63][..],
+            &[b'a'; 10],
+        ]
+        .concat(),
+    ];
+    // and noise of every length
+    for length in [1usize, 2, 12, 13, 64, 255, 256, 511, 1200, 1471] {
+        packets.push(
+            (0..length)
+                .map(|n| (n as u32 * 31 + length as u32) as u8)
+                .collect(),
+        );
+    }
+    let mut sent = 0;
+    for packet in &packets {
+        if socket.send_to(packet, ("224.0.0.251", 5353)).is_ok() {
+            sent += 1;
+        }
+    }
+    sent
+}
+
+/// Test of the real network, off by default (`real-network-tests`): two endpoints in this process discover each other over real mDNS while
+/// discarding multicast garbage (a CI runner has no reliable local multicast).
+///
+/// Run with `cargo test -p azul-dll --lib --features iroh,real-network-tests -- two_endpoints_find_each_other_by_id`.
+#[test]
+#[cfg_attr(not(feature = "real-network-tests"), ignore = "needs a network that carries multicast, which a CI runner's does not")]
+fn two_endpoints_find_each_other_by_id_over_real_mdns() {
+    let host = Engine::bind(&config()).expect("the host binds");
+    let guest = Engine::bind(&config()).expect("the guest binds");
+    eprintln!(
+        "local discovery: host {}, guest {}",
+        host.local_discovery_status(),
+        guest.local_discovery_status()
+    );
+    assert!(
+        host.local_discovery_status().starts_with("on"),
+        "{}",
+        host.local_discovery_status()
+    );
+    assert!(
+        guest.local_discovery_status().starts_with("on"),
+        "{}",
+        guest.local_discovery_status()
+    );
+    next_of(&host, IrohEventKind::Ready, WAIT);
+    next_of(&guest, IrohEventKind::Ready, WAIT);
+
+    eprintln!("hostile datagrams sent: {}", hostile_datagrams());
+
+    let started = Instant::now();
+    guest
+        .connect(&host.endpoint_id())
+        .expect("an endpoint id parses");
+    let connected = next_of(
+        &guest,
+        IrohEventKind::PeerConnected,
+        Duration::from_secs(90),
+    );
+    eprintln!("found by id and connected in {:?}", started.elapsed());
+    assert_eq!(connected.text.as_str(), host.endpoint_id());
+    next_of(&host, IrohEventKind::PeerConnected, WAIT);
+
+    // the garbage did not take anything down
+    hostile_datagrams();
+    assert!(host.is_bound() && guest.is_bound());
+    assert!(
+        host.local_discovery_status().starts_with("on"),
+        "{}",
+        host.local_discovery_status()
+    );
+}
+
+/// Test of the real network, off by default (`real-network-tests`): two endpoints in this process list each other's advertised text, updates,
+/// and expiration over real mDNS without dialing.
+///
+/// Run with `cargo test -p azul-dll --lib --features iroh,real-network-tests -- two_endpoints_list_each_other`.
+#[test]
+#[cfg_attr(not(feature = "real-network-tests"), ignore = "needs a network that carries multicast, which a CI runner's does not")]
+fn two_endpoints_list_each_other_over_real_mdns() {
+    let host = Engine::bind(
+        &config().with_advertised(AzString::from_const_str("azreview/1;p=ab12;n=Studio Mac")),
+    )
+    .expect("the host binds");
+    let guest = Engine::bind(
+        &config().with_advertised(AzString::from_const_str("azreview/1;p=ab12;n=Linux box")),
+    )
+    .expect("the guest binds");
+    let host_id = host.endpoint_id();
+
+    let listed_with = |text: &str| {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            if guest
+                .nearby_peers()
+                .iter()
+                .any(|peer| peer.id.to_string() == host_id && peer.advertised == text)
+            {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the guest does not list the host as {text:?}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let started = Instant::now();
+    listed_with("azreview/1;p=ab12;n=Studio Mac");
+    eprintln!("listed in {:?}", started.elapsed());
+    let appeared = next_of(
+        &guest,
+        IrohEventKind::NearbyAppeared,
+        Duration::from_secs(30),
+    );
+    assert_eq!(appeared.text.as_str(), host_id);
+    assert_eq!(guest.peer_count(), 0, "listing is not dialling");
+
+    host.set_advertised("azreview/1;p=ab12;n=Studio Mac (renamed)");
+    listed_with("azreview/1;p=ab12;n=Studio Mac (renamed)");
+
+    // an announcement that stops is forgotten once its time to live has passed
+    drop(host);
+    let gone = next_of(&guest, IrohEventKind::NearbyGone, Duration::from_secs(200));
+    assert_eq!(gone.text.as_str(), host_id);
+    assert!(guest
+        .nearby_peers()
+        .iter()
+        .all(|peer| peer.id.to_string() != host_id));
+}
