@@ -1889,7 +1889,7 @@ impl CallbackInfo {
     /// what a step queued must reach the window before the next step reads it. The runner yielded only for the relayout kinds
     /// ([`Self::has_pending_relayout_change`]) and the next step read the state from before a `delete_node`, a `focus_node`, a `set_node_text`
     /// (`text_input` found no focused node, `get_node_attribute` still answered for a deleted node). Not API: the runner's own bookkeeping.
-    #[cfg(feature = "std")]
+    #[cfg(all(feature = "std", feature = "e2e-server"))]
     #[must_use]
     pub(crate) fn has_pending_changes(&self) -> bool {
         unsafe { (*self.changes).lock().is_ok_and(|changes| !changes.is_empty()) }
