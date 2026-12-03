@@ -1155,6 +1155,16 @@ web-transpiler-static = ["web-transpiler", "dep:cc"]
 # build.rs links the archive (AZUL_CACTUS_LIB_DIR names another folder) and the C++ runtime it needs.
 speech-engine-static = []
 
+# Tests of the real world. A test of the engine that needs what a CI runner does not have is `#[cfg_attr(not(feature = "..."),
+# ignore = "...")]`: it is in the tree whole, and a person with the thing switches the feature on. Both are OFF EVERYWHERE (in no
+# other feature's list, in no workflow's test line):
+#   real-network-tests: a network that carries multicast (iroh's mDNS, the system Bonjour of a Mac) and the internet (the
+#                       16.9 MB speech model): `cargo test -p azul-dll --lib --features iroh,real-network-tests`
+#   real-machine-tests: the machine's own state (the kernel's modules and apt, the host's EGL):
+#                       `cargo test -p azul-dll --lib --features real-machine-tests`
+real-network-tests = []
+real-machine-tests = []
+
 # -----------------------------------------------------------------------------
 # Windowing backends
 # -----------------------------------------------------------------------------

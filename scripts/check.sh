@@ -113,12 +113,14 @@ FEATURE THRASH
   The stage order above groups the default-feature stages first to pay that
   cost exactly once per run. Do not reorder casually.
 
-NO TEST IS IGNORED
-  There is no `cargo test -- --ignored` step because there is nothing for it to run: a test that
-  is red is fixed in the test or in the code, a test that needs a display, a network or a person
-  is made hermetic (the headless backend, a fake, a planted tree) or removed, and a dump or a
-  measurement is a tool, not a test. layout/tests/no_test_is_ignored.rs fails on any attribute
-  that ignores a test (`cfg_attr(miri, ignore)` excepted: Miri cannot dlopen or start a process).
+IGNORED TESTS ARE CONDITIONAL
+  There is no `cargo test -- --ignored` step: a test is never ignored for good. A test that is red is
+  fixed in the test or in the code; a dump or a measurement is a tool, not a test; a test that asserts
+  a real law and needs what one machine has and another has not is ignored where it cannot run and
+  runs where it can: `cfg_attr(not(target_os = "linux"), ignore = "why")` (the platform it is for) or
+  `cfg_attr(not(feature = "real-..."), ignore = "why")` (a cargo feature, off by default, that a person
+  with the network, the engine or the account switches on). layout/tests/
+  ignored_tests_are_conditional_and_say_why.rs fails on any other ignore, by file and line.
 
 NOT COVERED HERE (needs a runner, a display, or another OS):
   reftests, the JSON E2E scenario corpus under e2e/, Miri, the cross-compile

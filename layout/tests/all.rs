@@ -1533,8 +1533,8 @@ mod a_class_swap_applies_the_rules_of_the_new_class;
 mod a_scrollbar_fades_by_the_fade_css_of_its_box;
 #[path = "a_line_before_a_forced_break_is_not_justified.rs"]
 mod a_line_before_a_forced_break_is_not_justified;
-#[path = "no_test_is_ignored.rs"]
-mod no_test_is_ignored;
+#[path = "ignored_tests_are_conditional_and_say_why.rs"]
+mod ignored_tests_are_conditional_and_say_why;
 #[path = "a_typed_field_keeps_laying_out_when_the_page_shrinks_before_it.rs"]
 mod a_typed_field_keeps_laying_out_when_the_page_shrinks_before_it;
 #[path = "a_rotated_window_paints_its_canvas_across_its_new_width.rs"]

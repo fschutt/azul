@@ -1978,6 +1978,48 @@ mod provision_tests {
         assert!(!no_apt.possible, "no apt, no automatic repair");
     }
 
+    /// The running kernel reaches root (`safe = true`) on this machine, whose `/lib/modules` is read; a kernel with no
+    /// module tree fails (`safe = false`).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reboot_safety_passes_running_kernel_fails_a_bare_one() {
+        if let Some(kver) = capture("uname", &["-r"]) {
+            let r = reboot_safety_check(&kver);
+            eprintln!("[reboot-safety] {kver}: safe={} — {}", r.safe, r.detail);
+            assert!(r.safe, "running kernel must reach root: {}", r.detail);
+        }
+        let bad = reboot_safety_check("0.0.0-nonexistent-generic");
+        assert!(
+            !bad.safe,
+            "a kernel with no module tree must be unsafe: {}",
+            bad.detail
+        );
+    }
+
+    /// On this machine (its `/lib/modules`, its apt) a broken kernel gets an apt/initramfs repair plan and the running kernel needs no repair.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_repair_plan_of_this_machine_leaves_its_running_kernel_alone_and_mends_a_bare_one() {
+        if let Some(kver) = capture("uname", &["-r"]) {
+            assert!(
+                !repair_kernel_plan(&kver).possible,
+                "the running (bootable) kernel needs no repair"
+            );
+        }
+        let plan = repair_kernel_plan("0.0.0-nonexistent-generic");
+        if which("apt-get") {
+            assert!(plan.possible, "a broken kernel on apt should be repairable");
+            let cmds: Vec<&str> = plan.commands.iter().map(|c| c.display.as_str()).collect();
+            let joined = cmds.join(" | ");
+            assert!(
+                joined.contains("linux-modules-extra-0.0.0-nonexistent-generic"),
+                "got: {joined}"
+            );
+            assert!(joined.contains("update-initramfs"), "got: {joined}");
+            assert!(plan.needs_elevation && plan.needs_reboot);
+        }
+    }
+
     /// Verifies `parse_nvidia_listing` prefers `fbdev` branches (`>= 545`), then highest version,
     /// skipping `-open`/`-server` variants.
     #[cfg(target_os = "linux")]
