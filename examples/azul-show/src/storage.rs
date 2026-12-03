@@ -5,11 +5,20 @@
 //! blocking calls run on an azul `Thread` (see `lib.rs`), never in a
 //! callback: [`run_job`] is the whole thread body, and it is tested here on
 //! a `LocalDrive` in a temporary folder.
+//!
+//! A `.show` file (the export, what another device opens) is one JSON file: the deck's own JSON
+//! and, in a `media` object beside it, each picture the deck uses (its `media/<name>` key, the
+//! picture as base64), so that the file is the whole deck. The deck's reader does not know the
+//! field and an older file has none; the pictures are read apart, within the caps of `limits`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use azul_storage::{Drive, DriveError, LocalDrive};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::{Deserialize, Serialize};
 
+use crate::limits;
 use crate::model::Deck;
 
 /// The app's folder in the user's storage.
@@ -45,6 +54,83 @@ pub fn media_key(id: &str, media: &str) -> String {
     format!("{APP_FOLDER}/{id}/{media}")
 }
 
+/// Whether `media` is a picture key this app keeps in the folder of deck `id`: `media/<name>`, one plain name, and a key the storage
+/// layer takes as a path on this disk (no `..`, no backslash, nothing a Windows disk refuses). The pictures of a `.show` file are named
+/// by a stranger, and a name that leads out of the deck's folder is never written.
+#[must_use]
+pub fn good_media_key(id: &str, media: &str) -> bool {
+    media.strip_prefix("media/").is_some_and(|name| !name.is_empty() && !name.contains('/'))
+        && azul_storage::key::check_path_key(&media_key(id, media)).is_ok()
+}
+
+/// A `.show` file as it is written: the deck's own JSON and, in `media`, each picture the deck uses (its `media/<name>` key and the
+/// picture as base64), so that the file is the whole deck. `media` is left out when the deck has no picture.
+#[derive(Serialize)]
+struct ShowFile<'a> {
+    #[serde(flatten)]
+    deck: &'a Deck,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    media: BTreeMap<String, String>,
+}
+
+/// The pictures of a `.show` file as they are read: the deck's reader (`Deck::from_json`) does not know the field, an older file has none.
+#[derive(Deserialize)]
+struct Pictures {
+    #[serde(default)]
+    media: BTreeMap<String, String>,
+}
+
+/// The bytes of the `.show` file of `deck`: its JSON and each picture it uses, read from the deck's folder on `drive` (a picture the folder
+/// lacks is a placeholder in the deck, as `Job::Load` treats it, and is left out of the file). `Err` when the pictures are more than `cap`
+/// bytes together: such a file would be one that no AzShow opens (the kit refuses a file over `docs::MAX_OPEN_BYTES`).
+fn show_file(drive: &dyn Drive, deck: &Deck, cap: usize) -> Result<Vec<u8>, String> {
+    let mut media = BTreeMap::new();
+    let mut total = 0_usize;
+    for key in media_of(deck) {
+        let Ok(bytes) = drive.get(&media_key(&deck.id, &key)) else {
+            continue;
+        };
+        total = total.saturating_add(bytes.len());
+        if total > cap {
+            return Err(format!("the pictures of the deck do not fit one file (at most {} MiB of pictures)", cap >> 20));
+        }
+        media.insert(key, STANDARD.encode(&bytes));
+    }
+    serde_json::to_vec_pretty(&ShowFile { deck, media }).map_err(|e| format!("{}: {e}", deck.title))
+}
+
+/// The pictures of a `.show` file that the deck uses (`media_of`), in the deck's order, decoded: one whose key is no `media/<name>` of a
+/// folder (`good_media_key`), whose text is no base64, or that is over `cap` bytes together with the ones before it is left out, and
+/// the deck draws a placeholder in its place, as it does for a picture its folder lacks. What the deck does not use is not read at all.
+fn pictures_in(deck: &Deck, mut media: BTreeMap<String, String>, cap: usize) -> Vec<(String, Vec<u8>)> {
+    let mut pictures = Vec::new();
+    let mut total = 0_usize;
+    for key in media_of(deck) {
+        if !good_media_key(&deck.id, &key) {
+            continue;
+        }
+        let Some(text) = media.remove(&key) else {
+            continue;
+        };
+        let Ok(bytes) = STANDARD.decode(text.as_bytes()) else {
+            continue;
+        };
+        total = total.saturating_add(bytes.len());
+        if total > cap {
+            break;
+        }
+        pictures.push((key, bytes));
+    }
+    pictures
+}
+
+/// How many pictures `deck` uses that are not among the `arrived` ones (a file of an older version has none inside, a damaged one has
+/// some unreadable, a stranger's has keys that lead out of the folder): each is a placeholder in the window, and the person is told how many.
+#[must_use]
+pub fn pictures_missing(deck: &Deck, arrived: &[(String, Vec<u8>)]) -> usize {
+    media_of(deck).len().saturating_sub(arrived.len())
+}
+
 /// A deck as the Open page lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeckSummary {
@@ -71,8 +157,11 @@ pub enum Job {
     ImportFile { deck: String, path: PathBuf },
     /// Writes an export (`name` with its extension) to `show/exports/`.
     Export { name: String, bytes: Vec<u8> },
+    /// Writes the `.show` file of `deck` (`name` with its extension) to `show/exports/`: the deck's JSON and the pictures it uses,
+    /// read from the deck's folder, so that the file is the whole deck.
+    ExportDeck { name: String, deck: Box<Deck> },
     /// Reads a `.show` file from outside the data tree as a deck of its own, with the id `id`
-    /// (the file's own id may be one of a deck that is open already).
+    /// (the file's own id may be one of a deck that is open already); the pictures inside the file are written to the new deck's folder.
     ImportDeck { path: PathBuf, id: String },
 }
 
@@ -93,8 +182,9 @@ pub enum Outcome {
     MediaStored(Result<(String, String, Vec<u8>), String>),
     /// The export's key (`show/exports/<name>`), or why not.
     Exported(Result<String, String>),
-    /// The deck a `.show` file holds, or why it is not one.
-    Imported(Result<Box<Deck>, String>),
+    /// The deck a `.show` file holds and the pictures inside it (media key, bytes; they are in the deck's folder already), or why it is
+    /// not a deck.
+    Imported(Result<LoadedDeck, String>),
 }
 
 fn why(e: DriveError) -> String {
@@ -103,12 +193,21 @@ fn why(e: DriveError) -> String {
 
 /// A `.show` file read as a deck of its own: through the kit's one way to read a file outside the
 /// data tree, as UTF-8 JSON, refused when it is no deck (`Deck::from_json`); the deck takes `id`.
-fn import_deck(path: &Path, id: String) -> Result<Box<Deck>, String> {
+/// The pictures inside the file (`pictures_in`) are written to the new deck's folder on `drive`, as
+/// a deck made here has them, then the deck itself (`deck.json`, last: a deck that is listed has its
+/// pictures); the deck and its pictures are given back for the window to show, written already.
+fn import_deck(drive: &dyn Drive, path: &Path, id: String) -> Result<LoadedDeck, String> {
     let bytes = azul_appkit::files::read_outside(path)?;
     let text = String::from_utf8(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut deck = Deck::from_json(&text)?;
     deck.id = id;
-    Ok(Box::new(deck))
+    let inside: Pictures = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let pictures = pictures_in(&deck, inside.media, limits::MAX_FILE_PICTURE_BYTES);
+    for (key, bytes) in &pictures {
+        drive.put(&media_key(&deck.id, key), bytes).map_err(why)?;
+    }
+    drive.put(&deck_key(&deck.id), deck.to_json().as_bytes()).map_err(why)?;
+    Ok((Box::new(deck), pictures))
 }
 
 /// The media keys a deck uses (pictures and videos, in groups too).
@@ -191,10 +290,12 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
         })()),
         Job::ImportFile { deck, path } => match std::fs::read(&path) {
             Ok(bytes) => {
+                // letters and digits only: the name is a key (`good_media_key`) and a `.show` file carries the picture by it
                 let ext = path
                     .extension()
                     .and_then(|e| e.to_str())
-                    .map(str::to_ascii_lowercase)
+                    .map(|e| e.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase())
+                    .filter(|e| !e.is_empty())
                     .unwrap_or_else(|| String::from("png"));
                 let stem = path
                     .file_stem()
@@ -215,6 +316,13 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
             let key = export_key(&name);
             Outcome::Exported(drive.put(&key, &bytes).map(|()| key).map_err(why))
         }
+        Job::ExportDeck { name, deck } => {
+            let key = export_key(&name);
+            Outcome::Exported(
+                show_file(drive, &deck, limits::MAX_FILE_PICTURE_BYTES)
+                    .and_then(|bytes| drive.put(&key, &bytes).map(|()| key).map_err(why)),
+            )
+        }
         Job::PutMedia { deck, name, bytes } => {
             let media = format!("media/{name}");
             Outcome::MediaStored(
@@ -224,7 +332,7 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
                     .map_err(why),
             )
         }
-        Job::ImportDeck { path, id } => Outcome::Imported(import_deck(&path, id)),
+        Job::ImportDeck { path, id } => Outcome::Imported(import_deck(drive, &path, id)),
     }
 }
 

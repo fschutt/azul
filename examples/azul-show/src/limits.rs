@@ -12,6 +12,12 @@ pub const MAX_OPEN_DECKS: usize = 8;
 /// refused, and "new slide" and "duplicate" stop here.
 pub const MAX_SLIDES: usize = 1_000;
 
+/// The most bytes of pictures one `.show` file carries. The file holds them as base64, a third larger, and the kit opens a file up to
+/// 64 MiB (`azul_appkit::docs::MAX_OPEN_BYTES`): 40 MiB of pictures are 54 MiB of text and the deck's own JSON fits in what is left. A deck
+/// with more pictures is not exported (the person is told), and a file with more has the pictures past the limit left out (a placeholder
+/// is drawn in their place).
+pub const MAX_FILE_PICTURE_BYTES: usize = 40 << 20;
+
 /// The most characters of a deck's title.
 pub const MAX_TITLE_CHARS: usize = 100;
 
