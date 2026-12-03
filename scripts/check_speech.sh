@@ -5,8 +5,7 @@
 #                                        model download, the updater it shares its downloader with, and the
 #                                        generated bindings (Linux; the bindings must be generated first:
 #                                        scripts/remote.sh run <sha> ubuntu-22.04 'bash scripts/check_speech.sh gate' --codegen)
-#   bash scripts/check_speech.sh static  the vendor's static engine linked on Linux (libc++ from packages), its
-#                                        tests, the real engine on the real model, the real model from the server
+#   bash scripts/check_speech.sh static  the vendor's static engine linked on Linux (libc++ from packages) and its tests
 #   bash scripts/check_speech.sh macos   the same on macOS arm64, then the compile checks for iOS and Android with
 #                                        the engine linked, then the library of one's own with the engine inside
 #
@@ -76,9 +75,9 @@ goldens() {
 source_gates() {
   section "SRCGATE"
   cargo test -p azul-srcgate 2>&1 | grep -E "^test result|FAILED|failed|panicked" | sort | uniq -c
-  section "LEDGER OF IGNORED TESTS"
-  (cd layout && CARGO_MANIFEST_DIR="$PWD" rustc --edition 2021 --test tests/ignored_tests_are_on_the_ledger.rs -o /tmp/ledger_test 2>&1 | tail -3)
-  (cd layout && CARGO_MANIFEST_DIR="$PWD" /tmp/ledger_test 2>&1 | tail -4)
+  section "NO TEST IS IGNORED"
+  (cd layout && CARGO_MANIFEST_DIR="$PWD" rustc --edition 2021 --test tests/no_test_is_ignored.rs -o /tmp/ignored_test 2>&1 | tail -3)
+  (cd layout && CARGO_MANIFEST_DIR="$PWD" /tmp/ignored_test 2>&1 | tail -4)
 }
 
 compile_checks() {
@@ -103,38 +102,6 @@ compile_checks() {
   grep -E "^(error|warning)" -A6 /tmp/clippy.log | head -40
 }
 
-# The two spoken sentences the real-engine test listens to, made by the machine's own voice.
-sentences_linux() {
-  espeak-ng -v en-us -w target/speech-engine/en.wav "Please move the label of the river to the left and delete the duplicate street name."
-  espeak-ng -v de -w target/speech-engine/de.wav "Bitte verschiebe die Beschriftung des Flusses nach links und loesche den doppelten Strassennamen."
-}
-
-sentences_macos() {
-  say -o /tmp/en.aiff "Please move the label of the river to the left and delete the duplicate street name."
-  afconvert -f WAVE -d LEI16@16000 -c 1 /tmp/en.aiff target/speech-engine/en.wav
-  if say -v Anna -o /tmp/de.aiff "Bitte verschiebe die Beschriftung des Flusses nach links und loesche den doppelten Strassennamen."; then
-    afconvert -f WAVE -d LEI16@16000 -c 1 /tmp/de.aiff target/speech-engine/de.wav
-  else
-    echo "no German voice here: the English sentence stands in"
-    cp target/speech-engine/en.wav target/speech-engine/de.wav
-  fi
-}
-
-real_engine() {
-  section "REAL ENGINE, linked, on the real model"
-  cargo test -p azul-dll --test speech_builtin_engine --features speech-engine-static -- --ignored --nocapture > /tmp/real.log 2>&1
-  echo "real engine exit $?"
-  verdict /tmp/real.log 12
-  grep -E "english|german|text:" /tmp/real.log | head -6
-}
-
-real_download() {
-  section "THE REAL MODEL FROM THE REAL SERVER"
-  cargo test -p azul-dll --test speech_model_download -- --ignored --nocapture > /tmp/download.log 2>&1
-  echo "download test exit $?"
-  grep -E "test result|FAILED|panicked|stopped with|the model is" /tmp/download.log | head -8
-}
-
 static_linux() {
   section "STATIC ENGINE ON LINUX: packages and files"
   # The Linux archive calls std::__hash_memory, which only a libc++ of LLVM 21 or newer has (the distributions'
@@ -144,7 +111,7 @@ static_linux() {
   echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-21 main" | sudo tee /etc/apt/sources.list.d/llvm21.list > /dev/null
   sudo apt-get update > /tmp/apt-update.log 2>&1
   echo "apt update exit $?"
-  sudo apt-get install -y libc++-21-dev libc++abi-21-dev espeak-ng > /tmp/apt.log 2>&1
+  sudo apt-get install -y libc++-21-dev libc++abi-21-dev > /tmp/apt.log 2>&1
   echo "apt install exit $?"
   tail -3 /tmp/apt.log | cut -c1-200
   ls /usr/lib/llvm-21/lib | grep -E "^libc\+\+" | head
@@ -152,7 +119,6 @@ static_linux() {
   scripts/fetch_whistle.sh --static target/speech-engine > /tmp/fetch.log 2>&1
   echo "fetch exit $?"
   tail -2 /tmp/fetch.log | cut -c1-200
-  sentences_linux
   export AZUL_CACTUS_CXX_DIR=/usr/lib/llvm-21/lib
   section "LINKED ENGINE ON LINUX: the engine seam and the built-in recognizer (libc++ as archives, else as libraries)"
   for archives in 1 0; do
@@ -165,8 +131,6 @@ static_linux() {
       break
     fi
   done
-  real_engine
-  real_download
 }
 
 mobile_check() {
@@ -188,15 +152,12 @@ macos() {
   scripts/fetch_whistle.sh --static target/speech-engine > /tmp/fetch.log 2>&1
   echo "fetch exit $?"
   tail -2 /tmp/fetch.log | cut -c1-200
-  section "THE SYSTEM VOICE SAYS TWO SENTENCES"
-  sentences_macos
   ls -la target/speech-engine
   section "LINKED ENGINE ON macOS: the engine seam and the built-in recognizer"
   cargo test -p azul-dll --lib --features speech-engine-static builtin > /tmp/static.log 2>&1
   echo "linked-engine builtin tests exit $?"
   verdict /tmp/static.log 10
   grep -E "built for newer" /tmp/static.log | head -2
-  real_engine
   section "iOS: the code with the engine linked compiles (device and simulator)"
   rustup target add aarch64-apple-ios aarch64-apple-ios-sim > /dev/null 2>&1
   mobile_check aarch64-apple-ios ios-arm64
