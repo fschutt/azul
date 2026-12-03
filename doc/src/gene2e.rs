@@ -847,6 +847,8 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     ("assert_layout",     Some("geometry — `azul-doc reftest` owns layout correctness")),
     ("assert_screenshot", Some("needs a reference PNG the generator cannot have; assert \
                                 RELATIVELY, vs. an earlier snapshot")),
+    ("assert_file",       Some("reads a file of the app's data folder, which the headless run of a generated \
+                                test is not given (`AZ_E2E_DATA_DIR`); assert the app's state instead")),
 ];
 
 /// The verdict for one op.
@@ -5874,6 +5876,7 @@ mod tests {
             "get_virtual_view_layout",
             "assert_layout",
             "assert_screenshot",
+            "assert_file",
         ] {
             assert!(s.is_known(op), "`{op}` is not a real op — fix the table");
             assert!(
