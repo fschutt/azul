@@ -557,22 +557,33 @@ fn mouse_move_by_selector_refuses_a_node_without_a_box() {
 }
 
 #[test]
-fn a_selector_before_the_document_exists_says_to_wait_for_the_mount() {
-    // `mount` is applied at the next frame: the step right after it still sees no document.
+fn a_selector_before_any_document_exists_says_to_mount_and_wait() {
+    // Nothing mounted: there is no document to address, and the refusal says what to do.
+    let steps = vec![serde_json::json!({ "op": "set_node_css_override", "selector": "#a", "property": "width",
+                                         "value": "1px" })];
+    let result = run("selector_before_any_mount", true, steps);
+    let step = result
+        .steps
+        .iter()
+        .find(|s| s.step_index == 0)
+        .expect("step 0 ran");
+    assert_eq!(step.status, "fail", "{}", failures(&result));
+    let error = step.error.clone().unwrap_or_default();
+    assert!(error.contains("wait_frame"), "{error}");
+}
+
+#[test]
+fn the_step_right_after_a_mount_sees_the_document() {
+    // A step is a callback of its own, and what the callback before it queued reaches the window before it runs, as in a shell: the
+    // `mount` is applied before the next step reads the document. (The runner used to apply it only at the next frame, and the step
+    // right after a `mount` found no document.)
     let steps = vec![
         serde_json::json!({ "op": "mount", "html": [DOM], "css": css() }),
         serde_json::json!({ "op": "set_node_css_override", "selector": "#a", "property": "width",
                             "value": "1px" }),
+        serde_json::json!({ "op": "wait_frame" }),
     ];
-    let result = run("selector_before_mount_lands", true, steps);
-    let step = result
-        .steps
-        .iter()
-        .find(|s| s.step_index == 1)
-        .expect("step 1 ran");
-    assert_eq!(step.status, "fail", "{}", failures(&result));
-    let error = step.error.clone().unwrap_or_default();
-    assert!(error.contains("wait_frame"), "{error}");
+    assert_passes(&run("selector_right_after_mount", false, steps));
 }
 
 // ---------------------------------------------------------------------------
