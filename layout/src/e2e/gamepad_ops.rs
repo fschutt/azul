@@ -149,7 +149,7 @@ fn axis_named(axis: &str) -> Result<GamepadAxis, String> {
         })
 }
 
-fn set_axis(state: &mut GamepadState, axis: GamepadAxis, value: f32) {
+const fn set_axis(state: &mut GamepadState, axis: GamepadAxis, value: f32) {
     match axis {
         GamepadAxis::LeftStickX => state.left_stick_x = value,
         GamepadAxis::LeftStickY => state.left_stick_y = value,

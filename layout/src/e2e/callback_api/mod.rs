@@ -1,6 +1,6 @@
 //! One e2e op per `CallbackInfo` method.
 //!
-//! The ops themselves are generated (`ops.rs`, by scripts/gen_callback_api_ops.py):
+//! The ops themselves are generated (`ops.rs`, by `scripts/gen_callback_api_ops.py`):
 //! the op name is the method name and its JSON fields are the method's parameter
 //! names. This file holds the part that is not mechanical: how a JSON field
 //! becomes a Rust argument ([`FromApiArg`]) and how a return value becomes JSON
@@ -88,7 +88,7 @@ fn float_arg(v: &Value, field: &str, op: &str) -> Result<f64, String> {
 
 impl FromApiArg for f32 {
     fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
-        float_arg(v, field, cx.op).map(|f| f as f32)
+        float_arg(v, field, cx.op).map(|f| f as Self)
     }
 }
 
@@ -110,7 +110,7 @@ impl FromApiArg for String {
 
 impl FromApiArg for AzString {
     fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
-        String::from_api_arg(v, field, cx).map(AzString::from)
+        String::from_api_arg(v, field, cx).map(Self::from)
     }
 }
 
@@ -126,23 +126,20 @@ impl<T: FromApiArg> FromApiArg for Option<T> {
 
 impl FromApiArg for Vec<u8> {
     fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
-        match v {
-            Value::String(s) => {
-                super::limits::check_string_len(cx.op, field, s.len())?;
-                Ok(s.as_bytes().to_vec())
+        if let Value::String(s) = v {
+            super::limits::check_string_len(cx.op, field, s.len())?;
+            Ok(s.as_bytes().to_vec())
+        } else {
+            if let Value::Array(items) = v {
+                super::limits::check_array_len(cx.op, field, items.len())?;
             }
-            _ => {
-                if let Value::Array(items) = v {
-                    super::limits::check_array_len(cx.op, field, items.len())?;
-                }
-                serde_json::from_value(v.clone())
-                    .map_err(|_| wrong(cx, field, "a string or an array of bytes", v))
-            }
+            serde_json::from_value(v.clone())
+                .map_err(|_| wrong(cx, field, "a string or an array of bytes", v))
         }
     }
 }
 
-/// Implements [`FromApiArg`] for a plain enum, spelled as a snake_case string.
+/// Implements [`FromApiArg`] for a plain enum, spelled as a `snake_case` string.
 /// The generated ops.rs invokes it for every plain enum a method takes.
 macro_rules! string_enum_arg {
     ($path:path { $($variant:ident => $name:literal,)* }) => {
@@ -216,14 +213,14 @@ impl FromApiArg for NodeId {
 
 impl FromApiArg for NodeHierarchyItemId {
     fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
-        node_of(v, field, cx).map(|n| NodeHierarchyItemId::from_crate_internal(Some(n)))
+        node_of(v, field, cx).map(|n| Self::from_crate_internal(Some(n)))
     }
 }
 
 impl FromApiArg for DomNodeId {
     fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
         let node = node_of(v, field, cx)?;
-        Ok(DomNodeId {
+        Ok(Self {
             dom: cx.dom,
             node: NodeHierarchyItemId::from_crate_internal(Some(node)),
         })
@@ -472,7 +469,7 @@ impl FromApiArg for azul_core::window::StringPairVec {
     fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
         let mut pairs = Vec::new();
         for (key, value) in string_map(v, field, cx)? {
-            let value = value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string());
+            let value = value.as_str().map_or_else(|| value.to_string(), str::to_string);
             pairs.push(azul_core::window::AzStringPair::create(key.into(), value.into()));
         }
         Ok(pairs.into())
@@ -509,18 +506,18 @@ impl FromApiArg for azul_core::a11y::AccessibilityStateVec {
 
 impl FromApiArg for azul_core::callbacks::FocusTarget {
     fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
-        use azul_core::callbacks::{FocusDirection, FocusTarget};
+        use azul_core::callbacks::FocusDirection;
         Ok(match v.as_str() {
-            Some("next") => FocusTarget::Next,
-            Some("previous") => FocusTarget::Previous,
-            Some("first") => FocusTarget::First,
-            Some("last") => FocusTarget::Last,
-            Some("none") => FocusTarget::NoFocus,
-            Some("up") => FocusTarget::Directional(FocusDirection::Up),
-            Some("down") => FocusTarget::Directional(FocusDirection::Down),
-            Some("left") => FocusTarget::Directional(FocusDirection::Left),
-            Some("right") => FocusTarget::Directional(FocusDirection::Right),
-            _ => FocusTarget::Id(DomNodeId::from_api_arg(v, field, cx)?),
+            Some("next") => Self::Next,
+            Some("previous") => Self::Previous,
+            Some("first") => Self::First,
+            Some("last") => Self::Last,
+            Some("none") => Self::NoFocus,
+            Some("up") => Self::Directional(FocusDirection::Up),
+            Some("down") => Self::Directional(FocusDirection::Down),
+            Some("left") => Self::Directional(FocusDirection::Left),
+            Some("right") => Self::Directional(FocusDirection::Right),
+            _ => Self::Id(DomNodeId::from_api_arg(v, field, cx)?),
         })
     }
 }
@@ -542,11 +539,10 @@ impl FromApiArg for azul_core::callbacks::SpatialNavigationSearchOptions {
 
 impl FromApiArg for azul_core::dom::TabIndex {
     fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
-        use azul_core::dom::TabIndex;
         match (v.as_str(), v.as_u64()) {
-            (Some("auto"), _) => Ok(TabIndex::Auto),
-            (Some("none"), _) => Ok(TabIndex::NoKeyboardFocus),
-            (_, Some(n)) => Ok(TabIndex::OverrideInParent(n as u32)),
+            (Some("auto"), _) => Ok(Self::Auto),
+            (Some("none"), _) => Ok(Self::NoKeyboardFocus),
+            (_, Some(n)) => Ok(Self::OverrideInParent(n as u32)),
             _ => Err(wrong(cx, field, "\"auto\", \"none\" or an integer", v)),
         }
     }
@@ -573,14 +569,14 @@ impl FromApiArg for azul_core::resources::ImageRef {
 
 impl FromApiArg for azul_core::menu::Menu {
     fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
-        use azul_core::menu::{Menu, MenuItem, StringMenuItem};
+        use azul_core::menu::{MenuItem, StringMenuItem};
         let labels: Vec<String> = serde_json::from_value(v.clone())
             .map_err(|_| wrong(cx, field, "an array of item labels", v))?;
         let items: Vec<MenuItem> = labels
             .into_iter()
             .map(|label| MenuItem::String(StringMenuItem::create(label.into())))
             .collect();
-        Ok(Menu::create(items.into()))
+        Ok(Self::create(items.into()))
     }
 }
 
@@ -659,12 +655,11 @@ impl FromApiArg for azul_core::biometric::BiometricPrompt {
 
 impl FromApiArg for azul_core::haptics::HapticTarget {
     fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
-        use azul_core::haptics::HapticTarget;
         match (v, member(v, "gamepad").as_u64()) {
-            (Value::Null, _) => Ok(HapticTarget::System),
-            (Value::String(s), _) if s == "system" => Ok(HapticTarget::System),
-            (Value::String(s), _) if s == "pen" => Ok(HapticTarget::Pen),
-            (Value::Object(_), Some(pad)) => Ok(HapticTarget::Gamepad(pad as u32)),
+            (Value::Null, _) => Ok(Self::System),
+            (Value::String(s), _) if s == "system" => Ok(Self::System),
+            (Value::String(s), _) if s == "pen" => Ok(Self::Pen),
+            (Value::Object(_), Some(pad)) => Ok(Self::Gamepad(pad as u32)),
             _ => Err(wrong(cx, field, "\"system\", \"pen\" or {gamepad}", v)),
         }
     }
@@ -1028,8 +1023,8 @@ impl ToApiJson for SelectionRange {
 impl ToApiJson for Selection {
     fn to_api_json(&self) -> Value {
         match self {
-            Selection::Cursor(c) => c.to_api_json(),
-            Selection::Range(r) => r.to_api_json(),
+            Self::Cursor(c) => c.to_api_json(),
+            Self::Range(r) => r.to_api_json(),
         }
     }
 }
