@@ -1632,7 +1632,9 @@ invalidation path completely broken. Only the ops listed above exist; use nothin
    A HOSTILE VALUE MAY BE REFUSED. When the line hands an op a boundary or junk value
    ("[edge/...]" lines), put `"may_refuse": true` on THAT step: an error answer then
    passes it and reads back as `{{"refused": "<error>"}}`. A panic still fails. Never
-   put it on any other step, and still assert everything after it the line asks for.
+   put it on any other step, and never on an `assert_*` step, even where the line says
+   "every later step": there it means the later ops. Still assert everything after it the
+   line asks for.
    JSON has no NaN or infinity, so write them as the strings `"NaN"`, `"inf"` and `"-inf"`
    wherever an op takes a number; an answer writes them the same way. Check a value
    that must stay finite with `{{"type": "finite"}}`.
@@ -2518,7 +2520,13 @@ pub fn validate(schema: &Schema, json: &str) -> Result<()> {
         // A step that names a node needs a document that exists (G5), and an id
         // that is the element it means (G4). An assertion only READS, and `assert_not_exists`
         // before a mount is a question, not an address.
-        if !op.starts_with("assert_") && NODE_KEYS.iter().any(|k| given(s, k)) {
+        // A step marked `may_refuse` may address a node before a pending mount has landed on
+        // purpose (an edit racing a document swap): "Node N not found" is then a right answer.
+        let hostile = s.get("may_refuse").and_then(serde_json::Value::as_bool) == Some(true);
+        if !op.starts_with("assert_")
+            && NODE_KEYS.iter().any(|k| given(s, k))
+            && !(hostile && dom.pending.is_some())
+        {
             let nodes = dom.addressable(i, op)?;
             let selector_form = schema.known_op(op).is_some_and(|d| {
                 d.params
@@ -2527,7 +2535,6 @@ pub fn validate(schema: &Schema, json: &str) -> Result<()> {
             });
             // A step marked `may_refuse` hands the op a hostile node on purpose (a text node, a
             // deleted one, an id past the end): that is the input under test, not a miscount.
-            let hostile = s.get("may_refuse").and_then(serde_json::Value::as_bool) == Some(true);
             if !hostile {
                 check_node_ids(i, op, s, nodes, selector_form)?;
             }
@@ -5957,6 +5964,9 @@ mod tests {
             &scenario_of(&[mount, wait_frame, mount, css, exists]),
             "step 2",
         );
+        // unless the step races the swap on purpose and may be refused for it
+        let racing = r##"{"op":"set_node_css_override","selector":"#a","property":"width","value":"1px","may_refuse":true}"##;
+        validate(&s, &scenario_of(&[mount, wait_frame, mount, racing, wait_frame, exists])).unwrap();
         // an unmount leaves no document
         refused(
             &s,
