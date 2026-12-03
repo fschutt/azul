@@ -2,7 +2,7 @@
   "_source_hash": "71e99249b370cd06",
   "_source": "[scroll/smooth] perform a smooth animated scroll on a scroll container inside a CSS transform, assert the scroll costs zero DOM regenerations, no event-processing pass at all, and at most one layout pass — moving an offset is not a reason to re-lay-out the tree",
   "name": "smooth_scroll_zero_regens_transformed_container_71e99249",
-  "description": "Smooth animated scroll of a scroll container inside a CSS transform costs zero DOM regenerations, no event pass, and at most one layout pass. [known failure 2026-12-03: assert_scroll: assert_scroll: '#scroller' scroll-y mismatch: expected 400.0 (± 2.0), got 0.0]",
+  "description": "Smooth animated scroll of a scroll container inside a CSS transform costs zero DOM regenerations, no event pass, and at most one layout pass. [known failure 2026-12-03, E97: assert_scroll: assert_scroll: '#scroller' scroll-y mismatch: expected 400.0 (± 2.0), got 0.0]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

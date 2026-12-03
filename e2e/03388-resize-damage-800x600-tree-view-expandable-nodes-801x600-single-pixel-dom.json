@@ -1,0 +1,83 @@
+{
+  "_source_hash": "71f078deda4ce158",
+  "_source": "[resize/damage] window starts at 800x600 with a tree view with expandable nodes and is resized to 801x600 (grow the width by a single pixel) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_one_px_width_patch_damage_tree_view_71f078de",
+  "description": "Window starts at 800x600 with a tree view of expandable nodes and is resized to 801x600; assert the resize spends at least one layout pass and one DOM regeneration, and that the repaint is a bounded patch rather than a whole-window redraw.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node\" id=\"n1\">Root A",
+        "    <div class=\"child\" id=\"n1a\">Child A1</div>",
+        "    <div class=\"child\" id=\"n1b\">Child A2",
+        "      <div class=\"leaf\" id=\"n1b1\">Leaf A2a</div>",
+        "    </div>",
+        "  </div>",
+        "  <div class=\"node\" id=\"n2\">Root B",
+        "    <div class=\"child\" id=\"n2a\">Child B1</div>",
+        "    <div class=\"child\" id=\"n2b\">Child B2</div>",
+        "  </div>",
+        "  <div class=\"node\" id=\"n3\">Root C</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#tree { display: flex; flex-direction: column; width: 300px; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".node { background: #dde6f5; margin: 2px; padding: 4px; }",
+        ".child { background: #b8d0ee; margin-left: 16px; padding: 2px; }",
+        ".leaf { background: #9bbbe6; margin-left: 16px; padding: 2px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#tree"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 801,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

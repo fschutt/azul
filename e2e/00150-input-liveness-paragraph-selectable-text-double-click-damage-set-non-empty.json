@@ -2,7 +2,7 @@
   "_source_hash": "55879ff907113f9c",
   "_source": "[input/liveness] mount a paragraph of selectable text and deliver a double click to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
   "name": "double_click_selects_word_damage_rects_paragraph_55879ff9",
-  "description": "Mount a paragraph of selectable text and deliver a double click to it; the damage set must be non-empty, the pixels must change, and the repaint must be a rects patch that does not cover the whole window. [known failure 2026-12-03: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did c]",
+  "description": "Mount a paragraph of selectable text and deliver a double click to it; the damage set must be non-empty, the pixels must change, and the repaint must be a rects patch that does not cover the whole window. [known failure 2026-12-03, E97: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -1,0 +1,102 @@
+{
+  "_source_hash": "b4fb44e2f035aea3",
+  "_source": "[op/resources] drive the capture_damage_png debug op against a mounted DOM, assert every resource counter returns to its pre-op baseline after 3 GC frames",
+  "name": "capture_damage_png_resources_return_to_baseline_flex_row_b4fb44e2",
+  "description": "Drive the capture_damage_png debug op against a mounted DOM and assert every resource counter returns to its pre-op baseline after 3 GC frames.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">Alpha</div>",
+        "  <div class=\"box\" id=\"b\">Beta</div>",
+        "  <div class=\"box\" id=\"c\">Gamma</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; background: white; }",
+        ".box { width: 80px; height: 40px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".hot { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#b",
+      "classes": [
+        "box",
+        "hot"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "capture_damage_png",
+      "path": "target/e2e/capture_damage_png_resources_patch.png"
+    },
+    {
+      "op": "capture_damage_png",
+      "path": "target/e2e/capture_damage_png_resources_patch_crop.png",
+      "crop": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

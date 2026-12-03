@@ -1,0 +1,129 @@
+{
+  "_source_hash": "5ea52042b36c828b",
+  "_source": "[input/over-invalidation] mount a tab strip with three switchable panels and deliver a diagonal wheel scroll to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "wheel_diagonal_no_overinvalidate_tab_strip_5ea52042",
+  "description": "Mount a tab strip with three switchable panels, deliver a diagonal wheel scroll that cannot change anything, assert no damage, identical pixels and no layout or DOM regeneration work; then recolour a tab as a positive control and assert damage and changed pixels. [known failure 2026-12-03, E97: assert_damage: assert_damage: wrong paint damage kind: expected none, got rects]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab1\"></div>",
+        "    <div class=\"tab\" id=\"tab2\"></div>",
+        "    <div class=\"tab\" id=\"tab3\"></div>",
+        "  </div>",
+        "  <div id=\"panel1\" class=\"panel\"></div>",
+        "  <div id=\"panel2\" class=\"panel hidden\"></div>",
+        "  <div id=\"panel3\" class=\"panel hidden\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; width: 400px; height: 40px; background: #dddddd; }",
+        ".tab { width: 100px; height: 40px; background: blue; }",
+        ".panel { width: 300px; height: 150px; background: green; }",
+        ".hidden { display: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 200,
+      "y": 20,
+      "delta_x": -60,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "max_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tab2",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

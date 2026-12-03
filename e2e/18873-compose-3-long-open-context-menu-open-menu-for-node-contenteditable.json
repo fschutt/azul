@@ -1,0 +1,108 @@
+{
+  "_source_hash": "9349c154b834fb40",
+  "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then focus a contenteditable node and blink the caret, then type a character into the focused node, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_longpress_menu_focus_caret_type_fixpoint_9349c154",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, focus a contenteditable node and blink the caret, type a character, then assert the stages were entered in order and everything reached a fixpoint. [known failure 2026-12-03, E97: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected hover_active -> focus_set -> editing_active -> damage_patch, got missing []",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"target\">Press me</div>",
+        "<div id=\"editor\" contenteditable=\"true\">abc</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#target { width: 100px; height: 50px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#editor { width: 200px; height: 40px; margin-top: 20px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "long_press",
+      "x": 50,
+      "y": 25,
+      "duration_ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste"
+      ],
+      "node_id": "#target"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "text_input",
+      "text": "x"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "hover_active",
+        "focus_set",
+        "editing_active",
+        "damage_patch"
+      ],
+      "fixpoint": true
+    }
+  ],
+  "expect": "fail"
+}

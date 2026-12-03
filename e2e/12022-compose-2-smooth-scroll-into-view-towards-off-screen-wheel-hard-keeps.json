@@ -1,0 +1,119 @@
+{
+  "_source_hash": "5f97807a405a1413",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then wheel-scroll the container hard enough that momentum keeps it moving, and assert every resource counter returns to the pre-composition baseline",
+  "name": "scroll_into_view_wheel_momentum_resources_return_baseline_5f97807a",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then wheel-scroll the container so momentum keeps it moving, and assert every resource counter returns to the pre-composition baseline.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row\" id=\"r0\">Row 0</div>",
+        "<div class=\"row\" id=\"r1\">Row 1</div>",
+        "<div class=\"row\" id=\"r2\">Row 2</div>",
+        "<div class=\"row\" id=\"r3\">Row 3</div>",
+        "<div class=\"row\" id=\"r4\">Row 4</div>",
+        "<div class=\"row\" id=\"r5\">Row 5</div>",
+        "<div class=\"row\" id=\"r6\">Row 6</div>",
+        "<div class=\"row\" id=\"r7\">Row 7</div>",
+        "<div class=\"row\" id=\"r8\">Row 8</div>",
+        "<div class=\"row\" id=\"r9\">Row 9</div>",
+        "<div class=\"row\" id=\"r10\">Row 10</div>",
+        "<div class=\"row\" id=\"r11\">Row 11</div>",
+        "<div class=\"row\" id=\"r12\">Row 12</div>",
+        "<div class=\"row\" id=\"r13\">Row 13</div>",
+        "<div class=\"row\" id=\"r14\">Row 14</div>",
+        "<div class=\"row\" id=\"r15\">Row 15</div>",
+        "<div class=\"row\" id=\"r16\">Row 16</div>",
+        "<div class=\"row\" id=\"r17\">Row 17</div>",
+        "<div class=\"row\" id=\"r18\">Row 18</div>",
+        "<div class=\"row\" id=\"r19\">Row 19</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#list { width: 200px; height: 100px; overflow: auto; background: #eeeeee; }",
+        ".row { height: 30px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #ccddff; border-bottom: 1px solid #333333; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#r15",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "wheel",
+      "x": 50,
+      "y": 50,
+      "delta_x": 0,
+      "delta_y": -600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "parsed_fonts": "eq",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

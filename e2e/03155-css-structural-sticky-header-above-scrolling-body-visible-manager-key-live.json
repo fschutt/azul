@@ -1,0 +1,118 @@
+{
+  "_source_hash": "5e6a3c1b15a8ea7a",
+  "_source": "[css/structural] mount a sticky header above a scrolling body and change its overflow from visible to hidden via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "overflow_hidden_override_keeps_manager_invariants_sticky_header_5e6a3c1b",
+  "description": "Mount a sticky header above a scrolling body, change the header's overflow from visible to hidden via set_node_css_override, and assert every manager key still points at a live node.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"header\"><div id=\"hkid\"></div></div>",
+        "  <div id=\"body\">",
+        "    <div class=\"row\" id=\"r1\"></div>",
+        "    <div class=\"row\" id=\"r2\"></div>",
+        "    <div class=\"row\" id=\"r3\"></div>",
+        "    <div class=\"row\" id=\"r4\"></div>",
+        "    <div class=\"row\" id=\"r5\"></div>",
+        "    <div class=\"row\" id=\"r6\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#header { position: sticky; top: 0px; width: 400px; height: 40px; background: red; overflow: visible; flex-shrink: 0; }",
+        "#hkid { width: 100px; height: 80px; background: blue; }",
+        "#body { width: 400px; height: 200px; overflow: scroll; background: green; }",
+        ".row { width: 380px; height: 80px; background: yellow; border-bottom-width: 2px; border-bottom-style: solid; border-bottom-color: black; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#body",
+      "delta_x": 0,
+      "delta_y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#body",
+      "y": 60
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#header",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#header"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#body"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

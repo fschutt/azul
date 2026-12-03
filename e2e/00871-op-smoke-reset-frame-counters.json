@@ -1,0 +1,61 @@
+{
+  "_source_hash": "783757e1f7d28918",
+  "_source": "[op/smoke] drive the reset_frame_counters debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "reset_frame_counters_accepted_simple_box_783757e1",
+  "description": "Drive the reset_frame_counters debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive. [known failure 2026-12-03, E97: assert_work_bounded: assert_work_bounded: NO FRAME was rendered since the last reset — every upper bound is vacuously satisfied when no work happened at all: expected fra]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "get_frame_report"
+    },
+    {
+      "op": "assert_response",
+      "type": "object"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    },
+    {
+      "op": "get_state"
+    }
+  ],
+  "expect": "fail"
+}

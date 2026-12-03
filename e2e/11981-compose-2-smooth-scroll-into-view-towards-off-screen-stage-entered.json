@@ -1,0 +1,97 @@
+{
+  "_source_hash": "643de9ed6558db68",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then drag the scrollbar thumb, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_smooth_scroll_then_thumb_drag_fixpoint_scroller_643de9ed",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then drag the scrollbar thumb, and assert scroll_started, scroll_animating and drag_active are entered in that order and everything settles to a fixpoint. [known failure 2026-12-03, E97: assert_composition: assert_composition: 2 of the expected stage(s) were never entered: expected scroll_started -> scroll_animating -> drag_active, got missing [scroll_sta]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "<div id=\"spacer\"></div>",
+        "<div id=\"target\"></div>",
+        "<div id=\"tail\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#scroller { width: 200px; height: 200px; overflow: auto; background: white; }",
+        "#spacer { width: 150px; height: 700px; background: green; }",
+        "#target { width: 150px; height: 40px; background: red; }",
+        "#tail { width: 150px; height: 300px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 10
+    },
+    {
+      "op": "mouse_down",
+      "x": 196,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 196,
+      "y": 100,
+      "button": "left"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "scroll_started",
+        "scroll_animating",
+        "drag_active"
+      ],
+      "fixpoint": true
+    }
+  ],
+  "expect": "fail"
+}

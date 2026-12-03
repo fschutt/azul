@@ -1,0 +1,137 @@
+{
+  "_source_hash": "be172693b07c2472",
+  "_source": "[compose/3] in one timeline, resize the window, then wheel-scroll the container hard enough that momentum keeps it moving, then let the scroll animation run to a stop, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_resize_wheel_momentum_fixpoint_scroll_container_be172693",
+  "description": "In one timeline, resize the window, then wheel-scroll the container hard enough that momentum keeps it moving, then let the scroll animation run to a stop, and assert every stage is entered in the listed order and everything reaches a fixpoint. [known failure 2026-12-03, E97: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected damage_full -> scroll_started -> scroll_animating, got missing [scroll_ani]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"row r0\">Row 0</div>",
+        "    <div class=\"row r1\">Row 1</div>",
+        "    <div class=\"row r2\">Row 2</div>",
+        "    <div class=\"row r3\">Row 3</div>",
+        "    <div class=\"row r4\">Row 4</div>",
+        "    <div class=\"row r5\">Row 5</div>",
+        "    <div class=\"row r6\">Row 6</div>",
+        "    <div class=\"row r7\">Row 7</div>",
+        "    <div class=\"row r8\">Row 8</div>",
+        "    <div class=\"row r9\">Row 9</div>",
+        "    <div class=\"row r10\">Row 10</div>",
+        "    <div class=\"row r11\">Row 11</div>",
+        "    <div class=\"row r12\">Row 12</div>",
+        "    <div class=\"row r13\">Row 13</div>",
+        "    <div class=\"row r14\">Row 14</div>",
+        "    <div class=\"row r15\">Row 15</div>",
+        "    <div class=\"row r16\">Row 16</div>",
+        "    <div class=\"row r17\">Row 17</div>",
+        "    <div class=\"row r18\">Row 18</div>",
+        "    <div class=\"row r19\">Row 19</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: #eeeeee; font-family: \"Azul Mock Mono\"; }",
+        ".row { height: 40px; font-size: 14px; background: #99ccff; border-bottom: 1px solid #003366; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 420,
+      "height": 320
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "damage_full",
+        "scroll_started",
+        "scroll_animating"
+      ],
+      "fixpoint": true
+    }
+  ],
+  "expect": "fail"
+}

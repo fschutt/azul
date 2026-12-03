@@ -1,0 +1,226 @@
+{
+  "_source_hash": "2d1656e83074ccec",
+  "_source": "[mut/resize/settle] window starts at 800x600 with a container of 40 rows with a custom scrollbar that fades out and is resized to 0x0; HOSTILE VALUE: the window size `800x600` is replaced by 0x0; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic; the engine may refuse a size it will not allocate (the step fails cleanly under may_refuse) or honour it; either is fine, a hang or a panic is not. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "resize_to_zero_settles_scrollbar_fade_rows_2d1656e8",
+  "description": "Window starts at 800x600 with a 40-row container with a custom fading scrollbar, is resized to 0x0 (hostile value, may be refused), then the window must still render, answer get_node_rect with finite numbers, settle, hold manager invariants and accept a mouse_move. [known failure 2026-12-03, E97: snapshot_frame: snapshot_frame: screenshot failed: Invalid viewport dimensions]",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row\">Row 1</div>",
+        "<div class=\"row\">Row 2</div>",
+        "<div class=\"row\">Row 3</div>",
+        "<div class=\"row\">Row 4</div>",
+        "<div class=\"row\">Row 5</div>",
+        "<div class=\"row\">Row 6</div>",
+        "<div class=\"row\">Row 7</div>",
+        "<div class=\"row\">Row 8</div>",
+        "<div class=\"row\">Row 9</div>",
+        "<div class=\"row\">Row 10</div>",
+        "<div class=\"row\">Row 11</div>",
+        "<div class=\"row\">Row 12</div>",
+        "<div class=\"row\">Row 13</div>",
+        "<div class=\"row\">Row 14</div>",
+        "<div class=\"row\">Row 15</div>",
+        "<div class=\"row\">Row 16</div>",
+        "<div class=\"row\">Row 17</div>",
+        "<div class=\"row\">Row 18</div>",
+        "<div class=\"row\">Row 19</div>",
+        "<div class=\"row\">Row 20</div>",
+        "<div class=\"row\">Row 21</div>",
+        "<div class=\"row\">Row 22</div>",
+        "<div class=\"row\">Row 23</div>",
+        "<div class=\"row\">Row 24</div>",
+        "<div class=\"row\">Row 25</div>",
+        "<div class=\"row\">Row 26</div>",
+        "<div class=\"row\">Row 27</div>",
+        "<div class=\"row\">Row 28</div>",
+        "<div class=\"row\">Row 29</div>",
+        "<div class=\"row\">Row 30</div>",
+        "<div class=\"row\">Row 31</div>",
+        "<div class=\"row\">Row 32</div>",
+        "<div class=\"row\">Row 33</div>",
+        "<div class=\"row\">Row 34</div>",
+        "<div class=\"row\">Row 35</div>",
+        "<div class=\"row\">Row 36</div>",
+        "<div class=\"row\">Row 37</div>",
+        "<div class=\"row\">Row 38</div>",
+        "<div class=\"row\">Row 39</div>",
+        "<div class=\"row\">Row 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 400px; height: 300px; overflow: scroll; background: white; -azul-scrollbar-fade-delay: 500ms; -azul-scrollbar-fade-duration: 200ms; }",
+        ".row { height: 24px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #eef; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "resize",
+      "width": 0,
+      "height": 0,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "finite"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "finite"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "finite"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "finite"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1
+    }
+  ],
+  "expect": "fail"
+}

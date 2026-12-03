@@ -1,0 +1,117 @@
+{
+  "_source_hash": "6a62ee365d9fa806",
+  "_source": "[fuzz/branch-delete] take this manager/text_input scenario: «exercise the text_input manager by typing into a text input, then assert it does not latch a permanently-dirty flag». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "delete_node_text_input_focus_invariants_holds_contenteditable_6a62ee36",
+  "description": "Type into a contenteditable text input, delete that input just before the last text_input, then check the window still answers a finite rect, settles to idle and keeps the manager invariants. [known failure 2026-12-03, E97: text_input: No focused node - text input requires focus on contenteditable]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"input\" class=\"field\" contenteditable=\"true\">hello</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 300px; height: 100px; background: white; }",
+        ".field { width: 200px; height: 30px; background: lightgray; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#input"
+    },
+    {
+      "op": "text_input",
+      "text": "ab"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_dom_tree"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#input",
+      "may_refuse": true
+    },
+    {
+      "op": "text_input",
+      "text": "c",
+      "may_refuse": true
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#input",
+      "expected": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ],
+  "expect": "fail"
+}

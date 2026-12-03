@@ -2,7 +2,7 @@
   "_source_hash": "24021f10fe9e3743",
   "_source": "[scroll/thumb] perform a scrollbar-thumb drag on a scroll container inside a CSS transform, assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops generating frames",
   "name": "scrollbar_thumb_drag_fade_idle_transformed_container_24021f10",
-  "description": "Drag the scrollbar thumb of a scroll container inside a CSS transform, then assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops producing frames. [known failure 2026-12-03: assert_state_machines_idle: assert_state_machines_idle: NO FRAME was rendered since the last reset — every state machine is vacuously settled when nothing ever ]",
+  "description": "Drag the scrollbar thumb of a scroll container inside a CSS transform, then assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops producing frames. [known failure 2026-12-03, E97: assert_state_machines_idle: assert_state_machines_idle: NO FRAME was rendered since the last reset — every state machine is vacuously settled when nothing ever drove one.]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

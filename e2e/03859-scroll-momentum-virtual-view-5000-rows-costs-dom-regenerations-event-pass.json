@@ -2,7 +2,7 @@
   "_source_hash": "87ed685d0c15e9f4",
   "_source": "[scroll/momentum] perform a wheel scroll with momentum on a virtual-view list of 5000 rows, assert the scroll costs zero DOM regenerations, no event-processing pass at all, and at most one layout pass — moving an offset is not a reason to re-lay-out the tree",
   "name": "wheel_momentum_costs_no_regen_virtual_view_5000_87ed685d",
-  "description": "Wheel-scroll with momentum on a 5000-row virtual-view list and assert zero DOM regenerations, no event pass, and at most one layout pass. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: wrong number of event-processing iterations (relayout_iterations): expected exactly 0, got 1]",
+  "description": "Wheel-scroll with momentum on a 5000-row virtual-view list and assert zero DOM regenerations, no event pass, and at most one layout pass. [known failure 2026-12-03, E97: assert_work_bounded: assert_work_bounded: wrong number of event-processing iterations (relayout_iterations): expected exactly 0, got 1]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

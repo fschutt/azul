@@ -2,7 +2,7 @@
   "_source_hash": "8c47dcbd0fa5afee",
   "_source": "[loop/bounded] trigger a timer firing that responds by calling scroll_to with the offset the container is already at, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "timer_scroll_to_same_offset_fixpoint_scroller_8c47dcbd",
-  "description": "A timer fires and the app calls scroll_to with the offset the container is already at; the engine must reach a fixpoint with bounded relayouts, no depth cap hit, and no further damage. [known failure 2026-12-03: add_timer: add_timer: timer_id 1 is inside the RESERVED system-timer block (< 256); registering there would overwrite an engine timer (caret blink / scroll mome]",
+  "description": "A timer fires and the app calls scroll_to with the offset the container is already at; the engine must reach a fixpoint with bounded relayouts, no depth cap hit, and no further damage. [known failure 2026-12-03, E97: assert_text: assert_text: selector '#label' text mismatch: expected tick, got tick 1]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

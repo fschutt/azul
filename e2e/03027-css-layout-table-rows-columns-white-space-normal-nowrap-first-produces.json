@@ -1,0 +1,100 @@
+{
+  "_source_hash": "e07ea644b5f0b56a",
+  "_source": "[css/layout] mount a table with 20 rows and 5 columns and change its white-space from normal to nowrap via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "white_space_nowrap_damages_then_settles_table_20x5_e07ea644",
+  "description": "Mount a 20-row, 5-column table, change white-space from normal to nowrap via set_node_css_override, assert the change produces non-empty damage with changed pixels, then that the window settles back to zero damage. [known failure 2026-12-03, E97: assert_node_count: assert_node_count: selector '.c' count mismatch: expected 100, got 95]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tbl\">",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div><div class=\"c\">alpha beta gamma</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { background: white; margin: 0; }",
+        "#tbl { display: table; table-layout: fixed; width: 350px; white-space: normal; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }",
+        ".r { display: table-row; }",
+        ".c { display: table-cell; width: 70px; background: #ccddff; border: 1px solid #335; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".c",
+      "expected": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tbl",
+      "property": "white-space",
+      "value": "nowrap"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ],
+  "expect": "fail"
+}

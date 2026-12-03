@@ -1,0 +1,165 @@
+{
+  "_source_hash": "4e020433d808398f",
+  "_source": "[mut/resize/roundtrip] window starts at 500x600 with a contenteditable multi-line textarea holding 40 lines of text, twice its own height, snapshot the frame, resize to 800x900 (grow both axes), let it settle, then resize back to 0x0; HOSTILE VALUE: the window size `500x600` is replaced by 0x0; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic; the engine may refuse a size it will not allocate (the step fails cleanly under may_refuse) or honour it; either is fine, a hang or a panic is not. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "resize_zero_roundtrip_survives_contenteditable_textarea_4e020433",
+  "description": "A 500x600 window with a 40-line contenteditable textarea (twice its own height) is snapshotted, grown to 800x900 and settled, then resized to the hostile 0x0; the window must still render, answer finite body rect numbers, settle, hold manager invariants and take a mouse_move.",
+  "setup": {
+    "window_width": 500,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"ta\" contenteditable=\"true\">",
+        "<div class=\"ln\">line 1</div>",
+        "<div class=\"ln\">line 2</div>",
+        "<div class=\"ln\">line 3</div>",
+        "<div class=\"ln\">line 4</div>",
+        "<div class=\"ln\">line 5</div>",
+        "<div class=\"ln\">line 6</div>",
+        "<div class=\"ln\">line 7</div>",
+        "<div class=\"ln\">line 8</div>",
+        "<div class=\"ln\">line 9</div>",
+        "<div class=\"ln\">line 10</div>",
+        "<div class=\"ln\">line 11</div>",
+        "<div class=\"ln\">line 12</div>",
+        "<div class=\"ln\">line 13</div>",
+        "<div class=\"ln\">line 14</div>",
+        "<div class=\"ln\">line 15</div>",
+        "<div class=\"ln\">line 16</div>",
+        "<div class=\"ln\">line 17</div>",
+        "<div class=\"ln\">line 18</div>",
+        "<div class=\"ln\">line 19</div>",
+        "<div class=\"ln\">line 20</div>",
+        "<div class=\"ln\">line 21</div>",
+        "<div class=\"ln\">line 22</div>",
+        "<div class=\"ln\">line 23</div>",
+        "<div class=\"ln\">line 24</div>",
+        "<div class=\"ln\">line 25</div>",
+        "<div class=\"ln\">line 26</div>",
+        "<div class=\"ln\">line 27</div>",
+        "<div class=\"ln\">line 28</div>",
+        "<div class=\"ln\">line 29</div>",
+        "<div class=\"ln\">line 30</div>",
+        "<div class=\"ln\">line 31</div>",
+        "<div class=\"ln\">line 32</div>",
+        "<div class=\"ln\">line 33</div>",
+        "<div class=\"ln\">line 34</div>",
+        "<div class=\"ln\">line 35</div>",
+        "<div class=\"ln\">line 36</div>",
+        "<div class=\"ln\">line 37</div>",
+        "<div class=\"ln\">line 38</div>",
+        "<div class=\"ln\">line 39</div>",
+        "<div class=\"ln\">line 40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 500px; height: 600px; background: white; }",
+        "#ta { width: 400px; height: 300px; overflow: auto; background: #eef; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".ln { height: 15px; line-height: 15px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "resize",
+      "width": 0,
+      "height": 0,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

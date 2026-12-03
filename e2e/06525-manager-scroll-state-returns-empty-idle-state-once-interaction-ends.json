@@ -2,7 +2,7 @@
   "_source_hash": "91b66d8634045e19",
   "_source": "[manager/scroll_state] exercise the scroll_state manager by scrolling a container, then assert it returns to an empty/idle state once the interaction ends",
   "name": "scroll_container_returns_idle_after_interaction_91b66d86",
-  "description": "Exercise the scroll_state manager by scrolling a container, then assert it returns to an empty/idle state once the interaction ends. [known failure 2026-12-03: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 120.0 (± 1.0), got 117.6]",
+  "description": "Exercise the scroll_state manager by scrolling a container, then assert it returns to an empty/idle state once the interaction ends. [known failure 2026-12-03, E97: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 120.0 (± 1.0), got 117.6]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

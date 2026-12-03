@@ -1,0 +1,155 @@
+{
+  "_source_hash": "2c9bcd7600dcac55",
+  "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then wheel-scroll the container hard enough that momentum keeps it moving, then let the scroll animation run to a stop, and assert no manager key points at a dead node at any checkpoint",
+  "name": "compose_longpress_menu_wheel_momentum_no_dead_node_keys_2c9bcd76",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, wheel-scroll the container hard enough for momentum, let the scroll animation settle, and assert manager invariants (no key points at a dead node) at every checkpoint. [pending 2026-12-03: the headless runner cannot execute this scenario faithfully: it has no host for the change it makes (ledger E92): CallbackChange::InjectNativeGesture is not supported by ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"item\" id=\"item0\">Item 0</div>",
+        "  <div class=\"item\" id=\"item1\">Item 1</div>",
+        "  <div class=\"item\" id=\"item2\">Item 2</div>",
+        "  <div class=\"item\" id=\"item3\">Item 3</div>",
+        "  <div class=\"item\" id=\"item4\">Item 4</div>",
+        "  <div class=\"item\" id=\"item5\">Item 5</div>",
+        "  <div class=\"item\" id=\"item6\">Item 6</div>",
+        "  <div class=\"item\" id=\"item7\">Item 7</div>",
+        "  <div class=\"item\" id=\"item8\">Item 8</div>",
+        "  <div class=\"item\" id=\"item9\">Item 9</div>",
+        "  <div class=\"item\" id=\"item10\">Item 10</div>",
+        "  <div class=\"item\" id=\"item11\">Item 11</div>",
+        "  <div class=\"item\" id=\"item12\">Item 12</div>",
+        "  <div class=\"item\" id=\"item13\">Item 13</div>",
+        "  <div class=\"item\" id=\"item14\">Item 14</div>",
+        "  <div class=\"item\" id=\"item15\">Item 15</div>",
+        "  <div class=\"item\" id=\"item16\">Item 16</div>",
+        "  <div class=\"item\" id=\"item17\">Item 17</div>",
+        "  <div class=\"item\" id=\"item18\">Item 18</div>",
+        "  <div class=\"item\" id=\"item19\">Item 19</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: white; }",
+        ".item { width: 280px; height: 40px; flex-shrink: 0; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#item1 { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "long_press",
+      "x": 50,
+      "y": 60,
+      "duration_ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste",
+        "Delete"
+      ],
+      "node_id": "#item1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -240,
+      "repeat": 5
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 10,
+      "frame_each": true
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ],
+  "pending": "the headless runner cannot execute this scenario faithfully: it has no host for the change it makes (ledger E92): CallbackChange::InjectNativeGesture is not supported by the headless runner"
+}

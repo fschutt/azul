@@ -1,0 +1,129 @@
+{
+  "_source_hash": "e8807cff029225a2",
+  "_source": "[compose/2] in one timeline, click into a text node to give it focus and select the whole paragraph with ctrl+a, then long-press a node and open a context menu for it with open_menu_for_node, and assert after the last step every state machine is idle and the window reaches FrameDamage::None",
+  "name": "focus_select_all_longpress_menu_settles_idle_e8807cff",
+  "description": "Click into a contenteditable paragraph, select all with the primary modifier plus A, long-press a second node, open a context menu for it with open_menu_for_node, then assert every state machine is idle and the last frame has no damage. [pending 2026-12-03: the headless runner cannot execute this scenario faithfully: it has no host for the change it makes (ledger E92): CallbackChange::InjectNativeGesture is not supported by ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"para\" contenteditable=\"true\">Select this whole paragraph of text</p>",
+        "  <div id=\"target\">Target</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { position: relative; width: 400px; height: 300px; background: white; }",
+        "#para { position: absolute; left: 0px; top: 0px; width: 380px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }",
+        "#target { position: absolute; left: 200px; top: 150px; width: 100px; height: 50px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "long_press",
+      "x": 250,
+      "y": 175,
+      "duration_ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste",
+        "Delete"
+      ],
+      "node_id": "#target"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ],
+  "pending": "the headless runner cannot execute this scenario faithfully: it has no host for the change it makes (ledger E92): CallbackChange::InjectNativeGesture is not supported by the headless runner"
+}

@@ -1,0 +1,81 @@
+{
+  "_source_hash": "1dc231bdeb1b07f0",
+  "_source": "[css/layout] mount a tab strip with three switchable panels and change its flex-grow from 0 to 1 via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_grow_override_damage_sound_tab_strip_1dc231bd",
+  "description": "Mount a tab strip with three switchable panels, change a tab's flex-grow from 0 to 1 via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and nothing stale is left on screen. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"tab\" id=\"tab1\"></div>",
+        "    <div class=\"tab\" id=\"tab2\"></div>",
+        "    <div class=\"tab\" id=\"tab3\"></div>",
+        "  </div>",
+        "  <div id=\"panels\">",
+        "    <div class=\"panel\" id=\"p1\"></div>",
+        "    <div class=\"panel hidden\" id=\"p2\"></div>",
+        "    <div class=\"panel hidden\" id=\"p3\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 400px; height: 40px; background: #dddddd; }",
+        ".tab { width: 60px; height: 40px; flex-grow: 0; background: blue; border-right-width: 2px; border-right-style: solid; border-right-color: white; }",
+        "#tab2 { background: green; }",
+        "#tab3 { background: red; }",
+        "#panels { width: 400px; height: 200px; }",
+        ".panel { width: 400px; height: 200px; background: orange; }",
+        ".hidden { display: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tab1",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

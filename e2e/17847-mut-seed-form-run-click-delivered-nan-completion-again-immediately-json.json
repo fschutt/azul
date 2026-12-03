@@ -1,0 +1,126 @@
+{
+  "_source_hash": "d550b1bee171192c",
+  "_source": "[mut/seed/form] with a form with three focusable fields and a submit button mounted, run a click (the click delivered at x = NaN, y = NaN) on its focusable node to completion, then run it again immediately; HOSTILE VALUE: the click position, which the original line left at an ordinary value, is NaN (written as the JSON string \"NaN\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "click_nan_position_survives_form_focusable_d550b1be",
+  "description": "Mount a form with three fields and a submit button, click a focusable node twice at x=NaN, y=NaN (may be refused or clamped, never panic), then assert the window still renders, settles, holds its invariants and accepts a mouse_move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <input type=\"text\" id=\"f1\" class=\"field\" />",
+        "  <input type=\"text\" id=\"f2\" class=\"field\" />",
+        "  <input type=\"text\" id=\"f3\" class=\"field\" />",
+        "  <button id=\"submit\" type=\"submit\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "#form { display: flex; flex-direction: column; width: 300px; }",
+        ".field { width: 200px; height: 24px; background: white; font-family: \"Azul Mock Mono\"; }",
+        "#submit { width: 100px; height: 30px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#f1",
+      "x": "NaN",
+      "y": "NaN",
+      "may_refuse": true
+    },
+    {
+      "op": "click",
+      "selector": "#f1",
+      "x": "NaN",
+      "y": "NaN",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

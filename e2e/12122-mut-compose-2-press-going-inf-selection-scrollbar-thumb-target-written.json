@@ -1,0 +1,168 @@
+{
+  "_source_hash": "0843cac5a5abdebb",
+  "_source": "[mut/compose/2] in one timeline, press and drag (the drag's mouse_move going to x = -inf, y = -inf) to start a text selection, then drag the scrollbar thumb; HOSTILE VALUE: the drag's target position, which the original line left at an ordinary value, is -inf (written as the JSON string \"-inf\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "drag_select_hostile_inf_then_thumb_scroll_container_0843cac5",
+  "description": "Press and drag with the mouse_move going to x=-inf,y=-inf to start a text selection, then drag the scrollbar thumb; the engine may refuse or clamp the hostile value but must not panic, and the window must still work afterwards. [known failure 2026-12-03, E97: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X6: text_edit_manager.multi_cursor is Some but foc]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <p id=\"para\">Some selectable text that is long enough to be dragged across by the pointer.</p>",
+        "  <div id=\"tall\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#scroller { width: 380px; height: 280px; overflow: auto; background: white; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; margin: 0; }",
+        "#tall { width: 100px; height: 1200px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_down",
+      "x": 10,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": "-inf",
+      "y": "-inf",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 10,
+      "y": 10,
+      "button": "left",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_down",
+      "x": 395,
+      "y": 20,
+      "button": "left",
+      "may_refuse": true
+    },
+    {
+      "op": "mouse_move",
+      "x": 395,
+      "y": 150,
+      "may_refuse": true
+    },
+    {
+      "op": "mouse_up",
+      "x": 395,
+      "y": 150,
+      "button": "left",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ],
+  "expect": "fail"
+}

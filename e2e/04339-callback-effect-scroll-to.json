@@ -1,0 +1,77 @@
+{
+  "_source_hash": "c1b250d875c69c53",
+  "_source": "[callback/effect] call CallbackInfo::scroll_to from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "scroll_to_callback_refreshes_frame_scroll_container_c1b250d8",
+  "description": "Call CallbackInfo::scroll_to from a click callback on a scroll container and assert the resulting frame refreshes: damage is non-empty and the pixels differ.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div id=\"r1\" class=\"row red\"></div>",
+        "    <div id=\"r2\" class=\"row green\"></div>",
+        "    <div id=\"r3\" class=\"row blue\"></div>",
+        "    <div id=\"r4\" class=\"row red\"></div>",
+        "    <div id=\"r5\" class=\"row green\"></div>",
+        "    <div id=\"r6\" class=\"row blue\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 400px; height: 200px; overflow: auto; background: white; }",
+        ".row { width: 380px; height: 100px; flex-shrink: 0; }",
+        ".red { background: red; }",
+        ".green { background: green; }",
+        ".blue { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "scroll_to",
+      "node_id": "#scroller",
+      "position": {
+        "x": 0,
+        "y": 150
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 150
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

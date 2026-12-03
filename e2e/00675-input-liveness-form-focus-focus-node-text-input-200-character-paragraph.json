@@ -1,0 +1,97 @@
+{
+  "_source_hash": "974bd37c6325368c",
+  "_source": "[input/liveness] mount a form with three focusable fields and a submit button and focus its contenteditable node with focus_node, then deliver a text_input of a 200 character paragraph to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "text_input_repaints_patch_contenteditable_form_974bd37c",
+  "description": "Mount a form with three focusable fields and a submit button, focus the contenteditable node, deliver a 200 character text_input, and assert non-empty damage, changed pixels, and a rects (not full) repaint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" type=\"text\" class=\"field\" />",
+        "  <input id=\"f2\" type=\"text\" class=\"field\" />",
+        "  <div id=\"editor\" class=\"field editor\" contenteditable=\"true\" tabindex=\"0\"></div>",
+        "  <button id=\"submit\" type=\"submit\" tabindex=\"0\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#form { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        "body { font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".field { width: 360px; height: 30px; margin: 8px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }",
+        ".editor { height: 100px; overflow: hidden; background: #dde8ff; }",
+        "#submit { width: 100px; height: 30px; margin: 8px; background: #cccccc; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "text_input",
+      "text": "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi."
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.99
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

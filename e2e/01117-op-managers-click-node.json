@@ -1,0 +1,60 @@
+{
+  "_source_hash": "828c3244591418ba",
+  "_source": "[op/managers] drive the click_node debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "click_node_manager_keys_valid_two_boxes_828c3244",
+  "description": "Drive the click_node debug op against a mounted DOM, then assert no manager key points at a node that does not exist.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"a\" class=\"btn\" tabindex=\"0\">One</div>",
+        "  <div id=\"b\" class=\"btn\" tabindex=\"0\">Two</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".btn { width: 100px; height: 50px; background: blue; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click_node",
+      "node_id": 3
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click_node",
+      "node_id": 5
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

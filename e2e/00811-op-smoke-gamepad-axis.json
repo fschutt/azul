@@ -1,0 +1,116 @@
+{
+  "_source_hash": "399da0af30bb7f32",
+  "_source": "[op/smoke] drive the gamepad_axis debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "gamepad_axis_accepted_no_panic_basic_dom_399da0af",
+  "description": "Drive the gamepad_axis debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive. [known failure 2026-12-03, E97: assert_response: assert_response: the response has no 'ok': expected ok, got {\"reported\":{\"id\":0,\"connected\":true,\"buttons\":0,\"pressed\":[],\"left_stick_x\":0.5,\"left_stick_]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "gamepad_connect",
+      "id": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_axis",
+      "id": 0,
+      "axis": "left_stick_x",
+      "value": 0.5
+    },
+    {
+      "op": "assert_response",
+      "path": "ok",
+      "equals": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_axis",
+      "id": 0,
+      "axis": "left_stick_y",
+      "value": -1.0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_axis",
+      "id": 0,
+      "axis": "right_stick_x",
+      "value": 0.0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_axis",
+      "id": 0,
+      "axis": "left_z",
+      "value": 1.0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_axis",
+      "id": 0,
+      "axis": "right_z",
+      "value": 0.25
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_gamepad_state",
+      "id": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.connected",
+      "equals": true
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    },
+    {
+      "op": "get_state"
+    }
+  ],
+  "expect": "fail"
+}

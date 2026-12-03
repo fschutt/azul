@@ -1,0 +1,59 @@
+{
+  "_source_hash": "27a40ed1da6f9066",
+  "_source": "[input/bounded] mount a virtual-view list with 5000 virtual rows and deliver a diagonal wheel scroll to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "wheel_diagonal_bounded_work_virtual_view_list_27a40ed1",
+  "description": "Mount a virtual-view list with 5000 rows, deliver a diagonal wheel scroll, and assert exactly one event pass, zero DOM regenerations, at least one layout pass, and no depth cap trip.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"list\" id=\"list\"></div>"
+      ],
+      "css": [
+        ".list { width:300px; height:200px; overflow:auto; background: white; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size:14px; width:600px; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": -40,
+      "delta_y": -120
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 1,
+      "exact_dom_regens": 0,
+      "min_relayouts": 1
+    }
+  ]
+}

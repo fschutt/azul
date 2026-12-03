@@ -1,0 +1,194 @@
+{
+  "_source_hash": "d9e5ab458999a2b4",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then focus a contenteditable node and blink the caret, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "compose_tab_swap_hover_caret_pixel_identity_tabs_d9e5ab45",
+  "description": "Switch a tab so a whole subtree is replaced, repeat the hover interaction on the replacing subtree, then focus a contenteditable and blink its caret, asserting at every checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div id=\"tab_a\" class=\"tab on\"></div><div id=\"tab_b\" class=\"tab\"></div></div>",
+        "  <div id=\"panel\"><div id=\"pane_a\"><div id=\"btn_a\" class=\"btn\">Alpha</div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; }",
+        ".on { background: green; }",
+        "#panel { width: 400px; height: 250px; background: #eeeeee; }",
+        "#pane_a { width: 300px; height: 200px; background: #ddddff; }",
+        ".btn { width: 100px; height: 40px; background: blue; color: white; }",
+        ".btn:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "a0"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btn_a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "a0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "b0"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div id=\"tab_a\" class=\"tab\"></div><div id=\"tab_b\" class=\"tab on\"></div></div>",
+        "  <div id=\"panel\"><div id=\"pane_b\">",
+        "    <div id=\"spacer\"></div>",
+        "    <div id=\"btn_b\" class=\"btn\">Beta</div>",
+        "    <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "  </div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; }",
+        ".on { background: green; }",
+        "#panel { width: 400px; height: 250px; background: #eeeeee; }",
+        "#pane_b { width: 300px; height: 200px; background: #ffddcc; }",
+        "#spacer { width: 10px; height: 60px; }",
+        ".btn { width: 100px; height: 40px; background: blue; color: white; }",
+        ".btn:hover { background: red; }",
+        "#editor { width: 200px; height: 30px; margin-top: 10px; background: lightyellow; border: 1px solid black; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "b0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "b1"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btn_b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "b1",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c0"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c1"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c1",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c2"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c2",
+      "pixel_identity": true
+    }
+  ]
+}

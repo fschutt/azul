@@ -2,7 +2,7 @@
   "_source_hash": "348d3b4c4b1e7651",
   "_source": "[callback/effect] call CallbackInfo::find_scroll_target from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
   "name": "find_scroll_target_refreshes_frame_scroll_container_348d3b4c",
-  "description": "Call CallbackInfo::find_scroll_target from a click callback on a node inside a scroll container and assert the resulting frame refreshes: damage is non-empty and the pixels differ. [known failure 2026-12-03: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did c]",
+  "description": "Call CallbackInfo::find_scroll_target from a click callback on a node inside a scroll container and assert the resulting frame refreshes: damage is non-empty and the pixels differ. [known failure 2026-12-03, E97: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

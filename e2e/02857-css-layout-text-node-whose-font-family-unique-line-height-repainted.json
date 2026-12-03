@@ -2,7 +2,7 @@
   "_source_hash": "74f700af7cb075ab",
   "_source": "[css/layout] mount a text node whose font-family is unique to it and change its line-height from 1.0 to 2.0 via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
   "name": "line_height_override_repaints_unique_font_text_74f700af",
-  "description": "Mount a text node in a unique font family, change its line-height from 1.0 to 2.0 via set_node_css_override, and assert the change is repainted, damage covers every changed pixel, and nothing stale is left on screen. [known failure 2026-12-03: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: exp]",
+  "description": "Mount a text node in a unique font family, change its line-height from 1.0 to 2.0 via set_node_css_override, and assert the change is repainted, damage covers every changed pixel, and nothing stale is left on screen. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

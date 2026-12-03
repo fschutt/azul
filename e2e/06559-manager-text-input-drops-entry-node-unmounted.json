@@ -2,7 +2,7 @@
   "_source_hash": "063fdf7b0fdb1409",
   "_source": "[manager/text_input] exercise the text_input manager by typing into a text input, then assert it drops its entry when the node is unmounted",
   "name": "text_input_entry_dropped_on_unmount_contenteditable_063fdf7b",
-  "description": "Type into a focused contenteditable so the text_input manager holds an entry, then delete the node and assert the text_input manager drops its entry and stays consistent. [known failure 2026-12-03: text_input: No focused node - text input requires focus on contenteditable]",
+  "description": "Type into a focused contenteditable so the text_input manager holds an entry, then delete the node and assert the text_input manager drops its entry and stays consistent. [known failure 2026-12-03, E97: text_input: No focused node - text input requires focus on contenteditable]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

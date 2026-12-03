@@ -1,0 +1,198 @@
+{
+  "_source_hash": "213ade7bc1df4f11",
+  "_source": "[contract/undo] mount a contenteditable div#ed holding \"start\", focus_node #ed, move_cursor_to_document_end, wait_frame, assert can_undo on #ed is false, then text_input \"ab\", move_cursor_left with extend_selection false, text_input \"X\" with a wait_frame after each step, assert can_undo is now true, then press primary+z (key_down {\"key\": \"z\", \"modifiers\": {\"primary\": true}} + key_up) once per edit made (wait_frame after each) and assert get_node_text_content is exactly \"start\" again, can_undo is false and can_redo is true, then press primary+shift+z (modifiers {\"primary\": true, \"shift\": true}) the same number of times and assert the text is byte-identical to what it was before the first undo",
+  "name": "undo_redo_roundtrip_contenteditable_div_213ade7b",
+  "description": "Type into a contenteditable div, undo each edit with primary+z until the text is \"start\" again, then redo each with primary+shift+z and get the exact edited text back.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">start</div>"
+      ],
+      "css": [
+        "#ed { width: 200px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor_to_document_end",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "can_undo",
+      "node_id": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "text_input",
+      "text": "ab"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "move_cursor_left",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "text_input",
+      "text": "X"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "can_undo",
+      "node_id": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "startaXb"
+    },
+    {
+      "op": "key_down",
+      "key": "z",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "z",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "z",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "z",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "start"
+    },
+    {
+      "op": "can_undo",
+      "node_id": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "can_redo",
+      "node_id": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "key_down",
+      "key": "z",
+      "modifiers": {
+        "primary": true,
+        "shift": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "z",
+      "modifiers": {
+        "primary": true,
+        "shift": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "z",
+      "modifiers": {
+        "primary": true,
+        "shift": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "z",
+      "modifiers": {
+        "primary": true,
+        "shift": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "startaXb"
+    }
+  ]
+}

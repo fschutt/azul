@@ -2,7 +2,7 @@
   "_source_hash": "fb70bc606e18470e",
   "_source": "[manager/scroll_state] exercise the scroll_state manager by scrolling a container, then assert it does not latch a permanently-dirty flag",
   "name": "scroll_container_settles_no_latched_flags_overflow_list_fb70bc60",
-  "description": "Scroll a container with the scroll_state manager, let it settle, then assert no manager latches a permanently-dirty flag. [known failure 2026-12-03: assert_state_machines_idle: assert_state_machines_idle: NO FRAME was rendered since the last reset — every state machine is vacuously settled when nothing ever ]",
+  "description": "Scroll a container with the scroll_state manager, let it settle, then assert no manager latches a permanently-dirty flag. [known failure 2026-12-03, E97: assert_state_machines_idle: assert_state_machines_idle: NO FRAME was rendered since the last reset — every state machine is vacuously settled when nothing ever drove one.]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

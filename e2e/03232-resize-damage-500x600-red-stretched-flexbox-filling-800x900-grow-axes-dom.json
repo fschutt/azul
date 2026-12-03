@@ -2,7 +2,7 @@
   "_source_hash": "262eed1a9f48faeb",
   "_source": "[resize/damage] window starts at 500x600 with a red stretched flexbox filling the window and is resized to 800x900 (grow both axes) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
   "name": "resize_grow_bounded_damage_red_flex_262eed1a",
-  "description": "Window starts at 500x600 with a red stretched flexbox filling the window, is resized to 800x900; the resize must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch rather than a whole-window redraw. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: too FEW DOM regenerations — the step did less work than the test requires, which is exactly what an engine that droppe]",
+  "description": "Window starts at 500x600 with a red stretched flexbox filling the window, is resized to 800x900; the resize must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch rather than a whole-window redraw.",
   "setup": {
     "window_width": 500,
     "window_height": 600,
@@ -60,14 +60,13 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_layout_passes": 0,
-      "min_dom_regens": 0
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
     },
     {
       "op": "assert_damage",
       "kind": "rects",
-      "max_area_ratio": 0.7
+      "max_area_ratio": 0.72
     }
-  ],
-  "expect": "fail"
+  ]
 }

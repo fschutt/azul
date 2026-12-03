@@ -1,0 +1,88 @@
+{
+  "_source_hash": "3aa20499038d0588",
+  "_source": "[op/bounded] drive the toggle_tab_content debug op against a mounted DOM, assert the op costs a bounded number of relayout iterations and never trips the MAX_EVENT_RECURSION_DEPTH cap",
+  "name": "toggle_tab_content_bounded_work_flex_row_3aa20499",
+  "description": "Drive toggle_tab_content against a mounted DOM and assert it costs a bounded number of relayout iterations and never trips the event recursion depth cap. [known failure 2026-12-03, E97: assert_work_bounded: assert_work_bounded: too FEW event-processing iterations (relayout_iterations) — the step did less work than the test requires, which is exactly what]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 100px; height: 80px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "toggle_tab_content",
+      "hidden": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_tab_content"
+    },
+    {
+      "op": "assert_response",
+      "path": "hidden",
+      "equals": true
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 4
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "toggle_tab_content",
+      "hidden": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_tab_content"
+    },
+    {
+      "op": "assert_response",
+      "path": "hidden",
+      "equals": false
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 4
+    }
+  ],
+  "expect": "fail"
+}

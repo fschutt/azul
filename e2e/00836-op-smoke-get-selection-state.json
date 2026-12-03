@@ -1,0 +1,51 @@
+{
+  "_source_hash": "4ff0c42a66722e8a",
+  "_source": "[op/smoke] drive the get_selection_state debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "get_selection_state_smoke_text_div_4ff0c42a",
+  "description": "Drive the get_selection_state debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"para\">Hello selectable world</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "selection_state"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#para"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#para",
+      "expected": "Hello selectable world"
+    }
+  ]
+}

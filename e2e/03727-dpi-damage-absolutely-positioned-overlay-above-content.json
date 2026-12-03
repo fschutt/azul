@@ -1,0 +1,100 @@
+{
+  "_source_hash": "566917eaf1e75312",
+  "_source": "[dpi/damage] mount an absolutely positioned overlay above the content and change the DPI scale from 1.5 to 1.25 via dpi_changed, assert the engine treats it as the geometry change it is: at least one layout pass and at least one DOM regeneration are spent, the reported damage kind is FULL rather than a stale patch of the old scale, and the window then settles to zero damage",
+  "name": "dpi_change_overlay_full_damage_abs_overlay_566917ea",
+  "description": "Mount an absolutely positioned overlay above content at dpi 1.5 (144), change DPI to 1.25 (120) via dpi_changed, assert at least one layout pass and DOM regeneration, FULL damage, then settle to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 144
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"content\">",
+        "  <div id=\"a\" class=\"blk\"></div>",
+        "  <div id=\"b\" class=\"blk\"></div>",
+        "  <div id=\"overlay\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#content { width: 400px; height: 300px; background: white; position: relative; }",
+        ".blk { width: 120px; height: 60px; background: blue; }",
+        "#b { background: green; }",
+        "#overlay { position: absolute; left: 40px; top: 30px; width: 150px; height: 100px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 120
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "hidpi_factor",
+      "expected": 1.25,
+      "tolerance": 0.01
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "full"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

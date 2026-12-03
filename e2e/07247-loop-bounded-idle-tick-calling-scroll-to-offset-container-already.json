@@ -2,7 +2,7 @@
   "_source_hash": "00c82a6160db8d75",
   "_source": "[loop/bounded] trigger an idle tick that responds by calling scroll_to with the offset the container is already at, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "scroll_to_same_offset_fixpoint_scroll_container_00c82a61",
-  "description": "Call scroll_to with the offset a scroll container is already at (as an idle tick would) and assert the engine reaches a fixpoint: bounded relayouts, no depth cap hit, and no damage on the final frame. [known failure 2026-12-03: assert_idle_stable: assert_idle_stable: frame N+1 differs from frame N with no input: expected identical pixels, got 1200 px differ]",
+  "description": "Call scroll_to with the offset a scroll container is already at (as an idle tick would) and assert the engine reaches a fixpoint: bounded relayouts, no depth cap hit, and no damage on the final frame. [known failure 2026-12-03, E97: assert_idle_stable: assert_idle_stable: frame N+1 differs from frame N with no input: expected identical pixels, got 1200 px differ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

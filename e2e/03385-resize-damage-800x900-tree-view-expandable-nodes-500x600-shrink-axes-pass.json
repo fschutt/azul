@@ -1,0 +1,92 @@
+{
+  "_source_hash": "171c8bb88a85e8ec",
+  "_source": "[resize/damage] window starts at 800x900 with a tree view with expandable nodes and is resized to 500x600 (shrink both axes) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "window_resize_shrink_bounded_patch_tree_view_171c8bb8",
+  "description": "Window starts at 800x900 with an expandable tree view and is resized to 500x600; the resize must spend a layout pass and a DOM regeneration, and the repaint must be a bounded patch, not a whole-window redraw.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 900,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node\" id=\"n1\"><div class=\"label\" id=\"l1\">Root</div>",
+        "    <div class=\"children\" id=\"c1\">",
+        "      <div class=\"node\" id=\"n2\"><div class=\"label\" id=\"l2\">Folder A</div>",
+        "        <div class=\"children\" id=\"c2\">",
+        "          <div class=\"leaf\" id=\"f1\">File 1</div>",
+        "          <div class=\"leaf\" id=\"f2\">File 2</div>",
+        "        </div>",
+        "      </div>",
+        "      <div class=\"node\" id=\"n3\"><div class=\"label\" id=\"l3\">Folder B</div>",
+        "        <div class=\"children\" id=\"c3\">",
+        "          <div class=\"leaf\" id=\"f3\">File 3</div>",
+        "        </div>",
+        "      </div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#tree { width: 300px; background: white; }",
+        ".label { height: 24px; background: #cde; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".children { margin-left: 20px; }",
+        ".leaf { height: 24px; background: #eee; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#tree"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 500
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 600
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

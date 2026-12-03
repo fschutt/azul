@@ -1,0 +1,82 @@
+{
+  "_source_hash": "4cc196e0bb183906",
+  "_source": "[css/layout] mount a 10x10 grid of coloured boxes and change its justify-content from flex-start to space-between via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "justify_content_space_between_repaint_sound_box_grid_4cc196e0",
+  "description": "Mount a 10x10 grid of coloured boxes, switch justify-content from flex-start to space-between via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel and no stale region is left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"row\"><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div></div>",
+        "<div class=\"row\"><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div></div>",
+        "<div class=\"row\"><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div></div>",
+        "<div class=\"row\"><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div></div>",
+        "<div class=\"row\"><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div></div>",
+        "<div class=\"row\"><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div></div>",
+        "<div class=\"row\"><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div></div>",
+        "<div class=\"row\"><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div></div>",
+        "<div class=\"row\"><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div></div>",
+        "<div class=\"row\"><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#grid { display: flex; flex-direction: column; justify-content: flex-start; width: 400px; height: 300px; background: white; }",
+        ".row { display: flex; flex-direction: row; width: 400px; height: 20px; flex-shrink: 0; }",
+        ".b { width: 20px; height: 20px; flex-shrink: 0; }",
+        ".c0 { background: red; }",
+        ".c1 { background: green; }",
+        ".c2 { background: blue; }",
+        ".c3 { background: orange; }",
+        ".c4 { background: purple; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

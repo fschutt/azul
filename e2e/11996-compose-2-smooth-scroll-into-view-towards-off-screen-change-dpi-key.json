@@ -1,0 +1,109 @@
+{
+  "_source_hash": "ae1ae0fae456d249",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then change the DPI, and assert no manager key points at a dead node at any checkpoint",
+  "name": "smooth_scroll_into_view_then_dpi_change_no_dead_node_keys_ae1ae0fa",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, change the DPI mid-animation, and assert at every checkpoint that no manager key points at a dead node.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row\" id=\"r1\">one</div>",
+        "<div class=\"row\" id=\"r2\">two</div>",
+        "<div class=\"row\" id=\"r3\">three</div>",
+        "<div class=\"row\" id=\"r4\">four</div>",
+        "<div class=\"row\" id=\"r5\">five</div>",
+        "<div class=\"row\" id=\"r6\">six</div>",
+        "<div class=\"row\" id=\"r7\">seven</div>",
+        "<div class=\"row\" id=\"r8\">eight</div>",
+        "<div class=\"row\" id=\"r9\">nine</div>",
+        "<div class=\"row\" id=\"r10\">ten</div>",
+        "<div class=\"row\" id=\"r11\">eleven</div>",
+        "<div class=\"row\" id=\"r12\">twelve</div>",
+        "<div class=\"row\" id=\"r13\">thirteen</div>",
+        "<div class=\"row\" id=\"r14\">fourteen</div>",
+        "<div class=\"row\" id=\"r15\">fifteen</div>",
+        "<div class=\"row\" id=\"r16\">sixteen</div>",
+        "<div class=\"row\" id=\"r17\">seventeen</div>",
+        "<div class=\"row\" id=\"r18\">eighteen</div>",
+        "<div class=\"row\" id=\"r19\">nineteen</div>",
+        "<div class=\"row\" id=\"target\">target</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 300px; height: 200px; overflow: auto; background: white; }",
+        ".row { width: 280px; height: 50px; flex-shrink: 0; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#target { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

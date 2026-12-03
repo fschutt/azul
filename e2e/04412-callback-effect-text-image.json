@@ -1,0 +1,65 @@
+{
+  "_source_hash": "b447049b7fba3393",
+  "_source": "[callback/effect] call CallbackInfo::text_image from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "text_image_click_refreshes_frame_img_b447049b",
+  "description": "Call CallbackInfo::text_image from a click callback and assert the resulting frame refreshes: damage is non-empty and the pixels differ.",
+  "pending": "no op calls CallbackInfo::text_image",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <img id=\"pic\" class=\"pic\" />",
+        "</div>"
+      ],
+      "css": [
+        "html, body { background: white; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".pic { width: 100px; height: 100px; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#pic"
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 100,
+      "height": 100,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

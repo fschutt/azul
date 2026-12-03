@@ -1,0 +1,159 @@
+{
+  "_source_hash": "e3bc4a2ef9a0ac2b",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then focus a contenteditable node and blink the caret, then type a character into the focused node, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "compose_tab_swap_focus_type_incremental_damage_e3bc4a2e",
+  "description": "Replace a tab's subtree, focus a contenteditable node and blink the caret, then type a character, and assert every repaint along the way is an incremental patch and never a full redraw. [known failure 2026-12-03, E97: insert_node: insert_node: node 6 is not on the DOM's rightmost spine. The flat DFS hierarchy derives a node's first child as `id + 1`, so a node appended at the end of th]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div class=\"tab\" id=\"tab-a\"></div><div class=\"tab\" id=\"tab-b\"></div></div>",
+        "  <div id=\"content\"><div id=\"panel-a\" class=\"panela\"></div></div>",
+        "  <div id=\"editor\" contenteditable=\"true\">a</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        "#content { width: 200px; height: 100px; }",
+        ".panela { width: 200px; height: 100px; background: red; }",
+        ".panelb { width: 200px; height: 100px; background: blue; }",
+        "#editor { width: 200px; height: 30px; margin-top: 10px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panel-a"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#content",
+      "node_type": "div",
+      "classes": [
+        "panelb"
+      ],
+      "id": "panel-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panel-b"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panel-a"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "min_rects": 1,
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 500
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 500
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "min_rects": 1,
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "text_input",
+      "text": "x"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "min_rects": 1,
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

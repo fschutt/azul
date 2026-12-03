@@ -1,0 +1,78 @@
+{
+  "_source_hash": "997d7e113b5aae1f",
+  "_source": "[op/incremental] drive the tick_animations debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
+  "name": "tick_animations_repaint_is_rects_patch_flex_row_997d7e11",
+  "description": "Drive tick_animations on a mounted flex row after a node insertion shifts its siblings, and assert the repaint it causes is a Rects patch, never a Full repaint. [known failure 2026-12-03, E97: assert_damage: assert_damage: wrong paint damage kind: expected rects, got none]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"row\">",
+        "    <div class=\"box a\" id=\"a\"></div>",
+        "    <div class=\"box b\" id=\"b\"></div>",
+        "    <div class=\"box c\" id=\"c\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#row { display: flex; flex-direction: row; }",
+        ".box { width: 40px; height: 40px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: green; }",
+        ".c { background: blue; }",
+        ".n { background: black; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#row",
+      "node_type": "div",
+      "position": 0,
+      "classes": [
+        "box",
+        "n"
+      ],
+      "id": "new"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "tick_animations",
+      "dt_micros": 50000,
+      "steps": 1
+    },
+    {
+      "op": "get_animations"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "min_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

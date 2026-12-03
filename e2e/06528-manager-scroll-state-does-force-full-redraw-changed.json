@@ -2,7 +2,7 @@
   "_source_hash": "d5cc07b509b77bb4",
   "_source": "[manager/scroll_state] exercise the scroll_state manager by scrolling a container, then assert it does not force a full redraw when only it changed",
   "name": "scroll_container_patch_not_full_redraw_overflow_list_d5cc07b5",
-  "description": "Scroll a container so the scroll_state manager changes, then assert only scroll state moved, the scroll offset is real, and the repaint is not a full redraw. [known failure 2026-12-03: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: exp]",
+  "description": "Scroll a container so the scroll_state manager changes, then assert only scroll state moved, the scroll offset is real, and the repaint is not a full redraw. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

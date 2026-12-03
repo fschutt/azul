@@ -2,7 +2,7 @@
   "_source_hash": "7b561bd33bbb0d7d",
   "_source": "[scroll/momentum] perform a wheel scroll with momentum on a 40-row vertical list, assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops generating frames",
   "name": "wheel_momentum_scrollbar_fade_completes_list_40_rows_7b561bd3",
-  "description": "Wheel-scroll a 40-row vertical list with momentum, then assert the scrollbar fade completes, gpu_state.scrollbar_fade_active returns to false and the window stops generating frames. [known failure 2026-12-03: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 120.0 (± 1.0), got 118.8]",
+  "description": "Wheel-scroll a 40-row vertical list with momentum, then assert the scrollbar fade completes, gpu_state.scrollbar_fade_active returns to false and the window stops generating frames. [known failure 2026-12-03, E97: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 120.0 (± 1.0), got 118.8]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

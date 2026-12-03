@@ -1,0 +1,182 @@
+{
+  "_source_hash": "958c65affd1b68df",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then change the DPI, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "tab_switch_subtree_replace_dpi_incremental_patches_958c65af",
+  "description": "Switch a tab so a whole subtree is replaced, re-run the hover interaction against the replacement subtree, change the DPI, and assert every repaint is an incremental patch and never a full redraw. [known failure 2026-12-03, E97: insert_node: insert_node: no node matches '#panelB' (parent_selector; the document has 9 node(s). A node that comes from a `mount` exists only after the next frame: put a]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab1\"></div>",
+        "    <div class=\"tab\" id=\"tab2\"></div>",
+        "  </div>",
+        "  <div id=\"panel\">",
+        "    <div id=\"panelA\" class=\"paneA\">",
+        "      <div class=\"btn\" id=\"btnA\"></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; }",
+        "#panel { width: 200px; height: 150px; background: silver; }",
+        ".paneA { width: 200px; height: 150px; background: blue; }",
+        ".paneB { width: 200px; height: 150px; background: green; }",
+        ".btn { width: 100px; height: 40px; background: red; }",
+        ".btn:hover { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_hover_a"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btnA"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_hover_a",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_switch"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panelA"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel",
+      "node_type": "div",
+      "id": "panelB",
+      "classes": [
+        "paneB"
+      ]
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panelB",
+      "node_type": "div",
+      "id": "btnB",
+      "classes": [
+        "btn"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_switch",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "mouse_move",
+      "x": 350,
+      "y": 280
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_hover_b"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btnB"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_hover_b",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

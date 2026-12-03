@@ -2,7 +2,7 @@
   "_source_hash": "f4269e6621eb2a9e",
   "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then wheel-scroll the container hard enough that momentum keeps it moving, and assert every resource counter returns to the pre-composition baseline",
   "name": "focus_blink_wheel_momentum_resources_return_editable_scroller_f4269e66",
-  "description": "Focus a contenteditable node and blink its caret, then wheel-scroll its container so momentum keeps it moving, and assert every resource counter returns to the pre-composition baseline. [known failure 2026-12-03: assert_scroll: assert_scroll: '#scroller' scroll-y mismatch: expected 400.0 (± 399.0), got 800.0]",
+  "description": "Focus a contenteditable node and blink its caret, then wheel-scroll its container so momentum keeps it moving, and assert every resource counter returns to the pre-composition baseline. [known failure 2026-12-03, E97: assert_scroll: assert_scroll: '#scroller' scroll-y mismatch: expected 400.0 (± 399.0), got 800.0]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

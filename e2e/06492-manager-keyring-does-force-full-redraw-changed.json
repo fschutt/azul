@@ -2,7 +2,7 @@
   "_source_hash": "0bc5d929d7f4a79c",
   "_source": "[manager/keyring] exercise the keyring manager by storing and reading a keyring secret from a callback, then assert it does not force a full redraw when only it changed",
   "name": "keyring_store_get_no_full_redraw_static_box_0bc5d929",
-  "description": "Store and read a keyring secret via the keyring ops, assert the keyring activity alone causes no damage (so no full redraw), then recolour a box as a positive control that damage does occur. [known failure 2026-12-03: keyring_store: keyring_store: this run's keyring is the system's, not the scripted stand-in (a debug build, or the cargo feature test-hooks in a headless run); ]",
+  "description": "Store and read a keyring secret via the keyring ops, assert the keyring activity alone causes no damage (so no full redraw), then recolour a box as a positive control that damage does occur.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -94,6 +94,5 @@
       "vs": "ctl_before",
       "min_damage_rects": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -1,0 +1,66 @@
+{
+  "_source_hash": "8dc50c620c4989b5",
+  "_source": "[op/smoke] drive the get_node_dataset debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "get_node_dataset_accepted_smoke_nested_div_8dc50c62",
+  "description": "Drive the get_node_dataset debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive. [known failure 2026-12-03, E97: get_node_dataset: Node 3 has no dataset]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"a\">hello</div>",
+        "  <div id=\"b\">world</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        "#a, #b { width: 80px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_node_dataset",
+      "node_id": 3
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_dataset",
+      "node_id": 2
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#root > div",
+      "expected": 2
+    },
+    {
+      "op": "assert_text",
+      "selector": "#a",
+      "expected": "hello"
+    },
+    {
+      "op": "get_state"
+    }
+  ],
+  "expect": "fail"
+}

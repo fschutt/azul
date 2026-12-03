@@ -1,0 +1,119 @@
+{
+  "_source_hash": "e8a076390a69ab54",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then let the scroll animation run to a stop, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "smooth_scroll_into_view_damage_pixel_identity_scroller_e8a07639",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, let the scroll animation run to a stop, and assert at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure 2026-12-03, E97: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div class=\"row r0\" id=\"row0\"></div>",
+        "    <div class=\"row r1\" id=\"row1\"></div>",
+        "    <div class=\"row r2\" id=\"row2\"></div>",
+        "    <div class=\"row r3\" id=\"row3\"></div>",
+        "    <div class=\"row r4\" id=\"row4\"></div>",
+        "    <div class=\"row r5\" id=\"row5\"></div>",
+        "    <div class=\"row r6\" id=\"row6\"></div>",
+        "    <div class=\"row r7\" id=\"row7\"></div>",
+        "    <div class=\"row r8\" id=\"row8\"></div>",
+        "    <div class=\"row r9\" id=\"target\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 200px; height: 150px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 160px; height: 100px; flex-shrink: 0; }",
+        ".r0 { background: red; }",
+        ".r1 { background: orange; }",
+        ".r2 { background: yellow; }",
+        ".r3 { background: green; }",
+        ".r4 { background: teal; }",
+        ".r5 { background: blue; }",
+        ".r6 { background: purple; }",
+        ".r7 { background: pink; }",
+        ".r8 { background: brown; }",
+        ".r9 { background: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 48
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s1",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s2",
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,75 @@
+{
+  "_source_hash": "c6de8c96c86f8a35",
+  "_source": "[css/layout] mount a red stretched flexbox filling the window and change its align-items from stretch to center via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "align_items_override_damages_then_settles_flex_row_c6de8c96",
+  "description": "Mount a red stretched flexbox filling the window, override align-items from stretch to center, assert the change produces non-empty damage and changed pixels first, then that the window settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"item\" id=\"a\"></div>",
+        "  <div class=\"item\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#root { display: flex; flex-direction: row; align-items: stretch; width: 400px; height: 300px; background: red; }",
+        ".item { width: 100px; padding-top: 20px; padding-bottom: 20px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#root",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

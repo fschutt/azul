@@ -1,0 +1,155 @@
+{
+  "_source_hash": "ee49d6f74b6ef95d",
+  "_source": "[scroll/thumb] perform a scrollbar-thumb drag on a horizontally scrolling strip, assert the exposed strip is the only region PAINTED while the present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly",
+  "name": "scrollbar_thumb_drag_exposed_strip_painted_present_covers_clip_horizontal_strip_ee49d6f7",
+  "description": "Drag the scrollbar thumb of a horizontally scrolling strip; only the exposed strip is painted, the present damage covers the whole memmoved clip, and the damage-driven buffer equals a full repaint exactly.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"strip\">",
+        "  <div class=\"c c0\"></div>",
+        "  <div class=\"c c1\"></div>",
+        "  <div class=\"c c2\"></div>",
+        "  <div class=\"c c3\"></div>",
+        "  <div class=\"c c4\"></div>",
+        "  <div class=\"c c5\"></div>",
+        "  <div class=\"c c6\"></div>",
+        "  <div class=\"c c7\"></div>",
+        "  <div class=\"c c8\"></div>",
+        "  <div class=\"c c9\"></div>",
+        "  <div class=\"c c10\"></div>",
+        "  <div class=\"c c11\"></div>",
+        "  <div class=\"c c12\"></div>",
+        "  <div class=\"c c13\"></div>",
+        "  <div class=\"c c14\"></div>",
+        "  <div class=\"c c15\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#strip { position: absolute; left: 0px; top: 0px; width: 400px; height: 100px; overflow-x: scroll; overflow-y: hidden; display: flex; flex-direction: row; background: white; }",
+        ".c { width: 100px; height: 80px; flex-shrink: 0; }",
+        ".c0 { background: red; }",
+        ".c1 { background: green; }",
+        ".c2 { background: blue; }",
+        ".c3 { background: orange; }",
+        ".c4 { background: purple; }",
+        ".c5 { background: teal; }",
+        ".c6 { background: maroon; }",
+        ".c7 { background: navy; }",
+        ".c8 { background: olive; }",
+        ".c9 { background: gray; }",
+        ".c10 { background: pink; }",
+        ".c11 { background: brown; }",
+        ".c12 { background: cyan; }",
+        ".c13 { background: magenta; }",
+        ".c14 { background: gold; }",
+        ".c15 { background: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 40,
+      "y": 96
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_down",
+      "x": 40,
+      "y": 96,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 96
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 50,
+      "y": 96,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "which": "present",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "which": "paint",
+      "max_area_ratio": 0.2
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before",
+      "which": "present"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "which": "present",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

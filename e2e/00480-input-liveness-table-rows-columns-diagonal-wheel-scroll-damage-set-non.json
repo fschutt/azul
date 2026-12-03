@@ -1,0 +1,110 @@
+{
+  "_source_hash": "65b90f1e1c63ac8e",
+  "_source": "[input/liveness] mount a table with 20 rows and 5 columns and deliver a diagonal wheel scroll to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "wheel_diagonal_scroll_patch_table_20x5_65b90f1e",
+  "description": "Mount a 20-row, 5-column table in a scrollable box, deliver a diagonal wheel scroll, and assert the damage is non-empty, the pixels changed, and the repaint is a rects patch that is not a full-window repaint. [known failure 2026-12-03, E97: assert_scroll: assert_scroll: '#scroller' scroll-x mismatch: expected 60.0 (± 1.0), got 0.0]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"scroller\">",
+        "<table id=\"tbl\">",
+        "<tr class=\"r\"><td class=\"c a\">r0c0</td><td class=\"c b\">r0c1</td><td class=\"c a\">r0c2</td><td class=\"c b\">r0c3</td><td class=\"c a\">r0c4</td></tr>",
+        "<tr class=\"r\"><td class=\"c b\">r1c0</td><td class=\"c a\">r1c1</td><td class=\"c b\">r1c2</td><td class=\"c a\">r1c3</td><td class=\"c b\">r1c4</td></tr>",
+        "<tr class=\"r\"><td class=\"c a\">r2c0</td><td class=\"c b\">r2c1</td><td class=\"c a\">r2c2</td><td class=\"c b\">r2c3</td><td class=\"c a\">r2c4</td></tr>",
+        "<tr class=\"r\"><td class=\"c b\">r3c0</td><td class=\"c a\">r3c1</td><td class=\"c b\">r3c2</td><td class=\"c a\">r3c3</td><td class=\"c b\">r3c4</td></tr>",
+        "<tr class=\"r\"><td class=\"c a\">r4c0</td><td class=\"c b\">r4c1</td><td class=\"c a\">r4c2</td><td class=\"c b\">r4c3</td><td class=\"c a\">r4c4</td></tr>",
+        "<tr class=\"r\"><td class=\"c b\">r5c0</td><td class=\"c a\">r5c1</td><td class=\"c b\">r5c2</td><td class=\"c a\">r5c3</td><td class=\"c b\">r5c4</td></tr>",
+        "<tr class=\"r\"><td class=\"c a\">r6c0</td><td class=\"c b\">r6c1</td><td class=\"c a\">r6c2</td><td class=\"c b\">r6c3</td><td class=\"c a\">r6c4</td></tr>",
+        "<tr class=\"r\"><td class=\"c b\">r7c0</td><td class=\"c a\">r7c1</td><td class=\"c b\">r7c2</td><td class=\"c a\">r7c3</td><td class=\"c b\">r7c4</td></tr>",
+        "<tr class=\"r\"><td class=\"c a\">r8c0</td><td class=\"c b\">r8c1</td><td class=\"c a\">r8c2</td><td class=\"c b\">r8c3</td><td class=\"c a\">r8c4</td></tr>",
+        "<tr class=\"r\"><td class=\"c b\">r9c0</td><td class=\"c a\">r9c1</td><td class=\"c b\">r9c2</td><td class=\"c a\">r9c3</td><td class=\"c b\">r9c4</td></tr>",
+        "<tr class=\"r\"><td class=\"c a\">r10c0</td><td class=\"c b\">r10c1</td><td class=\"c a\">r10c2</td><td class=\"c b\">r10c3</td><td class=\"c a\">r10c4</td></tr>",
+        "<tr class=\"r\"><td class=\"c b\">r11c0</td><td class=\"c a\">r11c1</td><td class=\"c b\">r11c2</td><td class=\"c a\">r11c3</td><td class=\"c b\">r11c4</td></tr>",
+        "<tr class=\"r\"><td class=\"c a\">r12c0</td><td class=\"c b\">r12c1</td><td class=\"c a\">r12c2</td><td class=\"c b\">r12c3</td><td class=\"c a\">r12c4</td></tr>",
+        "<tr class=\"r\"><td class=\"c b\">r13c0</td><td class=\"c a\">r13c1</td><td class=\"c b\">r13c2</td><td class=\"c a\">r13c3</td><td class=\"c b\">r13c4</td></tr>",
+        "<tr class=\"r\"><td class=\"c a\">r14c0</td><td class=\"c b\">r14c1</td><td class=\"c a\">r14c2</td><td class=\"c b\">r14c3</td><td class=\"c a\">r14c4</td></tr>",
+        "<tr class=\"r\"><td class=\"c b\">r15c0</td><td class=\"c a\">r15c1</td><td class=\"c b\">r15c2</td><td class=\"c a\">r15c3</td><td class=\"c b\">r15c4</td></tr>",
+        "<tr class=\"r\"><td class=\"c a\">r16c0</td><td class=\"c b\">r16c1</td><td class=\"c a\">r16c2</td><td class=\"c b\">r16c3</td><td class=\"c a\">r16c4</td></tr>",
+        "<tr class=\"r\"><td class=\"c b\">r17c0</td><td class=\"c a\">r17c1</td><td class=\"c b\">r17c2</td><td class=\"c a\">r17c3</td><td class=\"c b\">r17c4</td></tr>",
+        "<tr class=\"r\"><td class=\"c a\">r18c0</td><td class=\"c b\">r18c1</td><td class=\"c a\">r18c2</td><td class=\"c b\">r18c3</td><td class=\"c a\">r18c4</td></tr>",
+        "<tr class=\"r\"><td class=\"c b\">r19c0</td><td class=\"c a\">r19c1</td><td class=\"c b\">r19c2</td><td class=\"c a\">r19c3</td><td class=\"c b\">r19c4</td></tr>",
+        "</table>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 240px; height: 160px; overflow: auto; background: #eeeeee; }",
+        "#tbl { display: table; }",
+        "tr { display: table-row; }",
+        ".c { display: table-cell; width: 120px; height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".a { background: #3355cc; color: white; }",
+        ".b { background: #cc5533; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 80,
+      "delta_x": -60,
+      "delta_y": -90
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "x": 60,
+      "y": 90
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.9
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.9
+    }
+  ],
+  "expect": "fail"
+}

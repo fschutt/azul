@@ -1,0 +1,64 @@
+{
+  "_source_hash": "52b88167372822ea",
+  "_source": "[callback/bounded] call CallbackInfo::focus_last from a callback and assert the event costs a bounded number of relayout iterations, DOM regenerations, and never trips the recursion depth cap",
+  "name": "focus_last_bounded_work_focusable_row_52b88167",
+  "description": "Call CallbackInfo::focus_last from a callback and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap. [known failure 2026-12-03, E97: assert_work_bounded: assert_work_bounded: too FEW event-processing iterations (relayout_iterations) — the step did less work than the test requires, which is exactly what]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"btn\" id=\"a\" tabindex=\"0\"></div>",
+        "  <div class=\"btn\" id=\"b\" tabindex=\"0\"></div>",
+        "  <div class=\"btn\" id=\"c\" tabindex=\"0\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".btn { width: 60px; height: 40px; background: blue; }",
+        ".btn:focus { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "focus_last"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "path": "focused_node",
+      "not_equals": null
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 2,
+      "max_dom_regens": 2
+    }
+  ],
+  "expect": "fail"
+}

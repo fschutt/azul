@@ -2,7 +2,7 @@
   "_source_hash": "2ec07fb872586eb6",
   "_source": "[loop/bounded] trigger a timer firing that responds by calling scroll_node_into_view on a node that is already fully visible, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "timer_scroll_into_view_visible_node_reaches_fixpoint_2ec07fb8",
-  "description": "A repeating timer keeps firing while scroll_into_view targets an already fully visible node; the engine must stay under the relayout cap, never hit the depth cap, and settle to no damage. [known failure 2026-12-03: add_timer: add_timer: timer_id 1 is inside the RESERVED system-timer block (< 256); registering there would overwrite an engine timer (caret blink / scroll mome]",
+  "description": "A repeating timer keeps firing while scroll_into_view targets an already fully visible node; the engine must stay under the relayout cap, never hit the depth cap, and settle to no damage. [known failure 2026-12-03, E97: assert_idle_stable: assert_idle_stable: frame N+1 differs from frame N with no input: expected identical pixels, got 1227 px differ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -1,0 +1,120 @@
+{
+  "_source_hash": "e4d748c22e84d691",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then resize the window, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_tab_swap_refocus_resize_fixpoint_e4d748c2",
+  "description": "Run hover and focus on a tab's panel, switch tabs so the whole panel subtree is replaced, repeat hover and focus on the new panel, resize the window, then assert the stages were entered in order and everything settles to a fixpoint. [known failure 2026-12-03, E97: assert_composition: assert_composition: the stages were entered OUT OF ORDER: expected hover_active -> focus_set -> damage_full, got observed [damage_full@4, damage_patch]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "  <div id=\"tabs\"><div class=\"tab sel\" id=\"tab-a\"></div><div class=\"tab\" id=\"tab-b\"></div></div>",
+        "  <div id=\"panel\"><div class=\"item\" id=\"item-a\" tabindex=\"0\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; }",
+        ".sel { background: black; }",
+        "#panel { width: 300px; height: 200px; background: #eeeeee; }",
+        ".item { width: 120px; height: 60px; background: blue; }",
+        ".item:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#item-a"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#item-a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "  <div id=\"tabs\"><div class=\"tab\" id=\"tab-a\"></div><div class=\"tab sel\" id=\"tab-b\"></div></div>",
+        "  <div id=\"panel\"><div class=\"spacer\"></div><div class=\"item\" id=\"item-b\" tabindex=\"0\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; }",
+        ".sel { background: black; }",
+        "#panel { width: 300px; height: 200px; background: #eeeeee; }",
+        ".spacer { width: 50px; height: 70px; background: green; }",
+        ".item { width: 120px; height: 60px; background: blue; }",
+        ".item:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#item-b"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#item-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "resize",
+      "width": 320,
+      "height": 240
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "hover_active",
+        "focus_set",
+        "damage_full"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

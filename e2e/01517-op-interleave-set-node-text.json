@@ -1,0 +1,109 @@
+{
+  "_source_hash": "9180d42a377a8aec",
+  "_source": "[op/interleave] drive the set_node_text debug op against a mounted DOM, issue the op while a smooth scroll animation started earlier in the same timeline is still running, and assert both the animation and the op complete and the window settles",
+  "name": "set_node_text_during_smooth_scroll_settles_scroller_with_label_9180d42a",
+  "description": "Start a wheel-driven smooth scroll on a scroller, issue set_node_text on a label while the glide is still running, then assert the scroll reaches its target, the text is written, and the window settles to idle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"label\">before</div>",
+        "  <div id=\"list\">",
+        "    <div id=\"tall\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#label { width: 200px; height: 30px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: yellow; }",
+        "#list { width: 200px; height: 200px; overflow: auto; background: green; }",
+        "#tall { width: 100px; height: 1000px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 150,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 30
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "set_node_text",
+      "selector": "#label",
+      "text": "after"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 120
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "after"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16,
+      "vs": "settled"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

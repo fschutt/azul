@@ -1,0 +1,63 @@
+{
+  "_source_hash": "2c1ae5bf5a1ac70f",
+  "_source": "[op/incremental] drive the global_hotkey_answer debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
+  "name": "global_hotkey_answer_damage_is_patch_not_full_box_row_2c1ae5bf",
+  "description": "Drive the global_hotkey_answer debug op against a mounted DOM and assert any repaint it causes is a Rects patch, never a Full repaint. [known failure 2026-12-03, E97: global_hotkey_answer: global_hotkey_answer: the simulated backend is not installed (run with AZ_BACKEND=headless)]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <div class=\"box\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "global_hotkey_answer",
+      "accelerator": "Ctrl+Alt+K",
+      "answer": "taken"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true
+    }
+  ],
+  "expect": "fail"
+}

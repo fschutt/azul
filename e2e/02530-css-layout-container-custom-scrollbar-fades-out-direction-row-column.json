@@ -1,0 +1,134 @@
+{
+  "_source_hash": "608fdccfa33dfe1e",
+  "_source": "[css/layout] mount a container of 40 rows with a custom scrollbar that fades out and change its flex-direction from row to column via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_direction_row_to_column_damage_sound_scrollbar_fade_rows_608fdccf",
+  "description": "Mount a 40-row scroll container with a fading custom scrollbar, switch its flex-direction from row to column via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and nothing stale is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"box\">",
+        "<div class=\"r a\"></div>",
+        "<div class=\"r b\"></div>",
+        "<div class=\"r a\"></div>",
+        "<div class=\"r b\"></div>",
+        "<div class=\"r a\"></div>",
+        "<div class=\"r b\"></div>",
+        "<div class=\"r a\"></div>",
+        "<div class=\"r b\"></div>",
+        "<div class=\"r a\"></div>",
+        "<div class=\"r b\"></div>",
+        "<div class=\"r a\"></div>",
+        "<div class=\"r b\"></div>",
+        "<div class=\"r a\"></div>",
+        "<div class=\"r b\"></div>",
+        "<div class=\"r a\"></div>",
+        "<div class=\"r b\"></div>",
+        "<div class=\"r a\"></div>",
+        "<div class=\"r b\"></div>",
+        "<div class=\"r a\"></div>",
+        "<div class=\"r b\"></div>",
+        "<div class=\"r a\"></div>",
+        "<div class=\"r b\"></div>",
+        "<div class=\"r a\"></div>",
+        "<div class=\"r b\"></div>",
+        "<div class=\"r a\"></div>",
+        "<div class=\"r b\"></div>",
+        "<div class=\"r a\"></div>",
+        "<div class=\"r b\"></div>",
+        "<div class=\"r a\"></div>",
+        "<div class=\"r b\"></div>",
+        "<div class=\"r a\"></div>",
+        "<div class=\"r b\"></div>",
+        "<div class=\"r a\"></div>",
+        "<div class=\"r b\"></div>",
+        "<div class=\"r a\"></div>",
+        "<div class=\"r b\"></div>",
+        "<div class=\"r a\"></div>",
+        "<div class=\"r b\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 300px; height: 200px; display: flex; flex-direction: row; overflow: auto; background: #dddddd; -azul-scrollbar-fade-delay: 500ms; -azul-scrollbar-fade-duration: 200ms; scrollbar-width: auto; scrollbar-color: #333333 #bbbbbb; }",
+        ".r { width: 60px; height: 20px; flex-shrink: 0; flex-grow: 0; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

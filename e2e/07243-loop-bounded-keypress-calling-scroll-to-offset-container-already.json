@@ -2,7 +2,7 @@
   "_source_hash": "f107b86bba7cdc64",
   "_source": "[loop/bounded] trigger a keypress that responds by calling scroll_to with the offset the container is already at, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "scroll_to_same_offset_reaches_fixpoint_scroll_container_f107b86b",
-  "description": "Trigger a keypress that calls scroll_to with the offset the container is already at, and assert the engine reaches a fixpoint: relayouts stay under the cap, the depth cap is not hit, and the window reaches no damage instead of redrawing forever. [known failure 2026-12-03: focus_node: focus_node: '#scroller' resolves to node 3 but neither it nor any node inside it can hold focus (not a/button/input/select/textarea, not contentedit]",
+  "description": "Trigger a keypress that calls scroll_to with the offset the container is already at, and assert the engine reaches a fixpoint: relayouts stay under the cap, the depth cap is not hit, and the window reaches no damage instead of redrawing forever. [known failure 2026-12-03, E97: focus_node: focus_node: '#scroller' resolves to node 3 but neither it nor any node inside it can hold focus (not a/button/input/select/textarea, not contenteditable, no t]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

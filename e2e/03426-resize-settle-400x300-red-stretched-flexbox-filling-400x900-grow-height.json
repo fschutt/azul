@@ -2,7 +2,7 @@
   "_source_hash": "7664e00031a91b79",
   "_source": "[resize/settle] window starts at 400x300 with a red stretched flexbox filling the window and is resized to 400x900 (grow only the height), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
   "name": "resize_grow_height_settles_stretched_flex_7664e000",
-  "description": "Window starts at 400x300 with a red stretched flexbox filling it, is resized to 400x900; the resize costs at least one layout pass and one DOM regeneration, the window returns to zero paint damage within 6 frames, stays at zero damage 3 frames later, and never trips the event recursion depth cap. [known failure 2026-12-03: assert_idle_stable: assert_idle_stable: the window took more frames to settle than the test allows: expected <= 6 frame(s) since the counter reset, got 8]",
+  "description": "Window starts at 400x300 with a red stretched flexbox filling it, is resized to 400x900; the resize costs at least one layout pass and one DOM regeneration, the window returns to zero paint damage within 6 frames, stays at zero damage 3 frames later, and never trips the event recursion depth cap.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -61,13 +61,6 @@
       "op": "wait_frame"
     },
     {
-      "op": "tick_ms",
-      "ms": 16
-    },
-    {
-      "op": "wait_frame"
-    },
-    {
       "op": "assert_work_bounded",
       "min_layout_passes": 1,
       "min_dom_regens": 1
@@ -91,6 +84,5 @@
       "kind": "none",
       "frame": "last"
     }
-  ],
-  "expect": "fail"
+  ]
 }

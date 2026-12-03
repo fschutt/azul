@@ -1,0 +1,233 @@
+{
+  "_source_hash": "27472fc13ddfcd6d",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then start a smooth scroll_into_view towards an off-screen node, then re-run the interaction against the subtree that replaced the old one, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "tab_switch_smooth_scroll_into_view_stays_incremental_panes_27472fc1",
+  "description": "Switch a tab so a whole subtree is replaced, start a smooth scroll_into_view to an off-screen node, then repeat both against the subtree that replaced the old one, asserting every repaint is an incremental patch and never a full redraw. [known failure 2026-12-03, E97: assert_scroll: assert_scroll: '#panel' scroll-y mismatch: expected 200.0 (± 1.0), got 0.0]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div id=\"tab-a\" class=\"tab on\"></div><div id=\"tab-b\" class=\"tab\"></div><div id=\"tab-c\" class=\"tab\"></div></div>",
+        "<div id=\"panel\"><div id=\"pane-a\" class=\"pa\"><div class=\"item\"></div><div class=\"item\"></div><div class=\"item\"></div><div class=\"item\"></div><div class=\"item\"></div><div class=\"item last\" id=\"a-far\"></div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#root { width: 400px; height: 300px; background: #eeeeee; }",
+        "#tabs { width: 400px; height: 40px; display: flex; flex-direction: row; background: #333333; }",
+        ".tab { width: 60px; height: 40px; background: #888888; }",
+        ".tab.on { background: #ffffff; }",
+        "#panel { width: 200px; height: 100px; overflow: auto; background: white; }",
+        ".item { width: 180px; height: 50px; flex-shrink: 0; }",
+        ".pa .item { background: #cc3333; }",
+        ".pb .item { background: #33aa33; }",
+        ".pc .item { background: #3366cc; }",
+        ".item.last { background: #ffaa00; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div id=\"tab-a\" class=\"tab\"></div><div id=\"tab-b\" class=\"tab on\"></div><div id=\"tab-c\" class=\"tab\"></div></div>",
+        "<div id=\"panel\"><div id=\"pane-b\" class=\"pb\"><div class=\"item\"></div><div class=\"item\"></div><div class=\"item\"></div><div class=\"item\"></div><div class=\"item\"></div><div class=\"item last\" id=\"b-far\"></div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#root { width: 400px; height: 300px; background: #eeeeee; }",
+        "#tabs { width: 400px; height: 40px; display: flex; flex-direction: row; background: #333333; }",
+        ".tab { width: 60px; height: 40px; background: #888888; }",
+        ".tab.on { background: #ffffff; }",
+        "#panel { width: 200px; height: 100px; overflow: auto; background: white; }",
+        ".item { width: 180px; height: 50px; flex-shrink: 0; }",
+        ".pa .item { background: #cc3333; }",
+        ".pb .item { background: #33aa33; }",
+        ".pc .item { background: #3366cc; }",
+        ".item.last { background: #ffaa00; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s0",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#b-far",
+      "block": "end",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50,
+      "repeat": 12,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#panel",
+      "y": 200,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s1",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s1",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div id=\"tab-a\" class=\"tab\"></div><div id=\"tab-b\" class=\"tab\"></div><div id=\"tab-c\" class=\"tab on\"></div></div>",
+        "<div id=\"panel\"><div id=\"pane-c\" class=\"pc\"><div class=\"item\"></div><div class=\"item\"></div><div class=\"item\"></div><div class=\"item\"></div><div class=\"item\"></div><div class=\"item last\" id=\"c-far\"></div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#root { width: 400px; height: 300px; background: #eeeeee; }",
+        "#tabs { width: 400px; height: 40px; display: flex; flex-direction: row; background: #333333; }",
+        ".tab { width: 60px; height: 40px; background: #888888; }",
+        ".tab.on { background: #ffffff; }",
+        "#panel { width: 200px; height: 100px; overflow: auto; background: white; }",
+        ".item { width: 180px; height: 50px; flex-shrink: 0; }",
+        ".pa .item { background: #cc3333; }",
+        ".pb .item { background: #33aa33; }",
+        ".pc .item { background: #3366cc; }",
+        ".item.last { background: #ffaa00; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s2",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s2",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s3"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#c-far",
+      "block": "end",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50,
+      "repeat": 12,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#panel",
+      "y": 200,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s3",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s3",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

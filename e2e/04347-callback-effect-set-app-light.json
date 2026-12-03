@@ -1,0 +1,58 @@
+{
+  "_source_hash": "eb09be0d76f956c7",
+  "_source": "[callback/effect] call CallbackInfo::set_app_light from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "click_set_app_light_refreshes_frame_button_eb09be0d",
+  "description": "Call CallbackInfo::set_app_light from a click callback and assert the resulting frame refreshes: damage is non-empty and the pixels differ. [known failure 2026-12-03, E97: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"btn\"></div>",
+        "  <div id=\"panel\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: row; }",
+        "#btn { width: 100px; height: 60px; background: blue; }",
+        "#panel { width: 200px; height: 100px; background: gray; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#btn"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

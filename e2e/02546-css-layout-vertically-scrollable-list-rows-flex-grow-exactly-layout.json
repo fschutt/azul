@@ -1,0 +1,93 @@
+{
+  "_source_hash": "7df9c8b7816898ac",
+  "_source": "[css/layout] mount a vertically scrollable list of 40 rows and change its flex-grow from 0 to 1 via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "css_flex_grow_override_one_layout_pass_scroll_list_7df9c8b7",
+  "description": "Mount a vertically scrollable list of 40 rows, change its flex-grow from 0 to 1 via set_node_css_override, and assert exactly one layout pass with zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row\" id=\"r0\"></div>",
+        "<div class=\"row\" id=\"r1\"></div>",
+        "<div class=\"row\" id=\"r2\"></div>",
+        "<div class=\"row\" id=\"r3\"></div>",
+        "<div class=\"row\" id=\"r4\"></div>",
+        "<div class=\"row\" id=\"r5\"></div>",
+        "<div class=\"row\" id=\"r6\"></div>",
+        "<div class=\"row\" id=\"r7\"></div>",
+        "<div class=\"row\" id=\"r8\"></div>",
+        "<div class=\"row\" id=\"r9\"></div>",
+        "<div class=\"row\" id=\"r10\"></div>",
+        "<div class=\"row\" id=\"r11\"></div>",
+        "<div class=\"row\" id=\"r12\"></div>",
+        "<div class=\"row\" id=\"r13\"></div>",
+        "<div class=\"row\" id=\"r14\"></div>",
+        "<div class=\"row\" id=\"r15\"></div>",
+        "<div class=\"row\" id=\"r16\"></div>",
+        "<div class=\"row\" id=\"r17\"></div>",
+        "<div class=\"row\" id=\"r18\"></div>",
+        "<div class=\"row\" id=\"r19\"></div>",
+        "<div class=\"row\" id=\"r20\"></div>",
+        "<div class=\"row\" id=\"r21\"></div>",
+        "<div class=\"row\" id=\"r22\"></div>",
+        "<div class=\"row\" id=\"r23\"></div>",
+        "<div class=\"row\" id=\"r24\"></div>",
+        "<div class=\"row\" id=\"r25\"></div>",
+        "<div class=\"row\" id=\"r26\"></div>",
+        "<div class=\"row\" id=\"r27\"></div>",
+        "<div class=\"row\" id=\"r28\"></div>",
+        "<div class=\"row\" id=\"r29\"></div>",
+        "<div class=\"row\" id=\"r30\"></div>",
+        "<div class=\"row\" id=\"r31\"></div>",
+        "<div class=\"row\" id=\"r32\"></div>",
+        "<div class=\"row\" id=\"r33\"></div>",
+        "<div class=\"row\" id=\"r34\"></div>",
+        "<div class=\"row\" id=\"r35\"></div>",
+        "<div class=\"row\" id=\"r36\"></div>",
+        "<div class=\"row\" id=\"r37\"></div>",
+        "<div class=\"row\" id=\"r38\"></div>",
+        "<div class=\"row\" id=\"r39\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        "#list { display: flex; flex-direction: column; flex-grow: 0; flex-shrink: 0; height: 100px; width: 400px; overflow-y: auto; background: gray; }",
+        ".row { height: 20px; width: 380px; flex-shrink: 0; background: blue; margin-bottom: 2px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

@@ -1,0 +1,138 @@
+{
+  "_source_hash": "902632ae8dd5de98",
+  "_source": "[input/damage] mount a container of 40 rows with a custom scrollbar that fades out and deliver a diagonal wheel scroll to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "wheel_diagonal_damage_sound_tight_fading_scrollbar_container_902632ae",
+  "description": "Mount a 40-row container with a fading custom scrollbar, deliver a diagonal wheel scroll, and assert the repaint is sound and tight against the pre-event snapshot: damage covers every changed pixel, the damage-driven buffer matches the full repaint, and it is a bounded patch. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "<div class=\"row a\"><div class=\"cell\"></div></div>",
+        "<div class=\"row b\"><div class=\"cell\"></div></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 150px; overflow: auto; display: flex; flex-direction: column; background: #dddddd; -azul-scrollbar-fade-delay: 500ms; -azul-scrollbar-fade-duration: 200ms; }",
+        ".row { width: 400px; height: 30px; flex-shrink: 0; }",
+        ".a { background: #ff8888; }",
+        ".b { background: #88aaff; }",
+        ".cell { width: 100px; height: 30px; background: #228822; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 75,
+      "delta_x": -60,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

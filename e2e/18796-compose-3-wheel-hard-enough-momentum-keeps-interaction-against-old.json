@@ -1,0 +1,173 @@
+{
+  "_source_hash": "27301f9b8167dd5c",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then wheel-scroll the container hard enough that momentum keeps it moving, then re-run the interaction against the subtree that replaced the old one, and assert no manager key points at a dead node at any checkpoint",
+  "name": "scroll_no_dead_manager_keys_tab_swap_momentum_27301f9b",
+  "description": "Replace a tab's subtree, wheel-scroll with momentum, replace the subtree again and wheel-scroll again, asserting after every step that no manager key points at a dead node. [known failure 2026-12-03, E97: assert_scroll: assert_scroll: '#scroller' scroll-y mismatch: expected 1000.0 (± 1.0), got 0.0]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><div id=\"tab_a\" class=\"tab\"></div><div id=\"tab_b\" class=\"tab\"></div></div>",
+        "<div id=\"scroller\"><div id=\"panel_a\" class=\"tall0\"></div></div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#tabs { display: flex; flex-direction: row; width: 400px; height: 40px; background: gray; }",
+        ".tab { width: 60px; height: 40px; background: navy; }",
+        "#scroller { width: 300px; height: 200px; overflow: auto; background: white; }",
+        ".tall0 { width: 280px; height: 1000px; background: red; }",
+        ".tall1 { width: 280px; height: 1200px; background: green; }",
+        ".tall2 { width: 280px; height: 1500px; background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panel_a"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#scroller",
+      "node_type": "div",
+      "classes": [
+        "tall1"
+      ],
+      "id": "panel_b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panel_b"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panel_a"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -20000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 8000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 1000,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panel_b"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#scroller",
+      "node_type": "div",
+      "classes": [
+        "tall2"
+      ],
+      "id": "panel_c"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panel_c"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panel_b"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -20000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 8000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 1300,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ],
+  "expect": "fail"
+}

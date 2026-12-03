@@ -1,0 +1,75 @@
+{
+  "_source_hash": "ddc79635e93b3715",
+  "_source": "[callback/bounded] call CallbackInfo::focus_next from a callback and assert the event costs a bounded number of relayout iterations, DOM regenerations, and never trips the recursion depth cap",
+  "name": "focus_next_callback_bounded_work_tab_order_ddc79635",
+  "description": "Call CallbackInfo::focus_next from a callback and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap. [known failure 2026-12-03, E97: assert_response: assert_response: the response has no 'result': expected result, got {\"has_focus\":true,\"focused_node\":{\"dom_id\":0,\"node_id\":5,\"selector\":\"div#b.f\",\"is_con]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"a\" tabindex=\"0\" class=\"f\">A</div>",
+        "  <div id=\"b\" tabindex=\"0\" class=\"f\">B</div>",
+        "  <div id=\"c\" tabindex=\"0\" class=\"f\">C</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".f { width: 60px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }",
+        ".f:focus { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "focus_next"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "not_equals": null
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 2,
+      "max_dom_regens": 1
+    }
+  ],
+  "expect": "fail"
+}

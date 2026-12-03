@@ -2,7 +2,7 @@
   "_source_hash": "a3c2c34da7c7999d",
   "_source": "[callback/bounded] call CallbackInfo::keyring_store_protected_in from a callback and assert the event costs a bounded number of relayout iterations, DOM regenerations, and never trips the recursion depth cap",
   "name": "keyring_store_protected_in_bounded_work_static_div_a3c2c34d",
-  "description": "Call CallbackInfo::keyring_store_protected_in from a callback and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap. [known failure 2026-12-03: keyring_store_protected_in: keyring_store_protected_in: this run's keyring is the system's, not the scripted stand-in (a debug build, or the cargo feature test-]",
+  "description": "Call CallbackInfo::keyring_store_protected_in from a callback and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -51,6 +51,5 @@
       "max_relayouts": 2,
       "max_dom_regens": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

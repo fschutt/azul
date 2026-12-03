@@ -1,0 +1,58 @@
+{
+  "_source_hash": "8185091784082378",
+  "_source": "[op/smoke] drive the dump_selection_manager debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "dump_selection_manager_accepted_text_dom_81850917",
+  "description": "Drive the dump_selection_manager debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"para\">Hello selectable world</p>",
+        "  <p id=\"other\">Second paragraph</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "p { margin: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "dump_selection_manager"
+    },
+    {
+      "op": "assert_response",
+      "type": "object"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_dom"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#para"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "p",
+      "expected": 2
+    },
+    {
+      "op": "assert_idle_stable"
+    }
+  ]
+}

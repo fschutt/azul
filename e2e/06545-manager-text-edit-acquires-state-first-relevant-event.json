@@ -2,7 +2,7 @@
   "_source_hash": "20386aa01a348856",
   "_source": "[manager/text_edit] exercise the text_edit manager by typing into a contenteditable node, then assert it acquires state on the first relevant event",
   "name": "text_input_populates_text_edit_manager_contenteditable_20386aa0",
-  "description": "Type into a contenteditable node and assert the text_edit manager acquires state on the first relevant event (and that only the expected managers moved). [known failure 2026-12-03: assert_text: assert_text: selector '#editor' text mismatch: expected xhello, got hellox]",
+  "description": "Type into a contenteditable node and assert the text_edit manager acquires state on the first relevant event (and that only the expected managers moved). [known failure 2026-12-03, E97: assert_text: assert_text: selector '#editor' text mismatch: expected xhello, got hellox]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

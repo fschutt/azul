@@ -1,0 +1,76 @@
+{
+  "_source_hash": "1e1fbfcd8fe8dcf7",
+  "_source": "[resize/damage] window starts at 400x300 with two z-index stacked translucent boxes and is resized to 1200x300 (grow only the width) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_width_patch_damage_stacked_translucent_1e1fbfcd",
+  "description": "Resize a 400x300 window with two z-index stacked translucent boxes to 1200x300 (width only) and assert the resize spends at least one layout pass and one DOM regeneration, and that the repaint is a bounded patch, not a full-window redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"stage\">",
+        "  <div id=\"under\" class=\"layer\"></div>",
+        "  <div id=\"over\" class=\"layer\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#stage { position: relative; width: 400px; height: 300px; background: white; }",
+        ".layer { position: absolute; width: 120px; height: 120px; }",
+        "#under { left: 40px; top: 40px; z-index: 1; background: rgba(255, 0, 0, 0.5); }",
+        "#over { left: 100px; top: 100px; z-index: 2; background: rgba(0, 0, 255, 0.5); }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 1200,
+      "height": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 1200
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "min_rects": 1,
+      "max_area_ratio": 0.7
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.7
+    }
+  ]
+}

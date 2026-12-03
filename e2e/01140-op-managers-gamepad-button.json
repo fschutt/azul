@@ -1,0 +1,99 @@
+{
+  "_source_hash": "d21e8a036501ae2f",
+  "_source": "[op/managers] drive the gamepad_button debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "gamepad_button_manager_invariants_simple_dom_d21e8a03",
+  "description": "Drive the gamepad_button debug op against a mounted DOM, then assert no manager key points at a node that does not exist.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "gamepad_connect",
+      "id": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_button",
+      "id": 0,
+      "button": "south",
+      "pressed": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_button",
+      "id": 0,
+      "button": "dpad_right",
+      "pressed": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_button",
+      "id": 0,
+      "button": "dpad_right",
+      "pressed": false
+    },
+    {
+      "op": "gamepad_button",
+      "id": 0,
+      "button": "south",
+      "pressed": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_gamepad_state",
+      "id": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.connected",
+      "equals": true
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    }
+  ]
+}

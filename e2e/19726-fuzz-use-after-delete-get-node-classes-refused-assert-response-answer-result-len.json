@@ -2,7 +2,7 @@
   "_source_hash": "4ab8d0261bf40b28",
   "_source": "[fuzz/use-after-delete] mount (collapse_whitespace true) a div#root (400 x 300) holding a div#p and, after it, a div#u with the text \"other\"; #p holds a contenteditable p#t with the text \"hello world\", a scrollable div#s (overflow: auto, 200 x 60) holding 30 p elements of one line of text each, the last one p#last, an img#i (40 x 40), a video#v and a webview#w (100 x 60), wait_frame, read #t's node index with get_node_hierarchy, delete_node #t, wait_frame, then call `get_node_classes` with `node_id` = that saved index; put `may_refuse` on that call: the engine may refuse it, never panic, then assert_node_count on \"#t\" is 0 (the call must not bring it back); unless it was refused, assert_response on its answer: `result` has `len` 0. Then wait_frame, and assert the window still works: get_node_text_content on #u answers \"other\", get_node_rect on #u answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
   "name": "use_after_delete_stale_node_index_survives_contenteditable_mix_4ab8d026",
-  "description": "Mount a root holding a contenteditable p, a scrollable list, an img, a video and a webview; delete #t, then call get_node_classes with its stale node index (the call may be refused, never panics, and must not bring #t back) and check the window still works. [known failure 2026-12-03: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-a]",
+  "description": "Mount a root holding a contenteditable p, a scrollable list, an img, a video and a webview; delete #t, then call get_node_classes with its stale node index (the call may be refused, never panics, and must not bring #t back) and check the window still works.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -81,14 +81,14 @@
       "may_refuse": true
     },
     {
-      "op": "assert_node_count",
-      "selector": "#t",
-      "expected": 0
-    },
-    {
       "op": "assert_response",
       "path": "result",
       "len": 0
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#t",
+      "expected": 0
     },
     {
       "op": "wait_frame"
@@ -161,6 +161,5 @@
     {
       "op": "assert_manager_invariants"
     }
-  ],
-  "expect": "fail"
+  ]
 }

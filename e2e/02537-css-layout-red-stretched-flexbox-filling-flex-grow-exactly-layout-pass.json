@@ -1,0 +1,51 @@
+{
+  "_source_hash": "b7b863fd291ade49",
+  "_source": "[css/layout] mount a red stretched flexbox filling the window and change its flex-grow from 0 to 1 via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "flex_grow_override_one_layout_pass_red_flex_row_b7b863fd",
+  "description": "Mount a red stretched flexbox filling the window, change its flex-grow from 0 to 1 via set_node_css_override, and assert exactly one layout pass with zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"item\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#item { width: 100px; flex-grow: 0; flex-shrink: 0; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#item",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

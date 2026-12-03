@@ -1,0 +1,104 @@
+{
+  "_source_hash": "8c0b5d5535b07fe2",
+  "_source": "[op/managers] drive the global_hotkey_answer debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "global_hotkey_answer_manager_invariants_basic_dom_8c0b5d55",
+  "description": "Drive the global_hotkey_answer debug op against a mounted DOM, then assert no manager key points at a node that does not exist afterwards. [known failure 2026-12-03, E97: focus_node: focus_node: '#a' resolves to node 3 but neither it nor any node inside it can hold focus (not a/button/input/select/textarea, not contenteditable, no tabindex]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">A</div>",
+        "  <div class=\"box\" id=\"b\">B</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "global_hotkey_answer",
+      "accelerator": "Ctrl+Alt+K",
+      "answer": "taken"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "global_hotkey_answer",
+      "accelerator": "Ctrl+Alt+K",
+      "answer": "active"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "global_hotkey_answer",
+      "accelerator": "Ctrl+Alt+K",
+      "answer": "pending"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#a"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "before",
+      "changed": [],
+      "min_populated": 1
+    }
+  ],
+  "expect": "fail"
+}

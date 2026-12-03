@@ -1,0 +1,194 @@
+{
+  "_source_hash": "66b277b1be7920b1",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then long-press a node and open a context menu for it with open_menu_for_node, then re-run the interaction against the subtree that replaced the old one, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "tab_switch_long_press_menu_pixel_identity_subtree_replace_66b277b1",
+  "description": "Switch a tab so a whole subtree is replaced, long-press a node and open a context menu for it, then repeat on the replacing subtree, checking the damage-driven buffer against the full-repaint oracle at each checkpoint. [pending 2026-12-03: the headless runner cannot execute this scenario faithfully: it has no host for the change it makes (ledger E92): CallbackChange::InjectNativeGesture is not supported by ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div id=\"tabA\" class=\"tab\"></div><div id=\"tabB\" class=\"tab\"></div><div id=\"tabC\" class=\"tab\"></div></div>",
+        "  <div id=\"panelA\" class=\"panel\"><div id=\"itemA\" class=\"item a\"></div><div class=\"extra\"></div></div>",
+        "  <div id=\"panelB\" class=\"panel hidden\"><div id=\"itemB\" class=\"item b\"></div><div class=\"extra\"></div></div>",
+        "  <div id=\"panelC\" class=\"panel hidden\"><div id=\"itemC\" class=\"item c\"></div><div class=\"extra\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { position: relative; width: 400px; height: 300px; background: white; }",
+        "#tabs { position: absolute; left: 0px; top: 0px; width: 400px; height: 40px; background: gray; }",
+        ".tab { position: absolute; top: 5px; width: 60px; height: 30px; background: black; }",
+        "#tabA { left: 5px; }",
+        "#tabB { left: 75px; }",
+        "#tabC { left: 145px; }",
+        ".panel { position: absolute; left: 0px; top: 40px; width: 400px; height: 260px; background: lightyellow; }",
+        ".hidden { display: none; }",
+        ".item { position: absolute; left: 20px; top: 20px; width: 120px; height: 50px; }",
+        ".a { background: red; }",
+        ".b { background: blue; }",
+        ".c { background: green; }",
+        ".extra { position: absolute; left: 200px; top: 120px; width: 150px; height: 100px; background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp0"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelA",
+      "classes": [
+        "panel",
+        "hidden"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelB",
+      "classes": [
+        "panel"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp1"
+    },
+    {
+      "op": "long_press",
+      "x": 80,
+      "y": 85,
+      "duration_ms": 600
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste",
+        "Delete"
+      ],
+      "node_id": "#itemB"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp1",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp2"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelB",
+      "classes": [
+        "panel",
+        "hidden"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelC",
+      "classes": [
+        "panel"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp2",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp3"
+    },
+    {
+      "op": "long_press",
+      "x": 80,
+      "y": 85,
+      "duration_ms": 600
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste",
+        "Delete"
+      ],
+      "node_id": "#itemC"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp3",
+      "pixel_identity": true
+    }
+  ],
+  "pending": "the headless runner cannot execute this scenario faithfully: it has no host for the change it makes (ledger E92): CallbackChange::InjectNativeGesture is not supported by the headless runner"
+}

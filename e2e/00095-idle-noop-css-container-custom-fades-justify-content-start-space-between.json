@@ -2,7 +2,7 @@
   "_source_hash": "282492257029be88",
   "_source": "[idle/noop-css] mount a container of 40 rows with a custom scrollbar that fades out then apply a set_node_css_override that re-sets justify-content to flex-start, the exact value its own stylesheet already declares, assert the engine recognises the no-op: ZERO layout passes, the accumulated paint damage stays kind \"none\" and the frame is pixel-identical to the snapshot taken before the override; then override justify-content to space-between in the same timeline as a POSITIVE CONTROL and assert THAT does spend a layout pass and does produce damage",
   "name": "noop_justify_content_no_layout_then_control_scrollbar_list_28249225",
-  "description": "Re-setting justify-content to the flex-start its stylesheet already declares on a 40-row list under a fading custom scrollbar costs zero layout passes, no paint damage and no pixel change; overriding to space-between as a positive control spends a layout pass and changes pixels. [known failure 2026-12-03: assert_damage: assert_damage: wrong paint damage kind: expected none, got rects]",
+  "description": "Re-setting justify-content to the flex-start its stylesheet already declares on a 40-row list under a fading custom scrollbar costs zero layout passes, no paint damage and no pixel change; overriding to space-between as a positive control spends a layout pass and changes pixels. [known failure 2026-12-03, E97: assert_damage: assert_damage: wrong paint damage kind: expected none, got rects]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

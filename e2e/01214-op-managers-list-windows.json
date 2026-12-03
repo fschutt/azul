@@ -1,0 +1,62 @@
+{
+  "_source_hash": "3591678126c2ab05",
+  "_source": "[op/managers] drive the list_windows debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "list_windows_manager_invariants_simple_dom_35916781",
+  "description": "Drive the list_windows debug op against a mounted DOM, then assert no manager key points at a node that does not exist afterwards. [known failure 2026-12-03, E97: assert_response: assert_response: the response has no 'result': expected result, got {\"window_count\":0,\"windows\":[]}]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">A</div>",
+        "  <div class=\"box\" id=\"b\">B</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "list_windows"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "array"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "before",
+      "changed": []
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ],
+  "expect": "fail"
+}

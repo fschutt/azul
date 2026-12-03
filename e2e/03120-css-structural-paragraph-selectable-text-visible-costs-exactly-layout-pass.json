@@ -1,0 +1,55 @@
+{
+  "_source_hash": "02f7e5d3b9bcc4cd",
+  "_source": "[css/structural] mount a paragraph of selectable text and change its overflow from visible to hidden via set_node_css_override, assert the change costs exactly one layout pass and ZERO DOM regenerations — a CSS override re-lays-out, it does not re-run the layout callback",
+  "name": "overflow_override_one_layout_pass_no_regen_paragraph_02f7e5d3",
+  "description": "Mount a paragraph of selectable text, change its overflow from visible to hidden via set_node_css_override, and assert exactly one layout pass and zero DOM regenerations.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\"><p id=\"para\">Selectable paragraph text that is long enough to wrap onto several lines inside the box and overflow it vertically.</p></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 200px; height: 40px; overflow: visible; background: red; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; margin: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0
+    }
+  ]
+}

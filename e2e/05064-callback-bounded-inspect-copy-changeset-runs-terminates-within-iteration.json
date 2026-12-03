@@ -2,7 +2,7 @@
   "_source_hash": "5230bc14dd5cb9f8",
   "_source": "[callback/bounded] call CallbackInfo::inspect_copy_changeset from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
   "name": "inspect_copy_changeset_bounded_relayouts_text_div_5230bc14",
-  "description": "Call CallbackInfo::inspect_copy_changeset from a callback and assert the event it runs in terminates within the relayout iteration budget and never trips the recursion depth cap.",
+  "description": "Call CallbackInfo::inspect_copy_changeset from a callback and assert the event it runs in terminates within the relayout iteration budget and never trips the recursion depth cap. [known failure 2026-12-03, E97: assert_work_bounded: assert_work_bounded: too FEW event-processing iterations (relayout_iterations) — the step did less work than the test requires, which is exactly what]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -52,8 +52,9 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_relayouts": 0,
+      "min_relayouts": 1,
       "max_relayouts": 4
     }
-  ]
+  ],
+  "expect": "fail"
 }

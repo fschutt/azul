@@ -1,0 +1,62 @@
+{
+  "_source_hash": "1d11d4dc8d3921f3",
+  "_source": "[resize/damage] window starts at 500x600 with an absolutely positioned overlay above the content and is resized to 800x900 (grow both axes) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_patch_damage_overlay_1d11d4dc",
+  "description": "Window starts at 500x600 with an absolute overlay above the content, grows to 800x900; the resize must spend a layout pass and a DOM regeneration, and the repaint must be a bounded patch rather than a full-window redraw. [known failure 2026-12-03, E96: assert_damage: assert_damage: paint damage area too large: expected <= 0.6000 of the window, got 1.0000]",
+  "setup": {
+    "window_width": 500,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"content\">",
+        "  <div id=\"a\" class=\"box\"></div>",
+        "  <div id=\"b\" class=\"box\"></div>",
+        "  <div id=\"overlay\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#content { position: relative; width: 500px; height: 600px; background: white; }",
+        ".box { width: 200px; height: 100px; background: blue; }",
+        "#b { background: green; }",
+        "#overlay { position: absolute; left: 20px; top: 20px; width: 120px; height: 80px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.6
+    }
+  ],
+  "expect": "fail"
+}

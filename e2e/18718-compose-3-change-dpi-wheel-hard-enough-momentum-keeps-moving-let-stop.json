@@ -1,0 +1,102 @@
+{
+  "_source_hash": "0c9664ec7fca67e2",
+  "_source": "[compose/3] in one timeline, change the DPI, then wheel-scroll the container hard enough that momentum keeps it moving, then let the scroll animation run to a stop, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "dpi_then_wheel_momentum_damage_incremental_scroller_0c9664ec",
+  "description": "Change the DPI, wheel-scroll a container hard enough for momentum, let the scroll animation run to a stop, and assert every repaint along the way was an incremental patch and never a full redraw. [known failure 2026-12-03, E97: assert_changed: assert_changed: frame size changed between snapshot 'before' and now, so the pixel comparison is undefined — it is NOT evidence that anything was drawn. E]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div class=\"row a\" id=\"r0\"></div>",
+        "    <div class=\"row b\" id=\"r1\"></div>",
+        "    <div class=\"row a\" id=\"r2\"></div>",
+        "    <div class=\"row b\" id=\"r3\"></div>",
+        "    <div class=\"row a\" id=\"r4\"></div>",
+        "    <div class=\"row b\" id=\"r5\"></div>",
+        "    <div class=\"row a\" id=\"r6\"></div>",
+        "    <div class=\"row b\" id=\"r7\"></div>",
+        "    <div class=\"row a\" id=\"r8\"></div>",
+        "    <div class=\"row b\" id=\"r9\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 200px; height: 150px; overflow: auto; background: #dddddd; }",
+        ".row { width: 160px; height: 100px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 75,
+      "delta_x": 0,
+      "delta_y": -600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 40
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "scroll_started",
+        "scroll_animating",
+        "damage_patch"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,138 @@
+{
+  "_source_hash": "445932b666620194",
+  "_source": "[contract/focus-readers] mount three buttons #a, #b, #c in document order, wait_frame, focus #c with focus_node, wait_frame, and assert every focus reader agrees: get_focused_node names #c, has_focus and is_node_focused on #c are true and on every other listed node false, is_node_focused_for_seat for seat 0 matches, and get_focus_state names the same node",
+  "name": "focus_readers_agree_three_buttons_445932b6",
+  "description": "Mount three buttons #a, #b, #c, focus #c with focus_node, and assert get_focused_node, has_focus, is_node_focused, is_node_focused_for_seat (seat 0) and get_focus_state all agree that #c alone holds focus. [known failure 2026-12-03, E97: assert_response: assert_response: response does not contain the expected substring: expected \"c\", got {\"type\":\"focus_state\",\"value\":{\"has_focus\":true,\"focused_node\":{\"dom]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <button id=\"a\">A</button>",
+        "  <button id=\"b\">B</button>",
+        "  <button id=\"c\">C</button>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        "button { width: 80px; height: 40px; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#c"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#c"
+    },
+    {
+      "op": "has_focus",
+      "node_id": "#c"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "has_focus",
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "has_focus",
+      "node_id": "#b"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused",
+      "node_id": "#c"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "is_node_focused",
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused",
+      "node_id": "#b"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused_for_seat",
+      "seat_id": 0,
+      "node_id": "#c"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "is_node_focused_for_seat",
+      "seat_id": 0,
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused_for_seat",
+      "seat_id": 0,
+      "node_id": "#b"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "\"c\""
+    }
+  ],
+  "expect": "fail"
+}

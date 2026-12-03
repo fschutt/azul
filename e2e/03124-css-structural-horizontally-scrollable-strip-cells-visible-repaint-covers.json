@@ -1,0 +1,121 @@
+{
+  "_source_hash": "27a42515b6c7899c",
+  "_source": "[css/structural] mount a horizontally scrollable strip of 40 cells and change its overflow from visible to hidden via set_node_css_override, assert the repaint covers every changed pixel, is declared structural if it goes Full, and the window settles afterwards",
+  "name": "overflow_visible_to_hidden_repaint_sound_flex_strip_27a42515",
+  "description": "Mount a 40-cell horizontal strip, change its overflow from visible to hidden via set_node_css_override, assert the damage covers every changed pixel (a Full repaint is allowed), and that the window settles to idle afterwards. [known failure 2026-12-03, E97: assert_node_count: assert_node_count: selector '.cell' count mismatch: expected 40, got 38]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"strip\">",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 200px; height: 100px; background: red; overflow: visible; }",
+        ".cell { width: 20px; height: 60px; flex-shrink: 0; }",
+        ".a { background: blue; }",
+        ".b { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".cell",
+      "expected": 40
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ],
+  "expect": "fail"
+}

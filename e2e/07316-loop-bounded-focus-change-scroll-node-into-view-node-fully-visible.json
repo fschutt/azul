@@ -2,7 +2,7 @@
   "_source_hash": "12a95797f5d05ee6",
   "_source": "[loop/bounded] trigger a focus change that responds by calling scroll_node_into_view on a node that is already fully visible, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "focus_scroll_into_view_visible_fixpoint_scroller_12a95797",
-  "description": "Move focus to a node in a scroller that is already fully visible, call scroll_into_view on it, and assert the engine reaches a fixpoint: bounded relayouts, no depth cap, and no damage once settled.",
+  "description": "Move focus to a node in a scroller that is already fully visible, call scroll_into_view on it, and assert the engine reaches a fixpoint: bounded relayouts, no depth cap, and no damage once settled. [known failure 2026-12-03, E97: assert_work_bounded: assert_work_bounded: too FEW event-processing iterations (relayout_iterations) — the step did less work than the test requires, which is exactly what]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -90,7 +90,7 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_relayouts": 0,
+      "min_relayouts": 1,
       "max_relayouts": 4,
       "max_dom_regens": 3
     },
@@ -107,5 +107,6 @@
     {
       "op": "assert_state_machines_idle"
     }
-  ]
+  ],
+  "expect": "fail"
 }

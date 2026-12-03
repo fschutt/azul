@@ -1,0 +1,89 @@
+{
+  "_source_hash": "9ca5921130746045",
+  "_source": "[css/structural] mount a tree view with expandable nodes and change its overflow from visible to hidden via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "overflow_visible_to_hidden_manager_keys_live_tree_view_9ca59211",
+  "description": "Mount a tree view with expandable nodes, change its overflow from visible to hidden via set_node_css_override, and assert every manager key still points at a live node afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tree\">",
+        "    <div class=\"node open\" id=\"n1\">",
+        "      <div class=\"label\" id=\"l1\" tabindex=\"0\">Root</div>",
+        "      <div class=\"children\" id=\"c1\">",
+        "        <div class=\"node open\" id=\"n2\">",
+        "          <div class=\"label\" id=\"l2\" tabindex=\"0\">Folder A</div>",
+        "          <div class=\"children\" id=\"c2\">",
+        "            <div class=\"leaf\" id=\"leaf1\" tabindex=\"0\">Leaf 1</div>",
+        "            <div class=\"leaf\" id=\"leaf2\" tabindex=\"0\">Leaf 2</div>",
+        "            <div class=\"leaf\" id=\"leaf3\" tabindex=\"0\">Leaf 3</div>",
+        "          </div>",
+        "        </div>",
+        "        <div class=\"node open\" id=\"n3\">",
+        "          <div class=\"label\" id=\"l3\" tabindex=\"0\">Folder B</div>",
+        "          <div class=\"children\" id=\"c3\">",
+        "            <div class=\"leaf\" id=\"leaf4\" tabindex=\"0\">Leaf 4</div>",
+        "            <div class=\"leaf\" id=\"leaf5\" tabindex=\"0\">Leaf 5</div>",
+        "            <div class=\"leaf\" id=\"leaf6\" tabindex=\"0\">Leaf 6</div>",
+        "          </div>",
+        "        </div>",
+        "      </div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tree { width: 200px; height: 100px; overflow: visible; background: #dde; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".label { height: 20px; background: #99c; }",
+        ".children { padding-left: 16px; }",
+        ".leaf { height: 20px; background: #9c9; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#leaf4"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tree",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

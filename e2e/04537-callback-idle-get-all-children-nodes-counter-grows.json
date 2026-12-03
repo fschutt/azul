@@ -1,0 +1,83 @@
+{
+  "_source_hash": "1c46aafacdb26ee6",
+  "_source": "[callback/idle] call CallbackInfo::get_all_children_nodes on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows",
+  "name": "get_all_children_nodes_idle_stays_none_20_frames_1c46aafa",
+  "description": "Call CallbackInfo::get_all_children_nodes on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows. [known failure 2026-12-03, E97: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-all in proc]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <div class=\"box\" id=\"c\"></div>",
+        "</div>",
+        "<div id=\"label\">idle</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "get_all_children_nodes",
+      "node_id": "#root",
+      "repeat": 20,
+      "frame_each": true
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 3
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "images": "eq",
+      "parsed_fonts": "eq",
+      "font_chain_cache": "eq",
+      "font_hash_to_families": "eq"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,82 @@
+{
+  "_source_hash": "b1fe12edaab3c970",
+  "_source": "[cross/X3] run a text-selection drag across the node and abort it halfway with an Escape keypress, then assert invariant X3 still holds: the active drag's source node still exists and the hover manager resolves it against the same DOM",
+  "name": "escape_aborts_text_drag_x3_holds_text_node_b1fe12ed",
+  "description": "Run a text-selection drag across a text node, abort it halfway with Escape, then assert cross-manager invariant X3 (the active drag's source node exists and hover resolves it against the same DOM).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"para\">Select this text by dragging across the node</p>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#root { width: 400px; height: 100px; background: white; }",
+        "#para { margin: 0; width: 400px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#para"
+    },
+    {
+      "op": "mouse_down",
+      "x": 10,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 80,
+      "y": 20
+    },
+    {
+      "op": "mouse_move",
+      "x": 160,
+      "y": 20
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "Escape"
+    },
+    {
+      "op": "key_up",
+      "key": "Escape"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#para"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X3"
+      ]
+    }
+  ]
+}

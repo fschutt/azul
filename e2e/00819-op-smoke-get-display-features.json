@@ -1,0 +1,52 @@
+{
+  "_source_hash": "7f7c1596ae01d90a",
+  "_source": "[op/smoke] drive the get_display_features debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "get_display_features_smoke_basic_div_7f7c1596",
+  "description": "Drive the get_display_features debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive. [known failure 2026-12-03, E97: assert_response: assert_response: the response has no 'result': expected result, got {\"preset\":\"off\",\"window\":{\"width\":400.0,\"height\":300.0},\"safe_area\":{\"top\":0.0,\"botto]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#box { width: 100px; height: 50px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_display_features"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "object"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    }
+  ],
+  "expect": "fail"
+}

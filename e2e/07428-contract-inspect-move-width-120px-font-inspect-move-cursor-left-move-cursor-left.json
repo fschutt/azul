@@ -1,0 +1,67 @@
+{
+  "_source_hash": "0b06f4c8fb703a5f",
+  "_source": "[contract/inspect-move] mount a contenteditable div#ed, width 120px, font-size 16px, holding \"alpha beta gamma delta epsilon\" so it wraps onto at least two visual lines, focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 28} and wait_frame, then call inspect_move_cursor_left on #ed and keep its result, then call move_cursor_left {\"target\": \"#ed\", \"extend_selection\": false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the cursor inspect_move_cursor_left predicted (same byte, same affinity); a grapheme cluster is never split, so the byte is never inside a multi-byte cluster",
+  "name": "inspect_move_left_matches_actual_wrapped_contenteditable_0b06f4c8",
+  "description": "Inspecting a left cursor move in a wrapped contenteditable predicts the cursor that the real move_cursor_left then produces.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">alpha beta gamma delta epsilon</div>"
+      ],
+      "css": [
+        "#ed { width: 120px; font-size: 16px; font-family: \"Azul Mock Mono\"; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 28
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_move_cursor_left",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 27
+    },
+    {
+      "op": "move_cursor_left",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_cursor_position",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 27
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "_source_hash": "90de11b06e3b83e6",
   "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then pinch-zoom the content, and assert after the last step every state machine is idle and the window reaches FrameDamage::None",
   "name": "focus_caret_then_pinch_all_idle_contenteditable_90de11b0",
-  "description": "In one timeline, focus a contenteditable node and blink the caret, then pinch-zoom the content, and assert after the last step every state machine is idle and the window reaches no damage. [known failure 2026-12-03: unsupported_callback_change: e2e runner: CallbackChange::InjectNativeGesture is not supported by the headless runner (no platform gesture source) — this scenari]",
+  "description": "In one timeline, focus a contenteditable node and blink the caret, then pinch-zoom the content, and assert after the last step every state machine is idle and the window reaches no damage. [pending 2026-12-03: the headless runner cannot execute this scenario faithfully: it has no host for the change it makes (ledger E92): CallbackChange::InjectNativeGesture is not supported by ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -116,5 +116,5 @@
       "frame": "last"
     }
   ],
-  "expect": "fail"
+  "pending": "the headless runner cannot execute this scenario faithfully: it has no host for the change it makes (ledger E92): CallbackChange::InjectNativeGesture is not supported by the headless runner"
 }

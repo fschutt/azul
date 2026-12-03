@@ -1,0 +1,111 @@
+{
+  "_source_hash": "8a62aa43390d331a",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then change the DPI, then re-run the interaction against the subtree that replaced the old one, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_tab_swap_dpi_rerun_fixpoint_tabbed_panels_8a62aa43",
+  "description": "In one timeline, switch a tab so a whole subtree is replaced, change the DPI, re-run the interaction against the replacement subtree, and assert every stage is entered in order and everything reaches a fixpoint. [known failure 2026-12-03, E97: assert_composition: assert_composition: the stages were entered OUT OF ORDER: expected focus_set -> damage_patch -> damage_full -> hover_active, got observed [damage_full]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "  <div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab\" id=\"tab-b\">B</div></div>",
+        "  <div id=\"content\"><div id=\"panel-a\"><div id=\"field-a\" class=\"field\" contenteditable=\"true\">alpha</div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#panel-a { width: 300px; height: 100px; background: lightblue; }",
+        "#panel-b { width: 300px; height: 100px; background: lightgreen; }",
+        ".field { width: 200px; height: 40px; background: yellow; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".field:hover { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#field-a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "  <div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab\" id=\"tab-b\">B</div></div>",
+        "  <div id=\"content\"><div id=\"panel-b\"><div id=\"field-b\" class=\"field\" contenteditable=\"true\">beta</div><div id=\"extra-b\" class=\"field\">extra</div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#panel-a { width: 300px; height: 100px; background: lightblue; }",
+        "#panel-b { width: 300px; height: 100px; background: lightgreen; }",
+        ".field { width: 200px; height: 40px; background: yellow; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".field:hover { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#field-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "focus_set",
+        "damage_patch",
+        "damage_full",
+        "hover_active"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

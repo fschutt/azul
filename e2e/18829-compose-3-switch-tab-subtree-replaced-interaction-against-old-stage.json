@@ -1,0 +1,216 @@
+{
+  "_source_hash": "284d886efbe197fb",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then drag the scrollbar thumb, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_tab_switch_rerun_scrollbar_drag_fixpoint_tabbed_scroll_list_284d886e",
+  "description": "Switch a tab so the whole subtree is replaced, re-run hover/focus/scroll against the replacing subtree, drag the scrollbar thumb, then assert all stages were entered in order and everything reached a fixpoint. [known failure 2026-12-03, E97: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected hover_active -> focus_set -> scroll_started -> drag_active, got missing [d]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div id=\"tab1\" class=\"tab\" tabindex=\"0\">One</div><div id=\"tab2\" class=\"tab\" tabindex=\"0\">Two</div></div>",
+        "<div id=\"panel\"><div id=\"list1\" class=\"list\">",
+        "<div class=\"row a\"></div><div class=\"row b\"></div><div class=\"row a\"></div><div class=\"row b\"></div><div class=\"row a\"></div>",
+        "<div class=\"row b\"></div><div class=\"row a\"></div><div class=\"row b\"></div><div class=\"row a\"></div><div class=\"row b\"></div>",
+        "<div class=\"row a\"></div><div class=\"row b\"></div><div class=\"row a\"></div><div class=\"row b\"></div><div class=\"row a\"></div>",
+        "</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; }",
+        ".tab { width: 80px; height: 40px; background: gray; font-family: \"Azul Mock Mono\"; }",
+        ".tab:hover { background: orange; }",
+        ".tab:focus { background: yellow; }",
+        "#panel { width: 300px; height: 200px; }",
+        ".list { width: 300px; height: 200px; overflow-y: scroll; }",
+        ".row { width: 260px; height: 50px; flex-shrink: 0; }",
+        ".a { background: blue; }",
+        ".b { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#tab1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "click",
+      "selector": "#tab1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 120,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div id=\"tab1\" class=\"tab\" tabindex=\"0\">One</div><div id=\"tab2\" class=\"tab\" tabindex=\"0\">Two</div></div>",
+        "<div id=\"panel\"><div id=\"list2\" class=\"list\">",
+        "<div class=\"row c\"></div><div class=\"row d\"></div><div class=\"row c\"></div><div class=\"row d\"></div><div class=\"row c\"></div>",
+        "<div class=\"row d\"></div><div class=\"row c\"></div><div class=\"row d\"></div><div class=\"row c\"></div><div class=\"row d\"></div>",
+        "<div class=\"row c\"></div><div class=\"row d\"></div><div class=\"row c\"></div><div class=\"row d\"></div><div class=\"row c\"></div>",
+        "</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; }",
+        ".tab { width: 80px; height: 40px; background: gray; font-family: \"Azul Mock Mono\"; }",
+        ".tab:hover { background: orange; }",
+        ".tab:focus { background: yellow; }",
+        "#panel { width: 300px; height: 200px; }",
+        ".list { width: 300px; height: 200px; overflow-y: scroll; }",
+        ".row { width: 260px; height: 50px; flex-shrink: 0; }",
+        ".c { background: red; }",
+        ".d { background: purple; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#tab2"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "click",
+      "selector": "#tab2"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 120,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 294,
+      "y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_down",
+      "x": 294,
+      "y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 294,
+      "y": 110
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 294,
+      "y": 150
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 294,
+      "y": 150
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "hover_active",
+        "focus_set",
+        "scroll_started",
+        "drag_active"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

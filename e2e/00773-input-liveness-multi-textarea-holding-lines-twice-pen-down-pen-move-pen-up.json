@@ -1,0 +1,124 @@
+{
+  "_source_hash": "9b55a539d776822c",
+  "_source": "[input/liveness] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a pen_down / pen_move / pen_up sequence to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "pen_drag_repaints_rects_contenteditable_40_lines_9b55a539",
+  "description": "Mount a contenteditable multi-line textarea of 40 lines, twice its own height, deliver pen_down/pen_move/pen_up to it, then assert the damage is non-empty, the pixels changed, and the repaint is a rects patch that does not cover the whole window.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"editor\" contenteditable=\"true\">",
+        "<div class=\"line\">Line 1 alpha beta gamma</div>",
+        "<div class=\"line\">Line 2 alpha beta gamma</div>",
+        "<div class=\"line\">Line 3 alpha beta gamma</div>",
+        "<div class=\"line\">Line 4 alpha beta gamma</div>",
+        "<div class=\"line\">Line 5 alpha beta gamma</div>",
+        "<div class=\"line\">Line 6 alpha beta gamma</div>",
+        "<div class=\"line\">Line 7 alpha beta gamma</div>",
+        "<div class=\"line\">Line 8 alpha beta gamma</div>",
+        "<div class=\"line\">Line 9 alpha beta gamma</div>",
+        "<div class=\"line\">Line 10 alpha beta gamma</div>",
+        "<div class=\"line\">Line 11 alpha beta gamma</div>",
+        "<div class=\"line\">Line 12 alpha beta gamma</div>",
+        "<div class=\"line\">Line 13 alpha beta gamma</div>",
+        "<div class=\"line\">Line 14 alpha beta gamma</div>",
+        "<div class=\"line\">Line 15 alpha beta gamma</div>",
+        "<div class=\"line\">Line 16 alpha beta gamma</div>",
+        "<div class=\"line\">Line 17 alpha beta gamma</div>",
+        "<div class=\"line\">Line 18 alpha beta gamma</div>",
+        "<div class=\"line\">Line 19 alpha beta gamma</div>",
+        "<div class=\"line\">Line 20 alpha beta gamma</div>",
+        "<div class=\"line\">Line 21 alpha beta gamma</div>",
+        "<div class=\"line\">Line 22 alpha beta gamma</div>",
+        "<div class=\"line\">Line 23 alpha beta gamma</div>",
+        "<div class=\"line\">Line 24 alpha beta gamma</div>",
+        "<div class=\"line\">Line 25 alpha beta gamma</div>",
+        "<div class=\"line\">Line 26 alpha beta gamma</div>",
+        "<div class=\"line\">Line 27 alpha beta gamma</div>",
+        "<div class=\"line\">Line 28 alpha beta gamma</div>",
+        "<div class=\"line\">Line 29 alpha beta gamma</div>",
+        "<div class=\"line\">Line 30 alpha beta gamma</div>",
+        "<div class=\"line\">Line 31 alpha beta gamma</div>",
+        "<div class=\"line\">Line 32 alpha beta gamma</div>",
+        "<div class=\"line\">Line 33 alpha beta gamma</div>",
+        "<div class=\"line\">Line 34 alpha beta gamma</div>",
+        "<div class=\"line\">Line 35 alpha beta gamma</div>",
+        "<div class=\"line\">Line 36 alpha beta gamma</div>",
+        "<div class=\"line\">Line 37 alpha beta gamma</div>",
+        "<div class=\"line\">Line 38 alpha beta gamma</div>",
+        "<div class=\"line\">Line 39 alpha beta gamma</div>",
+        "<div class=\"line\">Line 40 alpha beta gamma</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 200px; height: 160px; overflow: auto; background: #ffffcc; }",
+        ".line { height: 8px; line-height: 8px; font-size: 8px; font-family: \"Azul Mock Mono\"; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "pen_down",
+      "x": 20,
+      "y": 20,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_move",
+      "x": 80,
+      "y": 40,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_move",
+      "x": 150,
+      "y": 70,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_up",
+      "x": 150,
+      "y": 70
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "min_rects": 1,
+      "max_area_ratio": 0.5
+    }
+  ]
+}

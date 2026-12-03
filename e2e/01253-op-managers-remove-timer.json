@@ -1,0 +1,65 @@
+{
+  "_source_hash": "e46ff2e3a48ec495",
+  "_source": "[op/managers] drive the remove_timer debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "remove_timer_manager_keys_valid_text_node_e46ff2e3",
+  "description": "Drive the remove_timer debug op against a mounted DOM (after adding a timer on a text node) and assert no manager key points at a node that does not exist afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"label\">tick</div>"
+      ],
+      "css": [
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 257,
+      "interval_ms": 100,
+      "node_id": 3,
+      "text": "tock"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "remove_timer",
+      "timer_id": 257
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#label"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

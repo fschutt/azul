@@ -1,0 +1,184 @@
+{
+  "_source_hash": "8b4ec8ef42d7eea3",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert no manager key points at a dead node at any checkpoint",
+  "name": "scrollbar_drag_autoscroll_after_tab_switch_no_dead_manager_nodes_8b4ec8ef",
+  "description": "Switch a tab so the whole panel subtree is replaced, drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert manager invariants (no key points at a dead node) at every checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div id=\"tab1\" class=\"tab active\">One</div><div id=\"tab2\" class=\"tab\">Two</div></div>",
+        "<div id=\"panel\">",
+        "<div id=\"list1\" class=\"list\">",
+        "<div class=\"row a\">r1</div><div class=\"row a\">r2</div><div class=\"row a\">r3</div><div class=\"row a\">r4</div><div class=\"row a\">r5</div>",
+        "<div class=\"row a\">r6</div><div class=\"row a\">r7</div><div class=\"row a\">r8</div><div class=\"row a\">r9</div><div class=\"row a\">r10</div>",
+        "<div class=\"row a\">r11</div><div class=\"row a\">r12</div><div class=\"row a\">r13</div><div class=\"row a\">r14</div><div class=\"row a\">r15</div>",
+        "<div class=\"row a\">r16</div><div class=\"row a\">r17</div><div class=\"row a\">r18</div><div class=\"row a\">r19</div><div class=\"row a\">r20</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#root { width: 400px; height: 300px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        ".active { background: blue; }",
+        "#panel { width: 200px; height: 150px; }",
+        ".list { width: 200px; height: 150px; overflow: auto; background: white; }",
+        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".a { background: red; }",
+        ".b { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#list1"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div id=\"tab1\" class=\"tab\">One</div><div id=\"tab2\" class=\"tab active\">Two</div></div>",
+        "<div id=\"panel\">",
+        "<div id=\"list2\" class=\"list\">",
+        "<div class=\"row b\">s1</div><div class=\"row b\">s2</div><div class=\"row b\">s3</div><div class=\"row b\">s4</div><div class=\"row b\">s5</div>",
+        "<div class=\"row b\">s6</div><div class=\"row b\">s7</div><div class=\"row b\">s8</div><div class=\"row b\">s9</div><div class=\"row b\">s10</div>",
+        "<div class=\"row b\">s11</div><div class=\"row b\">s12</div><div class=\"row b\">s13</div><div class=\"row b\">s14</div><div class=\"row b\">s15</div>",
+        "<div class=\"row b\">s16</div><div class=\"row b\">s17</div><div class=\"row b\">s18</div><div class=\"row b\">s19</div><div class=\"row b\">s20</div>",
+        "<div class=\"row b\">s21</div><div class=\"row b\">s22</div><div class=\"row b\">s23</div><div class=\"row b\">s24</div><div class=\"row b\">s25</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#root { width: 400px; height: 300px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        ".active { background: blue; }",
+        "#panel { width: 200px; height: 150px; }",
+        ".list { width: 200px; height: 150px; overflow: auto; background: white; }",
+        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".a { background: red; }",
+        ".b { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#list2"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#list1"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 45
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_down",
+      "x": 196,
+      "y": 45
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 280
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_up",
+      "x": 196,
+      "y": 280
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

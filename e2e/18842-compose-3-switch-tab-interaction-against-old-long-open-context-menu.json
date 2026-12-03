@@ -1,0 +1,211 @@
+{
+  "_source_hash": "b9a0130e32e32701",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then long-press a node and open a context menu for it with open_menu_for_node, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "tab_switch_hover_longpress_menu_incremental_damage_b9a0130e",
+  "description": "Switch a tab so a whole subtree is replaced, repeat the hover interaction on the replacement subtree, then long-press a node and open a context menu for it, asserting every repaint is an incremental patch and never a full redraw. [known failure 2026-12-03, E93: assert_damage_incremental: assert_damage_incremental: paint repaint is not incremental enough: expected area <= 0.5000 of the window, got 0.8000]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\">",
+        "<div class=\"tab active\" id=\"tab_a\"></div>",
+        "<div class=\"tab\" id=\"tab_b\"></div>",
+        "</div>",
+        "<div id=\"content\">",
+        "<div class=\"pa\" id=\"panel_a\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; width: 400px; height: 40px; background: #dddddd; }",
+        ".tab { width: 80px; height: 40px; background: #888888; }",
+        ".active { background: #333333; }",
+        "#content { width: 400px; height: 200px; background: #eeeeee; }",
+        ".pa { width: 200px; height: 100px; background: red; }",
+        ".pa:hover { background: purple; }",
+        ".pb { width: 200px; height: 100px; background: green; }",
+        ".pb:hover { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#panel_a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s1",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#tab_a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab_a",
+      "classes": [
+        "tab"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab_b",
+      "classes": [
+        "tab",
+        "active"
+      ]
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panel_a"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#content",
+      "node_type": "div",
+      "classes": [
+        "pb"
+      ],
+      "id": "panel_b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panel_b"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panel_a"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s2",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s3"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#panel_b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s3",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s4"
+    },
+    {
+      "op": "long_press",
+      "x": 50,
+      "y": 80,
+      "duration_ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste"
+      ],
+      "node_id": "#panel_b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

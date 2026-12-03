@@ -1,0 +1,69 @@
+{
+  "_source_hash": "cf5936bf05d9ad35",
+  "_source": "[css/structural] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its position from static to absolute via set_node_css_override, assert the change costs exactly one layout pass and ZERO DOM regenerations — a CSS override re-lays-out, it does not re-run the layout callback",
+  "name": "css_override_position_one_layout_pass_nested_scrollers_cf5936bf",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, override the inner one's position from static to absolute, and assert exactly one layout pass and zero DOM regenerations.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div id=\"inner\">",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "</div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { position: relative; width: 300px; height: 200px; overflow: auto; background: white; }",
+        ".orow { width: 250px; height: 20px; background: green; margin-bottom: 2px; }",
+        "#inner { position: static; width: 200px; height: 100px; overflow: auto; background: yellow; }",
+        ".irow { width: 150px; height: 20px; background: blue; margin-bottom: 2px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "position",
+      "value": "absolute"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0
+    }
+  ]
+}

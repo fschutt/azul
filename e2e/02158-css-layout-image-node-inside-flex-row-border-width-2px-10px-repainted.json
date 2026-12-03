@@ -2,7 +2,7 @@
   "_source_hash": "02009ed526e75427",
   "_source": "[css/layout] mount an image node inside a flex row and change its border-width from 2px to 10px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
   "name": "image_border_width_repaint_sound_flex_row_02009ed5",
-  "description": "Mount an img inside a flex row, change its border-width from 2px to 10px via set_node_css_override, and assert the change is repainted, damage covers every differing pixel, and nothing stale is left on screen. [known failure 2026-12-03: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: exp]",
+  "description": "Mount an img inside a flex row, change its border-width from 2px to 10px via set_node_css_override, and assert the change is repainted, damage covers every differing pixel, and nothing stale is left on screen. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -1,0 +1,130 @@
+{
+  "_source_hash": "2287e291645db4db",
+  "_source": "[input/damage] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a touch_start / touch_move / touch_end sequence to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "touch_drag_damage_sound_tight_contenteditable_textarea_2287e291",
+  "description": "Mount a contenteditable multi-line textarea of 40 lines, twice its own height, deliver touch_start/touch_move/touch_end to it, and assert the repaint is sound and tight vs the pre-event snapshot, matches the full-repaint oracle, and is a bounded patch rather than a whole-window redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"ta\" contenteditable=\"true\">",
+        "<div class=\"l\">Line 01 text</div>",
+        "<div class=\"l\">Line 02 text</div>",
+        "<div class=\"l\">Line 03 text</div>",
+        "<div class=\"l\">Line 04 text</div>",
+        "<div class=\"l\">Line 05 text</div>",
+        "<div class=\"l\">Line 06 text</div>",
+        "<div class=\"l\">Line 07 text</div>",
+        "<div class=\"l\">Line 08 text</div>",
+        "<div class=\"l\">Line 09 text</div>",
+        "<div class=\"l\">Line 10 text</div>",
+        "<div class=\"l\">Line 11 text</div>",
+        "<div class=\"l\">Line 12 text</div>",
+        "<div class=\"l\">Line 13 text</div>",
+        "<div class=\"l\">Line 14 text</div>",
+        "<div class=\"l\">Line 15 text</div>",
+        "<div class=\"l\">Line 16 text</div>",
+        "<div class=\"l\">Line 17 text</div>",
+        "<div class=\"l\">Line 18 text</div>",
+        "<div class=\"l\">Line 19 text</div>",
+        "<div class=\"l\">Line 20 text</div>",
+        "<div class=\"l\">Line 21 text</div>",
+        "<div class=\"l\">Line 22 text</div>",
+        "<div class=\"l\">Line 23 text</div>",
+        "<div class=\"l\">Line 24 text</div>",
+        "<div class=\"l\">Line 25 text</div>",
+        "<div class=\"l\">Line 26 text</div>",
+        "<div class=\"l\">Line 27 text</div>",
+        "<div class=\"l\">Line 28 text</div>",
+        "<div class=\"l\">Line 29 text</div>",
+        "<div class=\"l\">Line 30 text</div>",
+        "<div class=\"l\">Line 31 text</div>",
+        "<div class=\"l\">Line 32 text</div>",
+        "<div class=\"l\">Line 33 text</div>",
+        "<div class=\"l\">Line 34 text</div>",
+        "<div class=\"l\">Line 35 text</div>",
+        "<div class=\"l\">Line 36 text</div>",
+        "<div class=\"l\">Line 37 text</div>",
+        "<div class=\"l\">Line 38 text</div>",
+        "<div class=\"l\">Line 39 text</div>",
+        "<div class=\"l\">Line 40 text</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#ta { width: 300px; height: 160px; overflow: auto; background: #eef; font-family: \"Azul Mock Mono\"; font-size: 8px; color: black; }",
+        ".l { height: 8px; line-height: 8px; font-size: 8px; overflow: hidden; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#ta",
+      "y": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 100,
+      "y": 120
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 100,
+      "y": 90
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 100,
+      "y": 60
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 100,
+      "y": 30
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

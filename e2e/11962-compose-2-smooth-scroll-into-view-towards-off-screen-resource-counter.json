@@ -1,0 +1,106 @@
+{
+  "_source_hash": "f7d69a58c716c604",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then press and drag to start a text selection, and assert every resource counter returns to the pre-composition baseline",
+  "name": "scroll_into_view_then_text_drag_resources_return_baseline_f7d69a58",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then press and drag to start a text selection, and assert every resource counter returns to the pre-composition baseline.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div class=\"row\" id=\"r0\">Alpha selectable text</div>",
+        "  <div class=\"row\" id=\"r1\">Bravo selectable text</div>",
+        "  <div class=\"row\" id=\"r2\">Charlie selectable text</div>",
+        "  <div class=\"row\" id=\"r3\">Delta selectable text</div>",
+        "  <div class=\"row\" id=\"r4\">Echo selectable text</div>",
+        "  <div class=\"row\" id=\"r5\">Foxtrot selectable text</div>",
+        "  <div class=\"row\" id=\"r6\">Golf selectable text</div>",
+        "  <div class=\"row\" id=\"r7\">Hotel selectable text</div>",
+        "  <div class=\"row\" id=\"target\">Target far below</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#scroller { width: 300px; height: 100px; overflow: auto; background: white; }",
+        ".row { height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: #eeeeee; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "mouse_down",
+      "x": 10,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 12
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 14
+    },
+    {
+      "op": "mouse_up",
+      "x": 150,
+      "y": 14,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

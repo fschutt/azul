@@ -1,0 +1,92 @@
+{
+  "_source_hash": "3aad47560b01d7fb",
+  "_source": "[css/layout] mount two z-index stacked translucent boxes and change its align-items from stretch to center via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "align_items_override_damages_then_settles_stacked_translucent_flex_3aad4756",
+  "description": "Mount two z-index stacked translucent flex items, change the row's align-items from stretch to center via set_node_css_override, assert the change first produces damage and changed pixels, then that the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"row\">",
+        "    <div class=\"box\" id=\"a\"><div class=\"inner\"></div></div>",
+        "    <div class=\"box top\" id=\"b\"><div class=\"inner\"></div></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: #eeeeee; }",
+        "#row { display: flex; flex-direction: row; align-items: stretch; width: 400px; height: 200px; background: #cccccc; }",
+        ".box { position: relative; width: 120px; z-index: 1; background: rgba(255, 0, 0, 0.5); }",
+        ".top { z-index: 2; margin-left: -30px; background: rgba(0, 0, 255, 0.5); }",
+        ".inner { width: 60px; height: 40px; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#row"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#row",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

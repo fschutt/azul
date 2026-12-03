@@ -2,7 +2,7 @@
   "_source_hash": "489ef2364dba9904",
   "_source": "[scroll/programmatic] perform a programmatic scroll_node_to on a scroll container inside a CSS transform, assert the scroll costs zero DOM regenerations, no event-processing pass at all, and at most one layout pass — moving an offset is not a reason to re-lay-out the tree",
   "name": "scroll_node_to_transformed_container_work_bounded_489ef236",
-  "description": "Perform a programmatic scroll_node_to on a scroll container inside a CSS transform and assert zero DOM regenerations, zero event passes and at most one layout pass. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: wrong number of DOM regenerations: expected exactly 0, got 1]",
+  "description": "Perform a programmatic scroll_node_to on a scroll container inside a CSS transform and assert zero DOM regenerations, zero event passes and at most one layout pass. [known failure 2026-12-03, E97: assert_work_bounded: assert_work_bounded: wrong number of DOM regenerations: expected exactly 0, got 1]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -1,0 +1,112 @@
+{
+  "_source_hash": "d69def311a74b0b7",
+  "_source": "[compose/3] in one timeline, resize the window, then click into a text node to give it focus and select the whole paragraph with ctrl+a, then copy the selection to the clipboard, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_resize_focus_select_all_copy_paragraph_d69def31",
+  "description": "In one timeline: resize the window, click into a text node to focus it, select the whole paragraph with ctrl+a, copy it, then assert the stages were entered in order and everything reached a fixpoint. [known failure 2026-12-03, E97: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected damage_full -> focus_set -> selection_grew, got missing [selection_grew]; ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<p id=\"para\" contenteditable=\"true\">Hello composed world of text</p>",
+        "<div id=\"other\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; width: 300px; height: 60px; background: #eeeeee; }",
+        "#other { width: 100px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 360,
+      "height": 280
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "key_down",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "damage_full",
+        "focus_set",
+        "selection_grew"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

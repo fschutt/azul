@@ -1,0 +1,150 @@
+{
+  "_source_hash": "77c05a5c9c89c1b8",
+  "_source": "[mut/seed/input] with a contenteditable single-line input mounted, start a text-selection drag (the drag's mouse_move going to x = -1e9, y = -1e9) across two of its nodes, resize the window mid-interaction; HOSTILE VALUE: the drag's target position, which the original line left at an ordinary value, is -1e9; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "selection_drag_hostile_target_resize_contenteditable_77c05a5c",
+  "description": "Mount a single-line contenteditable input, start a text-selection drag across two of its nodes, move the drag to x=-1e9,y=-1e9 and resize the window mid-interaction; the engine may refuse or clamp but must keep working. [known failure 2026-12-03, E97: mouse_move: mouse_move: '#a' is node 3 but it has no box (display: none, or not laid out yet), so there is no point to move the pointer to]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"field\" contenteditable=\"true\"><span id=\"a\">Hello </span><span id=\"b\">World</span></div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#field { width: 300px; height: 30px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 16px; white-space: nowrap; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#field"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#a"
+    },
+    {
+      "op": "mouse_down",
+      "x": 10,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": -1000000000,
+      "y": -1000000000,
+      "may_refuse": true
+    },
+    {
+      "op": "resize",
+      "width": 320,
+      "height": 240,
+      "may_refuse": true
+    },
+    {
+      "op": "mouse_up",
+      "x": -1000000000,
+      "y": -1000000000,
+      "button": "left",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ],
+  "expect": "fail"
+}

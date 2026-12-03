@@ -1,0 +1,103 @@
+{
+  "_source_hash": "0f471383d68d591e",
+  "_source": "[input/bounded] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a pen_down / pen_move / pen_up sequence to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "pen_sequence_work_bounded_contenteditable_40_lines_0f471383",
+  "description": "Mount a 40-line contenteditable multi-line textarea twice its own height, deliver pen_down/pen_move/pen_up to it, and assert exactly one event pass, zero DOM regenerations, at least one layout pass, and no recursion-depth trip. [known failure 2026-12-03, E97: assert_work_bounded: assert_work_bounded: wrong number of event-processing iterations (relayout_iterations): expected exactly 1, got 2]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"ta\" class=\"textarea\" contenteditable=\"true\">",
+        "<div class=\"line\">Line 1</div>",
+        "<div class=\"line\">Line 2</div>",
+        "<div class=\"line\">Line 3</div>",
+        "<div class=\"line\">Line 4</div>",
+        "<div class=\"line\">Line 5</div>",
+        "<div class=\"line\">Line 6</div>",
+        "<div class=\"line\">Line 7</div>",
+        "<div class=\"line\">Line 8</div>",
+        "<div class=\"line\">Line 9</div>",
+        "<div class=\"line\">Line 10</div>",
+        "<div class=\"line\">Line 11</div>",
+        "<div class=\"line\">Line 12</div>",
+        "<div class=\"line\">Line 13</div>",
+        "<div class=\"line\">Line 14</div>",
+        "<div class=\"line\">Line 15</div>",
+        "<div class=\"line\">Line 16</div>",
+        "<div class=\"line\">Line 17</div>",
+        "<div class=\"line\">Line 18</div>",
+        "<div class=\"line\">Line 19</div>",
+        "<div class=\"line\">Line 20</div>",
+        "<div class=\"line\">Line 21</div>",
+        "<div class=\"line\">Line 22</div>",
+        "<div class=\"line\">Line 23</div>",
+        "<div class=\"line\">Line 24</div>",
+        "<div class=\"line\">Line 25</div>",
+        "<div class=\"line\">Line 26</div>",
+        "<div class=\"line\">Line 27</div>",
+        "<div class=\"line\">Line 28</div>",
+        "<div class=\"line\">Line 29</div>",
+        "<div class=\"line\">Line 30</div>",
+        "<div class=\"line\">Line 31</div>",
+        "<div class=\"line\">Line 32</div>",
+        "<div class=\"line\">Line 33</div>",
+        "<div class=\"line\">Line 34</div>",
+        "<div class=\"line\">Line 35</div>",
+        "<div class=\"line\">Line 36</div>",
+        "<div class=\"line\">Line 37</div>",
+        "<div class=\"line\">Line 38</div>",
+        "<div class=\"line\">Line 39</div>",
+        "<div class=\"line\">Line 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        ".textarea { width: 380px; height: 300px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".line { height: 15px; line-height: 15px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "pen_down",
+      "x": 100,
+      "y": 100,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_move",
+      "x": 150,
+      "y": 150,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_up",
+      "x": 150,
+      "y": 150
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 1,
+      "exact_dom_regens": 0,
+      "min_layout_passes": 1
+    }
+  ],
+  "expect": "fail"
+}

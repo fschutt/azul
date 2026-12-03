@@ -1,0 +1,78 @@
+{
+  "_source_hash": "9b9f2b4d51c4a0f4",
+  "_source": "[op/smoke] drive the set_node_image debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "set_node_image_accepted_img_in_flex_row_9b9f2b4d",
+  "description": "Drive the set_node_image debug op against a mounted DOM containing an img, assert the op is accepted, nothing panics and the process stays alive. [known failure 2026-12-03, E97: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-all in proc]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"row\">",
+        "<img id=\"pic\" class=\"pic\" />",
+        "<div id=\"side\" class=\"side\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#row { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#pic { width: 80px; height: 80px; }",
+        ".side { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 40,
+      "height": 40,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#pic"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "img",
+      "expected": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "object"
+    }
+  ],
+  "expect": "fail"
+}

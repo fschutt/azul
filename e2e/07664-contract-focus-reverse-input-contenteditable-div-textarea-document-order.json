@@ -1,0 +1,120 @@
+{
+  "_source_hash": "dd362e0ce4897194",
+  "_source": "[contract/focus-reverse] mount an input#i, a contenteditable div#ed and a textarea#t in document order, wait_frame, call focus_last, wait_frame, assert get_focused_node is #t, then call focus_previous 3 times with a wait_frame after each and assert the focus visits #i, #ed, #t in reverse and wraps back to #t; after clear_focus and a wait_frame, get_focused_node is null, is_dom_focused is false and get_focus_state reports no focus",
+  "name": "focus_previous_reverse_wrap_clear_input_editable_textarea_dd362e0c",
+  "description": "Mount input#i, contenteditable div#ed and textarea#t, focus_last lands on #t, focus_previous x3 visits #ed, #i, #t (wrapping), and clear_focus leaves no focus anywhere. [known failure 2026-12-03, E97: assert_response: assert_response: the response has no 'focused_node': expected focused_node, got {\"has_focus\":false}]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <input id=\"i\" type=\"text\" />",
+        "  <div id=\"ed\" contenteditable=\"true\">editable</div>",
+        "  <textarea id=\"t\"></textarea>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; }",
+        "#i { width: 200px; height: 30px; }",
+        "#ed { width: 200px; height: 30px; }",
+        "#t { width: 200px; height: 60px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "focus_last"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#t"
+    },
+    {
+      "op": "focus_previous"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#ed"
+    },
+    {
+      "op": "focus_previous"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#i"
+    },
+    {
+      "op": "focus_previous"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#t"
+    },
+    {
+      "op": "clear_focus"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "is_dom_focused"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "path": "focused_node",
+      "equals": null
+    }
+  ],
+  "expect": "fail"
+}

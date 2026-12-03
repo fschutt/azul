@@ -1,0 +1,78 @@
+{
+  "_source_hash": "05ab717d0585bd11",
+  "_source": "[contract/inspect-move] mount a contenteditable div#ed with dir=\"rtl\" holding the Hebrew word \"\\u05e9\\u05dc\\u05d5\\u05dd\" (4 letters, 8 bytes), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 8} and wait_frame, then call inspect_move_cursor_to_line_start on #ed and keep its result, then call move_cursor_to_line_start {\"target\": \"#ed\", \"extend_selection\": false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the cursor inspect_move_cursor_to_line_start predicted (same byte, same affinity); a grapheme cluster is never split, so the byte is never inside a multi-byte cluster",
+  "name": "inspect_line_start_matches_move_rtl_hebrew_contenteditable_05ab717d",
+  "description": "In an RTL contenteditable holding the Hebrew word shalom, with the caret at byte 8, inspect_move_cursor_to_line_start predicts a cursor and move_cursor_to_line_start lands exactly on it, never inside a grapheme cluster. [known failure 2026-12-03, E97: assert_response: assert_response: 'result.offset' differs: expected 0, got 8]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\" dir=\"rtl\">שלום</div>"
+      ],
+      "css": [
+        "#ed { width: 200px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 8
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_move_cursor_to_line_start",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.byte",
+      "equals": 0
+    },
+    {
+      "op": "move_cursor_to_line_start",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_cursor_position",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.byte",
+      "equals": 0
+    }
+  ],
+  "expect": "fail"
+}

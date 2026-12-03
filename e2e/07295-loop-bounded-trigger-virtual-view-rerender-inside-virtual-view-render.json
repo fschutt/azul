@@ -2,13 +2,12 @@
   "_source_hash": "5236a057d6a1cdef",
   "_source": "[loop/bounded] trigger a text_input that responds by calling trigger_virtual_view_rerender from inside the virtual-view render callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "virtual_view_rerender_after_text_input_reaches_fixpoint_5236a057",
-  "description": "After a text_input into a focused editor, trigger a virtual-view rerender and assert the engine reaches a fixpoint: relayouts stay under the cap, the depth cap is never hit, and the window settles to no damage.",
+  "description": "After a text_input into a focused editor, trigger a virtual-view rerender and assert the engine reaches a fixpoint: relayouts stay under the cap, the depth cap is never hit, and the window settles to no damage. [known failure 2026-12-03, E97: assert_work_bounded: assert_work_bounded: too FEW event-processing iterations (relayout_iterations) — the step did less work than the test requires, which is exactly what]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
     "dpi": 96
   },
-  "pending": "no op can call trigger_virtual_view_rerender from inside the virtual-view render callback itself; it is called from a step callback right after the text_input, which is the closest honest drive",
   "steps": [
     {
       "op": "mount",
@@ -89,5 +88,6 @@
       "kind": "none",
       "frame": "last"
     }
-  ]
+  ],
+  "expect": "fail"
 }

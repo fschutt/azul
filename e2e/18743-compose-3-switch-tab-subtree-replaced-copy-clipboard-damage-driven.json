@@ -1,0 +1,144 @@
+{
+  "_source_hash": "f673ee751a7e05f7",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then press and drag to start a text selection, then copy the selection to the clipboard, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "tab_switch_drag_select_copy_pixel_identity_text_panels_f673ee75",
+  "description": "Switch a tab so a whole subtree is replaced, press and drag to start a text selection, then copy it, and at each checkpoint assert the damage-driven buffer is pixel-identical to the full-repaint oracle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab_a\"></div><div class=\"tab\" id=\"tab_b\"></div></div>",
+        "<div id=\"panel\"><div id=\"para\">Alpha panel text that can be selected by dragging</div><div id=\"box_a\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: #888888; }",
+        "#panel { width: 400px; height: 200px; background: #eeeeee; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; height: 24px; color: black; }",
+        "#box_a { width: 80px; height: 60px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab_a\"></div><div class=\"tab\" id=\"tab_b\"></div></div>",
+        "<div id=\"panel\"><div id=\"para\">Beta panel replaced subtree with other selectable text</div><div id=\"box_b\"></div><div id=\"box_c\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: #888888; }",
+        "#panel { width: 400px; height: 200px; background: #ffeecc; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; height: 24px; color: black; }",
+        "#box_b { width: 120px; height: 40px; background: green; }",
+        "#box_c { width: 50px; height: 50px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "mouse_move",
+      "x": 5,
+      "y": 40
+    },
+    {
+      "op": "mouse_down",
+      "x": 5,
+      "y": 40,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s1",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "key_down",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s2",
+      "pixel_identity": true
+    }
+  ]
+}

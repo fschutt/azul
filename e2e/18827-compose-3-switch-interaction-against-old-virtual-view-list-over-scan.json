@@ -1,0 +1,234 @@
+{
+  "_source_hash": "8595bdfed750a450",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then scroll a virtual-view list past its over-scan window, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "damage_matches_full_repaint_tab_switch_virtual_list_8595bdfe",
+  "description": "In one timeline, switch a tab so a whole subtree is replaced, re-run the hover interaction on the replacement subtree, then scroll a virtual-view list past its over-scan window, and assert at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure 2026-12-03, E97: insert_node: insert_node: node 7 is not on the DOM's rightmost spine. The flat DFS hierarchy derives a node's first child as `id + 1`, so a node appended at the end of th]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><div id=\"tab1\" class=\"tab sel\">One</div><div id=\"tab2\" class=\"tab\">Two</div></div>",
+        "<div id=\"panel\"><div id=\"paneA\" class=\"pane a\"><div id=\"btnA\" class=\"btn\"></div></div></div>",
+        "<div id=\"list\" class=\"list\"></div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#tabs { display: flex; flex-direction: row; width: 400px; height: 30px; background: #dddddd; }",
+        ".tab { width: 80px; height: 30px; background: gray; }",
+        ".sel { background: orange; }",
+        "#panel { width: 400px; height: 120px; background: white; }",
+        ".pane { width: 200px; height: 80px; }",
+        ".a { background: navy; }",
+        ".b { background: green; }",
+        ".pane:hover { background: purple; }",
+        ".btn { width: 100px; height: 50px; background: blue; }",
+        ".btn:hover { background: red; }",
+        ".list { width: 300px; height: 150px; overflow: auto; background: white; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; background: yellow; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c0"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btnA"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "c0",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c1"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab1",
+      "classes": [
+        "tab"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab2",
+      "classes": [
+        "tab",
+        "sel"
+      ]
+    },
+    {
+      "op": "delete_node",
+      "selector": "#paneA"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel",
+      "node_type": "div",
+      "id": "paneB",
+      "classes": [
+        "pane",
+        "b"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#paneB"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#paneA"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "c1",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c1",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c2"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#paneB"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "c2",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c2",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c3"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list",
+      "delta_x": 0,
+      "delta_y": 3000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 3000,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "c3",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c3",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

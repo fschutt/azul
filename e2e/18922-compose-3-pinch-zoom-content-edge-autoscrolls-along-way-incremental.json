@@ -1,0 +1,250 @@
+{
+  "_source_hash": "401bc9f7cbddfdc2",
+  "_source": "[compose/3] in one timeline, pinch-zoom the content, then drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "compose_pinch_thumb_drag_autoscroll_incremental_scroll_box_401bc9f7",
+  "description": "In one timeline, pinch-zoom the content, drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert every repaint along the way is an incremental patch and never a full redraw. [known failure 2026-12-03, E97: assert_damage: assert_damage: wrong paint damage kind: expected rects, got none]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"box\">",
+        "<p id=\"p1\">Line one of the long scrolling content that can be selected by dragging</p>",
+        "<p id=\"p2\">Line two of the long scrolling content that can be selected by dragging</p>",
+        "<p id=\"p3\">Line three of the long scrolling content that can be selected by dragging</p>",
+        "<p id=\"p4\">Line four of the long scrolling content that can be selected by dragging</p>",
+        "<p id=\"p5\">Line five of the long scrolling content that can be selected by dragging</p>",
+        "<p id=\"p6\">Line six of the long scrolling content that can be selected by dragging</p>",
+        "<p id=\"p7\">Line seven of the long scrolling content that can be selected by dragging</p>",
+        "<p id=\"p8\">Line eight of the long scrolling content that can be selected by dragging</p>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#box { width: 300px; height: 200px; overflow: auto; background: #dde; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "p { height: 120px; margin: 0; background: #ccd; border-bottom: 2px solid #446; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 150,
+      "center_y": 100,
+      "initial_distance": 100,
+      "current_distance": 150,
+      "duration_ms": 100,
+      "began": true,
+      "ended": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "mouse_move",
+      "x": 296,
+      "y": 20
+    },
+    {
+      "op": "mouse_down",
+      "x": 296,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 296,
+      "y": 60
+    },
+    {
+      "op": "mouse_move",
+      "x": 296,
+      "y": 100
+    },
+    {
+      "op": "mouse_up",
+      "x": 296,
+      "y": 100,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 30
+    },
+    {
+      "op": "mouse_down",
+      "x": 50,
+      "y": 30,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 60,
+      "y": 150
+    },
+    {
+      "op": "mouse_move",
+      "x": 60,
+      "y": 260
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 60,
+      "y": 260,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

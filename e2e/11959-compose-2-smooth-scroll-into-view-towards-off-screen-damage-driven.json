@@ -1,0 +1,175 @@
+{
+  "_source_hash": "d631ac59808fa57d",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then press and drag to start a text selection, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "compose_smooth_scroll_then_selection_drag_pixel_identity_d631ac59",
+  "description": "Start a smooth scroll_into_view toward an off-screen node, then press and drag to start a text selection, and assert at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div class=\"row\" id=\"r0\">Row zero selectable text here</div>",
+        "  <div class=\"row\" id=\"r1\">Row one selectable text here</div>",
+        "  <div class=\"row\" id=\"r2\">Row two selectable text here</div>",
+        "  <div class=\"row\" id=\"r3\">Row three selectable text here</div>",
+        "  <div class=\"row\" id=\"r4\">Row four selectable text here</div>",
+        "  <div class=\"row\" id=\"r5\">Row five selectable text here</div>",
+        "  <div class=\"row\" id=\"r6\">Row six selectable text here</div>",
+        "  <div class=\"row\" id=\"r7\">Row seven selectable text here</div>",
+        "  <div class=\"row\" id=\"r8\">Row eight selectable text here</div>",
+        "  <div class=\"row\" id=\"r9\">Row nine selectable text here</div>",
+        "  <div class=\"row\" id=\"r10\">Row ten selectable text here</div>",
+        "  <div class=\"row\" id=\"r11\">Row eleven selectable text here</div>",
+        "  <div class=\"row\" id=\"r12\">Row twelve selectable text here</div>",
+        "  <div class=\"row\" id=\"r13\">Row thirteen selectable text here</div>",
+        "  <div class=\"row\" id=\"r14\">Row fourteen selectable text here</div>",
+        "  <div class=\"row\" id=\"r15\">Row fifteen selectable text here</div>",
+        "  <div class=\"row\" id=\"r16\">Row sixteen selectable text here</div>",
+        "  <div class=\"row\" id=\"r17\">Row seventeen selectable text here</div>",
+        "  <div class=\"row\" id=\"target\">Target row far below</div>",
+        "  <div class=\"row\" id=\"r19\">Row after target</div>",
+        "</div>"
+      ],
+      "css": [
+        "#scroller { width: 400px; height: 300px; overflow: auto; background: white; }",
+        ".row { height: 50px; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; background: #eef; border-bottom: 2px solid #99c; }",
+        "#target { background: #fdd; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "start"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "start",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "mid_scroll"
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 25,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 200,
+      "y": 120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "mid_scroll",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "dragging"
+    },
+    {
+      "op": "mouse_move",
+      "x": 300,
+      "y": 200
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "dragging",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "dragging2"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "dragging2",
+      "pixel_identity": true
+    },
+    {
+      "op": "mouse_up",
+      "x": 300,
+      "y": 200,
+      "button": "left"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "dragging2",
+      "pixel_identity": true
+    }
+  ]
+}

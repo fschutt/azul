@@ -1,0 +1,81 @@
+{
+  "_source_hash": "a6d74be548ac38e3",
+  "_source": "[op/incremental] drive the add_timer debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
+  "name": "add_timer_text_rewrite_rects_not_full_label_a6d74be5",
+  "description": "Drive add_timer against a mounted DOM: the timer rewrites a text node on each expiry, and the repaint it causes must be a Rects patch, never FrameDamage::Full.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"label\">tick</div>",
+        "<div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#label { width: 120px; height: 24px; overflow: hidden; background: yellow; color: black; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#box { width: 80px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 257,
+      "interval_ms": 50,
+      "node_id": 4,
+      "text": "XXXXXXXX"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

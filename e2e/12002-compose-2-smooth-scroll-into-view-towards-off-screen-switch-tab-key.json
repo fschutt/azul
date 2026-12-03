@@ -1,0 +1,145 @@
+{
+  "_source_hash": "8faf730b656c0ac7",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then switch a tab so a whole subtree is replaced, and assert no manager key points at a dead node at any checkpoint",
+  "name": "smooth_scroll_into_view_then_subtree_replace_no_dead_manager_keys_8faf730b",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then replace the whole subtree holding it (a tab switch), and assert no manager key points at a dead node at any checkpoint. [known failure 2026-12-03, E97: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div id=\"tab-a\" class=\"tab\">A</div><div id=\"tab-b\" class=\"tab\">B</div></div>",
+        "  <div id=\"scroller\">",
+        "    <div id=\"panel\" class=\"panel\">",
+        "      <div id=\"spacer\"></div>",
+        "      <div id=\"target\">target</div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        "#scroller { width: 300px; height: 200px; overflow: auto; background: lightblue; }",
+        "#spacer { width: 100px; height: 800px; background: yellow; }",
+        "#target { width: 100px; height: 40px; background: red; }",
+        "#panel-b { width: 100px; height: 100px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panel"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#scroller",
+      "node_type": "div",
+      "classes": [
+        "panel"
+      ],
+      "id": "panel-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#target"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panel-b"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ],
+  "expect": "fail"
+}

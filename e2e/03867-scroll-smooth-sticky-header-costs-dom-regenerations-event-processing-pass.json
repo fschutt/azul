@@ -2,7 +2,7 @@
   "_source_hash": "af839b21ae5d97b1",
   "_source": "[scroll/smooth] perform a smooth animated scroll on a scroll container with a sticky header, assert the scroll costs zero DOM regenerations, no event-processing pass at all, and at most one layout pass — moving an offset is not a reason to re-lay-out the tree",
   "name": "smooth_scroll_into_view_no_regen_sticky_header_af839b21",
-  "description": "Smoothly scroll a container with a sticky header via scroll_into_view and assert zero DOM regenerations, no event pass, at most one layout pass, and that pixels really changed. [known failure 2026-12-03: assert_changed: assert_changed: damage was reported but NO pixel changed (the engine repainted to the same value — the stale-content signature): expected diff_c]",
+  "description": "Smoothly scroll a container with a sticky header via scroll_into_view and assert zero DOM regenerations, no event pass, at most one layout pass, and that pixels really changed. [known failure 2026-12-03, E97: assert_changed: assert_changed: damage was reported but NO pixel changed (the engine repainted to the same value — the stale-content signature): expected diff_count > 0, ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

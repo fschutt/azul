@@ -2,7 +2,7 @@
   "_source_hash": "cbe64ac75369a156",
   "_source": "[manager/text_input] exercise the text_input manager by typing into a text input, then assert it acquires state on the first relevant event",
   "name": "typing_populates_text_input_manager_contenteditable_cbe64ac7",
-  "description": "Type into a focused contenteditable text input and assert the text_input manager acquires state on the first relevant event, with only the expected managers changing and invariants holding. [known failure 2026-12-03: assert_only_managers_changed: assert_only_managers_changed: 2 manager(s) disagree with 'changed': expected exactly [text_input] moved, got 'undo_redo' moved but]",
+  "description": "Type into a focused contenteditable text input and assert the text_input manager acquires state on the first relevant event, with only the expected managers changing and invariants holding. [known failure 2026-12-03, E97: assert_only_managers_changed: assert_only_managers_changed: 2 manager(s) disagree with 'changed': expected exactly [text_input] moved, got 'undo_redo' moved but was not l]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

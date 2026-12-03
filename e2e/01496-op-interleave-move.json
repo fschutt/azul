@@ -1,0 +1,87 @@
+{
+  "_source_hash": "b12b8cd289ae63a2",
+  "_source": "[op/interleave] drive the move debug op against a mounted DOM, issue the op while a smooth scroll animation started earlier in the same timeline is still running, and assert both the animation and the op complete and the window settles",
+  "name": "move_during_smooth_scroll_completes_both_scroller_b12b8cd2",
+  "description": "Issue the move op while a wheel-started smooth scroll animation is still running, then assert the scroll reaches its target, the window lands at the moved position, and everything settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div id=\"kid\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#scroller { width: 200px; height: 150px; overflow: auto; background: white; }",
+        "#kid { width: 180px; height: 1000px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 0
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 75,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "move",
+      "x": 50,
+      "y": 60
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 120
+    },
+    {
+      "op": "assert_window_state",
+      "property": "position_x",
+      "expected": 50
+    },
+    {
+      "op": "assert_window_state",
+      "property": "position_y",
+      "expected": 60
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

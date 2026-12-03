@@ -2,7 +2,7 @@
   "_source_hash": "8bbe8e52231a2799",
   "_source": "[callback/idle] call CallbackInfo::is_node_drag_active on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows",
   "name": "is_node_drag_active_idle_frames_no_damage_no_work_8bbe8e52",
-  "description": "Call CallbackInfo::is_node_drag_active on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows. [known failure 2026-12-03: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-a]",
+  "description": "Call CallbackInfo::is_node_drag_active on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows. [known failure 2026-12-03, E97: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-all in proc]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

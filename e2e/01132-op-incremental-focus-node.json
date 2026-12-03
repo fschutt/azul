@@ -1,0 +1,64 @@
+{
+  "_source_hash": "5c89f801b5bd8db3",
+  "_source": "[op/incremental] drive the focus_node debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
+  "name": "focus_node_repaint_is_rects_patch_focusable_inputs_5c89f801",
+  "description": "Drive focus_node against a mounted DOM of focusable boxes, and assert any repaint it causes is a Rects patch (not Full) that is sound against the pre-focus frame. [known failure 2026-12-03, E97: assert_damage: assert_damage: wrong paint damage kind: expected rects, got none]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"field\" id=\"a\" tabindex=\"0\"></div>",
+        "  <div class=\"field\" id=\"b\" tabindex=\"0\"></div>",
+        "  <div class=\"field\" id=\"c\" tabindex=\"0\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        ".field { width: 120px; height: 40px; background: lightgray; margin: 10px; }",
+        ".field:focus { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true
+    }
+  ],
+  "expect": "fail"
+}

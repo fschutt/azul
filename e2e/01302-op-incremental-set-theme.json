@@ -1,0 +1,76 @@
+{
+  "_source_hash": "47ad551b8095c852",
+  "_source": "[op/incremental] drive the set_theme debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
+  "name": "set_theme_damage_is_rects_patch_not_full_boxes_47ad551b",
+  "description": "Drive the set_theme op against a mounted DOM of painted boxes and a label, and assert any repaint it causes is a Rects patch that covers every changed pixel and is never a Full repaint. [known failure 2026-12-03, E97: assert_response: assert_response: the response has no 'result': expected result, got {\"theme\":\"flora\"}]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <div class=\"box\" id=\"c\"></div>",
+        "  <p id=\"label\">theme</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_theme"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_theme",
+      "theme": "flora"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "get_theme"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "contains": "flora"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

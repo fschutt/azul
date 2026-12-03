@@ -2,7 +2,7 @@
   "_source_hash": "8b24ed7993ce5ccc",
   "_source": "[callback/effect] call CallbackInfo::clear_remote_selections from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
   "name": "clear_remote_selections_refreshes_frame_text_8b24ed79",
-  "description": "Call CallbackInfo::clear_remote_selections from a callback after a remote participant's selection is shown, and assert the resulting frame is refreshed: damage is non-empty and the pixels differ. [known failure 2026-12-03: set_remote_selections: set_remote_selections: 'selections.affinity' must be \"leading\" or \"trailing\", got \"downstream\"]",
+  "description": "Call CallbackInfo::clear_remote_selections from a callback after a remote participant's selection is shown, and assert the resulting frame is refreshed: damage is non-empty and the pixels differ. [known failure 2026-12-03, E97: set_remote_selections: set_remote_selections: 'selections.affinity' must be \"leading\" or \"trailing\", got \"downstream\"]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

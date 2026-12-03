@@ -1,0 +1,285 @@
+{
+  "_source_hash": "1719cea08b939176",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then start a smooth scroll_into_view towards an off-screen node, then re-run the interaction against the subtree that replaced the old one, and assert no manager key points at a dead node at any checkpoint",
+  "name": "tab_switch_smooth_scroll_into_view_no_dead_keys_overflow_panels_1719cea0",
+  "description": "Switch a tab so a whole panel subtree is replaced, start a smooth scroll_into_view towards an off-screen node, then repeat the switch and the scroll against the replacing subtree, asserting no manager holds a dead node at any checkpoint. [known failure 2026-12-03, E97: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X1: the scroll_into_view target (0, 5) has NO scro]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><div id=\"tab1\" class=\"tab\"></div><div id=\"tab2\" class=\"tab\"></div></div>",
+        "<div id=\"content\">",
+        "<div id=\"panelA\" class=\"panel\">",
+        "<div id=\"a1\" class=\"item\" tabindex=\"0\"></div>",
+        "<div id=\"a2\" class=\"item\"></div>",
+        "<div id=\"a3\" class=\"item\"></div>",
+        "<div id=\"a4\" class=\"item\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#tabs { height: 20px; background: gray; }",
+        ".tab { width: 50px; height: 20px; background: green; }",
+        ".panel { width: 200px; height: 100px; overflow: auto; background: white; }",
+        ".item { width: 180px; height: 80px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#a1"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#a1"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#panelA",
+      "delta_x": 0,
+      "delta_y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panelA"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#content",
+      "node_type": "div",
+      "classes": [
+        "panel"
+      ],
+      "id": "panelB"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panelB",
+      "node_type": "div",
+      "classes": [
+        "item"
+      ],
+      "id": "b1"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panelB",
+      "node_type": "div",
+      "classes": [
+        "item"
+      ],
+      "id": "b2"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panelB",
+      "node_type": "div",
+      "classes": [
+        "item"
+      ],
+      "id": "b3"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panelB",
+      "node_type": "div",
+      "classes": [
+        "item"
+      ],
+      "id": "b4"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panelA"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#panelB .item",
+      "expected": 4
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#b4",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panelB"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#content",
+      "node_type": "div",
+      "classes": [
+        "panel"
+      ],
+      "id": "panelC"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panelC",
+      "node_type": "div",
+      "classes": [
+        "item"
+      ],
+      "id": "c1"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panelC",
+      "node_type": "div",
+      "classes": [
+        "item"
+      ],
+      "id": "c2"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panelC",
+      "node_type": "div",
+      "classes": [
+        "item"
+      ],
+      "id": "c3"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panelC",
+      "node_type": "div",
+      "classes": [
+        "item"
+      ],
+      "id": "c4"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panelB"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#panelC .item",
+      "expected": 4
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#c4",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X1",
+        "X2",
+        "X3",
+        "X5",
+        "X6",
+        "X9",
+        "X10"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ],
+  "expect": "fail"
+}

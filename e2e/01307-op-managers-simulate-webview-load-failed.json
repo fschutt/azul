@@ -1,0 +1,70 @@
+{
+  "_source_hash": "72b1b1a9fbdf7162",
+  "_source": "[op/managers] drive the simulate_webview_load_failed debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "webview_load_failed_manager_keys_valid_webview_div_72b1b1a9",
+  "description": "Drive simulate_webview_load_failed against a mounted DOM, then assert no manager key points at a node that does not exist.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"wv\" class=\"view\"></div>",
+        "<div id=\"other\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".view { width: 200px; height: 150px; background: gray; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "simulate_webview_load_failed",
+      "url": "https://example.invalid/",
+      "reason": "net::ERR_NAME_NOT_RESOLVED",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "list_webviews"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "webview",
+        "focus",
+        "hover",
+        "scroll",
+        "selection",
+        "text_edit",
+        "virtual_view",
+        "gpu_state"
+      ]
+    }
+  ]
+}

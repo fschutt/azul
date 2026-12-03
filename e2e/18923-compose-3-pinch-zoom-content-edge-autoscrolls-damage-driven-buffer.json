@@ -1,0 +1,281 @@
+{
+  "_source_hash": "958de8612c262968",
+  "_source": "[compose/3] in one timeline, pinch-zoom the content, then drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "pinch_thumb_drag_autoscroll_damage_identical_scroller_958de861",
+  "description": "Pinch-zoom the content, drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: OVER-PAINT — the rects damage is far larger than the region that actually changed: expected area <= 4.00 x the changed bbox, got]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div class=\"row a\">Row one text</div>",
+        "  <div class=\"row b\">Row two text</div>",
+        "  <div class=\"row a\">Row three text</div>",
+        "  <div class=\"row b\">Row four text</div>",
+        "  <div class=\"row a\">Row five text</div>",
+        "  <div class=\"row b\">Row six text</div>",
+        "  <div class=\"row a\">Row seven text</div>",
+        "  <div class=\"row b\">Row eight text</div>",
+        "  <div class=\"row a\">Row nine text</div>",
+        "  <div class=\"row b\">Row ten text</div>",
+        "  <div class=\"row a\">Row eleven text</div>",
+        "  <div class=\"row b\">Row twelve text</div>",
+        "  <div class=\"row a\">Row thirteen text</div>",
+        "  <div class=\"row b\">Row fourteen text</div>",
+        "  <div class=\"row a\">Row fifteen text</div>",
+        "  <div class=\"row b\">Row sixteen text</div>",
+        "  <div class=\"row a\">Row seventeen text</div>",
+        "  <div class=\"row b\">Row eighteen text</div>",
+        "  <div class=\"row a\">Row nineteen text</div>",
+        "  <div class=\"row b\">Row twenty text</div>",
+        "</div>",
+        "<div id=\"footer\"></div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#scroller { width: 400px; height: 200px; overflow: auto; background: white; }",
+        "#footer { width: 400px; height: 100px; background: #dddddd; }",
+        ".row { height: 50px; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        ".a { background: #cce0ff; }",
+        ".b { background: #ffe0cc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "f0"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 200,
+      "center_y": 100,
+      "initial_distance": 100,
+      "current_distance": 150,
+      "duration_ms": 100,
+      "began": true,
+      "ended": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "f0",
+      "pixel_identity": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "f1"
+    },
+    {
+      "op": "mouse_move",
+      "x": 395,
+      "y": 10
+    },
+    {
+      "op": "mouse_down",
+      "x": 395,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 395,
+      "y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 395,
+      "y": 110
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 395,
+      "y": 110,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "f1",
+      "pixel_identity": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "f2"
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 100
+    },
+    {
+      "op": "mouse_down",
+      "x": 50,
+      "y": 100,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 190
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 290
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "f2",
+      "pixel_identity": true
+    },
+    {
+      "op": "mouse_up",
+      "x": 50,
+      "y": 290,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "f2",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

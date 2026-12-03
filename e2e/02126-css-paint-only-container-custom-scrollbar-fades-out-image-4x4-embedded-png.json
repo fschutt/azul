@@ -2,7 +2,7 @@
   "_source_hash": "66713d18b08ad0a1",
   "_source": "[css/paint-only] mount a container of 40 rows with a custom scrollbar that fades out and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
   "name": "background_image_override_damages_then_settles_scroll_container_66713d18",
-  "description": "Mount a 40-row scroll container with a fading custom scrollbar, switch its background-image from none to a 4x4 image via set_node_css_override, assert the change produces damage and changed pixels, then assert the window settles back to zero damage. [known failure 2026-12-03: assert_idle_stable: assert_idle_stable: frame N+1 differs from frame N with no input: expected identical pixels, got 3600 px differ]",
+  "description": "Mount a 40-row scroll container with a fading custom scrollbar, switch its background-image from none to a 4x4 image via set_node_css_override, assert the change produces damage and changed pixels, then assert the window settles back to zero damage. [known failure 2026-12-03, E97: assert_idle_stable: assert_idle_stable: frame N+1 differs from frame N with no input: expected identical pixels, got 3600 px differ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

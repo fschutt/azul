@@ -1,0 +1,99 @@
+{
+  "_source_hash": "e85a33f2ef3aa4d4",
+  "_source": "[compose/2] in one timeline, click into a text node to give it focus and select the whole paragraph with ctrl+a, then start a smooth scroll_into_view towards an off-screen node, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_focus_select_smooth_scroll_fixpoint_scroller_e85a33f2",
+  "description": "In one timeline, click into a text node to focus it, select the whole paragraph with ctrl+a, then start a smooth scroll_into_view towards an off-screen node, and assert that focus_set, selection_grew, scroll_started and scroll_animating are entered in that order and everything settles to a fixpoint. [known failure 2026-12-03, E97: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <p id=\"para\" contenteditable=\"true\">Select this whole paragraph of text with the keyboard shortcut.</p>",
+        "  <div id=\"spacer\"></div>",
+        "  <div id=\"target\">target</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#scroller { width: 300px; height: 150px; overflow-y: scroll; background: #eeeeee; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 14px; margin: 0; padding: 4px; width: 280px; }",
+        "#spacer { width: 100px; height: 600px; background: blue; flex-shrink: 0; }",
+        "#target { width: 100px; height: 40px; background: red; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "focus_set",
+        "selection_grew",
+        "scroll_started",
+        "scroll_animating"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

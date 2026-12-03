@@ -1,0 +1,123 @@
+{
+  "_source_hash": "f635ba80b19cdf87",
+  "_source": "[input/settle] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and deliver a key_down of the ArrowDown key to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "key_arrowdown_settles_nested_scrollers_f635ba80",
+  "description": "Mount a 40-row scroller nested in another 40-row scroller, send ArrowDown to the inner one, assert it first damages, returns to zero paint damage within 5 frames, and stays idle 3 frames later. [known failure 2026-12-03, E97: assert_idle_stable: assert_idle_stable: the window took more frames to settle than the test allows: expected <= 5 frame(s) since the counter reset, got 8203]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\" tabindex=\"0\">",
+        "<div class=\"ir\">i1</div><div class=\"ir\">i2</div><div class=\"ir\">i3</div><div class=\"ir\">i4</div><div class=\"ir\">i5</div>",
+        "<div class=\"ir\">i6</div><div class=\"ir\">i7</div><div class=\"ir\">i8</div><div class=\"ir\">i9</div><div class=\"ir\">i10</div>",
+        "<div class=\"ir\">i11</div><div class=\"ir\">i12</div><div class=\"ir\">i13</div><div class=\"ir\">i14</div><div class=\"ir\">i15</div>",
+        "<div class=\"ir\">i16</div><div class=\"ir\">i17</div><div class=\"ir\">i18</div><div class=\"ir\">i19</div><div class=\"ir\">i20</div>",
+        "<div class=\"ir\">i21</div><div class=\"ir\">i22</div><div class=\"ir\">i23</div><div class=\"ir\">i24</div><div class=\"ir\">i25</div>",
+        "<div class=\"ir\">i26</div><div class=\"ir\">i27</div><div class=\"ir\">i28</div><div class=\"ir\">i29</div><div class=\"ir\">i30</div>",
+        "<div class=\"ir\">i31</div><div class=\"ir\">i32</div><div class=\"ir\">i33</div><div class=\"ir\">i34</div><div class=\"ir\">i35</div>",
+        "<div class=\"ir\">i36</div><div class=\"ir\">i37</div><div class=\"ir\">i38</div><div class=\"ir\">i39</div><div class=\"ir\">i40</div>",
+        "</div>",
+        "<div class=\"or\">o1</div><div class=\"or\">o2</div><div class=\"or\">o3</div><div class=\"or\">o4</div><div class=\"or\">o5</div>",
+        "<div class=\"or\">o6</div><div class=\"or\">o7</div><div class=\"or\">o8</div><div class=\"or\">o9</div><div class=\"or\">o10</div>",
+        "<div class=\"or\">o11</div><div class=\"or\">o12</div><div class=\"or\">o13</div><div class=\"or\">o14</div><div class=\"or\">o15</div>",
+        "<div class=\"or\">o16</div><div class=\"or\">o17</div><div class=\"or\">o18</div><div class=\"or\">o19</div><div class=\"or\">o20</div>",
+        "<div class=\"or\">o21</div><div class=\"or\">o22</div><div class=\"or\">o23</div><div class=\"or\">o24</div><div class=\"or\">o25</div>",
+        "<div class=\"or\">o26</div><div class=\"or\">o27</div><div class=\"or\">o28</div><div class=\"or\">o29</div><div class=\"or\">o30</div>",
+        "<div class=\"or\">o31</div><div class=\"or\">o32</div><div class=\"or\">o33</div><div class=\"or\">o34</div><div class=\"or\">o35</div>",
+        "<div class=\"or\">o36</div><div class=\"or\">o37</div><div class=\"or\">o38</div><div class=\"or\">o39</div><div class=\"or\">o40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#inner { width: 300px; height: 150px; overflow: auto; background: #ddeeff; }",
+        ".ir { height: 24px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #99bbee; }",
+        ".or { height: 24px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #eeeeaa; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#inner"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "key_down",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "key_up",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ],
+  "expect": "fail"
+}

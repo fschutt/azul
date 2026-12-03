@@ -1,0 +1,164 @@
+{
+  "_source_hash": "d4481f5fada28c46",
+  "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, and assert no manager key points at a dead node at any checkpoint",
+  "name": "long_press_menu_tab_swap_no_dead_keys_tabbed_panel_d4481f5f",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, switch a tab so the panel subtree is replaced, re-run the interaction on the replacement subtree, and assert at every checkpoint that no manager key points at a dead node. [pending 2026-12-03: the headless runner cannot execute this scenario faithfully: it has no host for the change it makes (ledger E92): CallbackChange::InjectNativeGesture is not supported by ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div id=\"tab_a\" class=\"tab active\">A</div>",
+        "  <div id=\"tab_b\" class=\"tab\">B</div>",
+        "</div>",
+        "<div id=\"content\">",
+        "  <div id=\"target_a\" class=\"target\"><div id=\"inner_a\" class=\"inner\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#tabs { position: absolute; left: 0px; top: 0px; width: 400px; height: 50px; background: #dddddd; }",
+        "#tab_a { position: absolute; left: 0px; top: 0px; width: 100px; height: 50px; background: #cccccc; }",
+        "#tab_b { position: absolute; left: 100px; top: 0px; width: 100px; height: 50px; background: #bbbbbb; }",
+        ".active { background: #8888ff; }",
+        "#content { position: absolute; left: 0px; top: 50px; width: 400px; height: 250px; background: white; }",
+        ".target { width: 200px; height: 100px; background: red; }",
+        ".inner { width: 50px; height: 50px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "long_press",
+      "x": 100,
+      "y": 100,
+      "duration_ms": 600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste"
+      ],
+      "node_id": "#target_a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab_a",
+      "classes": [
+        "tab"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab_b",
+      "classes": [
+        "tab",
+        "active"
+      ]
+    },
+    {
+      "op": "delete_node",
+      "selector": "#target_a"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#content",
+      "node_type": "div",
+      "id": "target_b",
+      "classes": [
+        "target"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#target_a"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#target_b"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "long_press",
+      "x": 100,
+      "y": 100,
+      "duration_ms": 600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste"
+      ],
+      "node_id": "#target_b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ],
+  "pending": "the headless runner cannot execute this scenario faithfully: it has no host for the change it makes (ledger E92): CallbackChange::InjectNativeGesture is not supported by the headless runner"
+}

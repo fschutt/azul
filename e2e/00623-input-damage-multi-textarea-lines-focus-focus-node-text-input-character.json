@@ -1,0 +1,148 @@
+{
+  "_source_hash": "4d7a78c985358b9a",
+  "_source": "[input/damage] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and focus its contenteditable node with focus_node, then deliver a text_input of a single character to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "text_input_damage_sound_tight_contenteditable_multiline_4d7a78c9",
+  "description": "Mount a contenteditable multi-line textarea with 40 lines (twice its height), focus it, deliver a single-character text_input, and assert the repaint is sound, tight and a bounded patch rather than a full redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"editor\" contenteditable=\"true\">",
+        "    <div class=\"line\">Line 01 text</div>",
+        "    <div class=\"line\">Line 02 text</div>",
+        "    <div class=\"line\">Line 03 text</div>",
+        "    <div class=\"line\">Line 04 text</div>",
+        "    <div class=\"line\">Line 05 text</div>",
+        "    <div class=\"line\">Line 06 text</div>",
+        "    <div class=\"line\">Line 07 text</div>",
+        "    <div class=\"line\">Line 08 text</div>",
+        "    <div class=\"line\">Line 09 text</div>",
+        "    <div class=\"line\">Line 10 text</div>",
+        "    <div class=\"line\">Line 11 text</div>",
+        "    <div class=\"line\">Line 12 text</div>",
+        "    <div class=\"line\">Line 13 text</div>",
+        "    <div class=\"line\">Line 14 text</div>",
+        "    <div class=\"line\">Line 15 text</div>",
+        "    <div class=\"line\">Line 16 text</div>",
+        "    <div class=\"line\">Line 17 text</div>",
+        "    <div class=\"line\">Line 18 text</div>",
+        "    <div class=\"line\">Line 19 text</div>",
+        "    <div class=\"line\">Line 20 text</div>",
+        "    <div class=\"line\">Line 21 text</div>",
+        "    <div class=\"line\">Line 22 text</div>",
+        "    <div class=\"line\">Line 23 text</div>",
+        "    <div class=\"line\">Line 24 text</div>",
+        "    <div class=\"line\">Line 25 text</div>",
+        "    <div class=\"line\">Line 26 text</div>",
+        "    <div class=\"line\">Line 27 text</div>",
+        "    <div class=\"line\">Line 28 text</div>",
+        "    <div class=\"line\">Line 29 text</div>",
+        "    <div class=\"line\">Line 30 text</div>",
+        "    <div class=\"line\">Line 31 text</div>",
+        "    <div class=\"line\">Line 32 text</div>",
+        "    <div class=\"line\">Line 33 text</div>",
+        "    <div class=\"line\">Line 34 text</div>",
+        "    <div class=\"line\">Line 35 text</div>",
+        "    <div class=\"line\">Line 36 text</div>",
+        "    <div class=\"line\">Line 37 text</div>",
+        "    <div class=\"line\">Line 38 text</div>",
+        "    <div class=\"line\">Line 39 text</div>",
+        "    <div class=\"line\">Line 40 text</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 150px; overflow: auto; background: #eeeeff; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }",
+        ".line { height: 16px; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "text_input",
+      "text": "x"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "_source_hash": "f844e54689332be5",
   "_source": "[loop/bounded] trigger a text_input that responds by calling request_hit_test_update on every frame, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "text_input_hit_test_update_loop_reaches_fixpoint_editor_f844e546",
-  "description": "Trigger a text_input, respond with request_hit_test_update on every frame, and assert the engine reaches a fixpoint: relayouts stay under the cap, hit_depth_cap is not tripped, and the window settles to no damage.",
+  "description": "Trigger a text_input, respond with request_hit_test_update on every frame, and assert the engine reaches a fixpoint: relayouts stay under the cap, hit_depth_cap is not tripped, and the window settles to no damage. [known failure 2026-12-03, E97: assert_work_bounded: assert_work_bounded: too FEW event-processing iterations (relayout_iterations) — the step did less work than the test requires, which is exactly what]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -108,7 +108,7 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_relayouts": 0,
+      "min_relayouts": 1,
       "max_relayouts": 4
     },
     {
@@ -134,5 +134,6 @@
       "kind": "none",
       "frame": "last"
     }
-  ]
+  ],
+  "expect": "fail"
 }

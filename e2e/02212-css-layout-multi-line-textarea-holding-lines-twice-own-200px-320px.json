@@ -1,0 +1,110 @@
+{
+  "_source_hash": "35e559010b5c7975",
+  "_source": "[css/layout] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and change its width from 200px to 320px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "width_change_repaints_contenteditable_textarea_40_lines_35e55901",
+  "description": "Mount a contenteditable multi-line textarea of 40 lines, twice its own height, change its width from 200px to 320px via set_node_css_override, and assert the change is repainted, damage covers every differing pixel, and no stale region is left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"ta\" contenteditable=\"true\">",
+        "<p>Line 1 of text in the editor</p>",
+        "<p>Line 2 of text in the editor</p>",
+        "<p>Line 3 of text in the editor</p>",
+        "<p>Line 4 of text in the editor</p>",
+        "<p>Line 5 of text in the editor</p>",
+        "<p>Line 6 of text in the editor</p>",
+        "<p>Line 7 of text in the editor</p>",
+        "<p>Line 8 of text in the editor</p>",
+        "<p>Line 9 of text in the editor</p>",
+        "<p>Line 10 of text in the editor</p>",
+        "<p>Line 11 of text in the editor</p>",
+        "<p>Line 12 of text in the editor</p>",
+        "<p>Line 13 of text in the editor</p>",
+        "<p>Line 14 of text in the editor</p>",
+        "<p>Line 15 of text in the editor</p>",
+        "<p>Line 16 of text in the editor</p>",
+        "<p>Line 17 of text in the editor</p>",
+        "<p>Line 18 of text in the editor</p>",
+        "<p>Line 19 of text in the editor</p>",
+        "<p>Line 20 of text in the editor</p>",
+        "<p>Line 21 of text in the editor</p>",
+        "<p>Line 22 of text in the editor</p>",
+        "<p>Line 23 of text in the editor</p>",
+        "<p>Line 24 of text in the editor</p>",
+        "<p>Line 25 of text in the editor</p>",
+        "<p>Line 26 of text in the editor</p>",
+        "<p>Line 27 of text in the editor</p>",
+        "<p>Line 28 of text in the editor</p>",
+        "<p>Line 29 of text in the editor</p>",
+        "<p>Line 30 of text in the editor</p>",
+        "<p>Line 31 of text in the editor</p>",
+        "<p>Line 32 of text in the editor</p>",
+        "<p>Line 33 of text in the editor</p>",
+        "<p>Line 34 of text in the editor</p>",
+        "<p>Line 35 of text in the editor</p>",
+        "<p>Line 36 of text in the editor</p>",
+        "<p>Line 37 of text in the editor</p>",
+        "<p>Line 38 of text in the editor</p>",
+        "<p>Line 39 of text in the editor</p>",
+        "<p>Line 40 of text in the editor</p>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#ta { width: 200px; height: 120px; overflow: auto; background: #cce; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }",
+        "p { margin: 0; height: 6px; line-height: 6px; font-size: 5px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#ta"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#ta",
+      "property": "width",
+      "value": "320px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

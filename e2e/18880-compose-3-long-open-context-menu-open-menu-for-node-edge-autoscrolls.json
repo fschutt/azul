@@ -1,0 +1,180 @@
+{
+  "_source_hash": "de242284cf452c2f",
+  "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert no manager key points at a dead node at any checkpoint",
+  "name": "compose_longpress_menu_thumb_drag_autoscroll_no_dead_node_scroll_list_de242284",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert no manager key points at a dead node at any checkpoint. [known failure 2026-12-03, E97: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X6: text_edit_manager.multi_cursor is Some but foc]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\" id=\"row0\">Row zero text</div>",
+        "  <div class=\"row\" id=\"row1\">Row one text</div>",
+        "  <div class=\"row\" id=\"row2\">Row two text</div>",
+        "  <div class=\"row\" id=\"row3\">Row three text</div>",
+        "  <div class=\"row\" id=\"row4\">Row four text</div>",
+        "  <div class=\"row\" id=\"row5\">Row five text</div>",
+        "  <div class=\"row\" id=\"row6\">Row six text</div>",
+        "  <div class=\"row\" id=\"row7\">Row seven text</div>",
+        "  <div class=\"row\" id=\"row8\">Row eight text</div>",
+        "  <div class=\"row\" id=\"row9\">Row nine text</div>",
+        "  <div class=\"row\" id=\"row10\">Row ten text</div>",
+        "  <div class=\"row\" id=\"row11\">Row eleven text</div>",
+        "  <div class=\"row\" id=\"row12\">Row twelve text</div>",
+        "  <div class=\"row\" id=\"row13\">Row thirteen text</div>",
+        "  <div class=\"row\" id=\"row14\">Row fourteen text</div>",
+        "  <div class=\"row\" id=\"row15\">Row fifteen text</div>",
+        "  <div class=\"row\" id=\"row16\">Row sixteen text</div>",
+        "  <div class=\"row\" id=\"row17\">Row seventeen text</div>",
+        "  <div class=\"row\" id=\"row18\">Row eighteen text</div>",
+        "  <div class=\"row\" id=\"row19\">Row nineteen text</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#list { width: 300px; height: 200px; overflow-y: scroll; background: white; }",
+        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #eef; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "long_press",
+      "x": 50,
+      "y": 45,
+      "duration_ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste",
+        "Delete"
+      ],
+      "node_id": "#row1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_down",
+      "x": 295,
+      "y": 20
+    },
+    {
+      "op": "mouse_move",
+      "x": 295,
+      "y": 60
+    },
+    {
+      "op": "mouse_move",
+      "x": 295,
+      "y": 110
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 295,
+      "y": 110
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_down",
+      "x": 50,
+      "y": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 80,
+      "y": 150
+    },
+    {
+      "op": "mouse_move",
+      "x": 80,
+      "y": 260
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_up",
+      "x": 80,
+      "y": 260
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ],
+  "expect": "fail"
+}

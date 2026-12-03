@@ -1,0 +1,106 @@
+{
+  "_source_hash": "13fcf93a23f3dc50",
+  "_source": "[css/layout] mount a form with three focusable fields and a submit button and change its justify-content from flex-start to space-between via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "justify_content_override_damage_then_settles_form_flex_row_13fcf93a",
+  "description": "Mount a form with three focusable fields and a submit button in a flex row, change justify-content from flex-start to space-between via set_node_css_override, assert it first produces damage and pixel change, then the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" class=\"item\" type=\"text\" tabindex=\"1\"></input>",
+        "  <input id=\"f2\" class=\"item\" type=\"text\" tabindex=\"2\"></input>",
+        "  <input id=\"f3\" class=\"item\" type=\"text\" tabindex=\"3\"></input>",
+        "  <button id=\"submit\" class=\"item\" tabindex=\"4\">Go</button>",
+        "</form>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#form { display: flex; flex-direction: row; justify-content: flex-start; width: 400px; height: 100px; background: white; }",
+        ".item { width: 50px; height: 40px; background: red; flex-shrink: 0; }",
+        "#submit { background: blue; font-family: \"Azul Mock Mono\"; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".item",
+      "expected": 4
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

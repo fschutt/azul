@@ -2,7 +2,7 @@
   "_source_hash": "0ebd6f12eb8813e9",
   "_source": "[cross/X1] run a scroll_into_view animation targeting the node to completion and assert invariant X1: scroll_into_view and ScrollManager agree on which container scrolled and by how much",
   "name": "scroll_into_view_manager_agree_scroll_container_0ebd6f12",
-  "description": "Run a scroll_into_view animation targeting a node inside a scroll container to completion and assert cross-manager invariant X1: scroll_into_view and ScrollManager agree on which container scrolled and by how much. [known failure 2026-12-03: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
+  "description": "Run a scroll_into_view animation targeting a node inside a scroll container to completion and assert cross-manager invariant X1: scroll_into_view and ScrollManager agree on which container scrolled and by how much. [known failure 2026-12-03, E97: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

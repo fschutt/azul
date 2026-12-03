@@ -1,0 +1,79 @@
+{
+  "_source_hash": "60f5fb727e741cd0",
+  "_source": "[css/layout] mount a deeply nested 12-level div chain with one leaf and change its padding from 0px to 16px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "padding_override_damage_then_idle_nested_div_chain_60f5fb72",
+  "description": "Mount a 12-level nested div chain with one leaf, change the innermost div's padding from 0px to 16px via set_node_css_override, assert the change first produces damage and changed pixels, then the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"d1\" class=\"lvl\"><div id=\"d2\" class=\"lvl\"><div id=\"d3\" class=\"lvl\"><div id=\"d4\" class=\"lvl\">",
+        "<div id=\"d5\" class=\"lvl\"><div id=\"d6\" class=\"lvl\"><div id=\"d7\" class=\"lvl\"><div id=\"d8\" class=\"lvl\">",
+        "<div id=\"d9\" class=\"lvl\"><div id=\"d10\" class=\"lvl\"><div id=\"d11\" class=\"lvl\"><div id=\"d12\">",
+        "<div id=\"leaf\"></div>",
+        "</div></div></div></div></div></div></div></div></div></div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#d1 { width: 300px; height: 200px; background: #cccccc; padding: 0px; }",
+        "#d12 { background: green; padding: 0px; }",
+        "#leaf { width: 40px; height: 40px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#d12",
+      "property": "padding",
+      "value": "16px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

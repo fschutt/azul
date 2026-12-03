@@ -1,0 +1,142 @@
+{
+  "_source_hash": "89ddfc7ae6b2e73e",
+  "_source": "[mut/css/paint-only] mount a table with 10000 rows and 5 columns and change its box-shadow from none to 0 0 8px black via set_node_css_override; HOSTILE VALUE: the rows count `20` is replaced by 10000; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "paint_only_box_shadow_hostile_rows_virtual_table_89ddfc7a",
+  "description": "Mount a 5-column table with 10000 rows (hostile count in place of 20), switch its box-shadow from none to 0 0 8px black via set_node_css_override, then check the window still renders, settles, keeps manager invariants and accepts a mouse_move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "may_refuse": true,
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tbl\" class=\"table\"></div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        ".table { width: 300px; height: 200px; overflow: auto; background: #dddddd; box-shadow: none; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#tbl",
+          "rows": 10000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"tr\"><div class=\"td\">a{n}</div><div class=\"td\">b{n}</div><div class=\"td\">c{n}</div><div class=\"td\">d{n}</div><div class=\"td\">e{n}</div></div>"
+          ],
+          "row_css": [
+            ".tr { display: flex; flex-direction: row; height: 24px; }",
+            ".td { width: 60px; height: 24px; font-family: \"Azul Mock Mono\"; font-size: 12px; background: #88aaff; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "may_refuse": true,
+      "selector": "#tbl",
+      "property": "box-shadow",
+      "value": "0 0 8px black"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

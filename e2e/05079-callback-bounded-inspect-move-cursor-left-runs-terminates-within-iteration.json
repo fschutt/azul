@@ -2,7 +2,7 @@
   "_source_hash": "1ef7213df2fbdd86",
   "_source": "[callback/bounded] call CallbackInfo::inspect_move_cursor_left from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
   "name": "inspect_move_cursor_left_bounded_work_contenteditable_1ef7213d",
-  "description": "Call CallbackInfo::inspect_move_cursor_left from a callback on a focused contenteditable and assert the event it runs in terminates within the relayout budget and never trips the recursion depth cap.",
+  "description": "Call CallbackInfo::inspect_move_cursor_left from a callback on a focused contenteditable and assert the event it runs in terminates within the relayout budget and never trips the recursion depth cap. [known failure 2026-12-03, E97: assert_work_bounded: assert_work_bounded: too FEW event-processing iterations (relayout_iterations) — the step did less work than the test requires, which is exactly what]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -53,8 +53,9 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_relayouts": 0,
+      "min_relayouts": 1,
       "max_relayouts": 2
     }
-  ]
+  ],
+  "expect": "fail"
 }

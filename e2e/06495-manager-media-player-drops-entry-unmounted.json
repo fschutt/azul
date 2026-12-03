@@ -2,7 +2,7 @@
   "_source_hash": "0c1040836a2fb933",
   "_source": "[manager/media_player] exercise the media_player manager by calling media_play, media_seek and media_pause on a <video> node, then assert it drops its entry when the node is unmounted",
   "name": "media_player_drops_entry_on_unmount_video_0c104083",
-  "description": "Drive play, seek and pause on a <video> node, then delete the node and assert the media_player manager drops its entry. [known failure 2026-12-03: assert_only_managers_changed: assert_only_managers_changed: 1 manager(s) disagree with 'changed': expected exactly [] moved, got 'media_player' moved but was no]",
+  "description": "Drive play, seek and pause on a <video> node, then delete the node and assert the media_player manager drops its entry. [known failure 2026-12-03, E97: assert_only_managers_changed: assert_only_managers_changed: 1 manager(s) disagree with 'changed': expected exactly [] moved, got 'media_player' moved but was not listed i]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

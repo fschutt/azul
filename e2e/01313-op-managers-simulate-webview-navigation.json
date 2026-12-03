@@ -1,0 +1,99 @@
+{
+  "_source_hash": "5573d483dd41bf52",
+  "_source": "[op/managers] drive the simulate_webview_navigation debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "webview_navigation_manager_invariants_plain_dom_5573d483",
+  "description": "Drive the simulate_webview_navigation debug op against a mounted DOM, then assert no manager key points at a node that does not exist afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">A</div>",
+        "  <div class=\"box\" id=\"b\">B</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 80px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "list_webviews"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "simulate_webview_navigation",
+      "url": "https://example.com/page",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "simulate_webview_navigation",
+      "url": "https://example.com/redirected",
+      "redirect": true,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "simulate_webview_load_finished",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll",
+        "hover",
+        "focus",
+        "gesture",
+        "selection",
+        "text_edit",
+        "virtual_view",
+        "undo_redo",
+        "gpu_state",
+        "text_input",
+        "permission",
+        "media_player",
+        "webview"
+      ]
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    }
+  ]
+}

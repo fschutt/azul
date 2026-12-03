@@ -2,7 +2,7 @@
   "_source_hash": "c76ee9a4c0fcc5c0",
   "_source": "[callback/settle] call CallbackInfo::keyring_unlock from a click callback and assert the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later rather than re-invalidating forever, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
   "name": "keyring_unlock_settles_idle_click_callback_c76ee9a4",
-  "description": "Call CallbackInfo::keyring_unlock from a click callback, assert zero paint damage within 5 frames and 3 idle frames later, then recolour the node via set_node_css_override as a positive control that produces damage and changes pixels. [known failure 2026-12-03: keyring_unlock: keyring_unlock: this run's keyring is the system's, not the scripted stand-in (a debug build, or the cargo feature test-hooks in a headless run)]",
+  "description": "Call CallbackInfo::keyring_unlock from a click callback, assert zero paint damage within 5 frames and 3 idle frames later, then recolour the node via set_node_css_override as a positive control that produces damage and changes pixels.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -94,6 +94,5 @@
       "vs": "ctl_before",
       "min_damage_rects": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

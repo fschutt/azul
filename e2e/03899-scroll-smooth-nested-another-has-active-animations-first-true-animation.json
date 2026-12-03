@@ -2,8 +2,7 @@
   "_source_hash": "254b2805f566b928",
   "_source": "[scroll/smooth] perform a smooth animated scroll on a scroll container nested inside another scroll container, assert has_active_animations() is FIRST true while the animation runs — so an engine that never started one fails too — and that the animation then terminates: has_active_animations() goes false and the window reaches zero damage",
   "name": "smooth_scroll_terminates_nested_scroll_containers_254b2805",
-  "description": "Perform a smooth animated scroll on a scroll container nested inside another scroll container, assert an animation is first active, then that it terminates and the window reaches zero damage.",
-  "pending": "no op calls has_active_animations(): the in-flight check uses get_animations, which reports layout animations and may not cover scroll animations. The termination half is checked through assert_state_machines_idle.",
+  "description": "Perform a smooth animated scroll on a scroll container nested inside another scroll container, assert an animation is first active, then that it terminates and the window reaches zero damage. [known failure 2026-12-03, E97: assert_response: assert_response: response does not contain the expected substring: expected inner, got {\"type\":\"animations\",\"value\":{\"active\":0,\"zombies\":0,\"transitions\"]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -122,5 +121,6 @@
       "op": "assert_idle_stable",
       "vs": "rest"
     }
-  ]
+  ],
+  "expect": "fail"
 }

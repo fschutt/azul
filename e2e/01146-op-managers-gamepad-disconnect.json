@@ -1,0 +1,106 @@
+{
+  "_source_hash": "eaaa28bda2ff2f55",
+  "_source": "[op/managers] drive the gamepad_disconnect debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "gamepad_disconnect_manager_invariants_basic_dom_eaaa28bd",
+  "description": "Drive gamepad_connect then gamepad_disconnect against a mounted DOM and assert no manager state points at a node that does not exist afterwards. [known failure 2026-12-03, E97: focus_node: focus_node: '#b' resolves to node 4 but neither it nor any node inside it can hold focus (not a/button/input/select/textarea, not contenteditable, no tabindex]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <div class=\"box\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "gamepad_connect",
+      "id": 1,
+      "battery": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_gamepad_state",
+      "id": 1
+    },
+    {
+      "op": "assert_response",
+      "path": "result.connected",
+      "equals": true
+    },
+    {
+      "op": "gamepad_button",
+      "id": 1,
+      "button": "south",
+      "pressed": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_disconnect",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_gamepad_state",
+      "id": 1
+    },
+    {
+      "op": "assert_response",
+      "path": "result.connected",
+      "equals": false
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#b"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 3
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ],
+  "expect": "fail"
+}

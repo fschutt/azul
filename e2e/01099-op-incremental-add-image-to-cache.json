@@ -1,0 +1,70 @@
+{
+  "_source_hash": "85113a93e8f480aa",
+  "_source": "[op/incremental] drive the add_image_to_cache debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
+  "name": "add_image_to_cache_damage_rects_bg_image_box_85113a93",
+  "description": "Drive add_image_to_cache against a mounted DOM whose box names the id as a background-image, and assert the repaint is a Rects patch, never a Full repaint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"pic\"></div>",
+        "  <div id=\"other\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: row; }",
+        "#pic { width: 100px; height: 60px; background-image: url(\"pic_id\"); background-repeat: no-repeat; flex-shrink: 0; }",
+        "#other { width: 60px; height: 40px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "pic_id",
+      "width": 100,
+      "height": 60,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true
+    }
+  ]
+}

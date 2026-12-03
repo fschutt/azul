@@ -2,7 +2,7 @@
   "_source_hash": "5f5ae5ca6298aa7f",
   "_source": "[loop/bounded] trigger a timer firing that responds by calling commit_undo_snapshot on every keystroke callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "timer_undo_snapshot_fixpoint_contenteditable_5f5ae5ca",
-  "description": "A repeating timer fires while keystroke handling calls commit_undo_snapshot each time; the engine must reach a fixpoint with bounded relayouts, no depth-cap hit, and no damage on the last frame. [known failure 2026-12-03: add_timer: add_timer: timer_id 1 is inside the RESERVED system-timer block (< 256); registering there would overwrite an engine timer (caret blink / scroll mome]",
+  "description": "A repeating timer fires while keystroke handling calls commit_undo_snapshot each time; the engine must reach a fixpoint with bounded relayouts, no depth-cap hit, and no damage on the last frame. [known failure 2026-12-03, E97: commit_undo_snapshot: 'commit_undo_snapshot' did nothing (no JSON serializer, or empty history)]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

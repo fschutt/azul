@@ -1,0 +1,122 @@
+{
+  "_source_hash": "1a835ddc492a108f",
+  "_source": "[input/liveness] mount a container of 40 rows with a custom scrollbar that fades out and deliver a diagonal wheel scroll to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "wheel_diagonal_scroll_patch_damage_scrollbar_fade_rows_1a835ddc",
+  "description": "Mount a scroll container of 40 rows with a custom fading scrollbar, deliver a diagonal wheel scroll, and assert damage is non-empty, pixels changed, and the repaint is a rects patch that is not the whole window. [known failure 2026-12-03, E97: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 60.0 (± 1.0), got 58.8]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"row r0\">Row 0</div>",
+        "    <div class=\"row r1\">Row 1</div>",
+        "    <div class=\"row r0\">Row 2</div>",
+        "    <div class=\"row r1\">Row 3</div>",
+        "    <div class=\"row r0\">Row 4</div>",
+        "    <div class=\"row r1\">Row 5</div>",
+        "    <div class=\"row r0\">Row 6</div>",
+        "    <div class=\"row r1\">Row 7</div>",
+        "    <div class=\"row r0\">Row 8</div>",
+        "    <div class=\"row r1\">Row 9</div>",
+        "    <div class=\"row r0\">Row 10</div>",
+        "    <div class=\"row r1\">Row 11</div>",
+        "    <div class=\"row r0\">Row 12</div>",
+        "    <div class=\"row r1\">Row 13</div>",
+        "    <div class=\"row r0\">Row 14</div>",
+        "    <div class=\"row r1\">Row 15</div>",
+        "    <div class=\"row r0\">Row 16</div>",
+        "    <div class=\"row r1\">Row 17</div>",
+        "    <div class=\"row r0\">Row 18</div>",
+        "    <div class=\"row r1\">Row 19</div>",
+        "    <div class=\"row r0\">Row 20</div>",
+        "    <div class=\"row r1\">Row 21</div>",
+        "    <div class=\"row r0\">Row 22</div>",
+        "    <div class=\"row r1\">Row 23</div>",
+        "    <div class=\"row r0\">Row 24</div>",
+        "    <div class=\"row r1\">Row 25</div>",
+        "    <div class=\"row r0\">Row 26</div>",
+        "    <div class=\"row r1\">Row 27</div>",
+        "    <div class=\"row r0\">Row 28</div>",
+        "    <div class=\"row r1\">Row 29</div>",
+        "    <div class=\"row r0\">Row 30</div>",
+        "    <div class=\"row r1\">Row 31</div>",
+        "    <div class=\"row r0\">Row 32</div>",
+        "    <div class=\"row r1\">Row 33</div>",
+        "    <div class=\"row r0\">Row 34</div>",
+        "    <div class=\"row r1\">Row 35</div>",
+        "    <div class=\"row r0\">Row 36</div>",
+        "    <div class=\"row r1\">Row 37</div>",
+        "    <div class=\"row r0\">Row 38</div>",
+        "    <div class=\"row r1\">Row 39</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 150px; overflow: auto; background: #eeeeee; -azul-scrollbar-fade-delay: 300ms; -azul-scrollbar-fade-duration: 200ms; }",
+        ".row { width: 500px; height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; flex-shrink: 0; }",
+        ".r0 { background: #cce0ff; }",
+        ".r1 { background: #ffd9cc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 75,
+      "delta_x": -40,
+      "delta_y": -60
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "x": 40,
+      "y": 60
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

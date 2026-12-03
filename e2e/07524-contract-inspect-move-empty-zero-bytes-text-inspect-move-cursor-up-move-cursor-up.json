@@ -1,0 +1,67 @@
+{
+  "_source_hash": "1d8bbccde1eeed04",
+  "_source": "[contract/inspect-move] mount an EMPTY contenteditable div#ed (zero bytes of text), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 0} and wait_frame, then call inspect_move_cursor_up on #ed and keep its result, then call move_cursor_up {\"target\": \"#ed\", \"extend_selection\": false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the cursor inspect_move_cursor_up predicted (same byte, same affinity); a grapheme cluster is never split, so the byte is never inside a multi-byte cluster",
+  "name": "move_cursor_up_matches_inspect_empty_contenteditable_1d8bbccd",
+  "description": "On an empty contenteditable div#ed, place the caret at 0, call inspect_move_cursor_up, then move_cursor_up, and check that get_node_cursor_position reads back a cursor at byte 0 that is never inside a multi-byte cluster.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\"></div>"
+      ],
+      "css": [
+        "#ed { width: 200px; height: 40px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_move_cursor_up",
+      "target": "#ed"
+    },
+    {
+      "op": "move_cursor_up",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_cursor_position",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.byte",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 0
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "_source_hash": "9f90f412ec165c90",
   "_source": "[css/paint-only] mount a clipped overflow:hidden box with content larger than itself and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
   "name": "background_image_override_damages_then_settles_clipped_box_9f90f412",
-  "description": "Mount an overflow:hidden box with a larger child, override its background-image from none to a 4x4 image, assert the change produces damage and changed pixels, and that the window then settles to zero damage. [known failure 2026-12-03: assert_changed: assert_changed: damage was reported but NO pixel changed (the engine repainted to the same value — the stale-content signature): expected diff_c]",
+  "description": "Mount an overflow:hidden box with a larger child, override its background-image from none to a 4x4 image, assert the change produces damage and changed pixels, and that the window then settles to zero damage. [known failure 2026-12-03, E97: assert_changed: assert_changed: damage was reported but NO pixel changed (the engine repainted to the same value — the stale-content signature): expected diff_count > 0, ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

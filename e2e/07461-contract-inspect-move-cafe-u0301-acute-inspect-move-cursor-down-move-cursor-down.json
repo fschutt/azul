@@ -1,0 +1,63 @@
+{
+  "_source_hash": "9b91de0245e4aa68",
+  "_source": "[contract/inspect-move] mount a contenteditable div#ed holding \"cafe\\u0301 ok\" (the e and the combining acute accent are ONE grapheme cluster, 3 bytes), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 9} and wait_frame, then call inspect_move_cursor_down on #ed and keep its result, then call move_cursor_down {\"target\": \"#ed\", \"extend_selection\": false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the cursor inspect_move_cursor_down predicted (same byte, same affinity); a grapheme cluster is never split, so the byte is never inside a multi-byte cluster",
+  "name": "move_cursor_down_matches_inspect_grapheme_contenteditable_9b91de02",
+  "description": "A contenteditable div holds 'cafe' plus a combining acute accent plus ' ok'. With the caret at byte 9, move_cursor_down lands on the cursor inspect_move_cursor_down predicted, and never inside a grapheme cluster.",
+  "pending": "no op can compare one step's result with another step's: the final assertion pins the cursor to what the inspect predicts for a single-line text (the caret does not move, byte 9), not to the stored result itself",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">café ok</div>"
+      ],
+      "css": [
+        "#ed { width: 200px; height: 60px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 9
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_move_cursor_down",
+      "target": "#ed"
+    },
+    {
+      "op": "move_cursor_down",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_cursor_position",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 9
+    }
+  ]
+}
