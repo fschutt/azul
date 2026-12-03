@@ -31132,24 +31132,14 @@ impl LayoutWindow {
         // The IFC may be on this node OR a child (text children of a
         // contenteditable) — caret-owning block first, then document order.
         let (mut constraints, ifc_layout_index) = {
-            let Some(ifc_idx) = self.ifc_layout_index_for_edit(dom_id, node_id) else {
-                return None;
-            };
-            let Some(cached_layout) = self
+            let ifc_idx = self.ifc_layout_index_for_edit(dom_id, node_id)?;
+            let cached_layout = self
                 .layout_results
                 .get(&dom_id)
                 .and_then(|lr| lr.layout_tree.warm(LayoutNodeId::new(ifc_idx)))
-                .and_then(|w| w.inline_layout_result.as_deref())
-            else {
-                return None;
-            };
+                .and_then(|w| w.inline_layout_result.as_deref())?;
 
-            match &cached_layout.constraints {
-                Some(c) => (c.clone(), ifc_idx),
-                None => {
-                    return None;
-                }
-            }
+            (cached_layout.constraints.clone()?, ifc_idx)
         };
 
         // The edit model's text has no generated content; the layout's
@@ -31242,10 +31232,7 @@ impl LayoutWindow {
 
         // The IFC the edit lays out again: the node its style comes from and
         // its atomic inline children, by where the edited content holds them.
-        let Some(edited_ifc) = self.edited_ifc(dom_id, ifc_layout_index, &mut new_inline_content)
-        else {
-            return None;
-        };
+        let edited_ifc = self.edited_ifc(dom_id, ifc_layout_index, &mut new_inline_content)?;
 
         // An SVG `<text>` is laid out at its `<svg>`'s scale: the edit model,
         // like the IFC's collection, holds its user units, scaled here as the
@@ -31273,11 +31260,8 @@ impl LayoutWindow {
         // the same functions as the solver's `layout_ifc`: the edited
         // paragraph is laid out as a full layout lays it out, only its content
         // is the edit's own.
-        let Some((new_layout, finished)) =
-            self.relayout_text_node_internal(&edited_ifc, &new_inline_content, &constraints)
-        else {
-            return None;
-        };
+        let (new_layout, finished) =
+            self.relayout_text_node_internal(&edited_ifc, &new_inline_content, &constraints)?;
 
         // 4. Update the layout cache with the new layout
         // Use the ifc_layout_index we found earlier (correct layout tree index)
