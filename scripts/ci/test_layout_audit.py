@@ -473,6 +473,7 @@ class A11yUnitsTests(unittest.TestCase):
         self.assertTrue(au["published_in_dp"])
         self.assertEqual(au["root_bounds"], [0.0, 48.8, 411.4, 866.3])
         self.assertGreaterEqual(au["outside"], 1)                     # the button's box divided by 2.625 is a fraction of its place
+        self.assertEqual(au["dp_like"], 2)                            # the root and the button: each a density-th of its layout node
         self.assertIn("DOES NOT match", la.report_markdown([r]))
         self.assertIn("published in dp", la.report_markdown([r]))
 

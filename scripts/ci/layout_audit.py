@@ -655,6 +655,10 @@ def a11y_units(a11y, layout_by_id, scale, width_dp, bars):
             continue
         out["compared"] += 1
         content = tuple(float(v) / scale for v in b)           # both are in SCREEN coordinates: the layout rects in dp (the body starts at y 48.8 under the status bar), the accessibility boxes in px
+        if scale > 1.01 and r["width"] >= 8 and r["height"] >= 8:
+            rw, rh = (content[2] - content[0]) / r["width"], (content[3] - content[1]) / r["height"]
+            if abs(rw - 1.0 / scale) < 0.06 and abs(rh - 1.0 / scale) < 0.06:
+                out["dp_like"] += 1                            # a box a density-th of its layout node's: published in dp, not in device pixels
         if not _inside(content, _rect_dp(r), slack=2.0):
             if _grown_by_the_floor(content, r):
                 out["grown_by_the_floor"] = out.get("grown_by_the_floor", 0) + 1       # the touch target rule working (commit 927d6f9e45): by design
