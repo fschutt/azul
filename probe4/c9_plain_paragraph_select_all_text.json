@@ -1,0 +1,55 @@
+{
+ "name": "probe_c9_plain_paragraph_select_all_text",
+ "description": "probe_c9_plain_paragraph_select_all_text",
+ "config": {
+  "continue_on_failure": true
+ },
+ "setup": {
+  "window_width": 400,
+  "window_height": 300,
+  "dpi": 96
+ },
+ "steps": [
+  {
+   "op": "mount",
+   "collapse_whitespace": true,
+   "html": [
+    "<div id=\"root\"><p id=\"ro\">Read only text of a paragraph</p></div>"
+   ],
+   "css": [
+    "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+   ]
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "select_all_text",
+   "target": "#ro"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "get_node_selection_ranges",
+   "target": "#ro"
+  },
+  {
+   "op": "assert_response",
+   "path": "result",
+   "equals": "__PROBE__ c9 ranges after select_all_text on a plain paragraph"
+  },
+  {
+   "op": "get_selection_state"
+  },
+  {
+   "op": "assert_response",
+   "path": "",
+   "equals": "__PROBE__ c9 selection state"
+  }
+ ]
+}

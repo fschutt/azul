@@ -1,0 +1,80 @@
+{
+ "name": "probe_d5_input_typed_text_and_value",
+ "description": "probe_d5_input_typed_text_and_value",
+ "config": {
+  "continue_on_failure": true
+ },
+ "setup": {
+  "window_width": 400,
+  "window_height": 300,
+  "dpi": 96
+ },
+ "steps": [
+  {
+   "op": "mount",
+   "collapse_whitespace": true,
+   "html": [
+    "<div id=\"root\"><input id=\"i\" type=\"text\" value=\"abc\"/></div>"
+   ],
+   "css": [
+    "#root { width: 400px; height: 100px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+    "#i { width: 200px; height: 30px; }"
+   ]
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "click",
+   "selector": "#i"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "get_selection_state"
+  },
+  {
+   "op": "assert_response",
+   "path": "",
+   "equals": "__PROBE__ d5 selection state after the click"
+  },
+  {
+   "op": "text_input",
+   "text": "def"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "assert_text",
+   "selector": "#i",
+   "expected": "__PROBE__ typed text"
+  },
+  {
+   "op": "get_selection_state"
+  },
+  {
+   "op": "assert_response",
+   "path": "",
+   "equals": "__PROBE__ d5 selection state after typing"
+  },
+  {
+   "op": "get_node_accessibility",
+   "selector": "#i"
+  },
+  {
+   "op": "assert_response",
+   "path": "",
+   "equals": "__PROBE__ d5 a11y of the input after typing"
+  }
+ ]
+}

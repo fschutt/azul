@@ -1,0 +1,64 @@
+{
+ "name": "probe_d6_textarea_typed_text_and_value",
+ "description": "probe_d6_textarea_typed_text_and_value",
+ "config": {
+  "continue_on_failure": true
+ },
+ "setup": {
+  "window_width": 400,
+  "window_height": 300,
+  "dpi": 96
+ },
+ "steps": [
+  {
+   "op": "mount",
+   "collapse_whitespace": true,
+   "html": [
+    "<textarea id=\"t\">Hello World</textarea>"
+   ],
+   "css": [
+    "body { margin: 0; background: white; }",
+    "#t { width: 300px; height: 80px; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+   ]
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "click",
+   "selector": "#t"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "text_input",
+   "text": "!!"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "assert_text",
+   "selector": "#t",
+   "expected": "__PROBE__ typed text"
+  },
+  {
+   "op": "get_node_accessibility",
+   "selector": "#t"
+  },
+  {
+   "op": "assert_response",
+   "path": "",
+   "equals": "__PROBE__ d6 a11y of the textarea after typing"
+  }
+ ]
+}

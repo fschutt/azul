@@ -7639,18 +7639,16 @@ pub trait PlatformWindow {
 
             SystemChange::SelectAllText => {
                 // Ctrl+A over the focused editing host, every block of it:
-                // `LayoutWindow::select_all_text`, where layout tests reach it.
+                // `LayoutWindow::select_all_in_focus`, the body the headless
+                // runner applies too.
                 let Some(lw) = self.get_layout_window_mut() else {
                     return ProcessEventResult::DoNothing;
                 };
-                let Some(focused_node) = lw.focus_manager.focused_node else {
-                    return ProcessEventResult::DoNothing;
-                };
-                let selected = lw.select_all_text(focused_node);
+                let selected = lw.select_all_in_focus();
                 log_debug!(
                     super::debug_server::LogCategory::Layout,
                     "[select-all] focus {:?} -> selected: {}",
-                    focused_node,
+                    lw.focus_manager.focused_node,
                     selected
                 );
                 if selected {

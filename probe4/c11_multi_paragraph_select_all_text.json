@@ -1,0 +1,64 @@
+{
+ "name": "probe_c11_multi_paragraph_select_all_text",
+ "description": "probe_c11_multi_paragraph_select_all_text",
+ "config": {
+  "continue_on_failure": true
+ },
+ "setup": {
+  "window_width": 400,
+  "window_height": 300,
+  "dpi": 96
+ },
+ "steps": [
+  {
+   "op": "mount",
+   "collapse_whitespace": true,
+   "html": [
+    "<div id=\"ed\" contenteditable=\"true\"><p id=\"p1\">One two three</p><p id=\"p2\">Four five six</p></div>"
+   ],
+   "css": [
+    "body { margin: 0; background: white; }",
+    "#ed { width: 300px; height: 100px; background: #eef; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+    "p { margin: 0; }"
+   ]
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "click",
+   "selector": "#p1"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "select_all_text",
+   "target": "#ed"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "get_node_selection_ranges",
+   "target": "#ed"
+  },
+  {
+   "op": "assert_response",
+   "path": "result",
+   "equals": "__PROBE__ c11 ranges after select_all_text over two paragraphs"
+  },
+  {
+   "op": "get_document_selection"
+  },
+  {
+   "op": "assert_response",
+   "path": "result",
+   "equals": "__PROBE__ c11 document selection"
+  }
+ ]
+}

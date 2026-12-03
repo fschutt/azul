@@ -20292,6 +20292,16 @@ impl LayoutWindow {
         true
     }
 
+    /// Ctrl+A for the window's focus (`SystemChange::SelectAllText`): [`Self::select_all_text`] on the
+    /// focused node. The one body the shells and the headless runner both apply for the shortcut.
+    /// `false` with no focus, or when there is nothing to select.
+    pub fn select_all_in_focus(&mut self) -> bool {
+        let Some(focused) = self.focus_manager.get_focused_node().copied() else {
+            return false;
+        };
+        self.select_all_text(focused)
+    }
+
     /// What [`Self::select_all_text`] would select for a focus on `focused`,
     /// without selecting it: the text it covers - its blocks' texts in
     /// document order, one '\n' between two - and its first block's first

@@ -1,0 +1,89 @@
+{
+ "name": "probe_b8_toolbar_button_then_toggle",
+ "description": "probe_b8_toolbar_button_then_toggle",
+ "config": {
+  "continue_on_failure": true
+ },
+ "setup": {
+  "window_width": 400,
+  "window_height": 300,
+  "dpi": 96
+ },
+ "steps": [
+  {
+   "op": "mount",
+   "collapse_whitespace": true,
+   "html": [
+    "<div id=\"root\"><div id=\"ed\" contenteditable=\"true\">Hello</div><button id=\"bold\">B</button></div>"
+   ],
+   "css": [
+    "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+    "#ed { width: 300px; height: 40px; background: #eef; }",
+    "#bold { width: 40px; height: 30px; }"
+   ]
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "click",
+   "selector": "#ed"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "get_typing_formats",
+   "node": "#ed"
+  },
+  {
+   "op": "assert_response",
+   "path": "result",
+   "equals": "__PROBE__ b8 formats with the caret in the editor"
+  },
+  {
+   "op": "click",
+   "selector": "#bold"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "get_focus_state"
+  },
+  {
+   "op": "assert_response",
+   "path": "",
+   "equals": "__PROBE__ b8 focus state after the button click"
+  },
+  {
+   "op": "get_selection_state"
+  },
+  {
+   "op": "assert_response",
+   "path": "",
+   "equals": "__PROBE__ b8 selection state after the button click"
+  },
+  {
+   "op": "toggle_text_format",
+   "host": "#ed",
+   "format": "bold"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "get_typing_formats",
+   "node": "#ed"
+  },
+  {
+   "op": "assert_response",
+   "path": "result",
+   "equals": "__PROBE__ b8 formats after the button click and toggle"
+  }
+ ]
+}
