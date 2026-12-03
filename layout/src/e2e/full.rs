@@ -27578,7 +27578,7 @@ fn write_shot_to_dir(dir: Option<&std::path::Path>, data_uri: &str) {
         let name = format!("shot-{n:03}.png");
         let len = bytes.len() as u64;
         let total = SHOT_BYTES.fetch_add(len, Ordering::Relaxed).saturating_add(len);
-        let refusal = super::limits::check_artifact("AZ_E2E_SHOT_DIR", &name, bytes.len())
+        let refusal = super::limits::check_artifact(crate::settings::SHOT_DIR_VAR, &name, bytes.len())
             .err()
             .or_else(|| {
                 (total > super::limits::MAX_SHOT_DIR_BYTES).then(|| {
