@@ -333,7 +333,7 @@ pub fn to_dom(m: &M) -> Dom {
 }
 
 fn text(s: &str, css: &str) -> Dom {
-    Dom::create_div_with_text(s.to_string()).with_css(format!("flex-shrink: 0; white-space: pre; {css}"))
+    look::text_div(s.to_string()).with_css(format!("flex-shrink: 0; white-space: pre; {css}"))
 }
 
 fn row(children: Vec<Dom>) -> Dom {

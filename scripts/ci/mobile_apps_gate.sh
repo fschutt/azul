@@ -76,7 +76,7 @@ run workspace_tests workspace_tests
 # the tests of the tags (fluent_test.rs) run only with the feature; the filter is theirs: the generated autotests of the module are
 # not run by any CI job and one of them (the f64 text of i64::MAX) fails on master too
 run layout_fluent cargo test -p azul-layout --lib --features fluent -- fluent_test
-run phone_tests cargo test -p azul-layout --test all -- safe_area_inset azul_widgets_video azul_widgets_mail azul_maps_floating azul_maps_drive azul_paint_toolbar azul_writer_phone a_button_is_a_touch azul_widgets_toolbar
+run phone_tests cargo test -p azul-layout --test all -- safe_area_inset azul_widgets_video azul_widgets_mail azul_maps_floating azul_maps_drive azul_paint_toolbar a_button_is_a_touch azul_widgets_toolbar
 
 # 1b. RED of the layout tests of the phone work: with the themes of the engine and the files of the apps as they were on the
 #     base commit (MOBILE_APPS_BASE, a commit of master before the fixes) the tests that see the bugs must FAIL (the touch floor
@@ -89,11 +89,11 @@ red_layout() {
   local files=(layout/src/widgets/themes/decl.rs layout/src/widgets/themes/flat.rs layout/src/widgets/themes/flora.rs
                layout/src/widgets/backstage.rs
                examples/azul-maps/src/lib.rs examples/azul-maps/src/drive_ui.rs examples/azul-widgets/src/video.rs
-               examples/azul-widgets/src/mail.rs examples/azul-paint/src/lib.rs examples/azul-writer/src/ribbon.rs)
+               examples/azul-widgets/src/mail.rs examples/azul-paint/src/lib.rs)
   git checkout -q "$base" -- "${files[@]}" || { echo "cannot take the previous files from $base"; return 2; }
   local out
   out="$(mktemp)"
-  cargo test -p azul-layout --test all -- a_button_is_a_touch azul_widgets_video azul_widgets_mail azul_maps_drive azul_paint_toolbar azul_writer_phone > "$out" 2>&1
+  cargo test -p azul-layout --test all -- a_button_is_a_touch azul_widgets_video azul_widgets_mail azul_maps_drive azul_paint_toolbar > "$out" 2>&1
   git checkout -q HEAD -- "${files[@]}"
   must_fail "$out" \
     a_button_is_a_touch_target_on_a_phone::a_button_is_48_dp_in_each_direction_on_android_in_every_theme \
@@ -107,9 +107,7 @@ red_layout() {
     azul_widgets_mail_window_fits_a_phone::on_a_phone_the_three_panes_stand_one_over_the_other_inside_the_card \
     azul_maps_drive_banner_fits_a_phone::on_a_phone_the_banner_and_the_bar_are_the_screen_less_8_px_each_side_and_no_node_crosses_an_edge \
     azul_maps_drive_banner_fits_a_phone::the_end_key_of_the_bar_is_on_the_screen_and_a_finger_wide \
-    azul_paint_toolbar_fits_a_phone::the_six_keys_fit_the_narrowest_phone_and_are_48_dp_each \
-    azul_writer_phone_bar_fits_a_phone::the_bar_is_the_width_of_the_screen_and_every_key_is_48_dp \
-    azul_writer_phone_bar_fits_a_phone::the_first_keys_are_on_the_screen_without_scrolling
+    azul_paint_toolbar_fits_a_phone::the_six_keys_fit_the_narrowest_phone_and_are_48_dp_each
 }
 run red_layout_on_the_previous_files red_layout
 

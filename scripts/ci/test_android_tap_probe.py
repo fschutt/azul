@@ -28,8 +28,13 @@ DIALOG = (
 class SwipeTests(unittest.TestCase):
     def test_a_node_in_the_band_needs_no_swipe(self):
         self.assertIsNone(p.swipe_for(1200, W, H))
-        self.assertIsNone(p.swipe_for(H * 0.15, W, H))
-        self.assertIsNone(p.swipe_for(H * 0.85, W, H))
+        self.assertIsNone(p.swipe_for(H * 0.36, W, H))
+        self.assertIsNone(p.swipe_for(H * 0.79, W, H))
+
+    def test_a_node_under_the_pages_header_is_not_in_the_band(self):
+        # the header (title, mode and theme rows) covers the top of the screen: a tap there presses the header
+        self.assertIsNotNone(p.swipe_for(H * 0.20, W, H))
+        self.assertIsNotNone(p.swipe_for(H * 0.90, W, H), "and the strip above the navigation bar")
 
     def test_a_node_below_the_band_is_dragged_up_and_one_above_it_down(self):
         x1, y1, x2, y2, ms = p.swipe_for(2300, W, H)
@@ -116,6 +121,30 @@ class TreeTests(unittest.TestCase):
         self.assertEqual(p.find_in_tree(nodes, ("Rename",))[0], "Rename")
 
 
+class ValueAndDiagnosisTests(unittest.TestCase):
+    def test_the_text_run_inside_a_control_names_it_too(self):
+        # the button has no name of its own, the text run in it carries the words as its value
+        tree = {"data": {"value": {"nodes": [
+            {"name": "", "value": "Open popover", "bounds": [40, 1580, 400, 1700], "hidden": False},
+            {"name": "Rename file…", "value": "Rename file…", "bounds": [40, 1800, 400, 1900], "hidden": False},
+        ]}}}
+        nodes = p.tree_nodes(tree)
+        self.assertEqual(p.find_in_tree(nodes, p.POPOVER_BUTTON), ("Open popover", 220, 1640))
+        self.assertEqual([n[0] for n in nodes].count("Rename file…"), 1, "name and value alike: one row")
+
+    def test_the_diagnosis_says_what_both_witnesses_hold(self):
+        nodes = p.tree_nodes(answer(("OPEN POPOVER", False, (0, 0, 10, 10)), ("Mode", False, (0, 20, 10, 30)), ("x", True, (0, 40, 10, 50))))
+        line = p.diagnosis(nodes, '<node text="Popover" bounds="[0,0][10,10]"/>', p.POPOVER_BUTTON)
+        self.assertIn("tree 3 rows, 3 named, 1 hidden", line)
+        self.assertIn("['OPEN POPOVER']", line, "case does not matter")
+        self.assertIn("['Popover']", line.split("; dump", 1)[1], "the dump's label holds 'popover' too")
+
+    def test_a_dump_that_is_empty_is_said_so(self):
+        line = p.diagnosis([], "", p.RENAME_BUTTON)
+        self.assertIn("tree 0 rows", line)
+        self.assertIn("dump 0 bytes, 0 labels", line)
+
+
 class ClassifyTests(unittest.TestCase):
     def test_engine_and_screen_agreeing_is_open(self):
         self.assertEqual(p.classify(1, 1, True)[0], "open")
@@ -189,13 +218,41 @@ class AnswerTests(unittest.TestCase):
         self.assertIn("dismissed", lines[1])
 
 
+class DebugLogTests(unittest.TestCase):
+    ANSWER = {"status": "ok", "data": {"logs": [
+        {"timestamp_us": 10, "level": "Debug", "category": "Input", "message": "[Android] motion Down at (10.0, 20.0) -> DoNothing"},
+        {"timestamp_us": 11, "level": "Debug", "category": "Layout", "message": "4 nodes laid out"},
+        {"timestamp_us": 12, "level": "Debug", "category": "Window", "message": "[transient] the parent dismissed its popups (press=true)"},
+        {"timestamp_us": 13, "level": "Info", "category": "Callbacks", "message": "on_click ran"},
+        "not a record",
+    ]}}
+
+    def test_the_lines_about_touches_callbacks_and_popups_are_kept_in_order(self):
+        lines = p.debug_log_lines(self.ANSWER)
+        self.assertEqual([l.split(" ", 1)[0] for l in lines], ["10", "12", "13"])
+        self.assertIn("[Android] motion", lines[0])
+
+    def test_no_answer_and_no_logs_are_no_lines(self):
+        self.assertEqual(p.debug_log_lines({}), [])
+        self.assertEqual(p.debug_log_lines(None), [])
+        self.assertEqual(p.debug_log_lines({"data": {"logs": "x"}}), [])
+
+    def test_only_the_newest_lines_up_to_the_limit_are_kept(self):
+        many = {"data": {"logs": [{"timestamp_us": i, "level": "Debug", "category": "Input", "message": "motion"} for i in range(500)]}}
+        lines = p.debug_log_lines(many, limit=50)
+        self.assertEqual(len(lines), 50)
+        self.assertTrue(lines[-1].startswith("499 "))
+
+
 class FakePhone:
     """A phone whose AzWidgets page has the Popover and the Rename dialog and obeys what the test says about real taps (`opens`: the controls whose
     tap opens something). It answers what the probe asks: the debug server (`op`, `ready`), uiautomator (`sh`), taps, swipes, BACK, pictures.
     `blind`: uiautomator dumps nothing (an app that redraws all the time); `text_always_there`: the popover's text is in the tree closed too."""
 
-    def __init__(self, opens=("popover", "rename"), blind=False, text_always_there=False):
+    def __init__(self, opens=("popover", "rename"), blind=False, text_always_there=False, engine_scroll=True):
         self.opens, self.blind, self.text_always_there = opens, blind, text_always_there
+        self.engine_scroll = engine_scroll
+        self.engine_scrolls = 0
         self.open = None
         self.scroll = 0
         self.keyboard = False
@@ -220,7 +277,7 @@ class FakePhone:
 
     def tap(self, x, y):
         self.taps.append((x, y))
-        label = {1640: "popover", 2060: "rename", 1520: "outside"}.get(y)
+        label = {1640: "popover", 1850: "rename", 1520: "outside"}.get(y)
         if label == "outside":
             self.open = None
         elif label in self.opens:
@@ -243,6 +300,10 @@ class FakePhone:
             return {"status": "ok", "data": {"popup_count": len(popups), "popups": popups}}
         if op == "get_accessibility_tree":
             return answer(*self.nodes())
+        if op == "scroll_into_view":
+            self.engine_scrolls += 1
+            self.scroll = max(self.scroll, 2) if self.engine_scroll else self.scroll
+            return {"status": "ok"}
         return {}
 
     def ready(self, _seconds):
@@ -253,7 +314,7 @@ class FakePhone:
         far = 0 if self.scroll >= 2 else 10000
         nodes = [("Popover (click outside, Escape or × closes it)", False, (40, 1500 + far, 1040, 1540 + far)),
                  ("Open popover", False, (40, 1580 + far, 400, 1700 + far)),
-                 ("Rename file…", False, (40, 2000 + far, 400, 2120 + far))]
+                 ("Rename file…", False, (40, 1800 + far, 400, 1900 + far))]
         if self.open == "popover" or self.text_always_there:
             hidden = self.open != "popover" and not self.text_always_there
             nodes.append(("A non-modal dialog below its button.", hidden, (40, 1710, 1040, 1790)))
@@ -312,12 +373,25 @@ class WholeRunTests(unittest.TestCase):
         self.assertNotIn("a-real-tap-outside-closes-it", steps, "nothing to close")
         self.assertIn("A/B", steps["dialog-opens-on-a-real-tap"]["note"])
 
-    def test_a_page_the_swipes_never_bring_the_control_to_says_so(self):
+    def test_the_engine_moves_the_page_to_the_control_before_any_finger_swipe(self):
+        phone = FakePhone()
+        steps, _popups = self.run_probe(phone)
+        self.assertGreaterEqual(phone.engine_scrolls, 2, "once per control")
+        self.assertTrue(steps["find-popover-button"]["ok"])
+
+    def test_a_phone_that_ignores_the_engines_scroll_still_gets_the_swipes(self):
+        phone = FakePhone(engine_scroll=False)
+        steps, _popups = self.run_probe(phone)
+        for name in self.ALL:
+            self.assertTrue(steps[name]["ok"], f"{name}: {steps[name]['note']}")
+
+    def test_a_page_the_swipes_never_bring_the_control_to_says_so_and_says_why(self):
         phone = FakePhone()
         phone.nodes = lambda: [("Overlays", False, (0, 100, 1080, 160))]
         steps, _popups = self.run_probe(phone)
         self.assertFalse(steps["find-popover-button"]["ok"])
         self.assertIn("24 real swipes", steps["find-popover-button"]["note"])
+        self.assertIn("tree 1 rows, 1 named", steps["find-popover-button"]["note"], "the diagnosis is in the step")
 
 
 if __name__ == "__main__":

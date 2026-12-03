@@ -8634,7 +8634,9 @@
                                     "doc": [
                                         "Whether the content of this window's tabs and ribbon bands is collapsed (default: `false`).",
                                         "",
-                                        "Toggled per window by the tab-strip chevron (`TabHeader::with_content_toggle`, `Ribbon::with_content_toggle`), hiding `TabContent` and ribbon bands so space goes to content below. Can also be configured at startup via `WindowCreateOptions`."
+                                        "Toggled per window by the tab-strip chevron (`TabHeader::with_content_toggle`, `Ribbon::with_content_toggle`), hiding `TabContent` and ribbon bands so space goes to content below. Can also be configured at startup via `WindowCreateOptions`.",
+                                        "",
+                                        "A window of compact height (a phone held sideways: a touch platform, or a window that simulates a phone, under 480 dp high) starts with it set by the engine, a ribbon draws the chevron there whether it asked for it or not, and the engine clears it again when the window is tall, but only while it is the one that set it: the value an app starts with and a person's choice with the chevron hold for the session."
                                     ]
                                 },
                                 "system_bars": {
@@ -128329,6 +128331,14 @@
                                         "A grid that is looked at, not edited: no edits, no fill, no paste,",
                                         "no delete (selection, copy and resizing still work)."
                                     ]
+                                },
+                                "grid_dots": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Draw a DOT in the corner of every cell instead of lines (where the grid lines are off:",
+                                        "[`CellGrid::show_grid_lines`] wins when it is on). A cell with a fill of its own and a selected",
+                                        "cell show their fill and no dot. APPENDED for ABI stability."
+                                    ]
                                 }
                             }
                         ],
@@ -129193,6 +129203,37 @@
                                     "type": "CellGrid"
                                 },
                                 "fn_body": "object.with_merges(merges)"
+                            },
+                            "set_grid_dots": {
+                                "doc": [
+                                    "Draws a dot in the corner of every cell where the grid lines are off (or none)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "dots": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_grid_dots(dots)"
+                            },
+                            "with_grid_dots": {
+                                "doc": [
+                                    "Builder method for `set_grid_dots`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "dots": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "CellGrid"
+                                },
+                                "fn_body": "object.with_grid_dots(dots)"
                             }
                         },
                         "repr": "C"
@@ -138603,6 +138644,20 @@
                                         "The clipboard's content replaces the selection (or goes in at the",
                                         "caret), as Ctrl/Cmd+V does."
                                     ]
+                                },
+                                "SetFontColor": {
+                                    "type": "OptionColorU",
+                                    "doc": [
+                                        "The selection takes this ink (`None`: the editor's own); at a caret,",
+                                        "the text typed next."
+                                    ]
+                                },
+                                "SetHighlight": {
+                                    "type": "OptionColorU",
+                                    "doc": [
+                                        "The selection gets this highlight behind it (`None`: none); at a",
+                                        "caret, the text typed next."
+                                    ]
                                 }
                             }
                         ],
@@ -142185,7 +142240,10 @@
                                     "type": "f32",
                                     "doc": [
                                         "The px the table fills (header, filter row and scroll bars",
-                                        "included): how many rows and columns it builds."
+                                        "included): a HINT for the builds that have no layout (a headless",
+                                        "test, the handlers before the first render). The table's",
+                                        "`VirtualView` renders the rows into the box the layout really gives",
+                                        "it, so an app has no number to compute."
                                     ]
                                 },
                                 "viewport_height": {
@@ -142197,19 +142255,33 @@
                                 "row_height": {
                                     "type": "f32",
                                     "doc": [
-                                        "A row's height in px."
+                                        "A row's least height in px (the text size may make it taller: `text_scale`)."
                                     ]
                                 },
                                 "header_height": {
                                     "type": "f32",
                                     "doc": [
-                                        "The header's height in px."
+                                        "The header's least height in px (0: no header)."
                                     ]
                                 },
                                 "font_size": {
                                     "type": "f32",
                                     "doc": [
                                         "The cells' font size in px."
+                                    ]
+                                },
+                                "text_scale": {
+                                    "type": "f32",
+                                    "doc": [
+                                        "The system's text size as the factor the user set (1.0: the sizes as",
+                                        "they are written). The engine makes the TEXT that much bigger (the",
+                                        "font size above is a px size) but never a box written in px, so the",
+                                        "table's own boxes that hold text follow it: a row, the header and",
+                                        "the filter row are at least as high as one line of the text (the",
+                                        "heights above are their MINIMUM), the columns are this many times as",
+                                        "wide, the editor's caret as high as the text. The table has no",
+                                        "window to ask: the app passes what its layout callback reads",
+                                        "(`LayoutCallbackInfo::get_accessibility_preferences`)."
                                     ]
                                 },
                                 "row_count": {
@@ -142285,7 +142357,11 @@
                         "functions": {
                             "dom": {
                                 "doc": [
-                                    "Builds the virtualized data table DOM, querying row/cell callbacks once per visible row."
+                                    "Builds the table's node: one focus stop with the keys, the pointer and the accessibility",
+                                    "of a grid, holding a `VirtualView` that renders the rows in view - the header, the filter",
+                                    "row and the rows, queried once per visible row - into the box the LAYOUT gives the node",
+                                    "(the room the chrome around it leaves, at any text size). `with_viewport` is a hint for",
+                                    "the builds that have no layout (a headless test), not a size the app has to know."
                                 ],
                                 "fn_args": [
                                     {
@@ -142462,7 +142538,8 @@
                             },
                             "set_row_height": {
                                 "doc": [
-                                    "A row's height in px."
+                                    "A row's least height in px (the filter row is as high; a larger text",
+                                    "size - `set_text_scale` - makes a row as high as its line needs)."
                                 ],
                                 "fn_args": [
                                     {
@@ -142518,7 +142595,8 @@
                             },
                             "set_viewport": {
                                 "doc": [
-                                    "The px the table fills."
+                                    "The px the table fills until its `VirtualView` knows the box the layout gives it (a hint:",
+                                    "see `viewport_width`)."
                                 ],
                                 "fn_args": [
                                     {
@@ -142879,6 +142957,39 @@
                                     "type": "DataTable"
                                 },
                                 "fn_body": "object.with_rows_draggable(draggable)"
+                            },
+                            "set_text_scale": {
+                                "doc": [
+                                    "The system's text size factor the table's boxes follow (1.0: the",
+                                    "sizes as set). A factor outside the engine's range is capped, one",
+                                    "that is not a number is 1.0."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "scale": "f32"
+                                    }
+                                ],
+                                "fn_body": "object.set_text_scale(scale)"
+                            },
+                            "with_text_scale": {
+                                "doc": [
+                                    "Builder method for `set_text_scale`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "scale": "f32"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "DataTable"
+                                },
+                                "fn_body": "object.with_text_scale(scale)"
                             }
                         },
                         "repr": "C"
@@ -142904,7 +143015,7 @@
                                 "width": {
                                     "type": "f32",
                                     "doc": [
-                                        "The width in px (the user's resizing is kept in the view)."
+                                        "The width in px at a text scale of 1.0 (the user's resizing is kept in the view, in px as drawn)."
                                     ]
                                 },
                                 "align": {
@@ -160418,7 +160529,8 @@
                         "doc": [
                             "Font family and size override for a rich-text run (empty/unset values inherit the editor's body font).",
                             "",
-                            "- Size is stored as an exact integer in half-points (e.g. `22` = 11 pt, `21` = 10.5 pt) for exact comparison, merging, and serialization, rendered relative to `RichTextEditor::body_points`."
+                            "- Size is stored as an exact integer in half-points (e.g. `22` = 11 pt, `21` = 10.5 pt) for exact comparison, merging, and serialization, rendered relative to `RichTextEditor::body_points`.",
+                            "- A run may also carry an ink (`color`) and a highlight behind its text (`highlight`), each `None` for the editor's own; they travel in a style attribute as hex colours (`color: #cc0000; background-color: #ffff00`)."
                         ],
                         "external": "azul_layout::widgets::rich_text::doc::RichFont",
                         "derive": [
@@ -160443,6 +160555,20 @@
                                     "doc": [
                                         "The size in half points; 0 is the editor's body size."
                                     ]
+                                },
+                                "color": {
+                                    "type": "OptionColorU",
+                                    "doc": [
+                                        "The ink of the run's text; `None` is the editor's own. APPENDED for ABI",
+                                        "stability."
+                                    ]
+                                },
+                                "highlight": {
+                                    "type": "OptionColorU",
+                                    "doc": [
+                                        "The highlight behind the run's text (a marker); `None` is none. APPENDED",
+                                        "for ABI stability."
+                                    ]
                                 }
                             }
                         ],
@@ -160462,8 +160588,9 @@
                             },
                             "from_style_attr": {
                                 "doc": [
-                                    "The font a `style` attribute names: its `font-family` and its",
-                                    "`font-size` (in `pt`, or `px` at 96 dpi); everything else is ignored."
+                                    "The font a `style` attribute names: its `font-family`, its",
+                                    "`font-size` (in `pt`, or `px` at 96 dpi), its `color` and its",
+                                    "`background-color` (hex values); everything else is ignored."
                                 ],
                                 "fn_args": [
                                     {
@@ -160487,7 +160614,7 @@
                         "functions": {
                             "is_default": {
                                 "doc": [
-                                    "Neither a family nor a size of its own."
+                                    "Neither a family nor a size nor a colour of its own."
                                 ],
                                 "fn_args": [
                                     {
@@ -160546,6 +160673,40 @@
                                     "type": "RichFont"
                                 },
                                 "fn_body": "object.with_half_points(half_points)"
+                            },
+                            "with_color": {
+                                "doc": [
+                                    "The font with this ink (`None`: the editor's)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "color": "OptionColorU"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "RichFont"
+                                },
+                                "fn_body": "object.with_color(color)"
+                            },
+                            "with_highlight": {
+                                "doc": [
+                                    "The font with this highlight behind its text (`None`: none)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "highlight": "OptionColorU"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "RichFont"
+                                },
+                                "fn_body": "object.with_highlight(highlight)"
                             }
                         },
                         "repr": "C"
@@ -161279,7 +161440,7 @@
                                 "grab_height": {
                                     "type": "f32",
                                     "doc": [
-                                        "The height of the band at the top that drags, px, the grip included; 0 is the grip alone."
+                                        "The height of the band at the top that drags, px, the grip included; never under [`TOUCH_FLOOR`], which 0 is."
                                     ]
                                 },
                                 "on_event": {
@@ -166335,6 +166496,12 @@
                                         "What stands between two folders (\"/\")."
                                     ]
                                 },
+                                "dom_id": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The DOM id of the block's root, for a scenario or an app that addresses it; empty: none."
+                                    ]
+                                },
                                 "theme": {
                                     "type": "OptionUiTheme",
                                     "doc": [
@@ -166789,6 +166956,37 @@
                                     "type": "LocationBar"
                                 },
                                 "fn_body": "object.with_name_as_placeholder(name_as_placeholder)"
+                            },
+                            "set_dom_id": {
+                                "doc": [
+                                    "The DOM id of the block's root (the other widgets of the family have one: `Sidebar::with_dom_id`)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "dom_id": "String"
+                                    }
+                                ],
+                                "fn_body": "object.set_dom_id(dom_id)"
+                            },
+                            "with_dom_id": {
+                                "doc": [
+                                    "[`Self::set_dom_id`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "dom_id": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "LocationBar"
+                                },
+                                "fn_body": "object.with_dom_id(dom_id)"
                             }
                         },
                         "repr": "C"

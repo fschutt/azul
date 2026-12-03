@@ -325,3 +325,18 @@ fn enter_commits_what_was_typed_and_an_empty_field_that_opened_empty_cancels() {
     assert_eq!(key_kind(Some(VirtualKeyCode::Tab), false, true), None);
     assert_eq!(key_kind(None, true, true), None);
 }
+
+// ---- the DOM id of the root ----
+
+#[test]
+fn the_root_has_the_dom_id_the_app_gave_and_none_otherwise() {
+    let has_id = |dom: &Dom, id: &str| dom.root.get_ids_and_classes().as_ref().iter().any(|c| c.as_id() == Some(id));
+    let named = bar().with_dom_id(AzString::from("location")).dom();
+    assert!(has_id(&named, "location"));
+    assert!(has_class(&named, LOCATION_CLASS), "the id is added to the classes, not instead of them");
+    let plain = bar().dom();
+    assert!(!plain.root.get_ids_and_classes().as_ref().iter().any(|c| c.as_id().is_some()));
+    // the field of an editing block is a block's own, whatever the id
+    let editing = bar().with_dom_id(AzString::from("location")).with_editing(true, AzString::from("Fonts")).dom();
+    assert!(has_id(&editing, "location"));
+}

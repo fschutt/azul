@@ -48,7 +48,9 @@ use azul_core::{
 };
 use azul_css::{
     impl_option, impl_vec, impl_vec_clone, impl_vec_debug, impl_vec_mut,
-    impl_vec_partialeq, props::basic::color::ColorU, AzString, StringVec,
+    impl_vec_partialeq,
+    props::{basic::color::ColorU, layout::LayoutFlexWrap, property::CssProperty},
+    AzString, StringVec,
 };
 
 use super::{
@@ -1417,9 +1419,13 @@ fn row(
             &look.mark,
         ));
     }
+    // A label column and its control beside each other need more than a phone's dialog has: in a window of a phone's width the control
+    // wraps under its label.
+    let mut row_skin = look.field_row.clone();
+    row_skin.push(dialog_kit::in_a_phone_window(CssProperty::const_flex_wrap(LayoutFlexWrap::Wrap)));
     Dom::create_div()
         .with_ids_and_classes(dialog_kit::class(SETTING_ROW_CLASS))
-        .with_css_props(dialog_kit::part(ROW_TOP_BASE, &look.field_row))
+        .with_css_props(dialog_kit::part(ROW_TOP_BASE, &row_skin))
         .with_children(DomVec::from_vec(alloc::vec![
             Dom::create_div()
                 .with_css_props(dialog_kit::part(LABEL_COLUMN_BASE, &look.field_label))

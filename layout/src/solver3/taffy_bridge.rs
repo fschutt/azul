@@ -3664,6 +3664,22 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
                     // stored min-content is that width (its css-sizing
                     // contribution); the content's own is what this layout
                     // at min-content just measured.
+                    //
+                    // KNOWN DEVIATION (SIDEBAR ledger S27, the open-items
+                    // ledger "Flex: automatic minimum of an EMPTY box with its
+                    // own width"): the automatic minimum size of a flex item is
+                    // min(content size suggestion, specified size suggestion)
+                    // (CSS Flexbox 4.5), and the content size suggestion of a
+                    // box with no content is 0. `content_width > 0.0` sends an
+                    // EMPTY box to the next arm, `intrinsic.min_content_width`,
+                    // which `calculate_intrinsic_sizes` set to the box's OWN
+                    // width (its min-content CONTRIBUTION, not its content): a
+                    // row item `width: 200px; flex-basis: 50px` is 200 wide
+                    // here, 50 in Chrome (the two `#[ignore]`d tests of
+                    // `e2e/flex_item_ops_tests.rs` carry the numbers). Allowing
+                    // 0 here changes the minimum of every empty box with its
+                    // own width in every flex row (spacers, swatches): its own
+                    // commit behind the golden corpus, WPT and the reftests.
                     AvailableSpace::MinContent
                         if content_size_query
                             && content_width > 0.0

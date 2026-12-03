@@ -1,5 +1,5 @@
 //! The Find / Replace pane (Mod+F, Mod+H, HOME > Editing): the standard
-//! `FindReplaceDialog` in the side pane, over [`crate::find`]. Find next
+//! `FindReplaceDialog` in the pane that comes on demand (`ui_notes`), over [`crate::find`]. Find next
 //! goes to the slide and selects the element (or says "in the notes");
 //! Replace rewrites the place found and goes on; Replace all is one undo
 //! step.
@@ -29,13 +29,13 @@ pub fn pane(app: &RefAny, f: &FindState) -> Dom {
         dialog = dialog.with_replace(AzString::from(f.replace.as_str()));
     }
     Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; padding: 8px 12px; overflow-y: auto;")
+        .with_css("display: flex; flex-direction: column; flex-shrink: 0; padding: 8px 12px;")
         .with_child(dialog.dom())
 }
 
 /// Goes to the next (or previous) match: its slide, its element selected.
 fn go(s: &mut AppState, backwards: bool) {
-    let (Some(f), Some(ed)) = (s.find.as_mut(), s.editor.as_mut()) else {
+    let (Some(f), Some(ed)) = (s.find.as_mut(), s.open.get_mut(s.active).map(|d| &mut d.editor)) else {
         return;
     };
     match find::find_next(&ed.deck, f.last, &f.text, f.how, backwards) {
@@ -94,7 +94,7 @@ extern "C" fn on_find_event(mut data: RefAny, _info: CallbackInfo, event: Standa
         StandardDialogEventKind::FindNext => go(s, false),
         StandardDialogEventKind::FindPrevious => go(s, true),
         StandardDialogEventKind::Replace => {
-            if let (Some(f), Some(ed)) = (s.find.as_ref(), s.editor.as_mut()) {
+            if let (Some(f), Some(ed)) = (s.find.as_ref(), s.open.get_mut(s.active).map(|d| &mut d.editor)) {
                 if let Some(place) = f.last {
                     let mut copy = ed.deck.clone();
                     if find::replace_in(&mut copy, place, &f.text, &f.replace, f.how) {
@@ -106,7 +106,7 @@ extern "C" fn on_find_event(mut data: RefAny, _info: CallbackInfo, event: Standa
             go(s, false);
         }
         StandardDialogEventKind::ReplaceAll => {
-            if let (Some(f), Some(ed)) = (s.find.as_mut(), s.editor.as_mut()) {
+            if let (Some(f), Some(ed)) = (s.find.as_mut(), s.open.get_mut(s.active).map(|d| &mut d.editor)) {
                 let mut copy = ed.deck.clone();
                 let n = find::replace_all(&mut copy, &f.text, &f.replace, f.how);
                 if n > 0 {

@@ -24,6 +24,15 @@ fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.001
 }
 
+/// Whether the node has a `background` declaration that PARSED: `background: currentColor` is no value the CSS parser knows, the
+/// declaration was dropped and the mark it was written for (a grip) was not there.
+fn paints_a_background(dom: &Dom) -> bool {
+    use azul_css::props::property::CssPropertyType;
+    dom.root.style.iter_inline_properties().any(|(property, _)| {
+        matches!(property.get_type(), CssPropertyType::BackgroundContent | CssPropertyType::BackgroundColor)
+    })
+}
+
 fn texts(dom: &Dom, out: &mut Vec<String>) {
     if let azul_core::dom::NodeType::Text(t) = dom.root.get_node_type() {
         out.push(t.as_ref().as_str().to_string());
@@ -535,4 +544,14 @@ fn the_bottom_panes_bar_keeps_its_text_to_the_detent_and_the_right_dock_header_g
     assert!(!declares_chrome_cap(&header.root.style));
     assert!(declares(&header.root.style, CssPropertyType::MinHeight), "a floor");
     assert!(!declares(&header.root.style, CssPropertyType::Height), "not a fixed height");
+}
+
+#[test]
+fn the_pill_of_the_bottom_grip_paints_a_background_in_every_surface() {
+    for surface in [SidebarSurface::Theme, SidebarSurface::Inherit, SidebarSurface::Leather, SidebarSurface::BlueJeans, SidebarSurface::Aluminium, SidebarSurface::Vellum] {
+        let dom = preview().with_form(FormFactor::Phone).with_surface(surface).dom();
+        let grip = first(&dom, PREVIEW_GRIP_CLASS).expect("a grip");
+        let pill = first(grip, PREVIEW_PILL_CLASS).expect("the grip has its pill");
+        assert!(paints_a_background(pill), "{surface:?}: the pill's background parsed (it is the surface's ink)");
+    }
 }

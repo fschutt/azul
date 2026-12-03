@@ -886,6 +886,16 @@ impl Editor {
         }
     }
 
+    /// The deck's title (one undo step); `false` when the deck has this title already.
+    pub fn rename(&mut self, title: &str) -> bool {
+        if self.deck.title == title {
+            return false;
+        }
+        self.checkpoint();
+        self.deck.title = title.to_string();
+        true
+    }
+
     /// The outline view's edit of slide `index`'s title or body text.
     pub fn set_placeholder_text(&mut self, index: usize, role: crate::model::PlaceholderRole, text: &str) {
         let Some(slide) = self.deck.slides.get_mut(index) else {
@@ -1102,3 +1112,7 @@ mod tests {
         assert_eq!(body.as_deref(), Some("a\nb"));
     }
 }
+
+#[cfg(test)]
+#[path = "editor_test.rs"]
+mod editor_test;

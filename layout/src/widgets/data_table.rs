@@ -11,12 +11,21 @@
 //! and built.
 //!
 //! VIRTUALISED IN WHOLE ROWS (the scroll window of [`super::cell_grid`]):
-//! the table shows the rows from [`DataTableView::top`] until its viewport
-//! ([`DataTable::with_viewport`]) is full, and the columns from the frozen
-//! ones, then [`DataTableView::left_column`]. The wheel, the keyboard and
-//! the table's own scroll bars move `top` / `left_column`, never a pixel
-//! offset, so the header (and the filter row under it) stay put by
-//! construction and 500,000 rows need no 12-million-pixel scroll extent.
+//! the table shows the rows from [`DataTableView::top`] until its box is
+//! full, and the columns from the frozen ones, then
+//! [`DataTableView::left_column`]. The wheel, the keyboard and the table's
+//! own scroll bars move `top` / `left_column`, never a pixel offset, so the
+//! header (and the filter row under it) stay put by construction and
+//! 500,000 rows need no 12-million-pixel scroll extent.
+//!
+//! THE BOX IS THE LAYOUT'S: the table node holds ONE `VirtualView` (a flex
+//! item of the table's column) that renders the rows into the box the layout
+//! gives it - the room the chrome around the table leaves, at any text size,
+//! with the keyboard up or not - so the rows built, the scroll bars and the
+//! last page always fit it and an app computes no height.
+//! [`DataTable::with_viewport`] is only a hint for the builds that have no
+//! layout. The table follows the system's text size by what the app passes
+//! ([`DataTable::with_text_scale`]).
 //!
 //! SORT AND FILTER, BUILT IN: a click on a header sorts by its column
 //! (ascending, descending, unsorted - stable), Shift+click adds the column
@@ -74,9 +83,10 @@
 use alloc::{string::String, vec::Vec};
 
 use azul_core::{
-    callbacks::{CoreCallbackData, Update},
+    callbacks::{CoreCallbackData, Update, VirtualViewCallback, VirtualViewCallbackInfo, VirtualViewReturn},
     dom::{Dom, DomVec, EventFilter, HoverEventFilter, IdOrClass, IdOrClass::Class, IdOrClassVec},
     events::FocusEventFilter,
+    geom::{LogicalPosition, LogicalRect},
     refany::RefAny,
     window::VirtualKeyCode,
 };
@@ -121,7 +131,7 @@ pub enum DataTableSortKind {
 pub struct DataTableColumn {
     /// The header's title (also what a screen reader names its cells by).
     pub title: AzString,
-    /// The width in px (the user's resizing is kept in the view).
+    /// The width in px at a text scale of 1.0 (the user's resizing is kept in the view, in px as drawn).
     pub width: f32,
     /// The cells' alignment: `General` puts numbers and dates right, text
     /// left.
@@ -1689,16 +1699,29 @@ pub struct DataTable {
     /// `EditCommit`).
     pub on_edit: OptionDataTableOnEdit,
     /// The px the table fills (header, filter row and scroll bars
-    /// included): how many rows and columns it builds.
+    /// included): a HINT for the builds that have no layout (a headless
+    /// test, the handlers before the first render). The table's
+    /// `VirtualView` renders the rows into the box the layout really gives
+    /// it, so an app has no number to compute.
     pub viewport_width: f32,
     /// See `viewport_width`.
     pub viewport_height: f32,
-    /// A row's height in px.
+    /// A row's least height in px (the text size may make it taller: `text_scale`).
     pub row_height: f32,
-    /// The header's height in px.
+    /// The header's least height in px (0: no header).
     pub header_height: f32,
     /// The cells' font size in px.
     pub font_size: f32,
+    /// The system's text size as the factor the user set (1.0: the sizes as
+    /// they are written). The engine makes the TEXT that much bigger (the
+    /// font size above is a px size) but never a box written in px, so the
+    /// table's own boxes that hold text follow it: a row, the header and
+    /// the filter row are at least as high as one line of the text (the
+    /// heights above are their MINIMUM), the columns are this many times as
+    /// wide, the editor's caret as high as the text. The table has no
+    /// window to ask: the app passes what its layout callback reads
+    /// (`LayoutCallbackInfo::get_accessibility_preferences`).
+    pub text_scale: f32,
     /// How many rows the app has.
     pub row_count: u32,
     /// The columns frozen at the left (always shown, never scrolled).
@@ -1747,6 +1770,7 @@ impl DataTable {
             row_height: 26.0,
             header_height: 30.0,
             font_size: DEFAULT_FONT_PX,
+            text_scale: 1.0,
             row_count,
             frozen_columns: 0,
             theme: None.into(),
@@ -1907,7 +1931,8 @@ impl DataTable {
         self
     }
 
-    /// The px the table fills.
+    /// The px the table fills until its `VirtualView` knows the box the layout gives it (a hint:
+    /// see `viewport_width`).
     pub const fn set_viewport(&mut self, width: f32, height: f32) {
         self.viewport_width = width;
         self.viewport_height = height;
@@ -1920,7 +1945,8 @@ impl DataTable {
         self
     }
 
-    /// A row's height in px.
+    /// A row's least height in px (the filter row is as high; a larger text
+    /// size - `set_text_scale` - makes a row as high as its line needs).
     pub const fn set_row_height(&mut self, px: f32) {
         self.row_height = px;
     }
@@ -1941,6 +1967,20 @@ impl DataTable {
     #[must_use]
     pub const fn with_font_size(mut self, px: f32) -> Self {
         self.set_font_size(px);
+        self
+    }
+
+    /// The system's text size factor the table's boxes follow (1.0: the
+    /// sizes as set). A factor outside the engine's range is capped, one
+    /// that is not a number is 1.0.
+    pub const fn set_text_scale(&mut self, scale: f32) {
+        self.text_scale = scale;
+    }
+
+    /// Builder method for `set_text_scale`.
+    #[must_use]
+    pub const fn with_text_scale(mut self, scale: f32) -> Self {
+        self.set_text_scale(scale);
         self
     }
 
@@ -2087,6 +2127,54 @@ pub(crate) const DEFAULT_COLUMN_PX: f32 = 100.0;
 /// The narrowest a drag leaves a column, px.
 pub(crate) const MIN_COLUMN_PX: f32 = 24.0;
 
+/// The factor the table's own boxes that hold text are scaled by: the app's
+/// `text_scale` as the engine takes a text scale (finite, within its range;
+/// a value that is not a number is no scale).
+pub(crate) fn scale_of(t: &DataTable) -> f32 {
+    azul_css::accessibility::clamp_text_scale(t.text_scale).map_or(1.0, |(scale, _)| scale)
+}
+
+/// A column's width when nothing says otherwise: [`DEFAULT_COLUMN_PX`] of the text size.
+pub(crate) fn default_column_px(t: &DataTable) -> f32 {
+    DEFAULT_COLUMN_PX * scale_of(t)
+}
+
+/// A line of text in a row is at most this many times the font size high.
+pub(crate) const TEXT_LINE_EM: f32 = 1.4;
+/// What a row keeps above and below its line of text together, px.
+pub(crate) const TEXT_BOX_PAD_PX: f32 = 4.0;
+
+/// The cells' font size in px, as the table is built with it.
+pub(crate) const fn font_px(t: &DataTable) -> f32 {
+    if t.font_size.is_finite() && t.font_size > 0.0 {
+        t.font_size
+    } else {
+        DEFAULT_FONT_PX
+    }
+}
+
+/// The least a box that holds ONE line of the table's text is high under the text size: the line (the
+/// font size the engine lays the text out in - the px size times the scale - and its line height) and
+/// a little air above and below, whole px.
+pub(crate) fn text_box_px(t: &DataTable) -> f32 {
+    (font_px(t) * scale_of(t) * TEXT_LINE_EM + TEXT_BOX_PAD_PX).ceil()
+}
+
+/// A row's height under the text size: what the setter says, and never less than its text needs
+/// (a MINIMUM height: a phone's 48 px touch row stays 48 px until the text outgrows it).
+pub(crate) fn row_px(t: &DataTable) -> f32 {
+    t.row_height.max(1.0).max(text_box_px(t))
+}
+
+/// The header's height under the text size, by the same rule (a header of height 0 is no header).
+pub(crate) fn header_px(t: &DataTable) -> f32 {
+    if t.header_height <= 0.0 {
+        0.0
+    } else {
+        t.header_height.max(text_box_px(t))
+    }
+}
+
 /// One scroll bar: its track (px from the table's top-left) and its thumb
 /// along it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2158,7 +2246,7 @@ pub(crate) fn column_sizes(t: &DataTable) -> Vec<CellGridSize> {
         .as_slice()
         .iter()
         .enumerate()
-        .map(|(i, c)| CellGridSize::create(u32::try_from(i).unwrap_or(u32::MAX), c.width))
+        .map(|(i, c)| CellGridSize::create(u32::try_from(i).unwrap_or(u32::MAX), c.width * scale_of(t)))
         .collect();
     sizes.extend(t.view.widths.as_slice().iter().copied());
     if t.view.drag.kind == DataTableDragKind::ResizeColumn {
@@ -2190,14 +2278,15 @@ pub(crate) fn thumb(len: f32, page: f32, total: f32, at: u32, max: u32) -> (f32,
 pub(crate) fn geometry(t: &DataTable) -> Geometry {
     let width = t.viewport_width.max(0.0);
     let height = t.viewport_height.max(0.0);
-    let header_height = t.header_height.max(0.0);
-    let row_h = t.row_height.max(1.0);
+    let header_height = header_px(t);
+    let row_h = row_px(t);
+    let default_column = default_column_px(t);
     let filter_height = if t.show_filter_row { row_h } else { 0.0 };
     let body_top = header_height + filter_height;
     let shown = t.view.shown_count(t.row_count);
     let sizes = column_sizes(t);
     let ncols = u32::try_from(t.columns.len()).unwrap_or(u32::MAX);
-    let total_width: f32 = (0..ncols).map(|i| size_at(&sizes, i, DEFAULT_COLUMN_PX)).sum();
+    let total_width: f32 = (0..ncols).map(|i| size_at(&sizes, i, default_column)).sum();
 
     // The bars take room from each other: decide the vertical one, then the
     // horizontal one, then the vertical one again in what is left.
@@ -2219,13 +2308,13 @@ pub(crate) fn geometry(t: &DataTable) -> Geometry {
     // Columns: the frozen ones, then whole columns from `left`; the last
     // `left` is the first column of the widest tail that still fits.
     let frozen = t.frozen_columns.min(ncols);
-    let frozen_width: f32 = (0..frozen).map(|i| size_at(&sizes, i, DEFAULT_COLUMN_PX)).sum::<f32>()
+    let frozen_width: f32 = (0..frozen).map(|i| size_at(&sizes, i, default_column)).sum::<f32>()
         + if frozen > 0 { FREEZE_LINE_PX } else { 0.0 };
     let room = (body_width - frozen_width).max(0.0);
     let mut first_of_tail = ncols;
     let mut tail = 0.0;
     while first_of_tail > frozen {
-        let w = size_at(&sizes, first_of_tail - 1, DEFAULT_COLUMN_PX);
+        let w = size_at(&sizes, first_of_tail - 1, default_column);
         if tail + w > room {
             break;
         }
@@ -2235,7 +2324,7 @@ pub(crate) fn geometry(t: &DataTable) -> Geometry {
     let max_left = first_of_tail.max(frozen).min(ncols.saturating_sub(1).max(frozen));
     let left = t.view.left_column.max(frozen).min(max_left);
     let (columns, frozen_columns, page_columns) =
-        axis_bands(ncols, frozen, left, &sizes, DEFAULT_COLUMN_PX, 1.0, 0.0, body_width);
+        axis_bands(ncols, frozen, left, &sizes, default_column, 1.0, 0.0, body_width);
 
     let vbar = has_vbar.then(|| {
         let len = body_bottom - body_top;
@@ -2369,11 +2458,11 @@ pub(crate) fn filter_rect(geo: &Geometry, column: u32) -> Option<(f32, f32, f32,
 use azul_css::{
     css::CssPropertyValue,
     props::{
-        basic::{length::FloatValue, StyleFontSize},
+        basic::{length::FloatValue, pixel::PixelValue, StyleFontSize},
         layout::{
             LayoutAlignItems, LayoutBoxSizing, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
             LayoutFlexShrink, LayoutJustifyContent, LayoutMinHeight, LayoutMinWidth, LayoutOverflow,
-            LayoutPaddingLeft, LayoutPaddingRight, LayoutPosition,
+            LayoutPaddingLeft, LayoutPaddingRight, LayoutPosition, LayoutWidth,
         },
         property::CssProperty,
         style::{StyleCursor, StyleUserSelect, StyleWhiteSpace},
@@ -2404,6 +2493,8 @@ pub(crate) const TRACK_CLASS_NAME: &str = "__azul-native-data-table-track";
 pub(crate) const THUMB_CLASS_NAME: &str = "__azul-native-data-table-thumb";
 /// "Sorting ..." / "No rows ..." over the rows.
 pub(crate) const NOTICE_CLASS_NAME: &str = "__azul-native-data-table-notice";
+/// The root of the rows the table's `VirtualView` renders.
+pub(crate) const ROWS_CLASS_NAME: &str = "__azul-native-data-table-rows";
 
 static TABLE_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(TABLE_CLASS_NAME))];
 static ROW_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(ROW_CLASS_NAME))];
@@ -2417,6 +2508,7 @@ static CARET_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(CARET_CLASS_
 static TRACK_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(TRACK_CLASS_NAME))];
 static THUMB_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(THUMB_CLASS_NAME))];
 static NOTICE_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(NOTICE_CLASS_NAME))];
+static ROWS_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(ROWS_CLASS_NAME))];
 
 /// What a theme decides about a table: the SKIN of each part, laid over
 /// the part's base (the structure, the same in every theme) by [`build`].
@@ -2471,6 +2563,27 @@ pub(crate) static DATA_TABLE_BASE: &[CssPropertyWithConditions] = &[
     simple(CssProperty::const_position(LayoutPosition::Relative)),
     simple(CssProperty::const_cursor(StyleCursor::Default)),
     simple(CssProperty::user_select(StyleUserSelect::None)),
+];
+
+/// The table node's `VirtualView`, the box the rows are rendered into: all of the table, a flex
+/// item of the table's column. The LAYOUT decides how large it is - the room the chrome around
+/// the table leaves, at any text size - and the rows built are the ones that fit it.
+pub(crate) static DATA_TABLE_VIEW_BASE: &[CssPropertyWithConditions] = &[
+    simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(1))),
+    simple(CssProperty::const_min_height(LayoutMinHeight::const_px(0))),
+    simple(CssProperty::const_min_width(LayoutMinWidth::const_px(0))),
+    simple(CssProperty::const_width(LayoutWidth::Px(PixelValue::const_percent(100)))),
+];
+
+/// The root of the rows, the `VirtualView`'s DOM: a column of the header, the filter row and the
+/// rows at the box's own size (set per render), clipped, the containing block of the overlays
+/// (the cursor, the editor, the notice, the scroll bars).
+pub(crate) static DATA_TABLE_ROWS_BASE: &[CssPropertyWithConditions] = &[
+    simple(CssProperty::const_display(LayoutDisplay::Flex)),
+    simple(CssProperty::const_flex_direction(LayoutFlexDirection::Column)),
+    simple(CssProperty::const_overflow_x(LayoutOverflow::Hidden)),
+    simple(CssProperty::const_overflow_y(LayoutOverflow::Hidden)),
+    simple(CssProperty::const_position(LayoutPosition::Relative)),
 ];
 
 /// A row: the cells side by side, never shrinking, its hairline inside its
@@ -2576,15 +2689,19 @@ pub(crate) struct DataTableResolved {
     pub geo: Geometry,
     /// `rows[i]` for `geo.rows[i]`.
     pub rows: Vec<ResolvedRow>,
+    /// The table node's shared data ([`TableShared`]), which the handlers of a ROW read: the rows are the DOM of the table's
+    /// `VirtualView`, so the table node is no parent of a row, and a row that drags out carries the table's state itself. `None` for
+    /// rows built outside a `VirtualView` (the handlers of the table node need none).
+    pub shared: Option<RefAny>,
 }
 
-/// Lays the table out and asks the data callback for the cells in view.
-/// A table of at most [`DATA_TABLE_SYNC_ROWS`] rows whose order waits -
+/// The table as it is laid out now, and where its rows and columns sit: a table of at most
+/// [`DATA_TABLE_SYNC_ROWS`] rows whose order waits -
 /// the app changed the sort, the filters or its rows itself
 /// ([`DataTableView::invalidate_order`]) - is ordered first, as its handlers
 /// order it: it never shows an order made of other rows. (The next event
-/// hands the app that view.)
-pub(crate) fn resolve(mut table: DataTable) -> DataTableResolved {
+/// hands the app that view.) The view's `top` and `left_column` are kept in range.
+pub(crate) fn shaped(mut table: DataTable) -> (DataTable, Geometry) {
     if table.view.is_sorting() && table.row_count <= DATA_TABLE_SYNC_ROWS {
         let view = core::mem::take(&mut table.view);
         table.view = order_at_once(&table, view);
@@ -2592,6 +2709,12 @@ pub(crate) fn resolve(mut table: DataTable) -> DataTableResolved {
     let geo = geometry(&table);
     table.view.top = geo.top;
     table.view.left_column = geo.left;
+    (table, geo)
+}
+
+/// Lays the table out ([`shaped`]) and asks the data callback for the cells in view.
+pub(crate) fn resolve(table: DataTable) -> DataTableResolved {
+    let (table, geo) = shaped(table);
     let rows = geo
         .rows
         .iter()
@@ -2608,30 +2731,143 @@ pub(crate) fn resolve(mut table: DataTable) -> DataTableResolved {
             ResolvedRow { row, cells }
         })
         .collect();
-    DataTableResolved { table, geo, rows }
+    DataTableResolved {
+        table,
+        geo,
+        rows,
+        shared: None,
+    }
 }
 
 impl DataTable {
-    /// Builds the virtualized data table DOM, querying row/cell callbacks once per visible row.
+    /// Builds the table's node: one focus stop with the keys, the pointer and the accessibility
+    /// of a grid, holding a `VirtualView` that renders the rows in view - the header, the filter
+    /// row and the rows, queried once per visible row - into the box the LAYOUT gives the node
+    /// (the room the chrome around it leaves, at any text size). `with_viewport` is a hint for
+    /// the builds that have no layout (a headless test), not a size the app has to know.
     ///
     /// # Returns
     ///
     /// Resulting `Dom` value from `DataTable::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
-        use crate::widgets::themes::UiTheme;
-        let theme = self.theme.into_option();
-        let resolved = resolve(self);
-        match theme {
-            Some(UiTheme::Flora) => crate::widgets::themes::flora::data_table(resolved),
-            Some(UiTheme::Flat) => crate::widgets::themes::flat::data_table(resolved),
-            None => crate::widgets::themes::theme_blocks::follow_app_theme(
-                resolved,
-                crate::widgets::themes::flat::data_table,
-                crate::widgets::themes::flora::data_table,
-            ),
-        }
+        // The rows are built when the VirtualView renders them, under the app theme this node is
+        // built under (a render after a scroll runs outside of a window pass).
+        let theme = azul_core::app_theme::current_theme();
+        let look = look_of(self.theme);
+        let (table, geo) = shaped(self);
+        shell(table, geo, &look, theme)
     }
+}
+
+/// The look of the theme the table is built for: the pinned one, or the app theme's.
+fn look_of(theme: crate::widgets::themes::OptionUiTheme) -> DataTableLook {
+    use crate::widgets::themes::{flat, flora, UiTheme};
+    match theme.into_option().unwrap_or_else(UiTheme::current) {
+        UiTheme::Flora => flora::data_table_look(),
+        UiTheme::Flat => flat::data_table_look(),
+    }
+}
+
+/// The rows of `resolved` in the table's look: the theme it is pinned to, or the app theme's, as
+/// the table node is built ([`DataTable::dom`]). The DOM of the table's `VirtualView`.
+pub(crate) fn content_dom(resolved: DataTableResolved) -> Dom {
+    use crate::widgets::themes::UiTheme;
+    match resolved.table.theme.into_option() {
+        Some(UiTheme::Flora) => crate::widgets::themes::flora::data_table(resolved),
+        Some(UiTheme::Flat) => crate::widgets::themes::flat::data_table(resolved),
+        None => crate::widgets::themes::theme_blocks::follow_app_theme(
+            resolved,
+            crate::widgets::themes::flat::data_table,
+            crate::widgets::themes::flora::data_table,
+        ),
+    }
+}
+
+/// The table node: ONE focus stop (its value says where the cursor is) that hears the keys and
+/// the pointer, and holds the `VirtualView` the rows are rendered into.
+fn shell(table: DataTable, geo: Geometry, look: &DataTableLook, theme: AzString) -> Dom {
+    use azul_core::a11y::{AccessibilityInfo, AccessibilityRole, AccessibilityState, AccessibilityStateVec};
+
+    let part = |base: &[CssPropertyWithConditions], skin: &[CssPropertyWithConditions]| {
+        super::themes::decl::on_base(base, skin)
+    };
+    let mut classes: Vec<IdOrClass> = TABLE_CLASS.to_vec();
+    if let Some(marker) = look.marker {
+        classes.push(Class(AzString::from_const_str(marker)));
+    }
+    let mut table_props = part(DATA_TABLE_BASE, &look.table);
+    table_props.push(simple(CssProperty::const_font_size(StyleFontSize::px(table.font_size))));
+    let mut states = alloc::vec![AccessibilityState::Multiselectable];
+    if table.view.is_sorting() {
+        states.push(AccessibilityState::Busy);
+    }
+    let a11y = AccessibilityInfo {
+        accessibility_value: Some(AzString::from(cursor_value(&table, geo.shown))).into(),
+        states: AccessibilityStateVec::from_vec(states),
+        ..AccessibilityInfo::named(table.accessibility_name.clone(), AccessibilityRole::Grid)
+    };
+    let id = table.id.clone();
+    let shared = RefAny::new(TableShared { table, geo, theme });
+    Dom::create_div()
+        .with_ids_and_classes(IdOrClassVec::from_vec(classes))
+        .with_id(id.clone())
+        .with_marker(azul_css::OptionString::Some(id))
+        .with_dataset(azul_core::refany::OptionRefAny::Some(shared.clone()))
+        .with_css_props(CssPropertyWithConditionsVec::from_vec(table_props))
+        .with_tab_index(azul_core::dom::TabIndex::Auto)
+        .with_accessibility_info(a11y)
+        .with_callbacks(table_callbacks(&shared).into())
+        .with_child(
+            Dom::create_virtual_view(shared, VirtualViewCallback::create(render_rows)).with_css_props(
+                CssPropertyWithConditionsVec::from_const_slice(DATA_TABLE_VIEW_BASE),
+            ),
+        )
+}
+
+/// The table's `VirtualView`: the header, the filter row and the rows that fit the box it really
+/// has, from the view the handlers keep in the shared data - rendered with every build of the
+/// window. The box is the LAYOUT's: the app's `with_viewport` is only the hint the handlers
+/// start from; the rows built, the scroll bars and the last page follow what the chrome around
+/// the table leaves.
+extern "C" fn render_rows(mut data: RefAny, info: VirtualViewCallbackInfo) -> VirtualViewReturn {
+    let size = info.get_bounds().get_logical_size();
+    let Some((mut table, theme)) = data
+        .downcast_ref::<TableShared>()
+        .map(|s| (s.table.clone(), s.theme.clone()))
+    else {
+        let rect = LogicalRect::new(LogicalPosition::zero(), size);
+        return VirtualViewReturn::keep_current(rect, rect);
+    };
+    if size.width.is_finite() && size.width > 0.0 {
+        table.viewport_width = size.width;
+    }
+    if size.height.is_finite() && size.height > 0.0 {
+        table.viewport_height = size.height;
+    }
+    // What the view reports is the box the rows were built for: where the layout leaves an axis to
+    // the content (a table in a container with no height of its own) the box is the report of the
+    // pass before, so an unmeasured box reports the hint and the table keeps the size it was given.
+    let used = azul_core::geom::LogicalSize::new(table.viewport_width, table.viewport_height);
+    let rect = LogicalRect::new(LogicalPosition::zero(), used);
+    // The data callback runs with no borrow of the shared data held.
+    let mut resolved = resolve(table);
+    // A row that drags out reads the table's state from its own payload: the table node is no parent of a row.
+    resolved.shared = Some(data.clone());
+    let (geo, view) = (resolved.geo.clone(), resolved.table.view.clone());
+    let (width, height) = (resolved.table.viewport_width, resolved.table.viewport_height);
+    let dom = {
+        let _theme = azul_core::app_theme::ThemeScope::enter(theme);
+        content_dom(resolved)
+    };
+    // The handlers hit-test against the rows as they are drawn.
+    if let Some(mut s) = data.downcast_mut::<TableShared>() {
+        s.geo = geo;
+        s.table.view = view;
+        s.table.viewport_width = width;
+        s.table.viewport_height = height;
+    }
+    VirtualViewReturn::with_dom(dom, rect, rect)
 }
 
 impl From<DataTable> for Dom {
@@ -2708,8 +2944,8 @@ fn cursor_value(t: &DataTable, shown: u32) -> String {
     }
 }
 
-/// The table's DOM in `look`: table [header row, filter row?, rows ..,
-/// cursor?, editor?, notice?, scroll bars?].
+/// The rows' DOM in `look`, what the table's `VirtualView` renders: rows [header row, filter row?,
+/// rows .., cursor?, editor?, notice?, scroll bars?].
 #[allow(clippy::too_many_lines, clippy::cast_possible_truncation)]
 pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
     use azul_core::a11y::{AccessibilityInfo, AccessibilityRole, AccessibilityState, AccessibilityStateVec};
@@ -2717,7 +2953,12 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
     let part = |base: &[CssPropertyWithConditions], skin: &[CssPropertyWithConditions]| {
         super::themes::decl::on_base(base, skin)
     };
-    let DataTableResolved { table, geo, rows } = resolved;
+    let DataTableResolved {
+        table,
+        geo,
+        rows,
+        shared,
+    } = resolved;
     let rows_draggable = table.rows_draggable;
     let view = &table.view;
     let columns = table.columns.as_slice();
@@ -2926,13 +3167,17 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
             row_cells,
         );
         if rows_draggable && row.is_some() {
-            row_dom = row_dom
-                .with_attribute(azul_core::dom::AttributeType::Draggable(true))
-                .with_callback(
+            row_dom = row_dom.with_attribute(azul_core::dom::AttributeType::Draggable(true));
+            if let Some(shared) = &shared {
+                row_dom = row_dom.with_callback(
                     EventFilter::Hover(HoverEventFilter::DragStart),
-                    RefAny::new(RowDrag { position: band.index }),
+                    RefAny::new(RowDrag {
+                        position: band.index,
+                        shared: shared.clone(),
+                    }),
                     on_row_drag_start as usize,
                 );
+            }
         }
         children.push(row_dom);
     }
@@ -2964,7 +3209,7 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
         p.extend(place(x, y, w, h));
         let mut caret_props = look.caret.clone();
         caret_props.push(px_width(1.0));
-        caret_props.push(px_height((table.font_size + 2.0).max(8.0)));
+        caret_props.push(px_height((table.font_size * scale_of(&table) + 2.0).max(8.0)));
         children.push(
             Dom::create_div()
                 .with_ids_and_classes(IdOrClassVec::from_const_slice(EDITOR_CLASS))
@@ -3037,33 +3282,14 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
         children.push(bar(h, false, "Columns"));
     }
 
-    // The table: one focus stop; its value says where the cursor is.
-    let mut classes: Vec<IdOrClass> = TABLE_CLASS.to_vec();
-    if let Some(marker) = look.marker {
-        classes.push(Class(AzString::from_const_str(marker)));
-    }
-    let mut table_props = part(DATA_TABLE_BASE, &look.table);
-    table_props.push(simple(CssProperty::const_font_size(StyleFontSize::px(table.font_size))));
-    let mut states = alloc::vec![AccessibilityState::Multiselectable];
-    if view.is_sorting() {
-        states.push(AccessibilityState::Busy);
-    }
-    let a11y = AccessibilityInfo {
-        accessibility_value: Some(AzString::from(cursor_value(&table, geo.shown))).into(),
-        states: AccessibilityStateVec::from_vec(states),
-        ..AccessibilityInfo::named(table.accessibility_name.clone(), AccessibilityRole::Grid)
-    };
-    let id = table.id.clone();
-    let shared = RefAny::new(TableShared { table, geo });
+    // The rows' root, the DOM of the table's VirtualView: a column at the box the view really has
+    // (set per render), clipped, the containing block of the overlays.
+    let mut root = DATA_TABLE_ROWS_BASE.to_vec();
+    root.push(px_width(table.viewport_width));
+    root.push(px_height(table.viewport_height));
     Dom::create_div()
-        .with_ids_and_classes(IdOrClassVec::from_vec(classes))
-        .with_id(id.clone())
-        .with_marker(azul_css::OptionString::Some(id))
-        .with_dataset(azul_core::refany::OptionRefAny::Some(shared.clone()))
-        .with_css_props(CssPropertyWithConditionsVec::from_vec(table_props))
-        .with_tab_index(azul_core::dom::TabIndex::Auto)
-        .with_accessibility_info(a11y)
-        .with_callbacks(table_callbacks(&shared).into())
+        .with_ids_and_classes(IdOrClassVec::from_const_slice(ROWS_CLASS))
+        .with_css_props(CssPropertyWithConditionsVec::from_vec(root))
         .with_children(DomVec::from_vec(children))
 }
 
@@ -3078,6 +3304,8 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
 pub(crate) struct TableShared {
     pub table: DataTable,
     pub geo: Geometry,
+    /// The app theme the table node was built under: its `VirtualView` renders the rows under it.
+    pub theme: AzString,
 }
 
 /// A copy of the table and its geometry from a handler's payload.
@@ -3173,7 +3401,8 @@ pub(crate) fn reveal_column(t: &DataTable, view: &mut DataTableView, geo: &Geome
     }
     let sizes = column_sizes(t);
     let room = (geo.body_width - geo.frozen_width).max(0.0);
-    let span = |from: u32| -> f32 { (from..=column).map(|i| size_at(&sizes, i, DEFAULT_COLUMN_PX)).sum() };
+    let default_column = default_column_px(t);
+    let span = |from: u32| -> f32 { (from..=column).map(|i| size_at(&sizes, i, default_column)).sum() };
     let mut left = view.left_column.max(frozen);
     while left < column && span(left) > room {
         left += 1;
@@ -3725,7 +3954,7 @@ pub(crate) fn press(
             Some(e)
         }
         Hit::HeaderEdge(c) => {
-            let width = size_at(&column_sizes(t), c, DEFAULT_COLUMN_PX);
+            let width = size_at(&column_sizes(t), c, default_column_px(t));
             let mut next = view.clone();
             next.drag = DataTableDrag {
                 start_px: window_px.0,
@@ -3947,12 +4176,8 @@ pub(crate) fn fit_width(t: &DataTable, geo: &Geometry, column: u32) -> f32 {
         .chain(core::iter::once(header.chars().count()))
         .max()
         .unwrap_or(0);
-    let font = if t.font_size.is_finite() && t.font_size > 0.0 {
-        t.font_size
-    } else {
-        DEFAULT_FONT_PX
-    };
-    (widest as f32 * font * crate::widgets::cell_grid::SPILL_EM + 2.0 * CELL_PADDING_X as f32)
+    // the text is drawn `scale_of(t)` times as big, its padding is not
+    (widest as f32 * font_px(t) * scale_of(t) * crate::widgets::cell_grid::SPILL_EM + 2.0 * CELL_PADDING_X as f32)
         .max(MIN_COLUMN_PX)
 }
 
@@ -4078,6 +4303,12 @@ pub(crate) fn table_callbacks(shared: &RefAny) -> Vec<CoreCallbackData> {
             shared.clone(),
             on_table_right_up as usize
         ),
+        // a finger has no right button: a touch held on a row asks for the same menu
+        CoreCallbackData::create(
+            EventFilter::Hover(HoverEventFilter::LongPress),
+            shared.clone(),
+            on_table_long_press as usize
+        ),
     ]
 }
 
@@ -4096,21 +4327,27 @@ extern "C" fn on_table_right_up(mut data: RefAny, info: CallbackInfo) -> Update 
     deliver(&mut data, &t, info, event)
 }
 
-/// A row's drag payload: where it is shown.
+/// A long press (a finger held on a row): the same as a right click - the row under the finger
+/// joins the selection, then the app shows its menu (a phone's quick-action sheet).
+extern "C" fn on_table_long_press(data: RefAny, info: CallbackInfo) -> Update {
+    on_table_right_up(data, info)
+}
+
+/// A row's drag payload: where it is shown, and the table's shared data ([`TableShared`]) - the rows are the DOM of the table's
+/// `VirtualView`, so the table node is no parent of a row to read it from.
 struct RowDrag {
     position: u32,
+    shared: RefAny,
 }
 
 /// A drag out of a row: the selected rows go on the drag
 /// ([`DATA_TABLE_DRAG_MIME`]) and the app hears `DragStart` to add its own
-/// payload. The table's state is the table node's dataset (the row's
-/// parent).
+/// payload. The table's state is the shared data the row carries.
 extern "C" fn on_row_drag_start(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some(position) = data.downcast_ref::<RowDrag>().map(|d| d.position) else {
-        return Update::DoNothing;
-    };
-    let row_node = info.get_hit_node();
-    let Some(mut shared) = info.get_parent(row_node).and_then(|table| info.get_dataset(table)) else {
+    let Some((position, mut shared)) = data
+        .downcast_ref::<RowDrag>()
+        .map(|d| (d.position, d.shared.clone()))
+    else {
         return Update::DoNothing;
     };
     let Some((t, _)) = shared_of(&mut shared) else {
@@ -4418,7 +4655,7 @@ extern "C" fn on_table_wheel(mut data: RefAny, mut info: CallbackInfo) -> Update
         (delta.x, delta.y)
     };
     let (rows, columns) =
-        crate::widgets::cell_grid::take_wheel(dx, dy, t.row_height.max(1.0), DEFAULT_COLUMN_PX);
+        crate::widgets::cell_grid::take_wheel(dx, dy, row_px(&t), default_column_px(&t));
     if rows == 0 && columns == 0 {
         return Update::DoNothing;
     }

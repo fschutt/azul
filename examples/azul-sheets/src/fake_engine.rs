@@ -904,7 +904,7 @@ impl SheetEngine for FakeEngine {
     }
 
     fn show_grid_lines(&self, sheet: u32) -> bool {
-        self.sheet(sheet).map_or(true, |s| s.grid_lines)
+        self.sheet(sheet).is_none_or(|s| s.grid_lines)
     }
 
     fn set_show_grid_lines(&mut self, sheet: u32, show: bool) -> Result<(), EngineError> {

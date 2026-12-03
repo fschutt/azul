@@ -1,54 +1,55 @@
-//! The editor's views: the normal view (the slide rail, the slide canvas
-//! under the selection adorner, the notes, the format pane), the slide
-//! sorter, the outline and the notes page, the status bar - and the
-//! callbacks of their widgets.
+//! The editor's views: the slide canvas under the selection adorner, the column (or grid) of
+//! slide thumbnails beside it, the slide sorter, the outline and the notes page, the notes field,
+//! the status bar - and the callbacks of their widgets.
+
+use std::collections::HashMap;
 
 use azul::{
-    css::{EventFilter, FocusEventFilter},
-    dom::{DomId, VirtualKeyCode},
-    svg::{CssPath, CssPathSelector},
     callbacks::{
         ButtonOnClickCallbackType, CallbackInfo, NumberInputOnValueChangeCallbackType, RefAny,
-        SelectionAdornerOnEventCallbackType, StatusBarOnViewSelectCallbackType, TextAreaOnFocusLostCallbackType, TextAreaOnTextInputCallbackType,
-        TextInputOnFocusLostCallbackType, ThumbnailStripOnEventCallbackType, Update,
+        SelectionAdornerOnEventCallbackType, StatusBarOnViewSelectCallbackType, TextAreaOnFocusLostCallbackType,
+        TextAreaOnTextInputCallbackType, TextInputOnFocusLostCallbackType, ThumbnailStripOnEventCallbackType, Update,
     },
-    dom::Dom,
+    css::{EventFilter, FocusEventFilter},
+    dom::{Dom, DomId, VirtualKeyCode},
+    image::ImageRef,
     str::String as AzString,
+    svg::{CssPath, CssPathSelector},
     widgets::{
-        AdornerFrame, AdornerItem, Button, NumberInput, NumberInputState, OnTextInputReturn,
-        RichTextEditorState, SelectionAdorner, SelectionAdornerEvent, SelectionAdornerEventKind, SliderState,
-        StatusBar, StatusBarSegment, StatusBarView, StatusBarViewSwitcher, StatusBarZoom, TextArea, TextAreaState,
-        TextInput, TextInputState, TextInputValid, ThumbnailItem, ThumbnailStrip, ThumbnailStripEvent,
-        ThumbnailStripEventKind, ThumbnailStripLayout,
+        AdornerFrame, AdornerItem, Button, NumberInput, NumberInputState, OnTextInputReturn, RichTextEditorState,
+        SelectionAdorner, SelectionAdornerEvent, SelectionAdornerEventKind, SliderState, StatusBar, StatusBarSegment,
+        StatusBarView, StatusBarViewSwitcher, StatusBarZoom, TextArea, TextAreaState, TextInput, TextInputState,
+        TextInputValid, ThumbnailItem, ThumbnailStrip, ThumbnailStripEvent, ThumbnailStripEventKind,
+        ThumbnailStripLayout,
     },
 };
 
 use azul_appkit::l10n::{t, t_args, Arg};
 
 use crate::{
-    app::{command, AppState, Command, Play, TransitionFrom, View},
-    l10n::word,
-    s,
+    app::{command, AppState, Command, OpenDeck, Play, TransitionFrom, View},
     commands::{self, on_command},
     editor::Editor,
-    model::{Background, Deck, ElementKind, Frame, PlaceholderRole, Slide, TextBody},
-    render::{self, css_color, RenderOptions},
+    limits,
+    model::{Deck, ElementKind, Frame, PlaceholderRole, Slide, TextBody},
+    pane,
+    render::{self, RenderOptions},
+    s,
 };
-
-
 
 // ==== The slide rail and the sorter ====
 
 /// A slide's preview, `width` px wide.
-fn preview(deck: &Deck, slide: &Slide, width: f32, st: &AppState) -> Dom {
+fn preview(deck: &Deck, slide: &Slide, width: f32, media: &HashMap<String, ImageRef>) -> Dom {
     let scale = width / deck.size.width();
-    render::slide_dom(deck, slide, &RenderOptions::still(scale, &st.media))
+    render::slide_dom(deck, slide, &RenderOptions::still(scale, media))
 }
 
-/// The rail (a column) or the sorter (a grid) of the deck's slides.
+/// The thumbnails of the deck's slides, `width` px wide each: a column beside the slide on a
+/// desktop, a grid under it on a phone and in the slide sorter.
 #[must_use]
-pub fn strip(app: &RefAny, st: &AppState, ed: &Editor, layout: ThumbnailStripLayout) -> Dom {
-    let width = if layout == ThumbnailStripLayout::Grid { 220.0 } else { 150.0 };
+pub fn strip(app: &RefAny, d: &OpenDeck, layout: ThumbnailStripLayout, width: f32) -> Dom {
+    let ed = &d.editor;
     let height = width * ed.deck.size.height() / ed.deck.size.width();
     let mut items = Vec::with_capacity(ed.deck.slides.len());
     for (i, slide) in ed.deck.slides.iter().enumerate() {
@@ -65,7 +66,7 @@ pub fn strip(app: &RefAny, st: &AppState, ed: &Editor, layout: ThumbnailStripLay
         } else {
             ""
         };
-        let mut item = ThumbnailItem::create(preview(&ed.deck, slide, width, st), s(&format!("{}", i + 1)), s(&name))
+        let mut item = ThumbnailItem::create(preview(&ed.deck, slide, width, &d.media), s(&format!("{}", i + 1)), s(&name))
             .with_selected(ed.rail.contains(i as u64))
             .with_hidden(slide.hidden)
             .with_badge(s(badge));
@@ -93,7 +94,7 @@ pub extern "C" fn on_strip_event(mut data: RefAny, mut info: CallbackInfo, event
     let st = &mut *guard;
     commands::sync_editing(st, &mut info);
     let sorter = st.view == View::Sorter;
-    let Some(ed) = st.editor.as_mut() else {
+    let Some(ed) = st.open.get_mut(st.active).map(|d| &mut d.editor) else {
         return Update::DoNothing;
     };
     match event.kind {
@@ -107,9 +108,7 @@ pub extern "C" fn on_strip_event(mut data: RefAny, mut info: CallbackInfo, event
                 st.view = View::Normal;
                 println!("AZSHOW_VIEW {}", View::Normal.label());
             }
-            if let Some(ed) = st.editor.as_ref() {
-                println!("AZSHOW_SLIDE {}", ed.current + 1);
-            }
+            println!("AZSHOW_SLIDE {}", ed.current + 1);
         }
         ThumbnailStripEventKind::Move => {
             ed.move_slides(event.index, event.target);
@@ -132,9 +131,17 @@ const SLIDE_SHADOW: &str = "box-shadow: 0px 2px 8px rgba(0, 0, 0, 0.45); flex-sh
                             @media (prefers-color-scheme: dark) { box-shadow: 0px 2px 8px \
                             rgba(0, 0, 0, 0.55); } }";
 
+/// The canvas's box: the slide centred in a scroll box that takes the room the main view leaves it.
+const CANVAS_BASE: &str = "display: flex; flex-direction: column; align-items: center; justify-content: center; \
+                           flex-grow: 1; min-height: 0px; min-width: 0px; overflow: auto;";
+
+/// The canvas's ground: the desk the slide lies on.
+const CANVAS_GROUND: &str = "background: #8f8f8f; @theme(flora) { background: system:under-page-background; }";
+
 /// The slide under the selection adorner at `scale`, centred in a scroll box.
 #[must_use]
-pub fn canvas(app: &RefAny, st: &AppState, ed: &Editor, scale: f32) -> Dom {
+pub fn canvas(app: &RefAny, st: &AppState, d: &OpenDeck, scale: f32, phone: bool) -> Dom {
+    let ed = &d.editor;
     let deck = &ed.deck;
     let slide = ed.slide();
     let opts = RenderOptions {
@@ -144,7 +151,7 @@ pub fn canvas(app: &RefAny, st: &AppState, ed: &Editor, scale: f32) -> Dom {
         prompts: true,
         step: None,
         playing: None,
-        media: &st.media,
+        media: &d.media,
         hooks: Some(app),
         element_ids: false,
     };
@@ -183,13 +190,10 @@ pub fn canvas(app: &RefAny, st: &AppState, ed: &Editor, scale: f32) -> Dom {
     if let Some(i) = ed.editing.and_then(|id| slide.index_of(id)) {
         adorner = adorner.with_editing(i);
     }
+    let margin = if phone { pane::PHONE_CANVAS_MARGIN } else { pane::CANVAS_MARGIN };
     Dom::create_div()
         .with_id(crate::ids::CANVAS)
-        .with_css(
-            "display: flex; flex-direction: column; align-items: center; justify-content: center; \
-             flex-grow: 1; min-height: 0px; overflow: auto; padding: 24px; background: #8f8f8f; \
-             @theme(flora) { background: system:under-page-background; }",
-        )
+        .with_css(format!("{CANVAS_BASE} padding: {margin}px; {CANVAS_GROUND}"))
         .with_child(
             Dom::create_div()
                 .with_css(SLIDE_SHADOW)
@@ -271,7 +275,7 @@ pub extern "C" fn on_adorner_event(mut data: RefAny, mut info: CallbackInfo, eve
     if leaves_text {
         commands::sync_editing(st, &mut info);
     }
-    let Some(ed) = st.editor.as_mut() else {
+    let Some(ed) = st.open.get_mut(st.active).map(|d| &mut d.editor) else {
         return Update::DoNothing;
     };
     match event.kind {
@@ -334,7 +338,7 @@ pub extern "C" fn on_text_change(mut data: RefAny, _info: CallbackInfo, state: R
     let Some(mut guard) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
-    let Some(ed) = guard.editor.as_mut() else {
+    let Some(ed) = guard.editor_mut() else {
         return Update::DoNothing;
     };
     if let Some(body) = ed.edited_body_mut() {
@@ -402,7 +406,7 @@ extern "C" fn on_cell_text(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     if let Some(mut st) = app.downcast_mut::<AppState>() {
-        if let Some(ed) = st.editor.as_mut() {
+        if let Some(ed) = st.editor_mut() {
             if ed.set_cell(element, row, col, &text) {
                 println!("AZSHOW_CELL {element} {row} {col}");
             }
@@ -434,7 +438,7 @@ extern "C" fn on_cell_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
                 let Some(mut st) = app.downcast_mut::<AppState>() else {
                     return Update::DoNothing;
                 };
-                let Some(ed) = st.editor.as_mut() else {
+                let Some(ed) = st.editor_mut() else {
                     return Update::DoNothing;
                 };
                 let shape = match ed.slide().element(element).map(|e| &e.kind) {
@@ -496,7 +500,9 @@ pub fn next_cell(shape: &[usize], row: usize, col: usize, back: bool) -> Option<
 
 // ==== Notes ====
 
-fn notes_field(app: &RefAny, notes: &str) -> Dom {
+/// The field of the shown slide's speaker notes: in the pane, and on the notes page.
+#[must_use]
+pub fn notes_field(app: &RefAny, notes: &str) -> Dom {
     TextArea::create()
         .with_text(s(notes))
         .with_placeholder(s("azshow-notes-prompt"))
@@ -507,41 +513,33 @@ fn notes_field(app: &RefAny, notes: &str) -> Dom {
         .with_id(crate::ids::NOTES)
 }
 
+/// Typing in the notes: the slide's notes follow; a text over the cap is not taken (the field
+/// keeps what it had) and the status bar says why.
 extern "C" fn on_notes_input(mut data: RefAny, _info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
+    let text = state.get_text().to_string();
+    let too_long = limits::over(&text, limits::MAX_NOTES_CHARS).is_some();
     if let Some(mut st) = data.downcast_mut::<AppState>() {
-        if let Some(ed) = st.editor.as_mut() {
-            ed.set_notes(state.get_text().as_str());
+        if too_long {
+            st.message = t_args("azshow-notes-too-long", &[("count", Arg::from(limits::MAX_NOTES_CHARS))]);
+        } else if let Some(ed) = st.editor_mut() {
+            ed.set_notes(&text);
         }
     }
     OnTextInputReturn {
-        update: Update::DoNothing,
-        valid: TextInputValid::Yes,
+        update: if too_long { Update::RefreshDom } else { Update::DoNothing },
+        valid: if too_long { TextInputValid::No } else { TextInputValid::Yes },
     }
 }
 
 extern "C" fn on_notes_done(mut data: RefAny, _info: CallbackInfo, state: TextAreaState) -> Update {
+    let typed = state.get_text().to_string();
+    let text = limits::over(&typed, limits::MAX_NOTES_CHARS).unwrap_or(typed.as_str());
     if let Some(mut st) = data.downcast_mut::<AppState>() {
-        if let Some(ed) = st.editor.as_mut() {
-            ed.set_notes(state.get_text().as_str());
+        if let Some(ed) = st.editor_mut() {
+            ed.set_notes(text);
         }
     }
     Update::DoNothing
-}
-
-/// The normal view's document: the canvas over the notes.
-#[must_use]
-pub fn normal_document(app: &RefAny, st: &AppState, ed: &Editor, scale: f32) -> Dom {
-    let mut column = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-        .with_child(canvas(app, st, ed, scale));
-    if st.show_notes {
-        column.add_child(
-            Dom::create_div()
-                .with_css("display: flex; flex-direction: column; height: 110px; flex-shrink: 0; padding: 4px 8px;")
-                .with_child(notes_field(app, &ed.slide().notes)),
-        );
-    }
-    column
 }
 
 // ==== The outline ====
@@ -558,10 +556,11 @@ extern "C" fn on_outline_title(mut data: RefAny, _info: CallbackInfo, state: Tex
         Some(f) => (f.app.clone(), f.slide, f.role),
         None => return Update::DoNothing,
     };
-    let text = state.get_text();
+    let typed = state.get_text().to_string();
+    let text = limits::over(&typed, limits::MAX_OUTLINE_CHARS).unwrap_or(typed.as_str());
     if let Some(mut st) = app.downcast_mut::<AppState>() {
-        if let Some(ed) = st.editor.as_mut() {
-            ed.set_placeholder_text(slide, role, text.as_str());
+        if let Some(ed) = st.editor_mut() {
+            ed.set_placeholder_text(slide, role, text);
         }
     }
     Update::RefreshDom
@@ -572,10 +571,11 @@ extern "C" fn on_outline_body(mut data: RefAny, _info: CallbackInfo, state: Text
         Some(f) => (f.app.clone(), f.slide, f.role),
         None => return Update::DoNothing,
     };
-    let text = state.get_text().to_string();
+    let typed = state.get_text().to_string();
+    let text = limits::over(&typed, limits::MAX_OUTLINE_CHARS).unwrap_or(typed.as_str());
     if let Some(mut st) = app.downcast_mut::<AppState>() {
-        if let Some(ed) = st.editor.as_mut() {
-            ed.set_placeholder_text(slide, role, &text);
+        if let Some(ed) = st.editor_mut() {
+            ed.set_placeholder_text(slide, role, text);
         }
     }
     Update::RefreshDom
@@ -637,21 +637,25 @@ pub fn outline(app: &RefAny, ed: &Editor) -> Dom {
 
 // ==== The notes page ====
 
-/// The notes page: every slide over its notes, the current one first.
+/// The column of the notes pages on the desk.
+const NOTES_PAGES_BASE: &str = "display: flex; flex-direction: column; align-items: center; flex-grow: 1; \
+                                min-width: 0px; min-height: 0px; overflow-y: auto; padding: 24px;";
+
+/// The notes page: every slide over its notes, the current one first. The pages are as wide as
+/// the room (`room_width`, px) lets them be, up to 640 px.
 #[must_use]
-pub fn notes_page(app: &RefAny, st: &AppState, ed: &Editor) -> Dom {
-    let mut pages = Dom::create_div().with_css(
-        "display: flex; flex-direction: column; align-items: center; flex-grow: 1; overflow-y: auto; \
-         padding: 24px; background: #8f8f8f; @theme(flora) { background: \
-         system:under-page-background; }",
-    );
-    let width = 640.0;
+pub fn notes_page(app: &RefAny, d: &OpenDeck, room_width: f32) -> Dom {
+    let ed = &d.editor;
+    let mut pages = Dom::create_div()
+        .with_css(format!("{NOTES_PAGES_BASE} {CANVAS_GROUND}"))
+        .with_id(crate::ids::NOTES_PAGE);
+    let width = room_width.clamp(240.0, 640.0);
     for (i, slide) in ed.deck.slides.iter().enumerate() {
         let notes = if i == ed.current {
             notes_field(app, &slide.notes)
         } else {
             Dom::create_p_with_text(if slide.notes.is_empty() { s("azshow-no-notes") } else { AzString::from(slide.notes.as_str()) })
-                .with_css("margin: 0px; font-size: 14px; color: #262626;")
+                .with_css("margin: 0px; font-size: 0.875rem; color: #262626;")
         };
         pages.add_child(
             Dom::create_div()
@@ -659,7 +663,7 @@ pub fn notes_page(app: &RefAny, st: &AppState, ed: &Editor) -> Dom {
                     "display: flex; flex-direction: column; width: {width:.0}px; background: #ffffff; \
                      padding: 24px; margin: 0px 0px 24px 0px; flex-shrink: 0;"
                 ))
-                .with_child(preview(&ed.deck, slide, width - 48.0, st))
+                .with_child(preview(&ed.deck, slide, width - 48.0, &d.media))
                 .with_child(Dom::create_div().with_css("height: 16px;"))
                 .with_child(notes),
         );
@@ -667,7 +671,7 @@ pub fn notes_page(app: &RefAny, st: &AppState, ed: &Editor) -> Dom {
     pages
 }
 
-// ==== The format pane ====
+// ==== Size and position ====
 
 /// What a size field sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -692,14 +696,14 @@ extern "C" fn on_frame_field(mut data: RefAny, _info: CallbackInfo, state: Numbe
     let Some(mut st) = app.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
-    let Some(ed) = st.editor.as_mut() else {
+    let Some(ed) = st.editor_mut() else {
         return Update::DoNothing;
     };
     let Some(&i) = ed.selected_indices().first() else {
         return Update::DoNothing;
     };
     let mut f = ed.slide().elements[i].frame;
-    let v = state.number;
+    let v = limits::frame_value(state.number);
     match field {
         FrameField::X => f.x = v,
         FrameField::Y => f.y = v,
@@ -713,8 +717,8 @@ extern "C" fn on_frame_field(mut data: RefAny, _info: CallbackInfo, state: Numbe
 
 fn frame_field(app: &RefAny, label: &str, field: FrameField, value: f32) -> Dom {
     Dom::create_div()
-        .with_css("display: flex; flex-direction: row; align-items: center; margin: 0px 0px 4px 0px;")
-        .with_child(Dom::create_p_with_text(s(label)).with_css("margin: 0px 8px 0px 0px; width: 70px; font-size: 12px;"))
+        .with_css("display: flex; flex-direction: row; align-items: center; margin: 0px 8px 4px 0px;")
+        .with_child(Dom::create_p_with_text(s(label)).with_css("margin: 0px 6px 0px 0px; min-width: 2.5rem; font-size: 0.75rem;"))
         .with_child(
             NumberInput::create(value.round())
                 .with_accessibility_name(s(label))
@@ -729,121 +733,30 @@ fn frame_field(app: &RefAny, label: &str, field: FrameField, value: f32) -> Dom 
         )
 }
 
-/// A pane's section title: bold in flat; flora's label under flora (capitals in the label ink).
-fn section_title(text: &str) -> Dom {
-    Dom::create_p_with_text(s(text)).with_css(
-        "margin: 12px 0px 6px 0px; font-size: 13px; font-weight: bold; @theme(flora) { \
-         font-size: 11px; text-transform: uppercase; letter-spacing: 0.12em; color: \
-         system:secondary-text; }",
-    )
-}
-
-fn swatch(app: &RefAny, label: &str, cmd: Command) -> Dom {
-    Button::create(s(label))
-        .with_on_click(command(app, cmd), on_command as ButtonOnClickCallbackType)
-        .dom()
-        .with_css("margin: 0px 4px 4px 0px;")
-}
-
-/// The format pane: the selection's size and position, fill and builds,
-/// or the slide's ground and transition.
+/// The ribbon's Size & Position item: the first selected object's X, Y, rotation, width and
+/// height as fields (two rows of them). `None` while nothing is selected.
 #[must_use]
-pub fn format_pane(app: &RefAny, ed: &Editor) -> Dom {
-    let c = &ed.deck.theme.colors;
-    let mut pane = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; padding: 8px 12px; overflow-y: auto; font-size: 12px;");
-    let selected = ed.selected_indices();
-    if let Some(&i) = selected.first() {
-        let e = &ed.slide().elements[i];
-        pane.add_child(section_title(&t_args("azshow-format-of", &[("name", Arg::from(e.name()))])));
-        pane.add_child(section_title("azshow-size-position"));
-        pane.add_child(frame_field(app, "X", FrameField::X, e.frame.x));
-        pane.add_child(frame_field(app, "Y", FrameField::Y, e.frame.y));
-        pane.add_child(frame_field(app, "azshow-width", FrameField::W, e.frame.w));
-        pane.add_child(frame_field(app, "azshow-height", FrameField::H, e.frame.h));
-        pane.add_child(frame_field(app, "azshow-rotation", FrameField::Rotation, e.frame.rotation));
-        if matches!(e.kind, ElementKind::Shape { .. }) {
-            pane.add_child(section_title("azshow-fill"));
-            pane.add_child(
-                Dom::create_div()
-                    .with_css("display: flex; flex-direction: row; flex-wrap: wrap;")
-                    .with_child(swatch(app, "azshow-accent", Command::Fill(Some(c.accent))))
-                    .with_child(swatch(app, "azshow-accent-2", Command::Fill(Some(c.accent2))))
-                    .with_child(swatch(app, "azshow-accent-3", Command::Fill(Some(c.accent3))))
-                    .with_child(swatch(app, "azshow-none", Command::Fill(None))),
-            );
-        }
-        if let Some(body) = e.body() {
-            pane.add_child(section_title("azshow-text"));
-            pane.add_child(
-                Dom::create_div()
-                    .with_css("display: flex; flex-direction: row; align-items: center;")
-                    .with_child(swatch(app, "A-", Command::Grow(-1)))
-                    .with_child(Dom::create_p_with_text(format!("{:.0}", body.size)).with_css("margin: 0px 8px;"))
-                    .with_child(swatch(app, "A+", Command::Grow(1))),
-            );
-        }
-        if selected.len() > 1 {
-            pane.add_child(
-                Dom::create_p_with_text(t_args("azshow-objects-selected", &[("count", Arg::from(selected.len()))]))
-                    .with_css("margin: 8px 0px;"),
-            );
-        }
-    } else {
-        let slide = ed.slide();
-        pane.add_child(section_title("azshow-format-background"));
-        pane.add_child(
-            Dom::create_div()
-                .with_css("display: flex; flex-direction: row; flex-wrap: wrap;")
-                .with_child(swatch(app, "azshow-ground-theme", Command::Background(None, false)))
-                .with_child(swatch(app, "azshow-ground-soft", Command::Background(Some(Background::Solid { color: c.accent3 }), false)))
-                .with_child(swatch(
-                    app,
-                    "azshow-gradient",
-                    Command::Background(Some(Background::Gradient { from: c.accent, to: c.title }), false),
-                )),
-        );
-        pane.add_child(section_title("azshow-transition"));
-        pane.add_child(
-            Dom::create_p_with_text(format!(
-                "{}, {:.2} s",
-                word("transition", slide.transition.kind.label()),
-                slide.transition.duration_ms as f32 / 1000.0
-            ))
-            .with_css("margin: 0px;"),
-        );
-    }
-    // The animation pane: the slide's builds in click order.
-    let slide = ed.slide();
-    let steps = slide.build_steps();
-    pane.add_child(section_title("azshow-animation-pane"));
-    if steps.is_empty() {
-        pane.add_child(Dom::create_p_with_text(s("azshow-no-animations")).with_css("margin: 0px;"));
-    }
-    for (n, step) in steps.iter().enumerate() {
-        for id in step {
-            if let Some(e) = slide.element(*id) {
-                let effect = e.animation.map_or_else(String::new, |a| word("effect", a.effect.label()));
-                let selected = ed.selection.contains(*id);
-                pane.add_child(Dom::create_p_with_text(format!("{}  {effect}  {}", n + 1, e.name())).with_css(format!(
-                    "margin: 0px 0px 2px 0px; padding: 2px 4px; {}",
-                    // The pane is chrome: under flora a selected step lies on the theme's
-                    // selection, not in the deck's colours.
-                    if selected {
-                        format!(
-                            "background: {}; color: {}; @theme(flora) {{ background: \
-                             system:selection-background; color: system:selection-text; }}",
-                            css_color(c.accent),
-                            css_color(c.background)
-                        )
-                    } else {
-                        String::new()
-                    }
-                )));
-            }
-        }
-    }
-    pane
+pub fn size_position(app: &RefAny, ed: &Editor) -> Option<Dom> {
+    let &i = ed.selected_indices().first()?;
+    let e = ed.slide().elements.get(i)?;
+    let row = |fields: Vec<Dom>| {
+        Dom::create_div()
+            .with_css("display: flex; flex-direction: row; align-items: center;")
+            .with_children(fields)
+    };
+    Some(
+        Dom::create_div()
+            .with_css("display: flex; flex-direction: column; justify-content: center; padding: 0px 8px;")
+            .with_child(row(vec![
+                frame_field(app, "X", FrameField::X, e.frame.x),
+                frame_field(app, "Y", FrameField::Y, e.frame.y),
+                frame_field(app, "azshow-rotation", FrameField::Rotation, e.frame.rotation),
+            ]))
+            .with_child(row(vec![
+                frame_field(app, "azshow-width", FrameField::W, e.frame.w),
+                frame_field(app, "azshow-height", FrameField::H, e.frame.h),
+            ])),
+    )
 }
 
 // ==== The status bar ====
@@ -857,31 +770,43 @@ extern "C" fn on_zoom_slider(mut data: RefAny, _info: CallbackInfo, slider: Slid
     let Some(mut st) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
-    st.zoom = Some(slider.value.round().clamp(crate::app::ZOOM_MIN, crate::app::ZOOM_MAX));
+    // a value that is no number leaves the zoom as it is
+    if slider.value.is_finite() {
+        st.zoom = Some(slider.value.round().clamp(crate::app::ZOOM_MIN, crate::app::ZOOM_MAX));
+    }
     Update::RefreshDom
 }
 
-/// The status bar: slide n of m, the language, the notes toggle, the
-/// message, the view buttons and the zoom.
+/// The status bar: slide n of m, the language, the notes toggle, the message, the view buttons
+/// and the zoom. A phone shows the slide, a write on its way and the message and nothing to
+/// press: the view keys, the notes toggle and the zoom's keys and slider are 20 px controls, none
+/// of them a finger's (the ribbon and the rail have the same things at a finger's size).
 #[must_use]
-pub fn status_bar(app: &RefAny, st: &AppState, zoom_percent: f32) -> Dom {
-    let (slide_label, count) = st
-        .editor
-        .as_ref()
-        .map_or((t("azshow-status-no-deck"), 0), |e| {
+pub fn status_bar(app: &RefAny, st: &AppState, zoom_percent: f32, phone: bool) -> Dom {
+    let slide_label = st.editor().map_or_else(
+        || t("azshow-status-no-deck"),
+        |e| {
             let n = [("n", Arg::from((e.current + 1).to_string())), ("count", Arg::from(e.deck.slides.len().to_string()))];
-            (t_args("azshow-status-slide", &n), e.deck.slides.len())
-        });
-    let _ = count;
-    let mut segments = vec![
-        StatusBarSegment::create(s(&slide_label)),
-        StatusBarSegment::create(s("azshow-status-language")),
-        StatusBarSegment::create(s(if st.show_notes { "azshow-status-notes" } else { "azshow-status-notes-hidden" }))
-            .with_icon(s("notes"))
-            .with_on_click(command(app, Command::ToggleNotes), on_command as ButtonOnClickCallbackType),
-    ];
+            t_args("azshow-status-slide", &n)
+        },
+    );
+    let mut segments = vec![StatusBarSegment::create(s(&slide_label))];
+    if !phone {
+        segments.push(StatusBarSegment::create(s("azshow-status-language")));
+        segments.push(
+            StatusBarSegment::create(s(if st.pane_holds_notes() { "azshow-status-notes" } else { "azshow-status-notes-hidden" }))
+                .with_icon(s("notes"))
+                .with_on_click(command(app, Command::ToggleNotes), on_command as ButtonOnClickCallbackType),
+        );
+    }
+    if st.is_saving() {
+        segments.push(StatusBarSegment::create(s("azshow-status-saving")).with_icon(s("cloud_upload")));
+    }
     if !st.message.is_empty() {
         segments.push(StatusBarSegment::create(s(&st.message)));
+    }
+    if phone {
+        return StatusBar::create(segments).dom();
     }
     let views: Vec<StatusBarView> = View::ALL.iter().map(|v| StatusBarView { icon: s(v.icon()) }).collect();
     // The slider spans the buttons' whole range: a fixed 10..190 window

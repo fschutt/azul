@@ -1,0 +1,5 @@
+Item,Amount,Note
+Rent,1250,"paid, on time"
+Food,412.3,
+Transport,120,
+Total,=SUM(B2:B4),
