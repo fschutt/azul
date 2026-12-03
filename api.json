@@ -1,8 +1,8 @@
 {
     "0.2.0": {
         "apiversion": 1,
-        "git": "b9ed0f5a3",
-        "date": "2026-11-28",
+        "git": "856aa42b4",
+        "date": "2026-12-03",
         "installation": {
             "tabOrder": [
                 "python",
