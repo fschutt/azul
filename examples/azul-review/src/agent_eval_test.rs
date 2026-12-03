@@ -1,17 +1,15 @@
 //! The table of what the agents must do: through the mock (the reference of what a program can know), the
-//! judge that reads a reply against its case, the table of pass rates, and - run by hand, each case
-//! several times because a model does not answer twice alike - the table through the real `claude -p`.
-
-use std::path::PathBuf;
+//! judge that reads a reply against its case, the table of pass rates, and what the real `claude -p`
+//! answered once, recorded, read back through the same judge.
 
 use super::*;
 use crate::{
-    agent_backend::{never_cancelled, run_task, Control, ManualClock, Request, WallClock},
-    agent_claude::{read_envelope, spec, ClaudeConfig},
+    agent_backend::{never_cancelled, run_task, Control, ManualClock, Request},
+    agent_claude::{read_envelope, ClaudeConfig},
     agent_export,
     agent_limits::{Limits, Notes},
     agent_mock::MockBackend,
-    agent_process::{self, Host},
+    agent_process,
     agent_review::{build_call, parse_body},
 };
 
@@ -440,69 +438,4 @@ fn the_real_cut_list_is_read_and_sound_for_the_session_it_was_made_for() {
     assert!(verdict.pass, "{}", verdict.why);
     let list = list.expect("reads");
     assert!(list.segments.len() >= 3 && !list.title.is_empty());
-}
-
-// ==== the real claude, run by hand ====
-
-fn env_or(name: &str, default: &str) -> String {
-    std::env::var(name)
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| default.to_string())
-}
-
-fn real_config(model: &str) -> ClaudeConfig {
-    let host = Host::new(
-        std::env::var("PATH").ok().as_deref(),
-        std::env::var("HOME").ok().as_deref(),
-    );
-    let program = agent_process::find_program("", "claude", &host, &agent_process::is_program)
-        .expect("claude is installed");
-    ClaudeConfig {
-        program,
-        model: model.to_string(),
-        timeout_secs: 180,
-        budget_cents: 30,
-        max_turns: 0,
-        effort: String::new(),
-        extra_args: Vec::new(),
-        key: None,
-        limits: Limits::default(),
-    }
-}
-
-/// What one call of the real program made of a call: the text it answered and its envelope.
-fn real_text(
-    config: &ClaudeConfig,
-    call: &crate::agent_backend::Call<'_>,
-) -> (Result<String, AgentError>, String) {
-    let spec = spec(config, call);
-    let mut clock = WallClock::new();
-    let cancel = || false;
-    let mut ctl = Control::new(&mut clock, &cancel);
-    match agent_process::run(&spec, &mut ctl) {
-        Ok(out) => {
-            let envelope = out.stdout_text();
-            (read_envelope(&out, config, &[]).map(|c| c.text), envelope)
-        }
-        Err(failure) => (
-            Err(failure.into_error("claude", Vec::new(), spec.timeout_ms)),
-            String::new(),
-        ),
-    }
-}
-
-/// The cases a run asks for: `AZREVIEW_EVAL_ONLY` is `important`, or names or the beginnings of names
-/// separated by commas (default: all).
-fn wanted(case: &Case) -> bool {
-    match env_or("AZREVIEW_EVAL_ONLY", "").as_str() {
-        "" => true,
-        "important" => case.important,
-        list => list.split(',').any(|p| case.name.starts_with(p.trim())),
-    }
-}
-
-fn save(dir: &PathBuf, name: &str, text: &str) {
-    let _ = std::fs::create_dir_all(dir);
-    let _ = std::fs::write(dir.join(name), text);
 }

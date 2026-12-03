@@ -1,5 +1,6 @@
 //! Tests for engine local-network discovery: config selection, startup error handling,
-//! dialing by endpoint ID via lookup, and manual multicast mDNS tests.
+//! dialing by endpoint ID via lookup, the listing of the neighbours a lookup reports. (What the real
+//! mDNS does on a network that carries multicast is iroh's, and no CI runner's network carries it.)
 
 use std::{
     sync::{atomic::AtomicU64, Arc, Mutex},

@@ -1,4 +1,5 @@
-//! Tests for system Bonjour discovery and manual macOS mDNS interop (wire codec in `dns_wire_test.rs`).
+//! Tests for system Bonjour discovery (wire codec in `dns_wire_test.rs`). The lookup against a Mac's own
+//! Bonjour needs a network that carries multicast and the Local Network permission, and is not tested.
 
 use azul_css::AzString;
 
