@@ -1,0 +1,100 @@
+{
+  "_source_hash": "186329900cfeda19",
+  "_source": "[callback/free] call CallbackInfo::get_cursor_position_screen from inside a click callback and assert that merely reading it produces NO damage, spends ZERO layout passes and does not mark the display list dirty (its NUMERIC result is reftest territory, not this suite's), then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "get_cursor_position_screen_read_only_no_damage_box_18632990",
+  "description": "Call CallbackInfo::get_cursor_position_screen from a click callback and assert that reading it produces no damage, no layout pass and no dirty display list; then recolour the node via set_node_css_override as a positive control that does produce damage and changes pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 120px; height: 80px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#box"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "get_cursor_position_screen"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

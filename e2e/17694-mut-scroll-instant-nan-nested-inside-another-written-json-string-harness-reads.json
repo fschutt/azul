@@ -1,0 +1,162 @@
+{
+  "_source_hash": "c3037944a1ac046c",
+  "_source": "[mut/scroll/instant] perform an instant scroll (by delta_y = NaN) on a scroll container nested inside another scroll container; HOSTILE VALUE: the scroll delta, which the original line left at an ordinary value, is NaN (written as the JSON string \"NaN\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "scroll_instant_nan_delta_nested_scrollers_c3037944",
+  "description": "Perform an instant scroll with delta_y NaN on a scroll container nested inside another scroll container; the engine may refuse or clamp it but must not panic, and the window must keep working.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "  <div id=\"spacer_top\"></div>",
+        "  <div id=\"inner\">",
+        "    <div id=\"inner_content\"></div>",
+        "  </div>",
+        "  <div id=\"spacer_bottom\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#outer { width: 300px; height: 250px; overflow: auto; background: #dddddd; }",
+        "#spacer_top { width: 250px; height: 100px; background: green; }",
+        "#inner { width: 200px; height: 150px; overflow: auto; background: yellow; }",
+        "#inner_content { width: 180px; height: 600px; background: blue; }",
+        "#spacer_bottom { width: 250px; height: 500px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll",
+      "x": 50,
+      "y": 150,
+      "delta_x": 0,
+      "delta_y": "NaN",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

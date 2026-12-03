@@ -1,0 +1,81 @@
+{
+  "_source_hash": "3e898a6dcb68b620",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then press and drag to start a text selection, and assert after the last step every state machine is idle and the window reaches FrameDamage::None",
+  "name": "compose_smooth_scroll_into_view_then_drag_select_idle_text_scroller_3e898a6d",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then press and drag to start a text selection, and assert every state machine is idle and the window reaches no damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"head\">Header text to select by dragging</div>",
+        "<div id=\"scroller\">",
+        "  <div id=\"spacer\"></div>",
+        "  <div id=\"target\">Target far below</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#head { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }",
+        "#scroller { width: 400px; height: 250px; overflow: auto; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#spacer { width: 300px; height: 1000px; background: #ccddff; }",
+        "#target { height: 40px; background: #ffcccc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "mouse_down",
+      "x": 10,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 80,
+      "y": 12
+    },
+    {
+      "op": "mouse_move",
+      "x": 160,
+      "y": 12
+    },
+    {
+      "op": "mouse_up",
+      "x": 160,
+      "y": 12,
+      "button": "left"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

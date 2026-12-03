@@ -1,0 +1,177 @@
+{
+  "_source_hash": "bab5f69fa3d29f26",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then wheel-scroll the container hard enough that momentum keeps it moving, and assert no manager key points at a dead node at any checkpoint",
+  "name": "tab_swap_rewire_momentum_no_dead_node_refs_scroll_pane_bab5f69f",
+  "description": "Switch a tab so a whole subtree is replaced, re-run the interaction against the replacement subtree, then wheel-scroll hard so momentum keeps going, and assert manager invariants (no manager key points at a dead node) at every checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div id=\"tab-a\" class=\"tab\">A</div><div id=\"tab-b\" class=\"tab\">B</div></div>",
+        "  <div id=\"pane-a\" class=\"pane\">",
+        "    <div id=\"item-a\" class=\"row\" tabindex=\"0\">a0</div>",
+        "    <div class=\"row\">a1</div><div class=\"row\">a2</div><div class=\"row\">a3</div>",
+        "    <div class=\"row\">a4</div><div class=\"row\">a5</div><div class=\"row\">a6</div>",
+        "    <div class=\"row\">a7</div><div class=\"row\">a8</div><div class=\"row\">a9</div>",
+        "    <div class=\"row\">a10</div><div class=\"row\">a11</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        ".pane { width: 300px; height: 150px; overflow: auto; background: #eee; }",
+        ".row { width: 280px; height: 50px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#pane-a"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#item-a"
+    },
+    {
+      "op": "click",
+      "selector": "#item-a"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div id=\"tab-a\" class=\"tab\">A</div><div id=\"tab-b\" class=\"tab\">B</div></div>",
+        "  <div id=\"pane-b\" class=\"pane\">",
+        "    <div id=\"item-b\" class=\"row\" tabindex=\"0\">b0</div>",
+        "    <div class=\"row\">b1</div><div class=\"row\">b2</div><div class=\"row\">b3</div>",
+        "    <div class=\"row\">b4</div><div class=\"row\">b5</div><div class=\"row\">b6</div>",
+        "    <div class=\"row\">b7</div><div class=\"row\">b8</div><div class=\"row\">b9</div>",
+        "    <div class=\"row\">b10</div><div class=\"row\">b11</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        ".pane { width: 300px; height: 150px; overflow: auto; background: #eee; }",
+        ".row { width: 280px; height: 50px; background: lightgreen; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#pane-a"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#pane-b"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#item-b"
+    },
+    {
+      "op": "click",
+      "selector": "#item-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -1500
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -1500
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#pane-b",
+      "y": 450,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

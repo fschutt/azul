@@ -1,0 +1,154 @@
+{
+  "_source_hash": "16f3306e5d802598",
+  "_source": "[mut/compose/2] in one timeline, switch a tab so a whole subtree is replaced, then pinch (with scale = 1e30)-zoom the content; HOSTILE VALUE: the pinch scale, which the original line left at an ordinary value, is 1e30; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "pinch_hostile_scale_after_tab_swap_content_16f3306e",
+  "description": "Switch a tab so a whole subtree is replaced, then pinch-zoom the content with scale 1e30 (hostile value); the engine may refuse or clamp it but the window must keep working. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab-a\">A</div>",
+        "    <div class=\"tab\" id=\"tab-b\">B</div>",
+        "  </div>",
+        "  <div id=\"content\">",
+        "    <div class=\"pane\" id=\"pane-a\">",
+        "      <div class=\"item\" id=\"a1\">one</div>",
+        "      <div class=\"item\" id=\"a2\">two</div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; }",
+        ".tab { width: 80px; height: 30px; background: gray; font-family: \"Azul Mock Mono\"; }",
+        "#content { width: 300px; height: 200px; background: lightblue; }",
+        ".pane { width: 280px; height: 180px; background: green; }",
+        ".item { width: 100px; height: 40px; background: red; font-family: \"Azul Mock Mono\"; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#tab-b"
+    },
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab-a\">A</div>",
+        "    <div class=\"tab\" id=\"tab-b\">B</div>",
+        "  </div>",
+        "  <div id=\"content\">",
+        "    <div class=\"pane\" id=\"pane-b\">",
+        "      <div class=\"item\" id=\"b1\">alpha</div>",
+        "      <div class=\"item\" id=\"b2\">beta</div>",
+        "      <div class=\"item\" id=\"b3\">gamma</div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; }",
+        ".tab { width: 80px; height: 30px; background: gray; font-family: \"Azul Mock Mono\"; }",
+        "#content { width: 300px; height: 200px; background: lightblue; }",
+        ".pane { width: 280px; height: 180px; background: blue; }",
+        ".item { width: 100px; height: 40px; background: yellow; font-family: \"Azul Mock Mono\"; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "pinch",
+      "scale": 1e+30,
+      "center_x": 150,
+      "center_y": 120,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000.0,
+      "at_most": 10000000.0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000.0,
+      "at_most": 10000000.0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000.0,
+      "at_most": 10000000.0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000.0,
+      "at_most": 10000000.0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ],
+  "expect": "fail"
+}

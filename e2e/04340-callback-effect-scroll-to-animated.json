@@ -1,0 +1,107 @@
+{
+  "_source_hash": "c85991ccff510777",
+  "_source": "[callback/effect] call CallbackInfo::scroll_to_animated from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "scroll_to_animated_click_refreshes_frame_scroller_c85991cc",
+  "description": "Call CallbackInfo::scroll_to_animated from a click callback on a scroller, then assert the resulting frame refreshes: damage is non-empty and the pixels differ.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"row r1\" id=\"r1\"></div>",
+        "    <div class=\"row r2\" id=\"r2\"></div>",
+        "    <div class=\"row r1\" id=\"r3\"></div>",
+        "    <div class=\"row r2\" id=\"r4\"></div>",
+        "    <div class=\"row r1\" id=\"r5\"></div>",
+        "    <div class=\"row r2\" id=\"r6\"></div>",
+        "    <div class=\"row r1\" id=\"r7\"></div>",
+        "    <div class=\"row r2\" id=\"r8\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 400px; height: 200px; overflow: auto; background: white; }",
+        ".row { width: 380px; height: 60px; flex-shrink: 0; }",
+        ".r1 { background: red; }",
+        ".r2 { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#r1"
+    },
+    {
+      "op": "scroll_to_animated",
+      "node_id": "#list",
+      "target": {
+        "x": 0,
+        "y": 120
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

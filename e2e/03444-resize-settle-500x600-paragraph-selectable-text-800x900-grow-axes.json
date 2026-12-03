@@ -1,0 +1,96 @@
+{
+  "_source_hash": "57264580966aad7c",
+  "_source": "[resize/settle] window starts at 500x600 with a paragraph of selectable text and is resized to 800x900 (grow both axes), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_grow_settles_within_budget_text_paragraph_57264580",
+  "description": "Window starts at 500x600 with a paragraph of selectable text and is resized to 800x900; the resize costs at least one layout pass and one DOM regeneration, damage settles to none within 6 frames, stays none 3 frames later, and the invalidation depth cap is never tripped.",
+  "setup": {
+    "window_width": 500,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"para\">The quick brown fox jumps over the lazy dog. Selectable paragraph text that wraps across several lines when the window is narrow enough to force it.</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 100%; padding: 10px; background: white; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; user-select: text; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 800
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 900
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

@@ -1,0 +1,83 @@
+{
+  "_source_hash": "6a7324c9f64d7bc1",
+  "_source": "[css/layout] mount a sticky header above a scrolling body and change its padding from 0px to 16px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "padding_override_repaints_sound_sticky_header_6a7324c9",
+  "description": "Mount a sticky header above a scrolling body, change the header padding from 0px to 16px via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and nothing stale is left on screen. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"header\"><div id=\"title\"></div></div>",
+        "  <div id=\"body\">",
+        "    <div class=\"row r1\"></div>",
+        "    <div class=\"row r2\"></div>",
+        "    <div class=\"row r3\"></div>",
+        "    <div class=\"row r4\"></div>",
+        "    <div class=\"row r5\"></div>",
+        "    <div class=\"row r6\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#header { position: sticky; top: 0px; padding: 0px; background: #223366; flex-shrink: 0; }",
+        "#title { width: 120px; height: 30px; background: orange; }",
+        "#body { height: 220px; overflow: auto; background: #dddddd; }",
+        ".row { width: 300px; height: 60px; flex-shrink: 0; }",
+        ".r1 { background: red; }",
+        ".r2 { background: green; }",
+        ".r3 { background: blue; }",
+        ".r4 { background: yellow; }",
+        ".r5 { background: purple; }",
+        ".r6 { background: teal; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#header",
+      "property": "padding",
+      "value": "16px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": false,
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

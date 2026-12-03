@@ -1,0 +1,78 @@
+{
+  "_source_hash": "bd4c48df0580b3cf",
+  "_source": "[contract/inspect-move] mount a contenteditable div#ed holding \"cafe\\u0301 ok\" (the e and the combining acute accent are ONE grapheme cluster, 3 bytes), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 9} and wait_frame, then call inspect_move_cursor_to_line_start on #ed and keep its result, then call move_cursor_to_line_start {\"target\": \"#ed\", \"extend_selection\": false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the cursor inspect_move_cursor_to_line_start predicted (same byte, same affinity); a grapheme cluster is never split, so the byte is never inside a multi-byte cluster",
+  "name": "inspect_line_start_matches_move_grapheme_contenteditable_bd4c48df",
+  "description": "Inspect where Home would move the caret in a contenteditable holding a combining-accent grapheme, then perform the move and assert the real caret equals the prediction and sits on a cluster boundary. [known failure, E99: the inspect_* contract: the dry-run op and the real edit (move_cursor, delete, extend_selection) disagree on the value]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">café ok</div>"
+      ],
+      "css": [
+        "#ed { width: 300px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 9
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_move_cursor_to_line_start",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.byte",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.affinity",
+      "equals": "leading"
+    },
+    {
+      "op": "move_cursor_to_line_start",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_cursor_position",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.byte",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.affinity",
+      "equals": "leading"
+    }
+  ],
+  "expect": "fail"
+}

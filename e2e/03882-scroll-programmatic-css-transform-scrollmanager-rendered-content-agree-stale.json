@@ -2,7 +2,7 @@
   "_source_hash": "5cafbc94c7704d29",
   "_source": "[scroll/programmatic] perform a programmatic scroll_node_to on a scroll container inside a CSS transform, assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset",
   "name": "scroll_node_to_agrees_with_render_in_transform_row_list_5cafbc94",
-  "description": "Programmatic scroll_node_to on a scroll container inside a CSS transform: the ScrollManager offset and the rendered content agree and no stale row is left at the old offset. [known failure 2026-12-03: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: exp]",
+  "description": "Programmatic scroll_node_to on a scroll container inside a CSS transform: the ScrollManager offset and the rendered content agree and no stale row is left at the old offset. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

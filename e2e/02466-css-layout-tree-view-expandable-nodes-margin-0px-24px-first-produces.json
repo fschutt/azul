@@ -1,0 +1,118 @@
+{
+  "_source_hash": "00ad472b638a32f0",
+  "_source": "[css/layout] mount a tree view with expandable nodes and change its margin from 0px to 24px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "margin_override_damages_then_settles_tree_view_00ad472b",
+  "description": "Mount a tree view with expandable nodes, change a node's margin from 0px to 24px via set_node_css_override, assert it first produces non-empty damage and pixel change, and then the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tree\">",
+        "    <div class=\"node\" id=\"n1\">",
+        "      <div class=\"label\" id=\"l1\">Root</div>",
+        "      <div class=\"children\" id=\"c1\">",
+        "        <div class=\"node\" id=\"n2\">",
+        "          <div class=\"label\" id=\"l2\">Child A</div>",
+        "        </div>",
+        "        <div class=\"node\" id=\"n3\">",
+        "          <div class=\"label\" id=\"l3\">Child B</div>",
+        "        </div>",
+        "      </div>",
+        "    </div>",
+        "    <div class=\"node\" id=\"n4\">",
+        "      <div class=\"label\" id=\"l4\">Sibling</div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tree { width: 300px; background: #dddddd; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#n1 { margin: 0px; background: #3366cc; }",
+        "#n4 { margin: 0px; background: #cc3333; }",
+        ".label { height: 20px; color: black; }",
+        ".children { padding-left: 16px; background: #66cc66; }",
+        ".node { background: #99aacc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#n1",
+      "property": "margin",
+      "value": "24px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    }
+  ]
+}

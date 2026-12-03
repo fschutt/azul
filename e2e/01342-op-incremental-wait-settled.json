@@ -1,0 +1,65 @@
+{
+  "_source_hash": "a70517203231dea1",
+  "_source": "[op/incremental] drive the wait_settled debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
+  "name": "wait_settled_repaint_is_rects_patch_transition_box_a7051720",
+  "description": "Recolour a box that has a background-color transition, drive wait_settled until the window rests, and assert the repaint it caused is a Rects patch covering every changed pixel and never a Full repaint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\"></div>",
+        "  <div id=\"other\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: row; }",
+        "#box { width: 60px; height: 40px; background: blue; transition: background-color 300ms; }",
+        "#other { width: 60px; height: 40px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

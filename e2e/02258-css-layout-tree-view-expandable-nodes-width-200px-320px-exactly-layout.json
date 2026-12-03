@@ -1,0 +1,83 @@
+{
+  "_source_hash": "83608792466da90b",
+  "_source": "[css/layout] mount a tree view with expandable nodes and change its width from 200px to 320px via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "css_width_override_one_layout_pass_tree_view_83608792",
+  "description": "Mount a tree view with expandable nodes, change its width from 200px to 320px via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tree\">",
+        "    <div class=\"node\" id=\"n1\">",
+        "      <div class=\"label\" id=\"l1\">Root</div>",
+        "      <div class=\"children\" id=\"c1\">",
+        "        <div class=\"node\" id=\"n2\">",
+        "          <div class=\"label\" id=\"l2\">Child A</div>",
+        "          <div class=\"children\" id=\"c2\">",
+        "            <div class=\"leaf\" id=\"leaf1\">Leaf 1</div>",
+        "            <div class=\"leaf\" id=\"leaf2\">Leaf 2</div>",
+        "          </div>",
+        "        </div>",
+        "        <div class=\"node\" id=\"n3\">",
+        "          <div class=\"label\" id=\"l3\">Child B</div>",
+        "          <div class=\"children\" id=\"c3\">",
+        "            <div class=\"leaf\" id=\"leaf3\">Leaf 3</div>",
+        "          </div>",
+        "        </div>",
+        "      </div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tree { width: 200px; height: 200px; background: #cde; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".node { display: flex; flex-direction: column; }",
+        ".label { height: 20px; background: #89b; }",
+        ".children { padding-left: 16px; }",
+        ".leaf { height: 18px; background: #acd; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#tree"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tree",
+      "property": "width",
+      "value": "320px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

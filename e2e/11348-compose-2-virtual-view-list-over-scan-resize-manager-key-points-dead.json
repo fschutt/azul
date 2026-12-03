@@ -2,7 +2,7 @@
   "_source_hash": "1da32fa3f5f03363",
   "_source": "[compose/2] in one timeline, scroll a virtual-view list past its over-scan window, then resize the window, and assert no manager key points at a dead node at any checkpoint",
   "name": "virtual_view_scroll_then_resize_manager_invariants_1da32fa3",
-  "description": "Scroll a virtual-view list past its over-scan window, then resize the window, and assert after each checkpoint that no manager holds a key pointing at a dead node. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: no bound given — at least one of max_relayouts, min_relayouts, exact_relayouts, max_dom_regens, min_dom_regens, exact_]",
+  "description": "Scroll a virtual-view list past its over-scan window, then resize the window, and assert after each checkpoint that no manager holds a key pointing at a dead node.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -132,8 +132,8 @@
       "min_checked": 1
     },
     {
-      "op": "assert_work_bounded"
+      "op": "assert_work_bounded",
+      "max_relayouts": 7
     }
-  ],
-  "expect": "fail"
+  ]
 }

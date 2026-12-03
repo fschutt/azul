@@ -1,0 +1,67 @@
+{
+  "_source_hash": "a608c6af7d20a494",
+  "_source": "[contract/inspect-move] mount a contenteditable div#ed holding the single line \"hello world\" (11 bytes), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 5} and wait_frame, then call inspect_move_cursor_to_document_end on #ed and keep its result, then call move_cursor_to_document_end {\"target\": \"#ed\", \"extend_selection\": false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the cursor inspect_move_cursor_to_document_end predicted (same byte, same affinity); a grapheme cluster is never split, so the byte is never inside a multi-byte cluster",
+  "name": "inspect_move_to_document_end_matches_actual_contenteditable_a608c6af",
+  "description": "Mount a contenteditable #ed with \"hello world\", focus it, put the caret at byte 5, then check that inspect_move_cursor_to_document_end predicts the same cursor that move_cursor_to_document_end actually produces.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">hello world</div>"
+      ],
+      "css": [
+        "#ed { font-family: \"Azul Mock Mono\"; font-size: 16px; width: 300px; height: 40px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 5
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_move_cursor_to_document_end",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 11
+    },
+    {
+      "op": "move_cursor_to_document_end",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_cursor_position",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 11
+    }
+  ]
+}

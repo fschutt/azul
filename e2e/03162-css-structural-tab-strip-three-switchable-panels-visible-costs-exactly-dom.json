@@ -1,0 +1,74 @@
+{
+  "_source_hash": "d2a196444f9b3a85",
+  "_source": "[css/structural] mount a tab strip with three switchable panels and change its overflow from visible to hidden via set_node_css_override, assert the change costs exactly one layout pass and ZERO DOM regenerations — a CSS override re-lays-out, it does not re-run the layout callback",
+  "name": "overflow_override_one_layout_zero_regens_tab_strip_d2a19644",
+  "description": "Mount a tab strip with three panels, override overflow from visible to hidden, and assert exactly one layout pass and zero DOM regenerations.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"tabs\">",
+        "<div class=\"tab\" id=\"tab1\">One</div>",
+        "<div class=\"tab\" id=\"tab2\">Two</div>",
+        "<div class=\"tab\" id=\"tab3\">Three</div>",
+        "<div id=\"panels\">",
+        "<div class=\"panel\" id=\"p1\"></div>",
+        "<div class=\"panel\" id=\"p2\"></div>",
+        "<div class=\"panel\" id=\"p3\"></div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; width: 200px; height: 100px; background: red; overflow: visible; font-family: \"Azul Mock Mono\"; }",
+        "#panels { display: flex; flex-direction: row; }",
+        "#tab1 { width: 60px; height: 30px; background: green; }",
+        "#tab2 { width: 60px; height: 30px; background: yellow; }",
+        "#tab3 { width: 60px; height: 30px; background: orange; }",
+        "#p1 { width: 100px; height: 200px; background: blue; flex-shrink: 0; }",
+        "#p2 { width: 100px; height: 200px; background: purple; flex-shrink: 0; }",
+        "#p3 { width: 100px; height: 200px; background: black; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tabs",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0
+    }
+  ]
+}

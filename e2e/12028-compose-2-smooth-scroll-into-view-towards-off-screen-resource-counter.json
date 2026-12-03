@@ -1,0 +1,87 @@
+{
+  "_source_hash": "3a8031726829adaa",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then click into a text node to give it focus and select the whole paragraph with ctrl+a, and assert every resource counter returns to the pre-composition baseline",
+  "name": "compose_smooth_scroll_click_select_all_resources_baseline_3a803172",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, click into a paragraph to focus it, select all with ctrl+a, and assert every resource counter returns to the pre-composition baseline.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <p id=\"para\" contenteditable=\"true\">Hello composed world</p>",
+        "  <div id=\"spacer\"></div>",
+        "  <p id=\"target\">Far away target</p>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#scroller { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; height: 40px; margin: 0; background: #eeeeff; }",
+        "#spacer { width: 100px; height: 900px; background: #dddddd; }",
+        "#target { font-family: \"Azul Mock Mono\"; font-size: 16px; height: 40px; margin: 0; background: #ffeeee; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

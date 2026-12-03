@@ -1,0 +1,132 @@
+{
+  "_source_hash": "892a0ddbe30b3773",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then focus a contenteditable node and blink the caret, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "compose_smooth_scroll_focus_caret_blink_damage_pixel_identity_892a0ddb",
+  "description": "Start a smooth scroll_into_view toward an off-screen node, then focus a contenteditable and blink its caret, and assert at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div id=\"top\">top</div>",
+        "    <div id=\"spacer\"></div>",
+        "    <div id=\"target\">target</div>",
+        "  </div>",
+        "  <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 200px; height: 200px; overflow: auto; background: #dddddd; flex-shrink: 0; }",
+        "#top { width: 100px; height: 30px; background: green; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#spacer { width: 100px; height: 800px; background: #8888ff; }",
+        "#target { width: 100px; height: 40px; background: red; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#editor { width: 150px; height: 40px; margin-left: 20px; background: #ffffcc; border: 2px solid black; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "behavior": "smooth",
+      "block": "start"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s1",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s2",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s3"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s3",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

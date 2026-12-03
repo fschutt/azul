@@ -1,0 +1,103 @@
+{
+  "_source_hash": "8a50ba5966e42c2b",
+  "_source": "[input/over-invalidation] mount a deeply nested 12-level div chain with one leaf and deliver a touch_start / touch_move / touch_end sequence to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "touch_sequence_no_over_invalidation_nested_div_chain_8a50ba59",
+  "description": "Deliver touch_start/touch_move/touch_end to the leaf of a 12-level nested div chain and assert no damage, pixel-identical frame, at most one event pass, zero DOM regens and zero layout passes; then a background-color override as a positive control produces damage and changes pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"d1\" class=\"lvl\"><div id=\"d2\" class=\"lvl\"><div id=\"d3\" class=\"lvl\"><div id=\"d4\" class=\"lvl\"><div id=\"d5\" class=\"lvl\"><div id=\"d6\" class=\"lvl\"><div id=\"d7\" class=\"lvl\"><div id=\"d8\" class=\"lvl\"><div id=\"d9\" class=\"lvl\"><div id=\"d10\" class=\"lvl\"><div id=\"d11\" class=\"lvl\"><div id=\"d12\" class=\"lvl\"><div id=\"leaf\"></div></div></div></div></div></div></div></div></div></div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".lvl { padding: 4px; }",
+        "#leaf { width: 100px; height: 60px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 60,
+      "y": 60
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 70,
+      "y": 65
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#leaf",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

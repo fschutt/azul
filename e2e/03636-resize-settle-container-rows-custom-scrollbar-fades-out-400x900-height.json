@@ -1,0 +1,145 @@
+{
+  "_source_hash": "de13d32f61abc1bb",
+  "_source": "[resize/settle] window starts at 400x300 with a container of 40 rows with a custom scrollbar that fades out and is resized to 400x900 (grow only the height), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_height_settles_scrollbar_fade_rows_container_de13d32f",
+  "description": "A 400x300 window with a 40-row scrollbar-fading container is resized to 400x900: the resize costs at least one layout pass and one DOM regeneration, damage reaches zero within 6 frames, stays zero 3 frames later, and the invalidation depth cap is never tripped.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"row\">Row 1</div>",
+        "    <div class=\"row\">Row 2</div>",
+        "    <div class=\"row\">Row 3</div>",
+        "    <div class=\"row\">Row 4</div>",
+        "    <div class=\"row\">Row 5</div>",
+        "    <div class=\"row\">Row 6</div>",
+        "    <div class=\"row\">Row 7</div>",
+        "    <div class=\"row\">Row 8</div>",
+        "    <div class=\"row\">Row 9</div>",
+        "    <div class=\"row\">Row 10</div>",
+        "    <div class=\"row\">Row 11</div>",
+        "    <div class=\"row\">Row 12</div>",
+        "    <div class=\"row\">Row 13</div>",
+        "    <div class=\"row\">Row 14</div>",
+        "    <div class=\"row\">Row 15</div>",
+        "    <div class=\"row\">Row 16</div>",
+        "    <div class=\"row\">Row 17</div>",
+        "    <div class=\"row\">Row 18</div>",
+        "    <div class=\"row\">Row 19</div>",
+        "    <div class=\"row\">Row 20</div>",
+        "    <div class=\"row\">Row 21</div>",
+        "    <div class=\"row\">Row 22</div>",
+        "    <div class=\"row\">Row 23</div>",
+        "    <div class=\"row\">Row 24</div>",
+        "    <div class=\"row\">Row 25</div>",
+        "    <div class=\"row\">Row 26</div>",
+        "    <div class=\"row\">Row 27</div>",
+        "    <div class=\"row\">Row 28</div>",
+        "    <div class=\"row\">Row 29</div>",
+        "    <div class=\"row\">Row 30</div>",
+        "    <div class=\"row\">Row 31</div>",
+        "    <div class=\"row\">Row 32</div>",
+        "    <div class=\"row\">Row 33</div>",
+        "    <div class=\"row\">Row 34</div>",
+        "    <div class=\"row\">Row 35</div>",
+        "    <div class=\"row\">Row 36</div>",
+        "    <div class=\"row\">Row 37</div>",
+        "    <div class=\"row\">Row 38</div>",
+        "    <div class=\"row\">Row 39</div>",
+        "    <div class=\"row\">Row 40</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: #eeeeee; -azul-scrollbar-fade-delay: 500ms; -azul-scrollbar-fade-duration: 200ms; scrollbar-width: thin; scrollbar-color: red blue; }",
+        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #cce; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 400,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "settled"
+    }
+  ]
+}

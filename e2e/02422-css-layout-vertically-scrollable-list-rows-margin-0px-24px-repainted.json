@@ -1,0 +1,109 @@
+{
+  "_source_hash": "6329630983581988",
+  "_source": "[css/layout] mount a vertically scrollable list of 40 rows and change its margin from 0px to 24px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "margin_override_repaint_sound_scroll_list_63296309",
+  "description": "Mount a vertically scrollable list of 40 rows, change its margin from 0px to 24px via set_node_css_override, and assert the change is repainted, damage covers every changed pixel, and no stale region remains.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row r0\">Row 1</div>",
+        "<div class=\"row r1\">Row 2</div>",
+        "<div class=\"row r0\">Row 3</div>",
+        "<div class=\"row r1\">Row 4</div>",
+        "<div class=\"row r0\">Row 5</div>",
+        "<div class=\"row r1\">Row 6</div>",
+        "<div class=\"row r0\">Row 7</div>",
+        "<div class=\"row r1\">Row 8</div>",
+        "<div class=\"row r0\">Row 9</div>",
+        "<div class=\"row r1\">Row 10</div>",
+        "<div class=\"row r0\">Row 11</div>",
+        "<div class=\"row r1\">Row 12</div>",
+        "<div class=\"row r0\">Row 13</div>",
+        "<div class=\"row r1\">Row 14</div>",
+        "<div class=\"row r0\">Row 15</div>",
+        "<div class=\"row r1\">Row 16</div>",
+        "<div class=\"row r0\">Row 17</div>",
+        "<div class=\"row r1\">Row 18</div>",
+        "<div class=\"row r0\">Row 19</div>",
+        "<div class=\"row r1\">Row 20</div>",
+        "<div class=\"row r0\">Row 21</div>",
+        "<div class=\"row r1\">Row 22</div>",
+        "<div class=\"row r0\">Row 23</div>",
+        "<div class=\"row r1\">Row 24</div>",
+        "<div class=\"row r0\">Row 25</div>",
+        "<div class=\"row r1\">Row 26</div>",
+        "<div class=\"row r0\">Row 27</div>",
+        "<div class=\"row r1\">Row 28</div>",
+        "<div class=\"row r0\">Row 29</div>",
+        "<div class=\"row r1\">Row 30</div>",
+        "<div class=\"row r0\">Row 31</div>",
+        "<div class=\"row r1\">Row 32</div>",
+        "<div class=\"row r0\">Row 33</div>",
+        "<div class=\"row r1\">Row 34</div>",
+        "<div class=\"row r0\">Row 35</div>",
+        "<div class=\"row r1\">Row 36</div>",
+        "<div class=\"row r0\">Row 37</div>",
+        "<div class=\"row r1\">Row 38</div>",
+        "<div class=\"row r0\">Row 39</div>",
+        "<div class=\"row r1\">Row 40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 200px; margin: 0px; overflow: auto; background: #dddddd; }",
+        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".r0 { background: red; }",
+        ".r1 { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "margin",
+      "value": "24px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

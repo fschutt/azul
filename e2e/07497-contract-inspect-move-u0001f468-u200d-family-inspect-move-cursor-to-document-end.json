@@ -1,0 +1,67 @@
+{
+  "_source_hash": "7a53cf1193120cbc",
+  "_source": "[contract/inspect-move] mount a contenteditable div#ed holding \"a\\U0001F468\\u200D\\U0001F469\\u200D\\U0001F467b\" (one family emoji ZWJ sequence, 18 bytes, between two ASCII letters), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 20} and wait_frame, then call inspect_move_cursor_to_document_end on #ed and keep its result, then call move_cursor_to_document_end {\"target\": \"#ed\", \"extend_selection\": false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the cursor inspect_move_cursor_to_document_end predicted (same byte, same affinity); a grapheme cluster is never split, so the byte is never inside a multi-byte cluster",
+  "name": "inspect_move_doc_end_matches_actual_zwj_emoji_contenteditable_7a53cf11",
+  "description": "Mount a contenteditable holding a family ZWJ emoji between two letters, put the caret at the end, and assert inspect_move_cursor_to_document_end predicts the byte that move_cursor_to_document_end then actually lands on.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">a👨‍👩‍👧b</div>"
+      ],
+      "css": [
+        "#ed { width: 300px; height: 60px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 20
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_move_cursor_to_document_end",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 20
+    },
+    {
+      "op": "move_cursor_to_document_end",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_cursor_position",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 20
+    }
+  ]
+}

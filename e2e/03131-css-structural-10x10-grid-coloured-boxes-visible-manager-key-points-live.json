@@ -1,0 +1,94 @@
+{
+  "_source_hash": "3238f1f5918d1bdc",
+  "_source": "[css/structural] mount a 10x10 grid of coloured boxes and change its overflow from visible to hidden via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "overflow_hidden_override_keeps_managers_valid_grid_10x10_3238f1f5",
+  "description": "Mount a 10x10 grid of coloured boxes, change its overflow from visible to hidden via set_node_css_override, and assert every manager key still points at a live node afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"grid\">",
+        "<div class=\"c r0\" id=\"c0\"></div><div class=\"c r1\" id=\"c1\"></div><div class=\"c r2\" id=\"c2\"></div><div class=\"c r3\" id=\"c3\"></div><div class=\"c r4\" id=\"c4\"></div><div class=\"c r5\" id=\"c5\"></div><div class=\"c r6\" id=\"c6\"></div><div class=\"c r7\" id=\"c7\"></div><div class=\"c r8\" id=\"c8\"></div><div class=\"c r9\" id=\"c9\"></div>",
+        "<div class=\"c r1\" id=\"c10\"></div><div class=\"c r2\" id=\"c11\"></div><div class=\"c r3\" id=\"c12\"></div><div class=\"c r4\" id=\"c13\"></div><div class=\"c r5\" id=\"c14\"></div><div class=\"c r6\" id=\"c15\"></div><div class=\"c r7\" id=\"c16\"></div><div class=\"c r8\" id=\"c17\"></div><div class=\"c r9\" id=\"c18\"></div><div class=\"c r0\" id=\"c19\"></div>",
+        "<div class=\"c r2\" id=\"c20\"></div><div class=\"c r3\" id=\"c21\"></div><div class=\"c r4\" id=\"c22\"></div><div class=\"c r5\" id=\"c23\"></div><div class=\"c r6\" id=\"c24\"></div><div class=\"c r7\" id=\"c25\"></div><div class=\"c r8\" id=\"c26\"></div><div class=\"c r9\" id=\"c27\"></div><div class=\"c r0\" id=\"c28\"></div><div class=\"c r1\" id=\"c29\"></div>",
+        "<div class=\"c r3\" id=\"c30\"></div><div class=\"c r4\" id=\"c31\"></div><div class=\"c r5\" id=\"c32\"></div><div class=\"c r6\" id=\"c33\"></div><div class=\"c r7\" id=\"c34\"></div><div class=\"c r8\" id=\"c35\"></div><div class=\"c r9\" id=\"c36\"></div><div class=\"c r0\" id=\"c37\"></div><div class=\"c r1\" id=\"c38\"></div><div class=\"c r2\" id=\"c39\"></div>",
+        "<div class=\"c r4\" id=\"c40\"></div><div class=\"c r5\" id=\"c41\"></div><div class=\"c r6\" id=\"c42\"></div><div class=\"c r7\" id=\"c43\"></div><div class=\"c r8\" id=\"c44\"></div><div class=\"c r9\" id=\"c45\"></div><div class=\"c r0\" id=\"c46\"></div><div class=\"c r1\" id=\"c47\"></div><div class=\"c r2\" id=\"c48\"></div><div class=\"c r3\" id=\"c49\"></div>",
+        "<div class=\"c r5\" id=\"c50\"></div><div class=\"c r6\" id=\"c51\"></div><div class=\"c r7\" id=\"c52\"></div><div class=\"c r8\" id=\"c53\"></div><div class=\"c r9\" id=\"c54\"></div><div class=\"c r0\" id=\"c55\"></div><div class=\"c r1\" id=\"c56\"></div><div class=\"c r2\" id=\"c57\"></div><div class=\"c r3\" id=\"c58\"></div><div class=\"c r4\" id=\"c59\"></div>",
+        "<div class=\"c r6\" id=\"c60\"></div><div class=\"c r7\" id=\"c61\"></div><div class=\"c r8\" id=\"c62\"></div><div class=\"c r9\" id=\"c63\"></div><div class=\"c r0\" id=\"c64\"></div><div class=\"c r1\" id=\"c65\"></div><div class=\"c r2\" id=\"c66\"></div><div class=\"c r3\" id=\"c67\"></div><div class=\"c r4\" id=\"c68\"></div><div class=\"c r5\" id=\"c69\"></div>",
+        "<div class=\"c r7\" id=\"c70\"></div><div class=\"c r8\" id=\"c71\"></div><div class=\"c r9\" id=\"c72\"></div><div class=\"c r0\" id=\"c73\"></div><div class=\"c r1\" id=\"c74\"></div><div class=\"c r2\" id=\"c75\"></div><div class=\"c r3\" id=\"c76\"></div><div class=\"c r4\" id=\"c77\"></div><div class=\"c r5\" id=\"c78\"></div><div class=\"c r6\" id=\"c79\"></div>",
+        "<div class=\"c r8\" id=\"c80\"></div><div class=\"c r9\" id=\"c81\"></div><div class=\"c r0\" id=\"c82\"></div><div class=\"c r1\" id=\"c83\"></div><div class=\"c r2\" id=\"c84\"></div><div class=\"c r3\" id=\"c85\"></div><div class=\"c r4\" id=\"c86\"></div><div class=\"c r5\" id=\"c87\"></div><div class=\"c r6\" id=\"c88\"></div><div class=\"c r7\" id=\"c89\"></div>",
+        "<div class=\"c r9\" id=\"c90\"></div><div class=\"c r0\" id=\"c91\"></div><div class=\"c r1\" id=\"c92\"></div><div class=\"c r2\" id=\"c93\"></div><div class=\"c r3\" id=\"c94\"></div><div class=\"c r4\" id=\"c95\"></div><div class=\"c r5\" id=\"c96\"></div><div class=\"c r6\" id=\"c97\"></div><div class=\"c r7\" id=\"c98\"></div><div class=\"c r8\" id=\"c99\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#grid { display: flex; flex-direction: row; flex-wrap: wrap; width: 200px; height: 100px; overflow: visible; background: #dddddd; }",
+        ".c { width: 40px; height: 30px; flex-shrink: 0; }",
+        ".r0 { background: red; }",
+        ".r1 { background: blue; }",
+        ".r2 { background: green; }",
+        ".r3 { background: orange; }",
+        ".r4 { background: purple; }",
+        ".r5 { background: teal; }",
+        ".r6 { background: maroon; }",
+        ".r7 { background: navy; }",
+        ".r8 { background: olive; }",
+        ".r9 { background: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".c",
+      "expected": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".c",
+      "expected": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

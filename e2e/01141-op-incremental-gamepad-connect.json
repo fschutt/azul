@@ -1,0 +1,76 @@
+{
+  "_source_hash": "412d0cdee5301946",
+  "_source": "[op/incremental] drive the gamepad_connect debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
+  "name": "gamepad_connect_damage_not_full_flex_row_412d0cde",
+  "description": "Drive gamepad_connect against a mounted DOM and assert any repaint it causes is a Rects patch, never a Full repaint, since the op is not structural.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <div class=\"box\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "gamepad_connect",
+      "id": 1,
+      "battery": 80
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_gamepad_state",
+      "id": 1
+    },
+    {
+      "op": "assert_response",
+      "path": "result.connected",
+      "equals": true
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_dom_regens": 0
+    }
+  ]
+}

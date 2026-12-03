@@ -1,0 +1,120 @@
+{
+  "_source_hash": "6b6721fe9c205e92",
+  "_source": "[input/settle] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a pen_down / pen_move / pen_up sequence to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "pen_drag_settles_idle_contenteditable_multiline_6b6721fe",
+  "description": "Mount a 40-line contenteditable area twice its own height, deliver pen_down/pen_move/pen_up, assert the input produced damage, that paint damage is zero within 5 frames, and that it stays at zero for 3 more frames.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"editor\" contenteditable=\"true\">",
+        "<div class=\"ln\">Line 1</div>",
+        "<div class=\"ln\">Line 2</div>",
+        "<div class=\"ln\">Line 3</div>",
+        "<div class=\"ln\">Line 4</div>",
+        "<div class=\"ln\">Line 5</div>",
+        "<div class=\"ln\">Line 6</div>",
+        "<div class=\"ln\">Line 7</div>",
+        "<div class=\"ln\">Line 8</div>",
+        "<div class=\"ln\">Line 9</div>",
+        "<div class=\"ln\">Line 10</div>",
+        "<div class=\"ln\">Line 11</div>",
+        "<div class=\"ln\">Line 12</div>",
+        "<div class=\"ln\">Line 13</div>",
+        "<div class=\"ln\">Line 14</div>",
+        "<div class=\"ln\">Line 15</div>",
+        "<div class=\"ln\">Line 16</div>",
+        "<div class=\"ln\">Line 17</div>",
+        "<div class=\"ln\">Line 18</div>",
+        "<div class=\"ln\">Line 19</div>",
+        "<div class=\"ln\">Line 20</div>",
+        "<div class=\"ln\">Line 21</div>",
+        "<div class=\"ln\">Line 22</div>",
+        "<div class=\"ln\">Line 23</div>",
+        "<div class=\"ln\">Line 24</div>",
+        "<div class=\"ln\">Line 25</div>",
+        "<div class=\"ln\">Line 26</div>",
+        "<div class=\"ln\">Line 27</div>",
+        "<div class=\"ln\">Line 28</div>",
+        "<div class=\"ln\">Line 29</div>",
+        "<div class=\"ln\">Line 30</div>",
+        "<div class=\"ln\">Line 31</div>",
+        "<div class=\"ln\">Line 32</div>",
+        "<div class=\"ln\">Line 33</div>",
+        "<div class=\"ln\">Line 34</div>",
+        "<div class=\"ln\">Line 35</div>",
+        "<div class=\"ln\">Line 36</div>",
+        "<div class=\"ln\">Line 37</div>",
+        "<div class=\"ln\">Line 38</div>",
+        "<div class=\"ln\">Line 39</div>",
+        "<div class=\"ln\">Line 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#editor { width: 300px; height: 300px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".ln { height: 15px; line-height: 15px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "pen_down",
+      "x": 20,
+      "y": 20,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_move",
+      "x": 60,
+      "y": 40,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_up",
+      "x": 60,
+      "y": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ]
+}

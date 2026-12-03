@@ -2,7 +2,7 @@
   "_source_hash": "54801c214f3da536",
   "_source": "[cross/X9] run a scroll_into_view animation targeting the node to completion and assert invariant X9: scrollbar_fade_active returns to false within the fade duration of the last scroll",
   "name": "scroll_into_view_scrollbar_fade_settles_x9_list_54801c21",
-  "description": "Run a smooth scroll_into_view animation on a node in a scroll container to completion, then assert invariant X9: scrollbar_fade_active returns to false within the fade duration of the last scroll. [known failure 2026-12-03: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X1: the scroll container (0, 3) is STILL]",
+  "description": "Run a smooth scroll_into_view animation on a node in a scroll container to completion, then assert invariant X9: scrollbar_fade_active returns to false within the fade duration of the last scroll.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -132,6 +132,5 @@
     {
       "op": "assert_state_machines_idle"
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -2,7 +2,7 @@
   "_source_hash": "048e52a8661f4a5a",
   "_source": "[css/paint-only] mount a table with 20 rows and 5 columns and change its border-radius from 0px to 12px via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
   "name": "border_radius_override_pixel_identity_table_20x5_048e52a8",
-  "description": "Mount a table with 20 rows and 5 columns, change its border-radius from 0px to 12px via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame. [known failure 2026-12-03: assert_damage_sound: assert_damage_sound: OVER-PAINT — the rects damage is far larger than the region that actually changed: expected area <= 4.00 x the changed]",
+  "description": "Mount a table with 20 rows and 5 columns, change its border-radius from 0px to 12px via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

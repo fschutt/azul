@@ -2,7 +2,7 @@
   "_source_hash": "5dfbcc2e1c8dfc5c",
   "_source": "[callback/idle] call CallbackInfo::is_media_playing on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows",
   "name": "is_media_playing_idle_frames_reaches_none_static_box_5dfbcc2e",
-  "description": "Call CallbackInfo::is_media_playing on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows. [known failure 2026-12-03: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-a]",
+  "description": "Call CallbackInfo::is_media_playing on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -48,6 +48,10 @@
       "frame_each": true
     },
     {
+      "op": "is_media_playing",
+      "node": "#player"
+    },
+    {
       "op": "assert_response",
       "path": "result",
       "equals": false
@@ -82,6 +86,5 @@
       "font_hash_to_families": "eq",
       "font_chain_cache": "eq"
     }
-  ],
-  "expect": "fail"
+  ]
 }

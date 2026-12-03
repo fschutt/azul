@@ -1,0 +1,183 @@
+{
+  "_source_hash": "950ee1f465a1ae97",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then click into a text node to give it focus and select the whole paragraph with ctrl+a, and assert no manager key points at a dead node at any checkpoint",
+  "name": "compose_no_dead_manager_keys_tab_swap_select_all_950ee1f4",
+  "description": "Switch a tab so a whole subtree is replaced, re-run the click on the replacing subtree, click into a text node to focus it, select all with ctrl+a, and check that no manager key points at a dead node at every checkpoint. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab-a\">A</div>",
+        "    <div class=\"tab\" id=\"tab-b\">B</div>",
+        "  </div>",
+        "  <div id=\"panel\">",
+        "    <div id=\"wrap-a\">",
+        "      <p id=\"para-a\" contenteditable=\"true\" tabindex=\"0\">Alpha paragraph text</p>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: #ccc; }",
+        "#panel { width: 380px; height: 200px; background: #eef; }",
+        "#wrap-a { width: 360px; height: 100px; background: #cfc; }",
+        "#para-a { width: 300px; height: 30px; background: #fff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#para-a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "click",
+      "selector": "#tab-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab-a\">A</div>",
+        "    <div class=\"tab\" id=\"tab-b\">B</div>",
+        "  </div>",
+        "  <div id=\"panel\">",
+        "    <div id=\"wrap-b\">",
+        "      <p id=\"para-b\" contenteditable=\"true\" tabindex=\"0\">Beta paragraph replaced the old subtree</p>",
+        "      <div id=\"extra-b\">more</div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: #ccc; }",
+        "#panel { width: 380px; height: 200px; background: #eef; }",
+        "#wrap-b { width: 360px; height: 120px; background: #fcc; }",
+        "#para-b { width: 300px; height: 30px; background: #fff; }",
+        "#extra-b { width: 100px; height: 20px; background: #ccf; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#para-a"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#para-b"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "click",
+      "selector": "#tab-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "click",
+      "selector": "#extra-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "click",
+      "selector": "#para-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "selection_state"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ],
+  "expect": "fail"
+}

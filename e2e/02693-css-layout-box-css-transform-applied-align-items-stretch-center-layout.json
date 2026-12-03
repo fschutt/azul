@@ -1,0 +1,60 @@
+{
+  "_source_hash": "7dd79f14ea3b8482",
+  "_source": "[css/layout] mount a box with a CSS transform applied and change its align-items from stretch to center via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "align_items_override_spends_one_layout_pass_transformed_box_7dd79f14",
+  "description": "Mount a box with a CSS transform, change its align-items from stretch to center via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and zero event passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"box\">",
+        "<div id=\"kid\"></div>",
+        "<div id=\"kid2\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { display: flex; flex-direction: row; align-items: stretch; width: 300px; height: 200px; background: green; transform: rotate(5deg); }",
+        "#kid { width: 60px; background: red; }",
+        "#kid2 { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

@@ -1,0 +1,181 @@
+{
+  "_source_hash": "091b1a96a73f22e1",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then change the DPI, then re-run the interaction against the subtree that replaced the old one, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "tab_switch_dpi_hover_incremental_patches_subtree_replace_091b1a96",
+  "description": "Hover an item, switch a tab so the whole panel subtree is replaced, change the DPI, then hover the item in the replacement subtree, asserting every repaint is an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab-a\"></div><div class=\"tab\" id=\"tab-b\"></div></div>",
+        "<div id=\"panel\"><div class=\"pane\" id=\"old\"><div class=\"item\" id=\"old-item\"></div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        "#panel { width: 300px; height: 150px; background: lightblue; }",
+        ".pane { width: 200px; height: 100px; background: navy; }",
+        ".item { width: 100px; height: 40px; background: green; }",
+        ".item:hover { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#old-item"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s1",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "mouse_move",
+      "x": 390,
+      "y": 290
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#old"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel",
+      "node_type": "div",
+      "classes": [
+        "pane"
+      ],
+      "id": "new"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#new",
+      "node_type": "div",
+      "classes": [
+        "item"
+      ],
+      "id": "new-item"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#old-item"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#new-item"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s2",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s3"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#new-item"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s3",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

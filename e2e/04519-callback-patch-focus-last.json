@@ -1,0 +1,71 @@
+{
+  "_source_hash": "b8f2ca0b9a6cf51d",
+  "_source": "[callback/patch] call CallbackInfo::focus_last from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
+  "name": "focus_last_repaint_incremental_patch_focusable_row_b8f2ca0b",
+  "description": "Call CallbackInfo::focus_last from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"f\" id=\"a\" tabindex=\"0\"></div>",
+        "  <div class=\"f\" id=\"b\" tabindex=\"0\"></div>",
+        "  <div class=\"f\" id=\"c\" tabindex=\"0\"></div>",
+        "  <div class=\"f\" id=\"d\" tabindex=\"0\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".f { width: 60px; height: 60px; margin: 10px; background: blue; border: 4px solid blue; }",
+        ".f:focus { background: red; border: 4px solid black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "focus_last"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

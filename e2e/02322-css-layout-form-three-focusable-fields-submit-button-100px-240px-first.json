@@ -1,0 +1,98 @@
+{
+  "_source_hash": "ffdf9ccdb8bb6b87",
+  "_source": "[css/layout] mount a form with three focusable fields and a submit button and change its height from 100px to 240px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "form_height_override_damages_then_settles_ffdf9ccd",
+  "description": "Mount a form with three focusable fields and a submit button, change the form's height from 100px to 240px via set_node_css_override, assert the change produces non-empty damage and the window then settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <form id=\"form\">",
+        "    <input id=\"f1\" type=\"text\" tabindex=\"0\" />",
+        "    <input id=\"f2\" type=\"text\" tabindex=\"0\" />",
+        "    <input id=\"f3\" type=\"text\" tabindex=\"0\" />",
+        "    <button id=\"submit\" tabindex=\"0\">Submit</button>",
+        "  </form>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#form { display: block; width: 200px; height: 100px; background: blue; }",
+        "input { width: 100px; height: 20px; background: yellow; }",
+        "button { width: 80px; height: 20px; background: green; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#form"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "height",
+      "value": "240px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

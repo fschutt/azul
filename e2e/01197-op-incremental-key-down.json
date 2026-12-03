@@ -1,0 +1,86 @@
+{
+  "_source_hash": "b5bc3003bf93f164",
+  "_source": "[op/incremental] drive the key_down debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
+  "name": "key_down_repaint_is_rects_patch_not_full_contenteditable_b5bc3003",
+  "description": "Drive key_down against a mounted DOM with a focused editor and assert that any repaint it causes is a Rects patch, never a Full repaint, since a key press is not a structural op. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" contenteditable=\"true\" class=\"editor\">hello</div>",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        ".editor { width: 200px; height: 40px; background: yellow; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "text": "a"
+    },
+    {
+      "op": "key_up",
+      "key": "a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true
+    }
+  ],
+  "expect": "fail"
+}

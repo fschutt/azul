@@ -1,0 +1,138 @@
+{
+  "_source_hash": "54a714761a6fb91c",
+  "_source": "[css/layout] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its padding from 0px to 16px via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "padding_override_one_layout_pass_nested_scroll_containers_54a71476",
+  "description": "Mount a scroll container of 40 rows nested inside another scroll container of 40 rows, change the inner one's padding from 0px to 16px via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and zero event passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"orow\">Outer 1</div>",
+        "<div class=\"orow\">Outer 2</div>",
+        "<div class=\"orow\">Outer 3</div>",
+        "<div class=\"orow\">Outer 4</div>",
+        "<div class=\"orow\">Outer 5</div>",
+        "<div class=\"orow\">Outer 6</div>",
+        "<div class=\"orow\">Outer 7</div>",
+        "<div class=\"orow\">Outer 8</div>",
+        "<div class=\"orow\">Outer 9</div>",
+        "<div class=\"orow\">Outer 10</div>",
+        "<div class=\"orow\">Outer 11</div>",
+        "<div class=\"orow\">Outer 12</div>",
+        "<div class=\"orow\">Outer 13</div>",
+        "<div class=\"orow\">Outer 14</div>",
+        "<div class=\"orow\">Outer 15</div>",
+        "<div class=\"orow\">Outer 16</div>",
+        "<div class=\"orow\">Outer 17</div>",
+        "<div class=\"orow\">Outer 18</div>",
+        "<div class=\"orow\">Outer 19</div>",
+        "<div class=\"orow\">Outer 20</div>",
+        "<div id=\"inner\">",
+        "<div class=\"irow\">Inner 1</div>",
+        "<div class=\"irow\">Inner 2</div>",
+        "<div class=\"irow\">Inner 3</div>",
+        "<div class=\"irow\">Inner 4</div>",
+        "<div class=\"irow\">Inner 5</div>",
+        "<div class=\"irow\">Inner 6</div>",
+        "<div class=\"irow\">Inner 7</div>",
+        "<div class=\"irow\">Inner 8</div>",
+        "<div class=\"irow\">Inner 9</div>",
+        "<div class=\"irow\">Inner 10</div>",
+        "<div class=\"irow\">Inner 11</div>",
+        "<div class=\"irow\">Inner 12</div>",
+        "<div class=\"irow\">Inner 13</div>",
+        "<div class=\"irow\">Inner 14</div>",
+        "<div class=\"irow\">Inner 15</div>",
+        "<div class=\"irow\">Inner 16</div>",
+        "<div class=\"irow\">Inner 17</div>",
+        "<div class=\"irow\">Inner 18</div>",
+        "<div class=\"irow\">Inner 19</div>",
+        "<div class=\"irow\">Inner 20</div>",
+        "<div class=\"irow\">Inner 21</div>",
+        "<div class=\"irow\">Inner 22</div>",
+        "<div class=\"irow\">Inner 23</div>",
+        "<div class=\"irow\">Inner 24</div>",
+        "<div class=\"irow\">Inner 25</div>",
+        "<div class=\"irow\">Inner 26</div>",
+        "<div class=\"irow\">Inner 27</div>",
+        "<div class=\"irow\">Inner 28</div>",
+        "<div class=\"irow\">Inner 29</div>",
+        "<div class=\"irow\">Inner 30</div>",
+        "<div class=\"irow\">Inner 31</div>",
+        "<div class=\"irow\">Inner 32</div>",
+        "<div class=\"irow\">Inner 33</div>",
+        "<div class=\"irow\">Inner 34</div>",
+        "<div class=\"irow\">Inner 35</div>",
+        "<div class=\"irow\">Inner 36</div>",
+        "<div class=\"irow\">Inner 37</div>",
+        "<div class=\"irow\">Inner 38</div>",
+        "<div class=\"irow\">Inner 39</div>",
+        "<div class=\"irow\">Inner 40</div>",
+        "</div>",
+        "<div class=\"orow\">Outer 21</div>",
+        "<div class=\"orow\">Outer 22</div>",
+        "<div class=\"orow\">Outer 23</div>",
+        "<div class=\"orow\">Outer 24</div>",
+        "<div class=\"orow\">Outer 25</div>",
+        "<div class=\"orow\">Outer 26</div>",
+        "<div class=\"orow\">Outer 27</div>",
+        "<div class=\"orow\">Outer 28</div>",
+        "<div class=\"orow\">Outer 29</div>",
+        "<div class=\"orow\">Outer 30</div>",
+        "<div class=\"orow\">Outer 31</div>",
+        "<div class=\"orow\">Outer 32</div>",
+        "<div class=\"orow\">Outer 33</div>",
+        "<div class=\"orow\">Outer 34</div>",
+        "<div class=\"orow\">Outer 35</div>",
+        "<div class=\"orow\">Outer 36</div>",
+        "<div class=\"orow\">Outer 37</div>",
+        "<div class=\"orow\">Outer 38</div>",
+        "<div class=\"orow\">Outer 39</div>",
+        "<div class=\"orow\">Outer 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#inner { width: 300px; height: 150px; overflow: auto; padding: 0px; background: lightblue; }",
+        ".orow { height: 24px; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".irow { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: yellow; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "padding",
+      "value": "16px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

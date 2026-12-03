@@ -1,0 +1,112 @@
+{
+  "_source_hash": "6be4ff7799caac0e",
+  "_source": "[fuzz/branch-delete] take this mutate/reclass scenario: «start a text-selection drag across the node, then rewrite the node's id and class list via set_node_classes, keeping the node itself alive immediately after mouse_down, before any movement, assert nothing panics and every manager key still points at the same LOGICAL node it did before the mutation». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "selection_drag_reclass_deleted_node_survives_text_div_6be4ff77",
+  "description": "Start a text-selection drag with mouse_down, delete the node (may be refused), then reclass the deleted node via set_node_classes; the node count is 0, nothing panics, the window still works and the managers stay consistent. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"target\" class=\"sel\">Select this text</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#target { margin: 0; padding: 0; height: 40px; font-size: 20px; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "find_node_by_text",
+      "text": "Select this text"
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 20
+    },
+    {
+      "op": "delete_node",
+      "selector": "#target",
+      "may_refuse": true
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#target",
+      "classes": [
+        "renamed"
+      ],
+      "id": "renamed",
+      "may_refuse": true
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#target",
+      "expected": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ],
+  "expect": "fail"
+}

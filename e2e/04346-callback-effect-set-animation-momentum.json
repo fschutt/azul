@@ -1,0 +1,68 @@
+{
+  "_source_hash": "3b0252806dc2ba74",
+  "_source": "[callback/effect] call CallbackInfo::set_animation_momentum from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "set_animation_momentum_from_click_refreshes_frame_box_3b025280",
+  "description": "Call CallbackInfo::set_animation_momentum from a click callback on a painted box and assert the resulting frame has non-empty damage and pixels that differ.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 60px; height: 40px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#box"
+    },
+    {
+      "op": "set_animation_momentum",
+      "node_id": "#box",
+      "velocity": {
+        "x": 600,
+        "y": 300
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 6
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

@@ -1,0 +1,105 @@
+{
+  "_source_hash": "f877f56dccfdcb65",
+  "_source": "[op/managers] drive the set_app_state debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "set_app_state_manager_invariants_mounted_dom_f877f56d",
+  "description": "Drive the set_app_state op against a mounted DOM, then assert no manager key points at a node that does not exist afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"a\" class=\"box\" contenteditable=\"true\">Alpha</div>",
+        "  <div id=\"b\" class=\"box\">Beta</div>",
+        "  <div id=\"c\" class=\"box\">Gamma</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        ".box { width: 200px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_app_state",
+      "state": {
+        "counter": 1,
+        "items": [
+          "x",
+          "y",
+          "z"
+        ]
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "set_app_state",
+      "state": {
+        "counter": 2,
+        "items": []
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "assert_app_state",
+      "path": "counter",
+      "expected": 2
+    }
+  ]
+}

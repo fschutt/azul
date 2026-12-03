@@ -1,0 +1,181 @@
+{
+  "_source_hash": "70ecea2f8d3f5995",
+  "_source": "[input/liveness] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and deliver a key_down of the ArrowDown key to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "key_arrowdown_repaints_rects_nested_scroll_containers_70ecea2f",
+  "description": "Mount a 40-row scroll container nested inside another 40-row scroll container, deliver ArrowDown to the inner one, and assert the damage is non-empty, the pixels changed, and the repaint is a rects patch rather than a full-window repaint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"outer\">",
+        "<div id=\"hdr\">Header</div>",
+        "<div id=\"inner\" tabindex=\"0\">",
+        "<div class=\"row r0\">Inner 1</div>",
+        "<div class=\"row r1\">Inner 2</div>",
+        "<div class=\"row r2\">Inner 3</div>",
+        "<div class=\"row r0\">Inner 4</div>",
+        "<div class=\"row r1\">Inner 5</div>",
+        "<div class=\"row r2\">Inner 6</div>",
+        "<div class=\"row r0\">Inner 7</div>",
+        "<div class=\"row r1\">Inner 8</div>",
+        "<div class=\"row r2\">Inner 9</div>",
+        "<div class=\"row r0\">Inner 10</div>",
+        "<div class=\"row r1\">Inner 11</div>",
+        "<div class=\"row r2\">Inner 12</div>",
+        "<div class=\"row r0\">Inner 13</div>",
+        "<div class=\"row r1\">Inner 14</div>",
+        "<div class=\"row r2\">Inner 15</div>",
+        "<div class=\"row r0\">Inner 16</div>",
+        "<div class=\"row r1\">Inner 17</div>",
+        "<div class=\"row r2\">Inner 18</div>",
+        "<div class=\"row r0\">Inner 19</div>",
+        "<div class=\"row r1\">Inner 20</div>",
+        "<div class=\"row r2\">Inner 21</div>",
+        "<div class=\"row r0\">Inner 22</div>",
+        "<div class=\"row r1\">Inner 23</div>",
+        "<div class=\"row r2\">Inner 24</div>",
+        "<div class=\"row r0\">Inner 25</div>",
+        "<div class=\"row r1\">Inner 26</div>",
+        "<div class=\"row r2\">Inner 27</div>",
+        "<div class=\"row r0\">Inner 28</div>",
+        "<div class=\"row r1\">Inner 29</div>",
+        "<div class=\"row r2\">Inner 30</div>",
+        "<div class=\"row r0\">Inner 31</div>",
+        "<div class=\"row r1\">Inner 32</div>",
+        "<div class=\"row r2\">Inner 33</div>",
+        "<div class=\"row r0\">Inner 34</div>",
+        "<div class=\"row r1\">Inner 35</div>",
+        "<div class=\"row r2\">Inner 36</div>",
+        "<div class=\"row r0\">Inner 37</div>",
+        "<div class=\"row r1\">Inner 38</div>",
+        "<div class=\"row r2\">Inner 39</div>",
+        "<div class=\"row r0\">Inner 40</div>",
+        "</div>",
+        "<div class=\"orow r1\">Outer 1</div>",
+        "<div class=\"orow r2\">Outer 2</div>",
+        "<div class=\"orow r0\">Outer 3</div>",
+        "<div class=\"orow r1\">Outer 4</div>",
+        "<div class=\"orow r2\">Outer 5</div>",
+        "<div class=\"orow r0\">Outer 6</div>",
+        "<div class=\"orow r1\">Outer 7</div>",
+        "<div class=\"orow r2\">Outer 8</div>",
+        "<div class=\"orow r0\">Outer 9</div>",
+        "<div class=\"orow r1\">Outer 10</div>",
+        "<div class=\"orow r2\">Outer 11</div>",
+        "<div class=\"orow r0\">Outer 12</div>",
+        "<div class=\"orow r1\">Outer 13</div>",
+        "<div class=\"orow r2\">Outer 14</div>",
+        "<div class=\"orow r0\">Outer 15</div>",
+        "<div class=\"orow r1\">Outer 16</div>",
+        "<div class=\"orow r2\">Outer 17</div>",
+        "<div class=\"orow r0\">Outer 18</div>",
+        "<div class=\"orow r1\">Outer 19</div>",
+        "<div class=\"orow r2\">Outer 20</div>",
+        "<div class=\"orow r0\">Outer 21</div>",
+        "<div class=\"orow r1\">Outer 22</div>",
+        "<div class=\"orow r2\">Outer 23</div>",
+        "<div class=\"orow r0\">Outer 24</div>",
+        "<div class=\"orow r1\">Outer 25</div>",
+        "<div class=\"orow r2\">Outer 26</div>",
+        "<div class=\"orow r0\">Outer 27</div>",
+        "<div class=\"orow r1\">Outer 28</div>",
+        "<div class=\"orow r2\">Outer 29</div>",
+        "<div class=\"orow r0\">Outer 30</div>",
+        "<div class=\"orow r1\">Outer 31</div>",
+        "<div class=\"orow r2\">Outer 32</div>",
+        "<div class=\"orow r0\">Outer 33</div>",
+        "<div class=\"orow r1\">Outer 34</div>",
+        "<div class=\"orow r2\">Outer 35</div>",
+        "<div class=\"orow r0\">Outer 36</div>",
+        "<div class=\"orow r1\">Outer 37</div>",
+        "<div class=\"orow r2\">Outer 38</div>",
+        "<div class=\"orow r0\">Outer 39</div>",
+        "<div class=\"orow r1\">Outer 40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#outer { width: 300px; height: 250px; overflow: auto; background: #eeeeee; }",
+        "#hdr { width: 280px; height: 30px; flex-shrink: 0; background: #333333; color: white; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        "#inner { width: 200px; height: 150px; flex-shrink: 0; overflow: auto; background: white; }",
+        ".row { width: 180px; height: 20px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".orow { width: 260px; height: 20px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".r0 { background: #ff8888; }",
+        ".r1 { background: #88ff88; }",
+        ".r2 { background: #8888ff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#inner"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "key_down",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "key_up",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

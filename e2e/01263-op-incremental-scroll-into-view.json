@@ -1,0 +1,115 @@
+{
+  "_source_hash": "1ccafd662a574680",
+  "_source": "[op/incremental] drive the scroll_into_view debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
+  "name": "scroll_into_view_damage_is_rects_scroll_container_1ccafd66",
+  "description": "Drive scroll_into_view on a node inside a scrollable container; any repaint it causes must be a Rects patch, never Full damage, and the scroll actually happened.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row\" id=\"r0\"></div>",
+        "<div class=\"row\" id=\"r1\"></div>",
+        "<div class=\"row\" id=\"r2\"></div>",
+        "<div class=\"row\" id=\"r3\"></div>",
+        "<div class=\"row\" id=\"r4\"></div>",
+        "<div class=\"row\" id=\"r5\"></div>",
+        "<div class=\"row\" id=\"r6\"></div>",
+        "<div class=\"row\" id=\"r7\"></div>",
+        "<div class=\"row\" id=\"r8\"></div>",
+        "<div class=\"row\" id=\"r9\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 150px; overflow: auto; background: #dddddd; }",
+        ".row { width: 150px; height: 50px; flex-shrink: 0; background: blue; border-bottom: 2px solid white; }",
+        "#r9 { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#r9"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 302,
+      "tolerance": 400
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    }
+  ]
+}

@@ -1,0 +1,104 @@
+{
+  "_source_hash": "71ec13e5b26b214a",
+  "_source": "[dpi/roundtrip] mount an absolutely positioned overlay above the content, snapshot the frame, change the DPI scale from 1.0 to 2.0 via dpi_changed, let it settle, then change it back to 1.0 and assert the frame is pixel-identical to that first snapshot — the doubled scale changes the SCREENSHOT DIMENSIONS, so a one-way DPI change auto-passes every pixel assertion in the harness and only the round trip is a real comparison",
+  "name": "dpi_roundtrip_pixel_identical_abs_overlay_71ec13e5",
+  "description": "Mount an absolutely positioned overlay above content, snapshot, change DPI 1.0 to 2.0, settle, change back to 1.0, and assert the frame is pixel-identical to the first snapshot.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"content\"></div>",
+        "  <div id=\"side\"></div>",
+        "  <div id=\"overlay\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#root { position: relative; width: 400px; height: 300px; background: white; }",
+        "#content { width: 300px; height: 120px; background: blue; }",
+        "#side { width: 150px; height: 80px; background: green; }",
+        "#overlay { position: absolute; left: 50px; top: 40px; width: 160px; height: 100px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "first"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "hidpi_factor",
+      "expected": 2.0,
+      "tolerance": 0.01
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 96
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "hidpi_factor",
+      "expected": 1.0,
+      "tolerance": 0.01
+    },
+    {
+      "op": "assert_window_state",
+      "property": "physical_width",
+      "expected": 400,
+      "tolerance": 0.5
+    },
+    {
+      "op": "assert_window_state",
+      "property": "physical_height",
+      "expected": 300,
+      "tolerance": 0.5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "first",
+      "threshold": 0
+    }
+  ]
+}

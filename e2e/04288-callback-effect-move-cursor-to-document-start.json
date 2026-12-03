@@ -1,0 +1,68 @@
+{
+  "_source_hash": "26646617232d9c7b",
+  "_source": "[callback/effect] call CallbackInfo::move_cursor_to_document_start from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "move_cursor_to_document_start_refreshes_frame_contenteditable_26646617",
+  "description": "Call CallbackInfo::move_cursor_to_document_start after a click in a contenteditable and assert the resulting frame has non-empty damage and different pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">hello world</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 20px; color: black; background: white; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "move_cursor_to_document_start",
+      "target": "#editor",
+      "extend_selection": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

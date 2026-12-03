@@ -1,0 +1,101 @@
+{
+  "_source_hash": "32c89f4a0cb7b7f5",
+  "_source": "[op/resources] drive the pen_down debug op against a mounted DOM, assert every resource counter returns to its pre-op baseline after 3 GC frames",
+  "name": "pen_down_resource_counters_return_baseline_text_box_32c89f4a",
+  "description": "Drive pen_down against a mounted DOM with text, then pen_up, and assert every resource counter returns to its pre-op baseline after 3 GC frames.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\">Pen target</div>",
+        "  <div id=\"other\">Second</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#box { width: 200px; height: 60px; background: blue; color: white; }",
+        "#other { width: 100px; height: 40px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "pen_down",
+      "x": 50,
+      "y": 30,
+      "pressure": 0.5
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "pen_move",
+      "x": 80,
+      "y": 40,
+      "pressure": 0.6
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "pen_up",
+      "x": 80,
+      "y": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

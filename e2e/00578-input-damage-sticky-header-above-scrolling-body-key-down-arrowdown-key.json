@@ -1,0 +1,105 @@
+{
+  "_source_hash": "fb062bdbbd06019b",
+  "_source": "[input/damage] mount a sticky header above a scrolling body and deliver a key_down of the ArrowDown key to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "key_arrowdown_damage_sound_tight_sticky_header_scroller_fb062bdb",
+  "description": "Mount a sticky header above a scrolling body, deliver ArrowDown to it, and assert the repaint is sound and tight against the pre-event snapshot: changed pixels are inside the damage, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"header\"></div>",
+        "  <div id=\"body\" tabindex=\"0\">",
+        "    <div class=\"row r0\"></div>",
+        "    <div class=\"row r1\"></div>",
+        "    <div class=\"row r2\"></div>",
+        "    <div class=\"row r3\"></div>",
+        "    <div class=\"row r4\"></div>",
+        "    <div class=\"row r5\"></div>",
+        "    <div class=\"row r6\"></div>",
+        "    <div class=\"row r7\"></div>",
+        "    <div class=\"row r8\"></div>",
+        "    <div class=\"row r9\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#header { position: sticky; top: 0px; width: 400px; height: 40px; background: navy; flex-shrink: 0; }",
+        "#body { width: 400px; height: 120px; overflow: auto; background: #eeeeee; flex-shrink: 0; }",
+        ".row { width: 380px; height: 40px; flex-shrink: 0; }",
+        ".r0 { background: red; }",
+        ".r1 { background: green; }",
+        ".r2 { background: blue; }",
+        ".r3 { background: orange; }",
+        ".r4 { background: purple; }",
+        ".r5 { background: teal; }",
+        ".r6 { background: maroon; }",
+        ".r7 { background: olive; }",
+        ".r8 { background: black; }",
+        ".r9 { background: pink; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#body"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "key_down",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "key_up",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

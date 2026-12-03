@@ -1,0 +1,141 @@
+{
+  "_source_hash": "47bb9b46e48e7f97",
+  "_source": "[dpi/damage] mount a vertically scrollable list of 40 rows and change the DPI scale from 1.5 to 1.25 via dpi_changed, assert the engine treats it as the geometry change it is: at least one layout pass and at least one DOM regeneration are spent, the reported damage kind is FULL rather than a stale patch of the old scale, and the window then settles to zero damage",
+  "name": "dpi_change_full_damage_scroll_list_47bb9b46",
+  "description": "Mount a scrollable list of 40 rows, change DPI from 1.5 to 1.25 via dpi_changed, assert at least one layout pass and DOM regeneration, FULL damage, then settling to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row\" id=\"r0\">Row 0</div>",
+        "<div class=\"row\" id=\"r1\">Row 1</div>",
+        "<div class=\"row\" id=\"r2\">Row 2</div>",
+        "<div class=\"row\" id=\"r3\">Row 3</div>",
+        "<div class=\"row\" id=\"r4\">Row 4</div>",
+        "<div class=\"row\" id=\"r5\">Row 5</div>",
+        "<div class=\"row\" id=\"r6\">Row 6</div>",
+        "<div class=\"row\" id=\"r7\">Row 7</div>",
+        "<div class=\"row\" id=\"r8\">Row 8</div>",
+        "<div class=\"row\" id=\"r9\">Row 9</div>",
+        "<div class=\"row\" id=\"r10\">Row 10</div>",
+        "<div class=\"row\" id=\"r11\">Row 11</div>",
+        "<div class=\"row\" id=\"r12\">Row 12</div>",
+        "<div class=\"row\" id=\"r13\">Row 13</div>",
+        "<div class=\"row\" id=\"r14\">Row 14</div>",
+        "<div class=\"row\" id=\"r15\">Row 15</div>",
+        "<div class=\"row\" id=\"r16\">Row 16</div>",
+        "<div class=\"row\" id=\"r17\">Row 17</div>",
+        "<div class=\"row\" id=\"r18\">Row 18</div>",
+        "<div class=\"row\" id=\"r19\">Row 19</div>",
+        "<div class=\"row\" id=\"r20\">Row 20</div>",
+        "<div class=\"row\" id=\"r21\">Row 21</div>",
+        "<div class=\"row\" id=\"r22\">Row 22</div>",
+        "<div class=\"row\" id=\"r23\">Row 23</div>",
+        "<div class=\"row\" id=\"r24\">Row 24</div>",
+        "<div class=\"row\" id=\"r25\">Row 25</div>",
+        "<div class=\"row\" id=\"r26\">Row 26</div>",
+        "<div class=\"row\" id=\"r27\">Row 27</div>",
+        "<div class=\"row\" id=\"r28\">Row 28</div>",
+        "<div class=\"row\" id=\"r29\">Row 29</div>",
+        "<div class=\"row\" id=\"r30\">Row 30</div>",
+        "<div class=\"row\" id=\"r31\">Row 31</div>",
+        "<div class=\"row\" id=\"r32\">Row 32</div>",
+        "<div class=\"row\" id=\"r33\">Row 33</div>",
+        "<div class=\"row\" id=\"r34\">Row 34</div>",
+        "<div class=\"row\" id=\"r35\">Row 35</div>",
+        "<div class=\"row\" id=\"r36\">Row 36</div>",
+        "<div class=\"row\" id=\"r37\">Row 37</div>",
+        "<div class=\"row\" id=\"r38\">Row 38</div>",
+        "<div class=\"row\" id=\"r39\">Row 39</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 400px; height: 300px; overflow: auto; background: white; }",
+        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: lightblue; border-bottom: 1px solid blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 120
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "full"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    }
+  ]
+}

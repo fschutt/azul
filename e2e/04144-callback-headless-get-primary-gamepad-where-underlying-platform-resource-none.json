@@ -1,0 +1,72 @@
+{
+  "_source_hash": "da235619c7e3493e",
+  "_source": "[callback/headless] call CallbackInfo::get_primary_gamepad under AZ_BACKEND=headless where the underlying platform resource is absent, and assert it degrades cleanly (None/default, no panic, no abort)",
+  "name": "get_primary_gamepad_degrades_headless_no_pad_da235619",
+  "description": "Call CallbackInfo::get_primary_gamepad under the headless backend with no gamepad connected and assert it answers None without panicking, then connect a pad as a positive control and assert it is reported.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_primary_gamepad"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_primary_gamepad"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    },
+    {
+      "op": "gamepad_connect",
+      "id": 1,
+      "battery": -1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "get_primary_gamepad"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "object"
+    }
+  ]
+}

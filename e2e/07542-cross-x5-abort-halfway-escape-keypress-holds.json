@@ -1,0 +1,119 @@
+{
+  "_source_hash": "3f1c228842b6bdd4",
+  "_source": "[cross/X5] run a text-selection drag across the node and abort it halfway with an Escape keypress, then assert invariant X5 still holds: the selection anchor's node exists for the whole drag, or the selection is cleared outright",
+  "name": "selection_drag_escape_x5_invariant_text_node_3f1c2288",
+  "description": "Run a text-selection drag across a text node, abort it halfway with Escape, then assert cross invariant X5 holds: the selection anchor's node exists, or the selection is cleared.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<p id=\"para\" class=\"txt\">Select this sentence by dragging across it with the pointer</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".txt { font-family: \"Azul Mock Mono\"; font-size: 16px; width: 380px; height: 40px; margin: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#para"
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 80,
+      "y": 10
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 12
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X5"
+      ]
+    },
+    {
+      "op": "key_down",
+      "key": "Escape"
+    },
+    {
+      "op": "key_up",
+      "key": "Escape"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X5"
+      ]
+    },
+    {
+      "op": "mouse_move",
+      "x": 220,
+      "y": 12
+    },
+    {
+      "op": "mouse_up",
+      "x": 220,
+      "y": 12,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "selection",
+        "focus",
+        "hover",
+        "gesture"
+      ],
+      "cross": [
+        "X5"
+      ]
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#para"
+    }
+  ]
+}

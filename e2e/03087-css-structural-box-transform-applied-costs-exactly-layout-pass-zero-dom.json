@@ -1,0 +1,64 @@
+{
+  "_source_hash": "53479bcb16651bfe",
+  "_source": "[css/structural] mount a box with a CSS transform applied and change its display from block to none via set_node_css_override, assert the change costs exactly one layout pass and ZERO DOM regenerations — a CSS override re-lays-out, it does not re-run the layout callback",
+  "name": "display_none_override_transform_box_costs_one_layout_pass_53479bcb",
+  "description": "Mount a box with a CSS transform, switch its display from block to none via set_node_css_override, and assert exactly one layout pass and zero DOM regenerations.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\"></div>",
+        "  <div id=\"sibling\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { display: block; width: 100px; height: 80px; background: red; transform: rotate(10deg); }",
+        "#sibling { width: 100px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "which": "present"
+    }
+  ]
+}

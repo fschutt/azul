@@ -1,0 +1,58 @@
+{
+  "_source_hash": "706a50a7bbd13d51",
+  "_source": "[op/bounded] drive the tick_animations debug op against a mounted DOM, assert the op costs a bounded number of relayout iterations and never trips the MAX_EVENT_RECURSION_DEPTH cap",
+  "name": "tick_animations_bounded_relayouts_transition_box_706a50a7",
+  "description": "Drive tick_animations against a mounted DOM with a running transition and assert the op costs a bounded number of relayout iterations and never trips the event-recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\"></div>",
+        "  <div id=\"other\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: row; }",
+        "#box { width: 80px; height: 60px; background: blue; transition: transform 1s linear; }",
+        "#other { width: 80px; height: 60px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "transform",
+      "value": "translateX(100px)"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_animations",
+      "dt_micros": 16000,
+      "steps": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 2
+    }
+  ]
+}

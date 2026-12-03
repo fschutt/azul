@@ -1,0 +1,201 @@
+{
+  "_source_hash": "0190771c56f1a82a",
+  "_source": "[mut/compose/2] in one timeline, switch a tab so a whole subtree is replaced, then click (the click delivered at x = NaN, y = NaN) into a text node to give it focus and select the whole paragraph with ctrl+a; HOSTILE VALUE: the click position, which the original line left at an ordinary value, is NaN (written as the JSON string \"NaN\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "click_nan_after_tab_switch_select_all_survives_0190771c",
+  "description": "Switch a tab so a subtree is replaced, then click at NaN,NaN into a text node and ctrl+a select the paragraph; the window must stay alive, report finite body geometry, settle, keep manager invariants and still take a mouse move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div class=\"tab\" id=\"tab-a\">A</div>",
+        "  <div class=\"tab\" id=\"tab-b\">B</div>",
+        "</div>",
+        "<div id=\"panel\">",
+        "  <p id=\"para-a\" tabindex=\"0\">First tab paragraph text</p>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#tabs { display: flex; flex-direction: row; }",
+        ".tab { width: 60px; height: 30px; background: lightgray; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#panel { width: 300px; height: 100px; background: #eef; }",
+        "#panel p { font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div class=\"tab\" id=\"tab-a\">A</div>",
+        "  <div class=\"tab active\" id=\"tab-b\">B</div>",
+        "</div>",
+        "<div id=\"panel\">",
+        "  <div id=\"wrap\">",
+        "    <p id=\"para-b\" tabindex=\"0\">Second tab paragraph with different text</p>",
+        "    <p id=\"para-c\" tabindex=\"0\">Another paragraph</p>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#tabs { display: flex; flex-direction: row; }",
+        ".tab { width: 60px; height: 30px; background: lightgray; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".active { background: gray; }",
+        "#panel { width: 300px; height: 100px; background: #eef; }",
+        "#panel p { font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "x": "NaN",
+      "y": "NaN",
+      "may_refuse": true
+    },
+    {
+      "op": "focus_node",
+      "selector": "#para-b",
+      "may_refuse": true
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      },
+      "may_refuse": true
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      },
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

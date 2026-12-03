@@ -1,0 +1,142 @@
+{
+  "_source_hash": "c6b86f32482049b6",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then change the DPI, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "smooth_scroll_into_view_then_dpi_change_damage_pixel_identical_scroller_c6b86f32",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, change the DPI mid-flight, and at each checkpoint assert the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div class=\"row r0\" id=\"row0\"></div>",
+        "  <div class=\"row r1\" id=\"row1\"></div>",
+        "  <div class=\"row r0\" id=\"row2\"></div>",
+        "  <div class=\"row r1\" id=\"row3\"></div>",
+        "  <div class=\"row r0\" id=\"row4\"></div>",
+        "  <div class=\"row r1\" id=\"row5\"></div>",
+        "  <div class=\"row r0\" id=\"row6\"></div>",
+        "  <div class=\"row r1\" id=\"row7\"></div>",
+        "  <div class=\"row r0\" id=\"row8\"></div>",
+        "  <div class=\"row r2\" id=\"target\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 300px; height: 200px; overflow: auto; background: white; }",
+        ".row { width: 260px; height: 60px; flex-shrink: 0; }",
+        ".r0 { background: blue; }",
+        ".r1 { background: green; }",
+        ".r2 { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "start"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "start",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "mid"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "mid",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after_dpi"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "after_dpi",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "late"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "late",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

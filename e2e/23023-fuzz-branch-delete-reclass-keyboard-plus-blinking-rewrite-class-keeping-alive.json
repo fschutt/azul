@@ -1,0 +1,125 @@
+{
+  "_source_hash": "4b1ac4ca84ef7b3c",
+  "_source": "[fuzz/branch-delete] take this mutate/reclass scenario: «start keyboard focus plus a blinking caret on the node, then rewrite the node's id and class list via set_node_classes, keeping the node itself alive while the caret blink timer is still armed, assert the mutation FIRST produces a non-empty damage set, and then the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "reclass_deleted_focused_caret_node_survives_contenteditable_4b1ac4ca",
+  "description": "Fuzz branch-delete: focus a contenteditable node with its caret blink timer armed, delete the node, then rewrite its id and classes via set_node_classes; the engine may refuse but must not panic, and the window must still work and settle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"ed\" class=\"a\" contenteditable=\"true\">hello</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#ed { width: 200px; height: 40px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        ".a { color: black; }",
+        ".b { color: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "start_cursor_blink_timer"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "get_node_id_by_id_attribute",
+      "id": "ed"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#ed",
+      "may_refuse": true
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#ed",
+      "classes": [
+        "b"
+      ],
+      "id": "ed2",
+      "may_refuse": true
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#ed",
+      "expected": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

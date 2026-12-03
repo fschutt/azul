@@ -1,0 +1,156 @@
+{
+  "_source_hash": "ceb88df5e10718b0",
+  "_source": "[mut/resize/settle] window starts at 800x600 with a scroll container of 40 rows nested inside another scroll container of 1 rows and is resized to 800x600 (resize to the exact same size); HOSTILE VALUE: the rows count `40` is replaced by 1; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "resize_same_size_hostile_rows_nested_scroll_ceb88df5",
+  "description": "Window at 800x600 with a 40-row scroll container nested in another scroll container has its row count swapped for 1 (hostile value) and is resized to the same 800x600; the window must still render, answer finite rects, settle, keep manager invariants and take a mouse_move.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"row\">r1</div><div class=\"row\">r2</div><div class=\"row\">r3</div><div class=\"row\">r4</div><div class=\"row\">r5</div>",
+        "<div class=\"row\">r6</div><div class=\"row\">r7</div><div class=\"row\">r8</div><div class=\"row\">r9</div><div class=\"row\">r10</div>",
+        "<div class=\"row\">r11</div><div class=\"row\">r12</div><div class=\"row\">r13</div><div class=\"row\">r14</div><div class=\"row\">r15</div>",
+        "<div class=\"row\">r16</div><div class=\"row\">r17</div><div class=\"row\">r18</div><div class=\"row\">r19</div><div class=\"row\">r20</div>",
+        "<div class=\"row\">r21</div><div class=\"row\">r22</div><div class=\"row\">r23</div><div class=\"row\">r24</div><div class=\"row\">r25</div>",
+        "<div class=\"row\">r26</div><div class=\"row\">r27</div><div class=\"row\">r28</div><div class=\"row\">r29</div><div class=\"row\">r30</div>",
+        "<div class=\"row\">r31</div><div class=\"row\">r32</div><div class=\"row\">r33</div><div class=\"row\">r34</div><div class=\"row\">r35</div>",
+        "<div class=\"row\">r36</div><div class=\"row\">r37</div><div class=\"row\">r38</div><div class=\"row\">r39</div><div class=\"row\">r40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#inner { width: 300px; height: 200px; overflow: auto; background: lightgray; }",
+        ".row { width: 280px; height: 30px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mount",
+      "may_refuse": true,
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"row\">r1</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#inner { width: 300px; height: 200px; overflow: auto; background: lightgray; }",
+        ".row { width: 280px; height: 30px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 600,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "_source_hash": "22ed3204aebacdbb",
+  "_source": "[op/managers] drive the click debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "click_manager_invariants_no_dangling_nodes_22ed3204",
+  "description": "Drive the click debug op against a mounted DOM, then assert no manager key points at a node that does not exist afterwards. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">A</div>",
+        "  <div class=\"box\" id=\"b\">B</div>",
+        "  <div class=\"box\" id=\"c\">C</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#b"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X2",
+        "X3",
+        "X5",
+        "X6",
+        "X9",
+        "X10"
+      ],
+      "min_checked": 1
+    }
+  ],
+  "expect": "fail"
+}

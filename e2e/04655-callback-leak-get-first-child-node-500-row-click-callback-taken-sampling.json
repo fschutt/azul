@@ -1,0 +1,103 @@
+{
+  "_source_hash": "2b3cfcdd5cccdc29",
+  "_source": "[callback/leak] call CallbackInfo::get_first_child_node 500 times in a row from one click callback and assert every resource counter is back at the snapshot taken before the loop, sampling at iteration 1, 100 and 500 so a sawtooth cannot hide between two samples",
+  "name": "get_first_child_node_500_calls_resource_counts_flat_parent_with_text_2b3cfcdd",
+  "description": "Call CallbackInfo::get_first_child_node 500 times in a row and assert every resource counter equals the baseline snapshot at iteration 1, 100 and 500.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"parent\">",
+        "  <div id=\"kid\" class=\"kid\">first child</div>",
+        "  <div id=\"kid2\" class=\"kid\">second child</div>",
+        "</div>"
+      ],
+      "css": [
+        "#parent { width: 300px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".kid { height: 30px; background: #3366cc; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "get_first_child_node",
+      "node_id": "#parent"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "kid"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    },
+    {
+      "op": "get_first_child_node",
+      "node_id": "#parent",
+      "repeat": 99
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    },
+    {
+      "op": "get_first_child_node",
+      "node_id": "#parent",
+      "repeat": 400
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

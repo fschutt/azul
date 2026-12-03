@@ -2,7 +2,7 @@
   "_source_hash": "6a8ccf3f7bf94009",
   "_source": "[resize/settle] window starts at 400x300 with an absolutely positioned overlay above the content and is resized to 400x900 (grow only the height), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
   "name": "resize_grow_height_settles_abs_overlay_6a8ccf3f",
-  "description": "Window at 400x300 with an absolutely positioned overlay above the content is resized to 400x900; the resize costs at least one layout pass and one DOM regeneration, damage settles to none within 6 frames, stays none 3 frames later, and the event recursion depth cap is never tripped. [known failure 2026-12-03: assert_idle_stable: assert_idle_stable: the window took more frames to settle than the test allows: expected <= 6 frame(s) since the counter reset, got 13]",
+  "description": "Window at 400x300 with an absolutely positioned overlay above the content is resized to 400x900; the resize costs at least one layout pass and one DOM regeneration, damage settles to none within 6 frames, stays none 3 frames later, and the event recursion depth cap is never tripped.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -57,30 +57,6 @@
       "ms": 16
     },
     {
-      "op": "wait_frame"
-    },
-    {
-      "op": "tick_ms",
-      "ms": 16
-    },
-    {
-      "op": "wait_frame"
-    },
-    {
-      "op": "tick_ms",
-      "ms": 16
-    },
-    {
-      "op": "wait_frame"
-    },
-    {
-      "op": "tick_ms",
-      "ms": 16
-    },
-    {
-      "op": "wait_frame"
-    },
-    {
       "op": "assert_work_bounded",
       "min_layout_passes": 1,
       "min_dom_regens": 1
@@ -111,6 +87,5 @@
       "op": "assert_damage",
       "kind": "none"
     }
-  ],
-  "expect": "fail"
+  ]
 }

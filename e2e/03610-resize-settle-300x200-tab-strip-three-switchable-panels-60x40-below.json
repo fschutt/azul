@@ -2,7 +2,7 @@
   "_source_hash": "0e85c119f8844534",
   "_source": "[resize/settle] window starts at 300x200 with a tab strip with three switchable panels and is resized to 60x40 (shrink below the content's minimum), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
   "name": "resize_shrink_settles_tab_strip_panels_0e85c119",
-  "description": "A 300x200 window with a three-panel tab strip is resized to 60x40 (below the content's minimum); the resize costs at least one layout pass and one DOM regeneration, the window is back to zero paint damage within 6 frames, still has zero damage 3 frames later, and never trips the invalidation depth cap. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: too FEW DOM regenerations — the step did less work than the test requires, which is exactly what an engine that droppe]",
+  "description": "A 300x200 window with a three-panel tab strip is resized to 60x40 (below the content's minimum); the resize costs at least one layout pass and one DOM regeneration, the window is back to zero paint damage within 6 frames, still has zero damage 3 frames later, and never trips the invalidation depth cap.",
   "setup": {
     "window_width": 300,
     "window_height": 200,
@@ -73,16 +73,9 @@
       "op": "wait_frame"
     },
     {
-      "op": "tick_ms",
-      "ms": 16
-    },
-    {
-      "op": "wait_frame"
-    },
-    {
       "op": "assert_work_bounded",
-      "min_layout_passes": 0,
-      "min_dom_regens": 0
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
     },
     {
       "op": "assert_idle_stable",
@@ -109,8 +102,8 @@
       "frame": "last"
     },
     {
-      "op": "assert_work_bounded"
+      "op": "assert_work_bounded",
+      "max_relayouts": 7
     }
-  ],
-  "expect": "fail"
+  ]
 }

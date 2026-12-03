@@ -1,0 +1,64 @@
+{
+  "_source_hash": "911a0772a91b775b",
+  "_source": "[input/bounded] mount a contenteditable single-line input and focus its contenteditable node with focus_node, then deliver a text_input of a single character to it, assert the work is EXACTLY what the event requires — no event-processing pass at all, because this op never enters one — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "text_input_single_char_bounded_work_contenteditable_911a0772",
+  "description": "Mount a contenteditable single-line input, focus it with focus_node, deliver a one-character text_input, and assert no event pass (0 relayouts), zero DOM regenerations, at least one layout pass, and the depth cap never tripped.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">ab</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 200px; height: 30px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 16px; white-space: nowrap; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "text_input",
+      "text": "x"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 0,
+      "exact_dom_regens": 0,
+      "min_layout_passes": 1
+    }
+  ]
+}

@@ -1,0 +1,139 @@
+{
+  "_source_hash": "fa193e2961c1fef4",
+  "_source": "[css/layout] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its flex-grow from 0 to 1 via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "flex_grow_override_one_layout_pass_nested_scrollers_fa193e29",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, override the inner one's flex-grow from 0 to 1, and assert exactly one layout pass, zero DOM regenerations and zero event-processing passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div class=\"orow\"></div>",
+        "<div id=\"inner\">",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "<div class=\"irow\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#outer { display: flex; flex-direction: column; width: 400px; height: 300px; overflow: auto; background: #dddddd; }",
+        ".orow { height: 2px; flex-shrink: 0; background: green; }",
+        "#inner { display: flex; flex-direction: column; flex-grow: 0; flex-shrink: 0; height: 50px; width: 300px; overflow: auto; background: yellow; }",
+        ".irow { height: 20px; flex-shrink: 0; background: blue; margin-bottom: 2px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

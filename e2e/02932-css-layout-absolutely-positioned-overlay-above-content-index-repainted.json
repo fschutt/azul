@@ -2,7 +2,7 @@
   "_source_hash": "57afa2895687323b",
   "_source": "[css/layout] mount an absolutely positioned overlay above the content and change its z-index from 0 to 5 via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
   "name": "z_index_raise_repaints_sound_abs_overlay_57afa289",
-  "description": "Mount an absolutely positioned overlay and raise its z-index from 0 to 5 via set_node_css_override; assert the change repaints, the damage covers every differing pixel, and no stale region is left. [known failure 2026-12-03: assert_damage_sound: assert_damage_sound: OVER-PAINT — the rects damage is far larger than the region that actually changed: expected area <= 4.00 x the changed]",
+  "description": "Mount an absolutely positioned overlay and raise its z-index from 0 to 5 via set_node_css_override; assert the change repaints, the damage covers every differing pixel, and no stale region is left. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -1,0 +1,150 @@
+{
+  "_source_hash": "1a39e24770887e6c",
+  "_source": "[css/layout] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its align-items from stretch to center via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "align_items_stretch_to_center_repaints_nested_scroll_flex_column_1a39e247",
+  "description": "Mount a 40-row flex scroll container nested in another 40-row scroll container, switch the inner one's align-items from stretch to center via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"irow\">Row 1</div>",
+        "<div class=\"irow\">Row 2</div>",
+        "<div class=\"irow\">Row 3</div>",
+        "<div class=\"irow\">Row 4</div>",
+        "<div class=\"irow\">Row 5</div>",
+        "<div class=\"irow\">Row 6</div>",
+        "<div class=\"irow\">Row 7</div>",
+        "<div class=\"irow\">Row 8</div>",
+        "<div class=\"irow\">Row 9</div>",
+        "<div class=\"irow\">Row 10</div>",
+        "<div class=\"irow\">Row 11</div>",
+        "<div class=\"irow\">Row 12</div>",
+        "<div class=\"irow\">Row 13</div>",
+        "<div class=\"irow\">Row 14</div>",
+        "<div class=\"irow\">Row 15</div>",
+        "<div class=\"irow\">Row 16</div>",
+        "<div class=\"irow\">Row 17</div>",
+        "<div class=\"irow\">Row 18</div>",
+        "<div class=\"irow\">Row 19</div>",
+        "<div class=\"irow\">Row 20</div>",
+        "<div class=\"irow\">Row 21</div>",
+        "<div class=\"irow\">Row 22</div>",
+        "<div class=\"irow\">Row 23</div>",
+        "<div class=\"irow\">Row 24</div>",
+        "<div class=\"irow\">Row 25</div>",
+        "<div class=\"irow\">Row 26</div>",
+        "<div class=\"irow\">Row 27</div>",
+        "<div class=\"irow\">Row 28</div>",
+        "<div class=\"irow\">Row 29</div>",
+        "<div class=\"irow\">Row 30</div>",
+        "<div class=\"irow\">Row 31</div>",
+        "<div class=\"irow\">Row 32</div>",
+        "<div class=\"irow\">Row 33</div>",
+        "<div class=\"irow\">Row 34</div>",
+        "<div class=\"irow\">Row 35</div>",
+        "<div class=\"irow\">Row 36</div>",
+        "<div class=\"irow\">Row 37</div>",
+        "<div class=\"irow\">Row 38</div>",
+        "<div class=\"irow\">Row 39</div>",
+        "<div class=\"irow\">Row 40</div>",
+        "</div>",
+        "<div class=\"orow\">Outer 1</div>",
+        "<div class=\"orow\">Outer 2</div>",
+        "<div class=\"orow\">Outer 3</div>",
+        "<div class=\"orow\">Outer 4</div>",
+        "<div class=\"orow\">Outer 5</div>",
+        "<div class=\"orow\">Outer 6</div>",
+        "<div class=\"orow\">Outer 7</div>",
+        "<div class=\"orow\">Outer 8</div>",
+        "<div class=\"orow\">Outer 9</div>",
+        "<div class=\"orow\">Outer 10</div>",
+        "<div class=\"orow\">Outer 11</div>",
+        "<div class=\"orow\">Outer 12</div>",
+        "<div class=\"orow\">Outer 13</div>",
+        "<div class=\"orow\">Outer 14</div>",
+        "<div class=\"orow\">Outer 15</div>",
+        "<div class=\"orow\">Outer 16</div>",
+        "<div class=\"orow\">Outer 17</div>",
+        "<div class=\"orow\">Outer 18</div>",
+        "<div class=\"orow\">Outer 19</div>",
+        "<div class=\"orow\">Outer 20</div>",
+        "<div class=\"orow\">Outer 21</div>",
+        "<div class=\"orow\">Outer 22</div>",
+        "<div class=\"orow\">Outer 23</div>",
+        "<div class=\"orow\">Outer 24</div>",
+        "<div class=\"orow\">Outer 25</div>",
+        "<div class=\"orow\">Outer 26</div>",
+        "<div class=\"orow\">Outer 27</div>",
+        "<div class=\"orow\">Outer 28</div>",
+        "<div class=\"orow\">Outer 29</div>",
+        "<div class=\"orow\">Outer 30</div>",
+        "<div class=\"orow\">Outer 31</div>",
+        "<div class=\"orow\">Outer 32</div>",
+        "<div class=\"orow\">Outer 33</div>",
+        "<div class=\"orow\">Outer 34</div>",
+        "<div class=\"orow\">Outer 35</div>",
+        "<div class=\"orow\">Outer 36</div>",
+        "<div class=\"orow\">Outer 37</div>",
+        "<div class=\"orow\">Outer 38</div>",
+        "<div class=\"orow\">Outer 39</div>",
+        "<div class=\"orow\">Outer 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#inner { width: 300px; height: 200px; overflow: auto; display: flex; flex-direction: column; align-items: stretch; background: white; flex-shrink: 0; }",
+        ".irow { height: 20px; flex-shrink: 0; background: red; color: white; }",
+        ".orow { height: 20px; background: #cccccc; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

@@ -1,0 +1,142 @@
+{
+  "_source_hash": "a8fb391afb1f71e0",
+  "_source": "[scroll/thumb] perform a scrollbar-thumb drag on a 40-row vertical list, assert the exposed strip is the only region PAINTED while the present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly",
+  "name": "scrollbar_thumb_drag_paints_only_exposed_strip_list_40_rows_a8fb391a",
+  "description": "Drag the scrollbar thumb of a 40-row vertical list; only the exposed strip is painted, the present damage covers the whole memmoved clip, and the damage-driven buffer equals a full repaint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row c0\">Row 01</div>",
+        "<div class=\"row c1\">Row 02</div>",
+        "<div class=\"row c2\">Row 03</div>",
+        "<div class=\"row c3\">Row 04</div>",
+        "<div class=\"row c4\">Row 05</div>",
+        "<div class=\"row c0\">Row 06</div>",
+        "<div class=\"row c1\">Row 07</div>",
+        "<div class=\"row c2\">Row 08</div>",
+        "<div class=\"row c3\">Row 09</div>",
+        "<div class=\"row c4\">Row 10</div>",
+        "<div class=\"row c0\">Row 11</div>",
+        "<div class=\"row c1\">Row 12</div>",
+        "<div class=\"row c2\">Row 13</div>",
+        "<div class=\"row c3\">Row 14</div>",
+        "<div class=\"row c4\">Row 15</div>",
+        "<div class=\"row c0\">Row 16</div>",
+        "<div class=\"row c1\">Row 17</div>",
+        "<div class=\"row c2\">Row 18</div>",
+        "<div class=\"row c3\">Row 19</div>",
+        "<div class=\"row c4\">Row 20</div>",
+        "<div class=\"row c0\">Row 21</div>",
+        "<div class=\"row c1\">Row 22</div>",
+        "<div class=\"row c2\">Row 23</div>",
+        "<div class=\"row c3\">Row 24</div>",
+        "<div class=\"row c4\">Row 25</div>",
+        "<div class=\"row c0\">Row 26</div>",
+        "<div class=\"row c1\">Row 27</div>",
+        "<div class=\"row c2\">Row 28</div>",
+        "<div class=\"row c3\">Row 29</div>",
+        "<div class=\"row c4\">Row 30</div>",
+        "<div class=\"row c0\">Row 31</div>",
+        "<div class=\"row c1\">Row 32</div>",
+        "<div class=\"row c2\">Row 33</div>",
+        "<div class=\"row c3\">Row 34</div>",
+        "<div class=\"row c4\">Row 35</div>",
+        "<div class=\"row c0\">Row 36</div>",
+        "<div class=\"row c1\">Row 37</div>",
+        "<div class=\"row c2\">Row 38</div>",
+        "<div class=\"row c3\">Row 39</div>",
+        "<div class=\"row c4\">Row 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#list { width: 200px; height: 200px; overflow-y: scroll; overflow-x: hidden; background: white; }",
+        ".row { height: 24px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }",
+        ".c0 { background: #ff8080; }",
+        ".c1 { background: #80ff80; }",
+        ".c2 { background: #8080ff; }",
+        ".c3 { background: #ffff80; }",
+        ".c4 { background: #80ffff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 20
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_down",
+      "x": 196,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 30
+    },
+    {
+      "op": "mouse_up",
+      "x": 196,
+      "y": 30,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.2
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before",
+      "which": "present"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "which": "present",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

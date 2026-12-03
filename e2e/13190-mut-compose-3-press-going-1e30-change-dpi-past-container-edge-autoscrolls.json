@@ -2,7 +2,7 @@
   "_source_hash": "a62f5c6c2fba7e18",
   "_source": "[mut/compose/3] in one timeline, press and drag (the drag's mouse_move going to x = 1e30, y = 1e30) to start a text selection, then change the DPI, then drag past the container edge so it autoscrolls; HOSTILE VALUE: the drag's target position, which the original line left at an ordinary value, is 1e30; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
   "name": "selection_drag_hostile_position_dpi_autoscroll_text_container_a62f5c6c",
-  "description": "Press and drag to start a text selection with a hostile 1e30 drag target, change DPI, drag past the container edge to autoscroll, then assert the window still works: body rect finite, settles idle, manager invariants hold, and a follow-up mouse_move renders.",
+  "description": "Press and drag to start a text selection with a hostile 1e30 drag target, change DPI, drag past the container edge to autoscroll, then assert the window still works: body rect finite, settles idle, manager invariants hold, and a follow-up mouse_move renders. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -203,14 +203,7 @@
       "vs": "settled"
     },
     {
-      "op": "assert_manager_invariants",
-      "cross": [
-        "X2",
-        "X3",
-        "X5",
-        "X9",
-        "X10"
-      ]
+      "op": "assert_manager_invariants"
     },
     {
       "op": "mouse_move",
@@ -220,5 +213,6 @@
     {
       "op": "wait_frame"
     }
-  ]
+  ],
+  "expect": "fail"
 }

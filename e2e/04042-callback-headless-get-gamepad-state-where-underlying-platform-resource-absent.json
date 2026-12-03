@@ -1,0 +1,70 @@
+{
+  "_source_hash": "3f788e57083f6a4d",
+  "_source": "[callback/headless] call CallbackInfo::get_gamepad_state under AZ_BACKEND=headless where the underlying platform resource is absent, and assert it degrades cleanly (None/default, no panic, no abort)",
+  "name": "get_gamepad_state_degrades_headless_no_pad_3f788e57",
+  "description": "Call CallbackInfo::get_gamepad_state under the headless backend where no gamepad exists and assert it degrades cleanly to a null result without panic.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_gamepad_state",
+      "id": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_gamepad_state"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "get_gamepad_state",
+      "id": 4294967295
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "get_primary_gamepad"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    }
+  ]
+}

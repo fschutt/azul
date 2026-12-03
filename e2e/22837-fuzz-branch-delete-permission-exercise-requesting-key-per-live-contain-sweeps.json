@@ -2,7 +2,7 @@
   "_source_hash": "07d3742ff0233ae5",
   "_source": "[fuzz/branch-delete] take this manager/permission scenario: «exercise the permission manager by requesting a permission from a callback, then assert it holds exactly one key per live node and no key for a node the DOM does not contain, as assert_manager_invariants sweeps it». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
   "name": "permission_request_after_delete_invariants_nested_divs_07d3742f",
-  "description": "Request a permission from a callback after deleting the innermost mounted element, then assert the window still answers a rect, settles, and the manager invariants (permission included) hold. [known failure 2026-12-03: assert_node_count: assert_node_count: selector '#inner' count mismatch: expected 0, got 1]",
+  "description": "Request a permission from a callback after deleting the innermost mounted element, then assert the window still answers a rect, settles, and the manager invariants (permission included) hold.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -108,6 +108,5 @@
     {
       "op": "assert_manager_invariants"
     }
-  ],
-  "expect": "fail"
+  ]
 }

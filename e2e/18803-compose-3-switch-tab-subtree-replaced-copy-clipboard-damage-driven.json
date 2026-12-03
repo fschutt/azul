@@ -1,0 +1,185 @@
+{
+  "_source_hash": "29b1536776d849e9",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then click into a text node to give it focus and select the whole paragraph with ctrl+a, then copy the selection to the clipboard, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "damage_buffer_matches_full_repaint_tab_switch_select_copy_29b15367",
+  "description": "Switch a tab so a subtree is replaced, click into a paragraph to focus it, select all with ctrl+a, copy with ctrl+c, and assert at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab active\" id=\"tab_a\">A</div>",
+        "    <div class=\"tab\" id=\"tab_b\">B</div>",
+        "  </div>",
+        "  <div id=\"content\">",
+        "    <div id=\"panel_a\"><div class=\"blockA\" id=\"blk1\"></div><div class=\"blockA\" id=\"blk2\"></div></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        "#tabs .tab { width: 80px; height: 30px; background: gray; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tabs .active { background: blue; }",
+        "#content { width: 400px; height: 200px; background: #eeeeee; }",
+        "#panel_a { width: 400px; height: 200px; }",
+        ".blockA { width: 100px; height: 60px; background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp_tab_before"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab_a\">A</div>",
+        "    <div class=\"tab active\" id=\"tab_b\">B</div>",
+        "  </div>",
+        "  <div id=\"content\">",
+        "    <div id=\"panel_b\"><p id=\"para\" contenteditable=\"true\">Hello azul paragraph text that is selected</p><div class=\"blockB\" id=\"blk3\"></div></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        "#tabs .tab { width: 80px; height: 30px; background: gray; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tabs .active { background: blue; }",
+        "#content { width: 400px; height: 200px; background: #eeeeee; }",
+        "#panel_b { width: 400px; height: 200px; }",
+        "#para { width: 300px; height: 40px; margin: 0; background: yellow; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".blockB { width: 150px; height: 60px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp_tab_before",
+      "pixel_identity": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp_click_before"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp_click_before",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp_selall_before"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp_selall_before",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp_copy_before"
+    },
+    {
+      "op": "key_down",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp_copy_before",
+      "pixel_identity": true
+    }
+  ]
+}

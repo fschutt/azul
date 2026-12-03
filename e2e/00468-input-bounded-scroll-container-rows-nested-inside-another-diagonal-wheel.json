@@ -1,0 +1,75 @@
+{
+  "_source_hash": "e1f573e0f40cec3e",
+  "_source": "[input/bounded] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and deliver a diagonal wheel scroll to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "wheel_diagonal_bounded_work_nested_scrollers_e1f573e0",
+  "description": "Mount a scroll container of 40 rows nested inside another scroll container of 40 rows, deliver a diagonal wheel scroll, and assert exactly one event pass, zero DOM regenerations, at least one layout pass and no depth cap trip.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "  <div id=\"inner\">",
+        "    <div class=\"row\">r0</div><div class=\"row\">r1</div><div class=\"row\">r2</div><div class=\"row\">r3</div><div class=\"row\">r4</div>",
+        "    <div class=\"row\">r5</div><div class=\"row\">r6</div><div class=\"row\">r7</div><div class=\"row\">r8</div><div class=\"row\">r9</div>",
+        "    <div class=\"row\">r10</div><div class=\"row\">r11</div><div class=\"row\">r12</div><div class=\"row\">r13</div><div class=\"row\">r14</div>",
+        "    <div class=\"row\">r15</div><div class=\"row\">r16</div><div class=\"row\">r17</div><div class=\"row\">r18</div><div class=\"row\">r19</div>",
+        "    <div class=\"row\">r20</div><div class=\"row\">r21</div><div class=\"row\">r22</div><div class=\"row\">r23</div><div class=\"row\">r24</div>",
+        "    <div class=\"row\">r25</div><div class=\"row\">r26</div><div class=\"row\">r27</div><div class=\"row\">r28</div><div class=\"row\">r29</div>",
+        "    <div class=\"row\">r30</div><div class=\"row\">r31</div><div class=\"row\">r32</div><div class=\"row\">r33</div><div class=\"row\">r34</div>",
+        "    <div class=\"row\">r35</div><div class=\"row\">r36</div><div class=\"row\">r37</div><div class=\"row\">r38</div><div class=\"row\">r39</div>",
+        "  </div>",
+        "  <div class=\"orow\">o0</div><div class=\"orow\">o1</div><div class=\"orow\">o2</div><div class=\"orow\">o3</div><div class=\"orow\">o4</div>",
+        "  <div class=\"orow\">o5</div><div class=\"orow\">o6</div><div class=\"orow\">o7</div><div class=\"orow\">o8</div><div class=\"orow\">o9</div>",
+        "  <div class=\"orow\">o10</div><div class=\"orow\">o11</div><div class=\"orow\">o12</div><div class=\"orow\">o13</div><div class=\"orow\">o14</div>",
+        "  <div class=\"orow\">o15</div><div class=\"orow\">o16</div><div class=\"orow\">o17</div><div class=\"orow\">o18</div><div class=\"orow\">o19</div>",
+        "  <div class=\"orow\">o20</div><div class=\"orow\">o21</div><div class=\"orow\">o22</div><div class=\"orow\">o23</div><div class=\"orow\">o24</div>",
+        "  <div class=\"orow\">o25</div><div class=\"orow\">o26</div><div class=\"orow\">o27</div><div class=\"orow\">o28</div><div class=\"orow\">o29</div>",
+        "  <div class=\"orow\">o30</div><div class=\"orow\">o31</div><div class=\"orow\">o32</div><div class=\"orow\">o33</div><div class=\"orow\">o34</div>",
+        "  <div class=\"orow\">o35</div><div class=\"orow\">o36</div><div class=\"orow\">o37</div><div class=\"orow\">o38</div><div class=\"orow\">o39</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; }",
+        "#inner { width: 600px; height: 150px; overflow: auto; background: #ddeeff; }",
+        ".row { width: 800px; height: 24px; font-size: 14px; background: #cce; flex-shrink: 0; }",
+        ".orow { width: 900px; height: 24px; font-size: 14px; background: #ecc; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 75,
+      "delta_x": -60,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 1,
+      "exact_dom_regens": 0,
+      "min_relayouts": 1
+    }
+  ]
+}

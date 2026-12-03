@@ -1,0 +1,96 @@
+{
+  "_source_hash": "5d2698fd8a092996",
+  "_source": "[dpi/roundtrip] mount a 10x10 grid of coloured boxes, snapshot the frame, change the DPI scale from 1.0 to 2.0 via dpi_changed, let it settle, then change it back to 1.0 and assert the frame is pixel-identical to that first snapshot — the doubled scale changes the SCREENSHOT DIMENSIONS, so a one-way DPI change auto-passes every pixel assertion in the harness and only the round trip is a real comparison",
+  "name": "dpi_roundtrip_pixel_identical_grid_5d2698fd",
+  "description": "Mount a 10x10 grid of coloured boxes, snapshot the frame, change DPI 1.0 -> 2.0 via dpi_changed, settle, change back to 1.0 and assert the frame is pixel-identical to the first snapshot.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"c c0\" id=\"b0\"></div><div class=\"c c1\" id=\"b1\"></div><div class=\"c c2\" id=\"b2\"></div><div class=\"c c3\" id=\"b3\"></div><div class=\"c c4\" id=\"b4\"></div><div class=\"c c0\" id=\"b5\"></div><div class=\"c c1\" id=\"b6\"></div><div class=\"c c2\" id=\"b7\"></div><div class=\"c c3\" id=\"b8\"></div><div class=\"c c4\" id=\"b9\"></div>",
+        "<div class=\"c c1\" id=\"b10\"></div><div class=\"c c2\" id=\"b11\"></div><div class=\"c c3\" id=\"b12\"></div><div class=\"c c4\" id=\"b13\"></div><div class=\"c c0\" id=\"b14\"></div><div class=\"c c1\" id=\"b15\"></div><div class=\"c c2\" id=\"b16\"></div><div class=\"c c3\" id=\"b17\"></div><div class=\"c c4\" id=\"b18\"></div><div class=\"c c0\" id=\"b19\"></div>",
+        "<div class=\"c c2\" id=\"b20\"></div><div class=\"c c3\" id=\"b21\"></div><div class=\"c c4\" id=\"b22\"></div><div class=\"c c0\" id=\"b23\"></div><div class=\"c c1\" id=\"b24\"></div><div class=\"c c2\" id=\"b25\"></div><div class=\"c c3\" id=\"b26\"></div><div class=\"c c4\" id=\"b27\"></div><div class=\"c c0\" id=\"b28\"></div><div class=\"c c1\" id=\"b29\"></div>",
+        "<div class=\"c c3\" id=\"b30\"></div><div class=\"c c4\" id=\"b31\"></div><div class=\"c c0\" id=\"b32\"></div><div class=\"c c1\" id=\"b33\"></div><div class=\"c c2\" id=\"b34\"></div><div class=\"c c3\" id=\"b35\"></div><div class=\"c c4\" id=\"b36\"></div><div class=\"c c0\" id=\"b37\"></div><div class=\"c c1\" id=\"b38\"></div><div class=\"c c2\" id=\"b39\"></div>",
+        "<div class=\"c c4\" id=\"b40\"></div><div class=\"c c0\" id=\"b41\"></div><div class=\"c c1\" id=\"b42\"></div><div class=\"c c2\" id=\"b43\"></div><div class=\"c c3\" id=\"b44\"></div><div class=\"c c4\" id=\"b45\"></div><div class=\"c c0\" id=\"b46\"></div><div class=\"c c1\" id=\"b47\"></div><div class=\"c c2\" id=\"b48\"></div><div class=\"c c3\" id=\"b49\"></div>",
+        "<div class=\"c c0\" id=\"b50\"></div><div class=\"c c1\" id=\"b51\"></div><div class=\"c c2\" id=\"b52\"></div><div class=\"c c3\" id=\"b53\"></div><div class=\"c c4\" id=\"b54\"></div><div class=\"c c0\" id=\"b55\"></div><div class=\"c c1\" id=\"b56\"></div><div class=\"c c2\" id=\"b57\"></div><div class=\"c c3\" id=\"b58\"></div><div class=\"c c4\" id=\"b59\"></div>",
+        "<div class=\"c c1\" id=\"b60\"></div><div class=\"c c2\" id=\"b61\"></div><div class=\"c c3\" id=\"b62\"></div><div class=\"c c4\" id=\"b63\"></div><div class=\"c c0\" id=\"b64\"></div><div class=\"c c1\" id=\"b65\"></div><div class=\"c c2\" id=\"b66\"></div><div class=\"c c3\" id=\"b67\"></div><div class=\"c c4\" id=\"b68\"></div><div class=\"c c0\" id=\"b69\"></div>",
+        "<div class=\"c c2\" id=\"b70\"></div><div class=\"c c3\" id=\"b71\"></div><div class=\"c c4\" id=\"b72\"></div><div class=\"c c0\" id=\"b73\"></div><div class=\"c c1\" id=\"b74\"></div><div class=\"c c2\" id=\"b75\"></div><div class=\"c c3\" id=\"b76\"></div><div class=\"c c4\" id=\"b77\"></div><div class=\"c c0\" id=\"b78\"></div><div class=\"c c1\" id=\"b79\"></div>",
+        "<div class=\"c c3\" id=\"b80\"></div><div class=\"c c4\" id=\"b81\"></div><div class=\"c c0\" id=\"b82\"></div><div class=\"c c1\" id=\"b83\"></div><div class=\"c c2\" id=\"b84\"></div><div class=\"c c3\" id=\"b85\"></div><div class=\"c c4\" id=\"b86\"></div><div class=\"c c0\" id=\"b87\"></div><div class=\"c c1\" id=\"b88\"></div><div class=\"c c2\" id=\"b89\"></div>",
+        "<div class=\"c c4\" id=\"b90\"></div><div class=\"c c0\" id=\"b91\"></div><div class=\"c c1\" id=\"b92\"></div><div class=\"c c2\" id=\"b93\"></div><div class=\"c c3\" id=\"b94\"></div><div class=\"c c4\" id=\"b95\"></div><div class=\"c c0\" id=\"b96\"></div><div class=\"c c1\" id=\"b97\"></div><div class=\"c c2\" id=\"b98\"></div><div class=\"c c3\" id=\"b99\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#grid { display: flex; flex-direction: row; flex-wrap: wrap; width: 300px; height: 300px; background: white; }",
+        ".c { width: 30px; height: 30px; }",
+        ".c0 { background: red; }",
+        ".c1 { background: green; }",
+        ".c2 { background: blue; }",
+        ".c3 { background: orange; }",
+        ".c4 { background: purple; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "first"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "hidpi_factor",
+      "expected": 2.0,
+      "tolerance": 0.01
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 96
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "hidpi_factor",
+      "expected": 1.0,
+      "tolerance": 0.01
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".c",
+      "expected": 100
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "first"
+    }
+  ]
+}

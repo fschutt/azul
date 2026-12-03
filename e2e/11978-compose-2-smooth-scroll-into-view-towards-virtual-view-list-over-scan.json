@@ -1,0 +1,145 @@
+{
+  "_source_hash": "6a6696a30c7ed7a6",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then scroll a virtual-view list past its over-scan window, and assert no manager key points at a dead node at any checkpoint",
+  "name": "scroll_into_view_smooth_then_virtual_view_overscan_no_dead_keys_6a6696a3",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then scroll a virtual-view list past its over-scan window, and assert via manager invariants at every checkpoint that no manager key points at a dead node.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"row\">",
+        "  <div id=\"scroller\">",
+        "    <div class=\"blk\" id=\"b0\"></div>",
+        "    <div class=\"blk\" id=\"b1\"></div>",
+        "    <div class=\"blk\" id=\"b2\"></div>",
+        "    <div class=\"blk\" id=\"b3\"></div>",
+        "    <div class=\"blk\" id=\"b4\"></div>",
+        "    <div class=\"blk\" id=\"b5\"></div>",
+        "    <div class=\"blk\" id=\"b6\"></div>",
+        "    <div class=\"blk\" id=\"b7\"></div>",
+        "    <div class=\"blk\" id=\"b8\"></div>",
+        "    <div class=\"blk far\" id=\"far\"></div>",
+        "  </div>",
+        "  <div id=\"list\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#row { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 160px; height: 200px; overflow: auto; background: #eeeeee; }",
+        ".blk { width: 120px; height: 100px; background: blue; flex-shrink: 0; }",
+        ".far { background: red; }",
+        "#list { width: 200px; height: 200px; overflow: auto; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-size: 14px; font-family: \"Azul Mock Mono\"; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#far",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "get_virtual_view_states"
+    },
+    {
+      "op": "assert_response",
+      "contains": "was_invoked"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list",
+      "delta_x": 0,
+      "delta_y": 3000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "get_virtual_view_states"
+    },
+    {
+      "op": "assert_response",
+      "contains": "virtual_scroll_size_height"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 3000
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X1",
+        "X2",
+        "X3",
+        "X5",
+        "X6",
+        "X9",
+        "X10"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

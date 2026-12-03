@@ -1,0 +1,131 @@
+{
+  "_source_hash": "403b7dd43ad26979",
+  "_source": "[compose/2] in one timeline, click into a text node to give it focus and select the whole paragraph with ctrl+a, then drag the scrollbar thumb, and assert no manager key points at a dead node at any checkpoint",
+  "name": "select_all_then_thumb_drag_no_dead_manager_keys_scroll_text_403b7dd4",
+  "description": "Click into a text node for focus, select all with ctrl+a, drag the scrollbar thumb, and assert no manager state points at a dead node at every checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "<div id=\"para\" contenteditable=\"true\">The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog.</div>",
+        "<div id=\"filler\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#scroller { width: 200px; height: 200px; overflow-y: scroll; background: #eeeeee; }",
+        "#para { width: 180px; height: 150px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #ccddff; }",
+        "#filler { width: 180px; height: 600px; background: #ffcc99; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "get_scrollbar_info",
+      "selector": "#scroller",
+      "orientation": "vertical"
+    },
+    {
+      "op": "mouse_move",
+      "x": 194,
+      "y": 30
+    },
+    {
+      "op": "mouse_down",
+      "x": 194,
+      "y": 30,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_move",
+      "x": 194,
+      "y": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_up",
+      "x": 194,
+      "y": 100,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

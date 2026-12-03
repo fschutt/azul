@@ -1,0 +1,141 @@
+{
+  "_source_hash": "425f6fcf4be2450b",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then click into a text node to give it focus and select the whole paragraph with ctrl+a, then re-run the interaction against the subtree that replaced the old one, and assert no manager key points at a dead node at any checkpoint",
+  "name": "compose_no_dead_node_keys_tab_switch_select_all_425f6fcf",
+  "description": "Switch a tab so a whole subtree is replaced, click a paragraph to focus it and select all with ctrl+a, repeat that against the replacement subtree, and assert no manager key points at a dead node at every checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "<div id=\"tabs\"><div id=\"tab_a\" class=\"tab on\">A</div><div id=\"tab_b\" class=\"tab\">B</div></div>",
+        "<div id=\"panel\"><p id=\"pa\" contenteditable=\"true\">Alpha paragraph text</p><p id=\"pa2\">Second alpha line</p></div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; }",
+        ".tab { width: 80px; height: 30px; background: gray; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".on { background: blue; }",
+        "#panel { width: 380px; height: 120px; background: #eeeeee; }",
+        "p { font-family: \"Azul Mock Mono\"; font-size: 14px; margin: 4px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "click",
+      "selector": "#pa"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "<div id=\"tabs\"><div id=\"tab_a\" class=\"tab\">A</div><div id=\"tab_b\" class=\"tab on\">B</div></div>",
+        "<div id=\"panel\"><p id=\"pb\" contenteditable=\"true\">Beta paragraph text that replaced the old one</p><p id=\"pb2\">Second beta line</p><p id=\"pb3\">Third beta line</p></div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; }",
+        ".tab { width: 80px; height: 30px; background: gray; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".on { background: blue; }",
+        "#panel { width: 380px; height: 140px; background: #dddddd; }",
+        "p { font-family: \"Azul Mock Mono\"; font-size: 14px; margin: 4px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#pa"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#pb"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "click",
+      "selector": "#pb"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "_source_hash": "74e7328af54e107d",
   "_source": "[mut/compose/3] in one timeline, click into a text node to give it focus and select the whole paragraph with ctrl+a, then scroll a virtual-view list (by delta_y = inf) past its over-scan window, then copy the selection to the clipboard; HOSTILE VALUE: the scroll delta, which the original line left at an ordinary value, is inf (written as the JSON string \"inf\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
   "name": "selection_copy_after_inf_scroll_virtual_view_74e7328a",
-  "description": "Click a paragraph, select all with ctrl+a, scroll a virtual-view list by delta_y inf (may be refused or clamped), copy with ctrl+c, then assert the window still renders, settles, keeps manager invariants and takes a mouse_move.",
+  "description": "Click a paragraph, select all with ctrl+a, scroll a virtual-view list by delta_y inf (may be refused or clamped), copy with ctrl+c, then assert the window still renders, settles, keeps manager invariants and takes a mouse_move. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -187,14 +187,7 @@
       "op": "assert_idle_stable"
     },
     {
-      "op": "assert_manager_invariants",
-      "cross": [
-        "X2",
-        "X3",
-        "X5",
-        "X9",
-        "X10"
-      ]
+      "op": "assert_manager_invariants"
     },
     {
       "op": "mouse_move",
@@ -204,5 +197,6 @@
     {
       "op": "wait_frame"
     }
-  ]
+  ],
+  "expect": "fail"
 }

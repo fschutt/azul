@@ -1,0 +1,116 @@
+{
+  "_source_hash": "5422c25c1c92e448",
+  "_source": "[input/over-invalidation] mount a table with 20 rows and 5 columns and deliver a key_down of the F12 key followed by the matching key_up to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "key_f12_no_overinvalidate_table_20x5_5422c25c",
+  "description": "Mount a 20x5 table, deliver F12 key_down and key_up and assert no paint damage, pixel-identical frame, at most one event pass, zero DOM regens and zero layout passes; then recolour a cell via set_node_css_override as a positive control that does produce damage and change pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<table id=\"tbl\">",
+        "<tr><td id=\"c0\" class=\"cell\">a0</td><td class=\"cell\">b0</td><td class=\"cell\">c0</td><td class=\"cell\">d0</td><td class=\"cell\">e0</td></tr>",
+        "<tr><td class=\"cell\">a1</td><td class=\"cell\">b1</td><td class=\"cell\">c1</td><td class=\"cell\">d1</td><td class=\"cell\">e1</td></tr>",
+        "<tr><td class=\"cell\">a2</td><td class=\"cell\">b2</td><td class=\"cell\">c2</td><td class=\"cell\">d2</td><td class=\"cell\">e2</td></tr>",
+        "<tr><td class=\"cell\">a3</td><td class=\"cell\">b3</td><td class=\"cell\">c3</td><td class=\"cell\">d3</td><td class=\"cell\">e3</td></tr>",
+        "<tr><td class=\"cell\">a4</td><td class=\"cell\">b4</td><td class=\"cell\">c4</td><td class=\"cell\">d4</td><td class=\"cell\">e4</td></tr>",
+        "<tr><td class=\"cell\">a5</td><td class=\"cell\">b5</td><td class=\"cell\">c5</td><td class=\"cell\">d5</td><td class=\"cell\">e5</td></tr>",
+        "<tr><td class=\"cell\">a6</td><td class=\"cell\">b6</td><td class=\"cell\">c6</td><td class=\"cell\">d6</td><td class=\"cell\">e6</td></tr>",
+        "<tr><td class=\"cell\">a7</td><td class=\"cell\">b7</td><td class=\"cell\">c7</td><td class=\"cell\">d7</td><td class=\"cell\">e7</td></tr>",
+        "<tr><td class=\"cell\">a8</td><td class=\"cell\">b8</td><td class=\"cell\">c8</td><td class=\"cell\">d8</td><td class=\"cell\">e8</td></tr>",
+        "<tr><td class=\"cell\">a9</td><td class=\"cell\">b9</td><td class=\"cell\">c9</td><td class=\"cell\">d9</td><td class=\"cell\">e9</td></tr>",
+        "<tr><td class=\"cell\">a10</td><td class=\"cell\">b10</td><td class=\"cell\">c10</td><td class=\"cell\">d10</td><td class=\"cell\">e10</td></tr>",
+        "<tr><td class=\"cell\">a11</td><td class=\"cell\">b11</td><td class=\"cell\">c11</td><td class=\"cell\">d11</td><td class=\"cell\">e11</td></tr>",
+        "<tr><td class=\"cell\">a12</td><td class=\"cell\">b12</td><td class=\"cell\">c12</td><td class=\"cell\">d12</td><td class=\"cell\">e12</td></tr>",
+        "<tr><td class=\"cell\">a13</td><td class=\"cell\">b13</td><td class=\"cell\">c13</td><td class=\"cell\">d13</td><td class=\"cell\">e13</td></tr>",
+        "<tr><td class=\"cell\">a14</td><td class=\"cell\">b14</td><td class=\"cell\">c14</td><td class=\"cell\">d14</td><td class=\"cell\">e14</td></tr>",
+        "<tr><td class=\"cell\">a15</td><td class=\"cell\">b15</td><td class=\"cell\">c15</td><td class=\"cell\">d15</td><td class=\"cell\">e15</td></tr>",
+        "<tr><td class=\"cell\">a16</td><td class=\"cell\">b16</td><td class=\"cell\">c16</td><td class=\"cell\">d16</td><td class=\"cell\">e16</td></tr>",
+        "<tr><td class=\"cell\">a17</td><td class=\"cell\">b17</td><td class=\"cell\">c17</td><td class=\"cell\">d17</td><td class=\"cell\">e17</td></tr>",
+        "<tr><td class=\"cell\">a18</td><td class=\"cell\">b18</td><td class=\"cell\">c18</td><td class=\"cell\">d18</td><td class=\"cell\">e18</td></tr>",
+        "<tr><td class=\"cell\">a19</td><td class=\"cell\">b19</td><td class=\"cell\">c19</td><td class=\"cell\">d19</td><td class=\"cell\">e19</td></tr>",
+        "</table>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tbl { font-family: \"Azul Mock Mono\"; font-size: 10px; }",
+        "td.cell { width: 60px; height: 14px; background: #ddeeff; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "key_down",
+      "key": "F12"
+    },
+    {
+      "op": "key_up",
+      "key": "F12"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#c0",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

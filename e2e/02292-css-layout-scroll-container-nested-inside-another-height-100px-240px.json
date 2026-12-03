@@ -1,0 +1,128 @@
+{
+  "_source_hash": "4c99b0b94a542d68",
+  "_source": "[css/layout] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its height from 100px to 240px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "nested_scroll_height_override_damages_then_settles_two_40_row_scrollers_4c99b0b9",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, change the inner height from 100px to 240px with set_node_css_override, assert the change produces non-empty damage and different pixels, then assert the window settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div>",
+        "<div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div>",
+        "<div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div>",
+        "<div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div>",
+        "<div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div>",
+        "<div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div>",
+        "<div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div>",
+        "<div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div>",
+        "</div>",
+        "<div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div>",
+        "<div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div>",
+        "<div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div>",
+        "<div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div>",
+        "<div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div>",
+        "<div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div>",
+        "<div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div>",
+        "<div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { display: flex; flex-direction: column; width: 300px; height: 280px; overflow: auto; background: white; }",
+        "#inner { display: flex; flex-direction: column; width: 250px; height: 100px; flex-shrink: 0; overflow: auto; background: lightblue; }",
+        ".ir { height: 20px; flex-shrink: 0; width: 200px; background: blue; margin-bottom: 2px; }",
+        ".or { height: 20px; flex-shrink: 0; width: 260px; background: green; margin-bottom: 2px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "height",
+      "value": "240px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "_source_hash": "8fc304ca4355c58b",
   "_source": "[fuzz/branch-repeat] take this manager/gamepad scenario: «exercise the gamepad manager by connecting a pad with gamepad_connect, pressing south with gamepad_button and reading it back with get_gamepad_state, then assert it does not force a full redraw when only it changed». Build its fixture and steps as written, but take a snapshot_resources as \"base\" just before its last input, mutation or callback step, then issue that step 200 times in a row instead of once, with no wait_frame in between; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every repetition. Drop the scenario's own assertions (they assume no hostile step); instead assert_memory_growth against \"base\" is at most 64 MiB (67108864 bytes) and assert_resource_counts against \"base\" reports fonts le and images le. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
   "name": "gamepad_state_repeat_no_panic_flex_row_8fc304ca",
-  "description": "Connect a pad, press south, read it back with get_gamepad_state 200 times in a row without frames in between (may_refuse), then check memory/resources, node rect, idle and manager invariants. [known failure 2026-12-03: assert_memory_growth: assert_memory_growth: this build reads no resident memory (the probe feature is off):              refusing to pass while measuring nothin]",
+  "description": "Connect a pad, press south, read it back with get_gamepad_state 200 times in a row without frames in between (may_refuse), then check memory/resources, node rect, idle and manager invariants.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -125,6 +125,5 @@
     {
       "op": "assert_manager_invariants"
     }
-  ],
-  "expect": "fail"
+  ]
 }

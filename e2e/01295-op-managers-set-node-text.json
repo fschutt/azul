@@ -1,0 +1,82 @@
+{
+  "_source_hash": "07191e12e8615982",
+  "_source": "[op/managers] drive the set_node_text debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "set_node_text_manager_invariants_text_node_07191e12",
+  "description": "Drive the set_node_text debug op against a mounted DOM, then assert no manager key points at a node that does not exist afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"label\" tabindex=\"0\">Hello</p>",
+        "  <p id=\"other\">World</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#label { background: blue; color: white; }",
+        "#other { background: green; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#label"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "set_node_text",
+      "selector": "#label",
+      "text": "Goodbye, a much longer label than before"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "Goodbye, a much longer label than before"
+    },
+    {
+      "op": "set_node_text",
+      "selector": "#other",
+      "text": ""
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

@@ -1,0 +1,100 @@
+{
+  "_source_hash": "02808ce9a33bbb59",
+  "_source": "[resize/noop] window starts at 800x600 with a sticky header above a scrolling body and is resized to 800x600 (resize to the exact same size), assert the engine recognises the no-op: no event-processing pass runs at all, ZERO layout passes are spent, the accumulated paint damage stays kind \"none\" and the frame is pixel-identical to the one before the event, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "resize_same_size_is_noop_sticky_header_scroll_body_02808ce9",
+  "description": "Resizing an 800x600 window to 800x600 runs no event pass, no layout pass, leaves paint damage at none and the frame unchanged; a background-color override on the header then proves damage and pixel change are live.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div id=\"body\">",
+        "    <div id=\"c1\" class=\"row\">One</div>",
+        "    <div id=\"c2\" class=\"row\">Two</div>",
+        "    <div id=\"c3\" class=\"row\">Three</div>",
+        "    <div id=\"c4\" class=\"row\">Four</div>",
+        "    <div id=\"c5\" class=\"row\">Five</div>",
+        "    <div id=\"c6\" class=\"row\">Six</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#page { width: 800px; height: 600px; background: white; }",
+        "#header { position: sticky; top: 0px; width: 800px; height: 60px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#body { width: 800px; height: 540px; overflow: auto; background: #dddddd; }",
+        ".row { width: 780px; height: 200px; background: green; margin-bottom: 10px; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#header",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

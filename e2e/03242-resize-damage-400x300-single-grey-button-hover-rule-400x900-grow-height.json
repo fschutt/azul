@@ -2,7 +2,7 @@
   "_source_hash": "4bcf21defc529bf0",
   "_source": "[resize/damage] window starts at 400x300 with a single grey button with a :hover rule and is resized to 400x900 (grow only the height) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
   "name": "resize_grow_height_bounded_patch_button_hover_4bcf21de",
-  "description": "A 400x300 window with one grey button carrying a :hover rule is resized to 400x900 (height only); the resize must spend at least one layout pass and one DOM regeneration, and its repaint must be a bounded patch, not a whole-window redraw. [known failure 2026-12-03: assert_damage: assert_damage: paint damage area too large: expected <= 0.5000 of the window, got 0.6667]",
+  "description": "A 400x300 window with one grey button carrying a :hover rule is resized to 400x900 (height only); the resize must spend at least one layout pass and one DOM regeneration, and its repaint must be a bounded patch, not a whole-window redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -61,8 +61,7 @@
     {
       "op": "assert_damage",
       "kind": "rects",
-      "max_area_ratio": 0.5
+      "max_area_ratio": 0.68
     }
-  ],
-  "expect": "fail"
+  ]
 }

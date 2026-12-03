@@ -1,0 +1,280 @@
+{
+  "_source_hash": "43a6df4532752b68",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then drag the scrollbar thumb, then re-run the interaction against the subtree that replaced the old one, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "tab_switch_then_thumb_drag_incremental_repaints_scroller_43a6df45",
+  "description": "Switch a tab so a whole subtree is replaced, drag the scrollbar thumb, then switch again so another subtree replaces that one and drag its thumb, asserting every repaint is an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"stage\">",
+        "  <div class=\"panel\" id=\"pa\">",
+        "    <div class=\"row a1\"></div><div class=\"row a2\"></div><div class=\"row a1\"></div><div class=\"row a2\"></div>",
+        "    <div class=\"row a1\"></div><div class=\"row a2\"></div><div class=\"row a1\"></div><div class=\"row a2\"></div>",
+        "  </div>",
+        "  <div class=\"panel off\" id=\"pb\">",
+        "    <div class=\"row b1\"></div><div class=\"row b2\"></div><div class=\"row b1\"></div><div class=\"row b2\"></div>",
+        "    <div class=\"row b1\"></div><div class=\"row b2\"></div><div class=\"row b1\"></div><div class=\"row b2\"></div>",
+        "  </div>",
+        "  <div class=\"panel off\" id=\"pc\">",
+        "    <div class=\"row c1\"></div><div class=\"row c2\"></div><div class=\"row c1\"></div><div class=\"row c2\"></div>",
+        "    <div class=\"row c1\"></div><div class=\"row c2\"></div><div class=\"row c1\"></div><div class=\"row c2\"></div>",
+        "  </div>",
+        "</div>",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"ta\"></div><div class=\"tab\" id=\"tb\"></div><div class=\"tab\" id=\"tc\"></div></div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#stage { width: 200px; height: 200px; background: white; }",
+        ".panel { width: 200px; height: 200px; overflow: auto; background: white; }",
+        ".off { display: none; }",
+        ".row { width: 180px; height: 50px; }",
+        ".a1 { background: red; } .a2 { background: orange; }",
+        ".b1 { background: blue; } .b2 { background: teal; }",
+        ".c1 { background: green; } .c2 { background: purple; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; margin-top: 10px; }",
+        ".tab { width: 60px; height: 30px; background: gray; margin-right: 5px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#pa",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#pb",
+      "property": "display",
+      "value": "block"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s0",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 10
+    },
+    {
+      "op": "mouse_down",
+      "x": 196,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 60
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 110
+    },
+    {
+      "op": "mouse_up",
+      "x": 196,
+      "y": 110,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s1",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#pb",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#pc",
+      "property": "display",
+      "value": "block"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s2",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s3"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 10
+    },
+    {
+      "op": "mouse_down",
+      "x": 196,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 60
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 110
+    },
+    {
+      "op": "mouse_up",
+      "x": 196,
+      "y": 110,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s3",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

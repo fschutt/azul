@@ -1,0 +1,123 @@
+{
+  "_source_hash": "2920eca3825ce81e",
+  "_source": "[css/layout] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and change its margin from 0px to 24px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "margin_override_damages_then_settles_contenteditable_textarea_2920eca3",
+  "description": "Mount a contenteditable multi-line editor holding 40 lines (twice its height), change its margin from 0px to 24px with set_node_css_override, assert the change first produces damage with different pixels, and the window then settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"editor\" contenteditable=\"true\">",
+        "<div>line 1</div>",
+        "<div>line 2</div>",
+        "<div>line 3</div>",
+        "<div>line 4</div>",
+        "<div>line 5</div>",
+        "<div>line 6</div>",
+        "<div>line 7</div>",
+        "<div>line 8</div>",
+        "<div>line 9</div>",
+        "<div>line 10</div>",
+        "<div>line 11</div>",
+        "<div>line 12</div>",
+        "<div>line 13</div>",
+        "<div>line 14</div>",
+        "<div>line 15</div>",
+        "<div>line 16</div>",
+        "<div>line 17</div>",
+        "<div>line 18</div>",
+        "<div>line 19</div>",
+        "<div>line 20</div>",
+        "<div>line 21</div>",
+        "<div>line 22</div>",
+        "<div>line 23</div>",
+        "<div>line 24</div>",
+        "<div>line 25</div>",
+        "<div>line 26</div>",
+        "<div>line 27</div>",
+        "<div>line 28</div>",
+        "<div>line 29</div>",
+        "<div>line 30</div>",
+        "<div>line 31</div>",
+        "<div>line 32</div>",
+        "<div>line 33</div>",
+        "<div>line 34</div>",
+        "<div>line 35</div>",
+        "<div>line 36</div>",
+        "<div>line 37</div>",
+        "<div>line 38</div>",
+        "<div>line 39</div>",
+        "<div>line 40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        "#editor { width: 200px; height: 200px; margin: 0px; overflow: auto; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 8px; line-height: 10px; color: black; }",
+        "#editor div { height: 10px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#editor",
+      "property": "margin",
+      "value": "24px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    }
+  ]
+}

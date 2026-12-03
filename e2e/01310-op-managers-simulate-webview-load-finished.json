@@ -1,0 +1,90 @@
+{
+  "_source_hash": "00b6b9be481735ed",
+  "_source": "[op/managers] drive the simulate_webview_load_finished debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "webview_load_finished_manager_invariants_plain_div_00b6b9be",
+  "description": "Drive simulate_webview_load_finished against a mounted DOM and assert no manager key points at a node that does not exist afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"a\" class=\"box\"></div>",
+        "  <div id=\"b\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "list_webviews"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "simulate_webview_load_finished",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll",
+        "hover",
+        "focus",
+        "gesture",
+        "selection",
+        "text_edit",
+        "virtual_view",
+        "undo_redo",
+        "gpu_state",
+        "text_input",
+        "permission",
+        "media_player",
+        "webview"
+      ],
+      "cross": [
+        "X2",
+        "X3",
+        "X5",
+        "X6",
+        "X9",
+        "X10"
+      ]
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    }
+  ]
+}

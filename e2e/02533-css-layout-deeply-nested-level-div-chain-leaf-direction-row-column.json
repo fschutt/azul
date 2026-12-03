@@ -1,0 +1,71 @@
+{
+  "_source_hash": "0e303d7b2f2641c7",
+  "_source": "[css/layout] mount a deeply nested 12-level div chain with one leaf and change its flex-direction from row to column via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_direction_change_repaint_sound_nested_chain_0e303d7b",
+  "description": "Mount a 12-level nested div chain with one leaf, change the innermost container's flex-direction from row to column via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div class=\"n\" id=\"l1\"><div class=\"n\" id=\"l2\"><div class=\"n\" id=\"l3\"><div class=\"n\" id=\"l4\"><div class=\"n\" id=\"l5\"><div class=\"n\" id=\"l6\"><div class=\"n\" id=\"l7\"><div class=\"n\" id=\"l8\"><div class=\"n\" id=\"l9\"><div class=\"n\" id=\"l10\"><div class=\"n\" id=\"l11\"><div class=\"n\" id=\"l12\"><div id=\"leaf\"></div><div id=\"mate\"></div></div></div></div></div></div></div></div></div></div></div></div></div>"
+      ],
+      "css": [
+        ".n { display: flex; flex-direction: row; padding: 4px; background: #dddddd; }",
+        "#l1 { width: 380px; height: 280px; background: white; }",
+        "#l3 { background: #cccccc; }",
+        "#l6 { background: #bbbbbb; }",
+        "#l9 { background: #aaaaaa; }",
+        "#l12 { width: 200px; height: 150px; background: yellow; align-items: flex-start; }",
+        "#leaf { width: 40px; height: 30px; background: red; flex-shrink: 0; }",
+        "#mate { width: 60px; height: 20px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#l12",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

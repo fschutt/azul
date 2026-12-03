@@ -2,7 +2,7 @@
   "_source_hash": "07db1c7c46fbed2c",
   "_source": "[fuzz/use-after-delete] mount (collapse_whitespace true) a div#root (400 x 300) holding a div#p and, after it, a div#u with the text \"other\"; #p holds a contenteditable p#t with the text \"hello world\", a scrollable div#s (overflow: auto, 200 x 60) holding 30 p elements of one line of text each, the last one p#last, an img#i (40 x 40), a video#v and a webview#w (100 x 60), wait_frame, read #t's node index with get_node_hierarchy, delete_node #p (its parent), wait_frame, then call `get_computed_css_property` with `node_id` = that saved index and every other argument (`property_type`) valid; put `may_refuse` on that call: the engine may refuse it, never panic, then assert_node_count on \"#p #t\" and on \"#t\" are both 0; unless it was refused, assert_response on its answer: `result` is null (`type` null). Then wait_frame, and assert the window still works: get_node_text_content on #u answers \"other\", get_node_rect on #u answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
   "name": "computed_css_after_delete_is_safe_use_after_delete_fixture_07db1c7c",
-  "description": "Mount a fixture with a contenteditable, a scroller, an img, a video and a webview, delete the parent of #t, query the stale index of #t with get_computed_css_property (may be refused, never panics), and check the window still works. [known failure 2026-12-03: assert_node_count: assert_node_count: selector '#t' count mismatch: expected 0, got 1]",
+  "description": "Mount a fixture with a contenteditable, a scroller, an img, a video and a webview, delete the parent of #t, query the stale index of #t with get_computed_css_property (may be refused, never panics), and check the window still works.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -156,6 +156,5 @@
     {
       "op": "assert_manager_invariants"
     }
-  ],
-  "expect": "fail"
+  ]
 }

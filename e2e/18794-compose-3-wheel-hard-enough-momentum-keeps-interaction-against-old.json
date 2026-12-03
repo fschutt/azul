@@ -1,0 +1,282 @@
+{
+  "_source_hash": "ecdf24d25c5b8717",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then wheel-scroll the container hard enough that momentum keeps it moving, then re-run the interaction against the subtree that replaced the old one, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "tab_switch_wheel_momentum_stay_incremental_two_panels_ecdf24d2",
+  "description": "Switch a tab so a whole subtree is replaced, wheel-scroll its container with momentum, then repeat against the replacing subtree, asserting every repaint is an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "  <div id=\"tabs\"><div id=\"tab1\" class=\"tab\"></div><div id=\"tab2\" class=\"tab\"></div></div>",
+        "  <div id=\"host\">",
+        "    <div id=\"panelA\" class=\"panel\">",
+        "      <div class=\"sa\"></div><div class=\"sb\"></div><div class=\"sa\"></div><div class=\"sb\"></div><div class=\"sa\"></div>",
+        "      <div class=\"sb\"></div><div class=\"sa\"></div><div class=\"sb\"></div><div class=\"sa\"></div><div class=\"sb\"></div>",
+        "    </div>",
+        "    <div id=\"panelB\" class=\"panel off\">",
+        "      <div class=\"sc\"></div><div class=\"sd\"></div><div class=\"sc\"></div><div class=\"sd\"></div><div class=\"sc\"></div>",
+        "      <div class=\"sd\"></div><div class=\"sc\"></div><div class=\"sd\"></div><div class=\"sc\"></div><div class=\"sd\"></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; }",
+        "#tab1 { width: 60px; height: 40px; background: gray; }",
+        "#tab2 { width: 60px; height: 40px; background: black; }",
+        "#host { width: 200px; height: 150px; }",
+        ".panel { display: block; width: 200px; height: 150px; overflow: auto; background: white; }",
+        ".off { display: none; }",
+        ".sa { width: 180px; height: 100px; background: red; flex-shrink: 0; }",
+        ".sb { width: 180px; height: 100px; background: blue; flex-shrink: 0; }",
+        ".sc { width: 180px; height: 100px; background: green; flex-shrink: 0; }",
+        ".sd { width: 180px; height: 100px; background: orange; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_switch1"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelA",
+      "classes": [
+        "panel",
+        "off"
+      ],
+      "id": "panelA"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelB",
+      "classes": [
+        "panel"
+      ],
+      "id": "panelB"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_switch1",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_wheel1"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -240
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#panelB",
+      "y": 240,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_wheel1",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_switch2"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelB",
+      "classes": [
+        "panel",
+        "off"
+      ],
+      "id": "panelB"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelA",
+      "classes": [
+        "panel"
+      ],
+      "id": "panelA"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_switch2",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_wheel2"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -240
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#panelA",
+      "y": 240,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_wheel2",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

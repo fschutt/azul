@@ -2,7 +2,7 @@
   "_source_hash": "4662b7f083273266",
   "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then pinch-zoom the content, and assert no manager key points at a dead node at any checkpoint",
   "name": "caret_blink_then_pinch_manager_invariants_contenteditable_4662b7f0",
-  "description": "Focus a contenteditable node and blink the caret, then pinch-zoom the content, asserting at every checkpoint that no manager key points at a dead node. [known failure 2026-12-03: unsupported_callback_change: e2e runner: CallbackChange::InjectNativeGesture is not supported by the headless runner (no platform gesture source) — this scenari]",
+  "description": "Focus a contenteditable node and blink the caret, then pinch-zoom the content, asserting at every checkpoint that no manager key points at a dead node.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -126,6 +126,5 @@
     {
       "op": "get_focus_state"
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -1,0 +1,157 @@
+{
+  "_source_hash": "a90b3b6185718904",
+  "_source": "[input/damage] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a vertical wheel scroll to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "wheel_scroll_damage_sound_tight_contenteditable_textarea_a90b3b61",
+  "description": "Mount a contenteditable multi-line textarea with 40 lines of text, twice its own height, deliver a vertical wheel scroll, and assert the repaint is sound (covers every changed pixel, matches the full-repaint oracle) and tight (a patch, not a full redraw). [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"ta\" contenteditable=\"true\">",
+        "    <div class=\"ln\">Line 01 of text</div>",
+        "    <div class=\"ln\">Line 02 of text</div>",
+        "    <div class=\"ln\">Line 03 of text</div>",
+        "    <div class=\"ln\">Line 04 of text</div>",
+        "    <div class=\"ln\">Line 05 of text</div>",
+        "    <div class=\"ln\">Line 06 of text</div>",
+        "    <div class=\"ln\">Line 07 of text</div>",
+        "    <div class=\"ln\">Line 08 of text</div>",
+        "    <div class=\"ln\">Line 09 of text</div>",
+        "    <div class=\"ln\">Line 10 of text</div>",
+        "    <div class=\"ln\">Line 11 of text</div>",
+        "    <div class=\"ln\">Line 12 of text</div>",
+        "    <div class=\"ln\">Line 13 of text</div>",
+        "    <div class=\"ln\">Line 14 of text</div>",
+        "    <div class=\"ln\">Line 15 of text</div>",
+        "    <div class=\"ln\">Line 16 of text</div>",
+        "    <div class=\"ln\">Line 17 of text</div>",
+        "    <div class=\"ln\">Line 18 of text</div>",
+        "    <div class=\"ln\">Line 19 of text</div>",
+        "    <div class=\"ln\">Line 20 of text</div>",
+        "    <div class=\"ln\">Line 21 of text</div>",
+        "    <div class=\"ln\">Line 22 of text</div>",
+        "    <div class=\"ln\">Line 23 of text</div>",
+        "    <div class=\"ln\">Line 24 of text</div>",
+        "    <div class=\"ln\">Line 25 of text</div>",
+        "    <div class=\"ln\">Line 26 of text</div>",
+        "    <div class=\"ln\">Line 27 of text</div>",
+        "    <div class=\"ln\">Line 28 of text</div>",
+        "    <div class=\"ln\">Line 29 of text</div>",
+        "    <div class=\"ln\">Line 30 of text</div>",
+        "    <div class=\"ln\">Line 31 of text</div>",
+        "    <div class=\"ln\">Line 32 of text</div>",
+        "    <div class=\"ln\">Line 33 of text</div>",
+        "    <div class=\"ln\">Line 34 of text</div>",
+        "    <div class=\"ln\">Line 35 of text</div>",
+        "    <div class=\"ln\">Line 36 of text</div>",
+        "    <div class=\"ln\">Line 37 of text</div>",
+        "    <div class=\"ln\">Line 38 of text</div>",
+        "    <div class=\"ln\">Line 39 of text</div>",
+        "    <div class=\"ln\">Line 40 of text</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#ta { width: 200px; height: 100px; overflow: auto; background: #eeeeff; border: 1px solid black; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".ln { height: 5px; line-height: 5px; font-size: 5px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_scrollable_nodes"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 50,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

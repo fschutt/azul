@@ -1,0 +1,72 @@
+{
+  "_source_hash": "2e0e857d606907bf",
+  "_source": "[css/structural] mount an absolutely positioned overlay above the content and change its display from block to none via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "overlay_display_none_manager_invariants_abs_overlay_2e0e857d",
+  "description": "Mount an absolutely positioned overlay above content, set its display from block to none via set_node_css_override, and assert every manager's state still points at live nodes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"content\">Content</div>",
+        "  <div id=\"overlay\">Overlay</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        "#content { width: 200px; height: 100px; background: blue; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#overlay { position: absolute; display: block; top: 0px; left: 0px; width: 150px; height: 80px; background: red; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#overlay"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#overlay",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 0
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#content"
+    }
+  ]
+}

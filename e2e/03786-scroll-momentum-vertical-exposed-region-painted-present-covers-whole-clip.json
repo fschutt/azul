@@ -1,0 +1,169 @@
+{
+  "_source_hash": "93504fabe375451f",
+  "_source": "[scroll/momentum] perform a wheel scroll with momentum on a 40-row vertical list, assert the exposed strip is the only region PAINTED while the present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly",
+  "name": "wheel_momentum_scroll_strip_damage_list_40_rows_93504fab",
+  "description": "Wheel-scroll a 40-row vertical list with momentum; the exposed strip is the only region painted, the present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row r0\">Row 0</div>",
+        "<div class=\"row r1\">Row 1</div>",
+        "<div class=\"row r2\">Row 2</div>",
+        "<div class=\"row r3\">Row 3</div>",
+        "<div class=\"row r4\">Row 4</div>",
+        "<div class=\"row r5\">Row 5</div>",
+        "<div class=\"row r6\">Row 6</div>",
+        "<div class=\"row r7\">Row 7</div>",
+        "<div class=\"row r8\">Row 8</div>",
+        "<div class=\"row r9\">Row 9</div>",
+        "<div class=\"row r10\">Row 10</div>",
+        "<div class=\"row r11\">Row 11</div>",
+        "<div class=\"row r12\">Row 12</div>",
+        "<div class=\"row r13\">Row 13</div>",
+        "<div class=\"row r14\">Row 14</div>",
+        "<div class=\"row r15\">Row 15</div>",
+        "<div class=\"row r16\">Row 16</div>",
+        "<div class=\"row r17\">Row 17</div>",
+        "<div class=\"row r18\">Row 18</div>",
+        "<div class=\"row r19\">Row 19</div>",
+        "<div class=\"row r20\">Row 20</div>",
+        "<div class=\"row r21\">Row 21</div>",
+        "<div class=\"row r22\">Row 22</div>",
+        "<div class=\"row r23\">Row 23</div>",
+        "<div class=\"row r24\">Row 24</div>",
+        "<div class=\"row r25\">Row 25</div>",
+        "<div class=\"row r26\">Row 26</div>",
+        "<div class=\"row r27\">Row 27</div>",
+        "<div class=\"row r28\">Row 28</div>",
+        "<div class=\"row r29\">Row 29</div>",
+        "<div class=\"row r30\">Row 30</div>",
+        "<div class=\"row r31\">Row 31</div>",
+        "<div class=\"row r32\">Row 32</div>",
+        "<div class=\"row r33\">Row 33</div>",
+        "<div class=\"row r34\">Row 34</div>",
+        "<div class=\"row r35\">Row 35</div>",
+        "<div class=\"row r36\">Row 36</div>",
+        "<div class=\"row r37\">Row 37</div>",
+        "<div class=\"row r38\">Row 38</div>",
+        "<div class=\"row r39\">Row 39</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#list { width: 400px; height: 300px; overflow: auto; background: white; }",
+        ".row { height: 30px; width: 400px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }",
+        ".r0, .r2, .r4, .r6, .r8, .r10, .r12, .r14, .r16, .r18, .r20, .r22, .r24, .r26, .r28, .r30, .r32, .r34, .r36, .r38 { background: #cde; }",
+        ".r1, .r3, .r5, .r7, .r9, .r11, .r13, .r15, .r17, .r19, .r21, .r23, .r25, .r27, .r29, .r31, .r33, .r35, .r37, .r39 { background: #fed; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 200,
+      "y": 150,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before",
+      "which": "present"
+    }
+  ],
+  "expect": "fail"
+}
