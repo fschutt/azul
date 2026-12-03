@@ -1498,7 +1498,9 @@ fn standing(c: &Ctx, out: &mut Out) {
 }
 
 /// The chain rules: "`seq`/`prev` right" (the table's preamble), the first entry is the genesis and nothing
-/// else is, the leader's stamp does not run backwards, the restore epoch is not below the chain's
+/// else is, the leader's stamp does not run backwards, the restore epoch is the chain's: not below it (a
+/// device that has not heard of the newest epoch) and not above it (only an announced restore moves the
+/// epoch, never an entry: 6.10 V3, X-DELTA-W1S47A-3)
 /// (planning/architecture.md section 5.9 "hash-chained"; the metadata group "rejects an entry with a reason
 /// for a wrong `prev`").
 fn chain_violated(s: &ModelState, e: &ModelEntry, now: Stamp) -> bool {
@@ -1519,7 +1521,7 @@ fn chain_violated(s: &ModelState, e: &ModelEntry, now: Stamp) -> bool {
                 || seq != head_seq.saturating_add(1)
                 || !prev_ok
                 || backwards
-                || resolved_epoch(s, e) < s.epoch
+                || resolved_epoch(s, e) != s.epoch
         }
     }
 }
