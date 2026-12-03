@@ -25,15 +25,25 @@ fn the_caps_are_a_count_and_a_size() {
     assert!(over_cap(1, MAX_CACHE_BYTES + 1), "one byte too many");
 }
 
+/// An absolute path in the notation of this platform: a path that starts at the root is not absolute on Windows
+/// without a drive, and the test is about the rule, not about Android's directories.
+fn absolute(path: &str) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(format!("C:{}", path.replace('/', "\\")))
+    } else {
+        PathBuf::from(path)
+    }
+}
+
 #[test]
 fn a_directory_the_platform_hands_over_must_be_absolute_and_plain() {
-    assert!(validate_base_dir(Path::new("/data/user/0/com.azul.AzWidgets/cache/azul/shaders")).is_ok());
+    assert!(validate_base_dir(&absolute("/data/user/0/com.azul.AzWidgets/cache/azul/shaders")).is_ok());
     let relative = validate_base_dir(Path::new("cache/shaders")).unwrap_err();
     assert!(relative.contains("not an absolute path"), "{relative}");
-    let parent = validate_base_dir(Path::new("/data/user/0/x/../../../etc")).unwrap_err();
+    let parent = validate_base_dir(&absolute("/data/user/0/x/../../../etc")).unwrap_err();
     assert!(parent.contains(".."), "{parent}");
-    let long = format!("/{}", "a".repeat(2000));
-    assert!(validate_base_dir(Path::new(&long)).unwrap_err().contains("1024"));
+    let long = absolute(&format!("/{}", "a".repeat(2000)));
+    assert!(validate_base_dir(&long).unwrap_err().contains("1024"));
 }
 
 /// Prefers the app's `cache` directory (system-purgeable) over `files/azul-shaders`.
