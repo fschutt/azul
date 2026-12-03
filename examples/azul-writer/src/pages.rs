@@ -60,6 +60,21 @@ pub fn shows_placeholder(words: usize, blocks: usize) -> bool {
     words == 0 && blocks <= 1
 }
 
+/// The room inside the flow's column at each side on a phone, px. A phone's width is the text's: the kit's default for a
+/// phone (20 px, which with the rail's 18 px is a tenth of a 412 dp window) is more margin than a person writing there wants.
+/// A desktop keeps the kit's (its page is a column of a comfortable measure).
+pub const PHONE_GUTTER: f32 = 10.0;
+
+/// The margin the flow asks the kit for: the phone's own gutter, else 0 (the kit's default of the form factor).
+#[must_use]
+pub const fn flow_gutter(phone: bool) -> f32 {
+    if phone {
+        PHONE_GUTTER
+    } else {
+        0.0
+    }
+}
+
 /// The canvas's room beside a sheet, both sides together, px.
 const CANVAS_SIDES: f32 = 48.0;
 
@@ -128,7 +143,7 @@ pub fn document_area(app: &RefAny, st: &AppState, area: Area) -> Dom {
         font_css: paginate::PAPER_TEXT_CSS.to_string(),
         width: flow::DEFAULT_MEASURE,
         min_height: if area.phone { PHONE_PAGE_MIN_HEIGHT } else { 0.0 },
-        margin: 0.0,
+        margin: flow_gutter(area.phone),
         lift: area.lift,
         phone: area.phone,
         blank: shows_placeholder(doc.word_count(), doc.doc().block_count()),

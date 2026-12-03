@@ -32,6 +32,21 @@ fn zooming_in_makes_the_sheet_wider_and_a_window_that_held_it_may_not() {
 }
 
 #[test]
+fn a_phones_flow_has_a_gutter_of_ten_and_a_desktops_keeps_the_kits_margin() {
+    use azul_appkit::flow::FlowOptions;
+
+    use super::{flow_gutter, PHONE_GUTTER};
+    assert!((PHONE_GUTTER - 10.0).abs() < f32::EPSILON);
+    let phone = FlowOptions { margin: flow_gutter(true), phone: true, ..FlowOptions::default() };
+    assert!((phone.margin_px() - 10.0).abs() < f32::EPSILON, "the kit takes the phone's own gutter, not its 20");
+    let desktop = FlowOptions { margin: flow_gutter(false), phone: false, ..FlowOptions::default() };
+    assert!((desktop.margin_px() - azul_appkit::flow_rules::MARGIN_DESKTOP).abs() < f32::EPSILON, "no gutter of AzWriter's own: the kit's default");
+    // the room under the last line is the gutter and the keyboard's lift
+    let lifted = FlowOptions { lift: 300.0, ..phone };
+    assert!((lifted.bottom_px() - 310.0).abs() < f32::EPSILON);
+}
+
+#[test]
 fn only_a_blank_document_says_where_to_write() {
     use super::shows_placeholder;
     assert!(shows_placeholder(0, 1), "a new document: no word, its one empty block");
