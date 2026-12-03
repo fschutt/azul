@@ -947,6 +947,12 @@ pub enum CallbackChange {
     /// This is automatically triggered after text input or cursor movement
     ScrollActiveCursorIntoView,
 
+    /// Report the on-screen keyboard's height (logical px, 0 for none): the debug op `set_keyboard_inset`.
+    ///
+    /// The window stores it as its keyboard inset and reveals the focused node above it, as for a phone's
+    /// shell (`LayoutWindow::set_keyboard_inset`).
+    SetKeyboardInset { height: f32 },
+
     // Create Text Input Event (for Debug API / Programmatic Text Input)
     /// Create a synthetic text input event
     ///
@@ -3939,6 +3945,14 @@ impl CallbackInfo {
     /// Scrolls the focused text element's caret into the visible area of its scrollable ancestors.
     pub fn scroll_active_cursor_into_view(&mut self) {
         self.push_change(CallbackChange::ScrollActiveCursorIntoView);
+    }
+
+    /// Report the on-screen keyboard's height (logical px, 0 for none), applied after the callback returns.
+    ///
+    /// Not part of the API: only the e2e dispatcher puts a keyboard up on a window that has none.
+    #[cfg(feature = "e2e-server")]
+    pub(crate) fn report_keyboard_inset(&mut self, height: f32) {
+        self.push_change(CallbackChange::SetKeyboardInset { height });
     }
 
     /// Displays `menu` as a native or DOM popup menu using the position configured on `menu`.

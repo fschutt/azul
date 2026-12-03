@@ -9868,6 +9868,22 @@ impl LayoutWindow {
         !adjustments.is_empty()
     }
 
+    /// [`Self::set_safe_area_insets`] with only the keyboard's height replaced: the debug op `set_keyboard_inset`.
+    ///
+    /// The bars stay as they are. A keyboard that covers nothing is stored as `None`, not `Some(0)`: the
+    /// field's own docs tell "no keyboard" from "a keyboard covering nothing".
+    pub fn set_keyboard_inset(&mut self, height: f32, now: Instant, animate: bool) -> bool {
+        let mut insets = self.safe_area_insets;
+        insets.keyboard = if height.is_finite() && height > 0.0 {
+            azul_css::props::basic::pixel::OptionPixelValue::Some(
+                azul_css::props::basic::pixel::PixelValue::px(height),
+            )
+        } else {
+            azul_css::props::basic::pixel::OptionPixelValue::None
+        };
+        self.set_safe_area_insets(insets, now, animate)
+    }
+
     /// How this window presents the windows an app and its widgets ask for
     /// ([`crate::transient::WindowPresentation`]): one surface when the shell reported it
     /// ([`crate::transient::TransientWindowManager::set_shell_presentation`]) or when
