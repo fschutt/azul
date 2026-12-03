@@ -211,17 +211,24 @@ fn display_list_items(lw: &LayoutWindow) -> Vec<String> {
         .collect()
 }
 
-fn glyphs_on_screen(lw: &LayoutWindow) -> usize {
+/// The glyphs of every text run of the list, run by run.
+fn glyphs_on_screen(lw: &LayoutWindow) -> Vec<usize> {
     lw.get_layout_result(&DomId::ROOT_ID)
         .expect("layout result")
         .display_list
         .items
         .iter()
-        .map(|item| match item {
-            DisplayListItem::Text { glyphs, .. } => glyphs.len(),
-            _ => 0,
+        .filter_map(|item| match item {
+            DisplayListItem::Text { glyphs, .. } => Some(glyphs.len()),
+            _ => None,
         })
-        .sum()
+        .collect()
+}
+
+/// The text a field shows: what the app laid it out from, with what was typed into it.
+fn text_of(lw: &LayoutWindow, field_block: usize) -> String {
+    let content = lw.get_text_before_textinput(DomId::ROOT_ID, NodeId::new(field_block));
+    lw.extract_text_from_inline_content(&content)
 }
 
 /// How many display lists of the whole document `step` built (`FrameReport::dl_rebuilds`).
@@ -254,8 +261,10 @@ fn a_layout_pass_lands_all_its_edits_before_it_builds_the_list() {
         2,
         "premise: both fields hold an edit the app has not been handed"
     );
+    assert_eq!(text_of(&lw, FIRST_FIELD), "xalpha", "premise: the first edit landed in its field");
+    assert_eq!(text_of(&lw, SECOND_FIELD), "zbeta", "premise: the second edit landed in its field");
     let glyphs = glyphs_on_screen(&lw);
-    assert_eq!(glyphs, "xalpha".len() + "zbeta".len(), "premise: both edits are on the screen");
+    assert_eq!(glyphs, vec![6, 5], "premise: both edits are on the screen, one run of glyphs each");
 
     let built = lists_built_by(&mut lw, lay_the_page_out_again);
 
