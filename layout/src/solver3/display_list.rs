@@ -22277,3 +22277,7 @@ mod audit_a1_hull_tests {
 #[cfg(all(test, feature = "text_layout"))]
 #[path = "display_list_test.rs"]
 mod display_list_test;
+
+#[cfg(all(test, feature = "text_layout"))]
+#[path = "ellipsis_cut_test.rs"]
+mod ellipsis_cut_test;
