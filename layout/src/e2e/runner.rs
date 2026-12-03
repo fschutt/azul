@@ -1270,7 +1270,7 @@ impl Runner {
             lw.gamepad_manager.clear_pending_event();
             // A connect or an unplug is one event each; left queued, it
             // would fire again in every later pass (the shells drain it here too).
-            let _ = lw.gamepad_manager.take_pending_hotplug();
+            drop(lw.gamepad_manager.take_pending_hotplug());
             lw.geolocation_manager.clear_pending_event();
             lw.permission_manager.clear_pending_changed();
             lw.biometric_manager.clear_pending_event();
@@ -1279,8 +1279,8 @@ impl Runner {
             lw.scroll_manager.pending_scroll_phase.clear();
             // One CompositionStart / Update / End per IME step, as in the DLL:
             // a phase left queued would fire again on every later pass.
-            let _ = lw.text_edit_manager.take_pending_composition();
-            let _ = lw.text_edit_manager.take_pending_seat_compositions();
+            drop(lw.text_edit_manager.take_pending_composition());
+            drop(lw.text_edit_manager.take_pending_seat_compositions());
             lw.gesture_drag_manager.clear_pen_event_pending();
             lw.gesture_drag_manager.clear_native_gesture();
             lw.gesture_drag_manager.note_pinch_dispatched();

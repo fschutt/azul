@@ -3738,7 +3738,7 @@ pub enum DebugEvent {
         pressed: bool,
     },
     /// Move one axis of pad `id` to `value` (sticks -1..1, triggers 0..1, passed on unclamped).
-    /// `axis`: left_stick_x, left_stick_y, right_stick_x, right_stick_y, left_z, right_z.
+    /// `axis`: `left_stick_x`, `left_stick_y`, `right_stick_x`, `right_stick_y`, `left_z`, `right_z`.
     /// JSON: `{"op": "gamepad_axis", "id": <u32>, "axis": <name>, "value": <number>}`
     GamepadAxis {
         id: u64,
@@ -7521,7 +7521,7 @@ pub(crate) fn synthesize_solid_image(
 /// PNG data URI), which a test's results hold until the run ends; 0 for any
 /// other answer.
 #[cfg(feature = "std")]
-fn response_image_bytes(data: &ResponseData) -> usize {
+const fn response_image_bytes(data: &ResponseData) -> usize {
     match data {
         ResponseData::Screenshot(shot) => shot.data.len(),
         ResponseData::ComponentPreview(preview) => preview.data.len(),
@@ -16603,7 +16603,7 @@ fn resume_e2e_continuation_inner(
                                 });
                             }
                             Ok(DebugResponseData::Ok { data, .. })
-                                if data.as_ref().map_or(false, |d| {
+                                if data.as_ref().is_some_and(|d| {
                                     super::limits::add_test_artifact_bytes(
                                         op,
                                         cont.artifact_bytes,

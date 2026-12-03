@@ -68,7 +68,7 @@ pub(crate) mod de {
 
     struct FloatVisitor;
 
-    impl<'de> Visitor<'de> for FloatVisitor {
+    impl Visitor<'_> for FloatVisitor {
         type Value = f64;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -132,7 +132,7 @@ pub(crate) mod de {
 /// A value as JSON, the way `serde_json::to_value` makes it, except that a
 /// non-finite float becomes its word rather than `null`.
 ///
-/// serde_json turns a NaN into `null` inside its own serializer, before any
+/// `serde_json` turns a NaN into `null` inside its own serializer, before any
 /// hook could see it, so this is a serializer of its own: it builds the same
 /// `Value` tree and only writes floats differently.
 pub(crate) fn to_json_value<T: Serialize + ?Sized>(value: &T) -> Result<Value, serde_json::Error> {
@@ -142,7 +142,7 @@ pub(crate) fn to_json_value<T: Serialize + ?Sized>(value: &T) -> Result<Value, s
 struct WordSerializer;
 
 /// A sequence, tuple or tuple variant being built; a variant wraps the array
-/// in `{variant: [...]}`, as serde_json does.
+/// in `{variant: [...]}`, as `serde_json` does.
 struct SeqOut {
     items: Vec<Value>,
     variant: Option<&'static str>,
@@ -163,7 +163,7 @@ impl SeqOut {
 }
 
 /// A map, struct or struct variant being built; a variant wraps the object
-/// in `{variant: {...}}`, as serde_json does.
+/// in `{variant: {...}}`, as `serde_json` does.
 struct MapOut {
     map: Map<String, Value>,
     key: Option<String>,
@@ -282,7 +282,7 @@ impl ser::Serializer for WordSerializer {
         value: &T,
     ) -> Result<Value, Self::Error> {
         let mut map = Map::new();
-        map.insert(variant.to_string(), value.serialize(WordSerializer)?);
+        map.insert(variant.to_string(), value.serialize(Self)?);
         Ok(Value::Object(map))
     }
     fn serialize_seq(self, len: Option<usize>) -> Result<SeqOut, Self::Error> {
