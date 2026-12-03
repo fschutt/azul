@@ -137,3 +137,15 @@ fn debug_flex_none_against_its_longhands() {
         eprintln!("DEBUG2 {css:?}: pill 0 = {:?}, pill 19 = {:?}", lw.get_node_layout_rect(node(3)), lw.get_node_layout_rect(node(22)));
     }
 }
+
+#[test]
+fn debug_flex_none_parse() {
+    for css in ["flex: none", "flex: 0 0 auto", "flex: none; width: 60px"] {
+        let parsed = azul_css::css::Css::parse_inline(css);
+        for rule in parsed.rules.as_ref() {
+            for d in rule.declarations.as_ref() {
+                eprintln!("DEBUG3 {css:?} -> {d:?}");
+            }
+        }
+    }
+}
