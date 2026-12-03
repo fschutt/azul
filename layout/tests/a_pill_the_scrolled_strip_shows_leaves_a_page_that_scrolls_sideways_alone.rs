@@ -98,3 +98,42 @@ fn a_pill_far_along_an_unscrolled_strip_scrolls_the_strip_and_not_the_page() {
     assert!(offset(&lw, 0).x.abs() < 0.5, "the page stays: {:?}", offset(&lw, 0));
     let _ = SPACER;
 }
+
+fn window_with(pill_css: &str) -> LayoutWindow {
+    let mut strip = Dom::create_div().with_css("display: flex; width: 300px; height: 56px; margin: 0; overflow-x: scroll; overflow-y: hidden;");
+    for _ in 0..20 {
+        strip = strip.with_child(Dom::create_div().with_css(pill_css));
+    }
+    let dom = Dom::create_body()
+        .with_css("margin: 0; width: 490px;")
+        .with_child(Dom::create_div().with_css("height: 10px; margin: 0;"))
+        .with_child(strip);
+    let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
+    let mut ws = FullWindowState::default();
+    ws.size.dimensions = LogicalSize::new(390.0, 844.0);
+    lw.current_window_state = ws.clone();
+    let mut debug = None;
+    lw.layout_and_generate_display_list(
+        StyledDom::create_from_dom(dom),
+        &ws,
+        &RendererResources::default(),
+        &ExternalSystemCallbacks::rust_internal(),
+        &mut debug,
+    )
+    .expect("the page lays out");
+    lw
+}
+
+#[test]
+fn debug_flex_none_against_its_longhands() {
+    for css in [
+        "flex: none; width: 60px; height: 40px; margin: 0;",
+        "flex-grow: 0; flex-shrink: 0; flex-basis: auto; width: 60px; height: 40px; margin: 0;",
+        "flex-shrink: 0; width: 60px; height: 40px; margin: 0;",
+        "flex: 0 0 auto; width: 60px; height: 40px; margin: 0;",
+        "width: 60px; height: 40px; margin: 0;",
+    ] {
+        let lw = window_with(css);
+        eprintln!("DEBUG2 {css:?}: pill 0 = {:?}, pill 19 = {:?}", lw.get_node_layout_rect(node(3)), lw.get_node_layout_rect(node(22)));
+    }
+}
