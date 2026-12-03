@@ -111,7 +111,6 @@ use azul_core::{
     dom::{Dom, DomId, DomNodeId, IdOrClass, NodeId},
     geom::LogicalSize,
     resources::RendererResources,
-    selection::{CursorAffinity, GraphemeClusterId, TextCursor},
     styled_dom::{NodeHierarchyItemId, StyledDom},
 };
 
@@ -120,24 +119,24 @@ use crate::{
     window_state::FullWindowState,
 };
 
-/// Two fields side by side in the page, each `div[contenteditable] > div.p > text`: the shape the text widgets use. The
-/// blocks that hold the texts have a size of their own, so that what is typed in them moves no box: the list a layout pass
-/// makes copies their runs, as it copies those of every box that kept its place.
+/// Two fields one above the other in the page, each a `div[contenteditable]` that holds its text (the shape of the e2e
+/// scenario `focus_change_undo_snapshot_per_keystroke_reaches_fixpoint`). The fields have a size of their own, so that what
+/// is typed in them moves no box: the list a layout pass makes copies their runs, as it copies those of every box that kept
+/// its place.
 const TWO_FIELDS_CSS: &str = "* { margin: 0; padding: 0; } body { font-size: 14px; width: 600px; } \
-                              .p { display: block; width: 200px; height: 40px; }";
+                              .ed { display: block; width: 200px; height: 40px; }";
 
-/// The block of the first field that holds its text (`body(0) > div(1) > div.p(2) > text(3)`), the node the edits go to.
-const FIRST_FIELD: usize = 2;
-/// The block of the second field (`div(4) > div.p(5) > text(6)`).
-const SECOND_FIELD: usize = 5;
+/// The first field (`body(0) > div(1) > text(2)`), the node the edits go to.
+const FIRST_FIELD: usize = 1;
+/// The second field (`div(3) > text(4)`).
+const SECOND_FIELD: usize = 3;
 
 fn field(text: &str) -> Dom {
-    let ids: azul_core::dom::IdOrClassVec = vec![IdOrClass::Class("p".into())].into();
-    Dom::create_div().with_contenteditable(true).with_child(
-        Dom::create_div()
-            .with_ids_and_classes(ids)
-            .with_child(Dom::create_text_do_not_use_without_block_level_wrapper(text)),
-    )
+    let ids: azul_core::dom::IdOrClassVec = vec![IdOrClass::Class("ed".into())].into();
+    Dom::create_div()
+        .with_contenteditable(true)
+        .with_ids_and_classes(ids)
+        .with_child(Dom::create_text_do_not_use_without_block_level_wrapper(text))
 }
 
 fn two_fields() -> StyledDom {
@@ -184,21 +183,21 @@ fn lay_the_page_out_again(lw: &mut LayoutWindow) {
     lay_out(lw, styled_dom);
 }
 
+/// Focus the field as the e2e runner's `focus_node` does (the caret is seeded at the end of its text), and type `text`
+/// through the runner's `text_input` (`process_text_input`, then the landing of the edit).
 fn type_into(lw: &mut LayoutWindow, field_block: usize, text: &str) {
-    let start = TextCursor {
-        cluster_id: GraphemeClusterId { source_run: 0, start_byte_in_run: 0 },
-        affinity: CursorAffinity::Leading,
-    };
-    lw.focus_manager.set_focused_node(Some(DomNodeId {
+    let target = DomNodeId {
         dom: DomId::ROOT_ID,
         node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(field_block))),
-    }));
+    };
+    lw.focus_manager.set_focused_node(Some(target));
+    let _ = lw.handle_focus_change_for_cursor_blink(Some(target), &two_fields_window_state());
+    lw.finalize_pending_focus_changes();
     assert!(
-        lw.start_editing_at(start, DomId::ROOT_ID, NodeId::new(field_block), 0),
-        "premise: an editing session opens in the field"
+        !lw.process_text_input(text).is_empty(),
+        "premise: the text goes to the field that has the focus"
     );
-    let _ = lw.record_text_input(text);
-    let _ = lw.apply_text_changeset();
+    let _ = lw.apply_pending_text_and_reveal();
 }
 
 fn display_list_items(lw: &LayoutWindow) -> Vec<String> {
@@ -261,8 +260,8 @@ fn a_layout_pass_lands_all_its_edits_before_it_builds_the_list() {
         2,
         "premise: both fields hold an edit the app has not been handed"
     );
-    assert_eq!(text_of(&lw, FIRST_FIELD), "xalpha", "premise: the first edit landed in its field");
-    assert_eq!(text_of(&lw, SECOND_FIELD), "zbeta", "premise: the second edit landed in its field");
+    assert_eq!(text_of(&lw, FIRST_FIELD), "alphax", "premise: the first edit landed in its field");
+    assert_eq!(text_of(&lw, SECOND_FIELD), "betaz", "premise: the second edit landed in its field");
     let glyphs = glyphs_on_screen(&lw);
     assert_eq!(glyphs, vec![6, 5], "premise: both edits are on the screen, one run of glyphs each");
 
