@@ -1,0 +1,118 @@
+{
+  "_source_hash": "e35eb3eaabfdde9a",
+  "_source": "[leak/input_sessions-control] Run a short press-drag-release on a red stretched flexbox filling the window, snapshot the resource counters while it is still live, then unmount it and force 3 GC frames, and assert the count of gesture input sessions is STRICTLY LESS than that snapshot — proving the RELEASE path runs at all, which \"returned to baseline\" cannot show",
+  "name": "release_path_runs_gesture_sessions_red_flex_fill_e35eb3ea",
+  "description": "Press-drag-release on a red stretched flexbox filling the window, snapshot while live, unmount, run 3 frames, and check the gesture input sessions were released.",
+  "pending": "no resource counter or op reads the count of gesture input sessions: assert_resource_counts has no input_sessions key, so the strict 'less than the live snapshot' check cannot be written. The closest honest check is that no gesture session is left latched after unmount.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"fill\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#root { display: flex; flex-direction: row; align-items: stretch; width: 400px; height: 300px; }",
+        "#fill { flex-grow: 1; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 100,
+      "y": 100
+    },
+    {
+      "op": "mouse_down",
+      "x": 100,
+      "y": 100,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 160,
+      "y": 140
+    },
+    {
+      "op": "mouse_move",
+      "x": 220,
+      "y": 180
+    },
+    {
+      "op": "mouse_up",
+      "x": 220,
+      "y": 180,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "live"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "live_managers"
+    },
+    {
+      "op": "unmount"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "gesture"
+      ]
+    }
+  ]
+}

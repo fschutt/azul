@@ -1,0 +1,110 @@
+{
+  "_source_hash": "8172202f1fac2951",
+  "_source": "[scroll/instant] perform an instant scroll on a scroll container nested inside another scroll container, assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops generating frames",
+  "name": "instant_scroll_nested_container_fade_completes_8172202f",
+  "description": "Perform an instant scroll on a scroll container nested inside another scroll container, assert the scrollbar fade completes and scrollbar_fade_active returns to false so the window stops generating frames.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "  <div id=\"inner\">",
+        "    <div id=\"inner_content\"></div>",
+        "  </div>",
+        "  <div id=\"outer_tail\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#inner { width: 300px; height: 200px; overflow: auto; background: lightgray; }",
+        "#inner_content { width: 300px; height: 900px; background: blue; }",
+        "#outer_tail { width: 300px; height: 600px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#inner"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#inner",
+      "delta_x": 0,
+      "delta_y": 150
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#inner",
+      "y": 150
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#inner",
+      "y": 150
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16,
+      "vs": "settled"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "_source_hash": "ea475fa9293388f3",
+  "_source": "[callback/patch] call CallbackInfo::keyring_store_in from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
+  "name": "keyring_store_in_repaint_incremental_boxes_ea475fa9",
+  "description": "Call CallbackInfo::keyring_store_in as a click callback would and assert the repaint it causes is an incremental Rects patch, never a full redraw, that matches the full-repaint oracle pixel for pixel. [known failure 2026-12-03: keyring_store_in: keyring_store_in: this run's keyring is the system's, not the scripted stand-in (a debug build, or the cargo feature test-hooks in a headless ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <div class=\"box\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "keyring_store_in",
+      "namespace": "io.azlin.shared",
+      "key": "token",
+      "secret": "s3cret"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

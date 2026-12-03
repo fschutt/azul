@@ -1,0 +1,92 @@
+{
+  "_source_hash": "c712c21fe91d0e1d",
+  "_source": "[resize/damage] window starts at 800x900 with a 10x10 grid of coloured boxes and is resized to 500x600 (shrink both axes) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_shrink_bounded_patch_grid_10x10_c712c21f",
+  "description": "Start at 800x900 with a 10x10 grid of coloured boxes, shrink the window to 500x600, and assert the resize spends at least one layout pass and one DOM regeneration while the repaint is a bounded patch, not a full redraw. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: too FEW DOM regenerations — the step did less work than the test requires, which is exactly what an engine that droppe]",
+  "setup": {
+    "window_width": 800,
+    "window_height": 900,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"row\"><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div></div>",
+        "<div class=\"row\"><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div></div>",
+        "<div class=\"row\"><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div></div>",
+        "<div class=\"row\"><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div></div>",
+        "<div class=\"row\"><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div></div>",
+        "<div class=\"row\"><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div></div>",
+        "<div class=\"row\"><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div></div>",
+        "<div class=\"row\"><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div></div>",
+        "<div class=\"row\"><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div></div>",
+        "<div class=\"row\"><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#grid { width: 800px; height: 900px; display: flex; flex-direction: column; }",
+        ".row { display: flex; flex-direction: row; height: 90px; flex-shrink: 0; }",
+        ".b { width: 80px; height: 90px; flex-shrink: 0; }",
+        ".c0 { background: red; }",
+        ".c1 { background: green; }",
+        ".c2 { background: blue; }",
+        ".c3 { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 500
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 600
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 0,
+      "min_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

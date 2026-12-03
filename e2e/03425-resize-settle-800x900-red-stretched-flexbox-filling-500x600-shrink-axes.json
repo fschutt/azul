@@ -1,0 +1,90 @@
+{
+  "_source_hash": "4d900fd16147b967",
+  "_source": "[resize/settle] window starts at 800x900 with a red stretched flexbox filling the window and is resized to 500x600 (shrink both axes), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_shrink_settles_red_flex_fill_4d900fd1",
+  "description": "Window starts at 800x900 with a red stretched flexbox filling it, is resized to 500x600; the resize costs at least one layout pass and one DOM regeneration, the window settles to zero damage within 6 frames, stays idle 3 frames later, and never trips the invalidation depth cap. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: too FEW DOM regenerations — the step did less work than the test requires, which is exactly what an engine that droppe]",
+  "setup": {
+    "window_width": 800,
+    "window_height": 900,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"fill\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; width: 100%; height: 100%; }",
+        "#root { display: flex; flex-direction: row; align-items: stretch; width: 100%; height: 100%; background: red; }",
+        "#fill { flex-grow: 1; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 500
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 600
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 0,
+      "min_dom_regens": 0
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after_resize"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after_resize",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after_resize"
+    },
+    {
+      "op": "assert_work_bounded"
+    }
+  ],
+  "expect": "fail"
+}

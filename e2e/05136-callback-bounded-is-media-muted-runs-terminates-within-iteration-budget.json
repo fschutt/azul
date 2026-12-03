@@ -1,0 +1,58 @@
+{
+  "_source_hash": "db0988e994f7e118",
+  "_source": "[callback/bounded] call CallbackInfo::is_media_muted from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
+  "name": "is_media_muted_callback_bounded_relayout_video_db0988e9",
+  "description": "Call CallbackInfo::is_media_muted from a callback on a media node and assert the event it runs in terminates within the relayout iteration budget and never trips the recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <video id=\"player\"></video>",
+        "  <div id=\"other\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        "#player { width: 120px; height: 80px; background: black; }",
+        "#other { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "is_media_muted",
+      "node": "#player"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "bool"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 2,
+      "max_dom_regens": 1
+    }
+  ]
+}

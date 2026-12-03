@@ -1,0 +1,192 @@
+{
+  "_source_hash": "616bd16277313741",
+  "_source": "[mut/compose/2] in one timeline, wheel-scroll the container hard enough that momentum keeps it moving, then start a smooth scroll (by delta_y = NaN)_into_view towards an off-screen node; HOSTILE VALUE: the scroll delta, which the original line left at an ordinary value, is NaN (written as the JSON string \"NaN\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "scroll_nan_delta_during_momentum_survives_container_616bd162",
+  "description": "Wheel-scroll a container with momentum, feed a NaN scroll delta, start a smooth scroll_into_view to an off-screen node, then assert the window still renders, settles, keeps manager invariants and takes input. [known failure 2026-12-03: wait_settled: wait_settled: the window was still moving after 5000 ms of engine time: a scroll easing]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"item\" id=\"i0\">a</div>",
+        "<div class=\"item\" id=\"i1\">b</div>",
+        "<div class=\"item\" id=\"i2\">c</div>",
+        "<div class=\"item\" id=\"i3\">d</div>",
+        "<div class=\"item\" id=\"i4\">e</div>",
+        "<div class=\"item\" id=\"i5\">f</div>",
+        "<div class=\"item\" id=\"i6\">g</div>",
+        "<div class=\"item\" id=\"i7\">h</div>",
+        "<div class=\"item\" id=\"i8\">i</div>",
+        "<div class=\"item\" id=\"i9\">j</div>",
+        "<div class=\"item\" id=\"i10\">k</div>",
+        "<div class=\"item\" id=\"i11\">l</div>",
+        "<div class=\"item\" id=\"i12\">m</div>",
+        "<div class=\"item\" id=\"i13\">n</div>",
+        "<div class=\"item\" id=\"i14\">o</div>",
+        "<div class=\"item\" id=\"i15\">p</div>",
+        "<div class=\"item\" id=\"i16\">q</div>",
+        "<div class=\"item\" id=\"i17\">r</div>",
+        "<div class=\"item\" id=\"i18\">s</div>",
+        "<div class=\"item\" id=\"far\">far</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 150px; overflow: auto; background: #dddddd; }",
+        ".item { height: 40px; background: blue; margin-bottom: 4px; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#far { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 75,
+      "delta_x": 0,
+      "delta_y": -1200
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "scroll",
+      "x": 100,
+      "y": 75,
+      "delta_x": 0,
+      "delta_y": "NaN",
+      "may_refuse": true
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#far",
+      "block": "center",
+      "behavior": "smooth",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ],
+  "expect": "fail"
+}

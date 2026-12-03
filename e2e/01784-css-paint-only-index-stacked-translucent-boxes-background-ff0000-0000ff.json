@@ -1,0 +1,93 @@
+{
+  "_source_hash": "7d24876f9fe477f1",
+  "_source": "[css/paint-only] mount two z-index stacked translucent boxes and change its background-color from #ff0000 to #0000ff via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "background_override_damage_then_settles_zindex_translucent_7d24876f",
+  "description": "Mount two z-index stacked translucent boxes, change one box's background-color from #ff0000 to #0000ff via set_node_css_override, assert the change produces non-empty damage and pixel change, then the window settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"low\"></div>",
+        "  <div id=\"top\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        "#low { position: absolute; left: 20px; top: 20px; width: 200px; height: 150px; background: rgba(0, 128, 0, 0.5); z-index: 1; }",
+        "#top { position: absolute; left: 100px; top: 80px; width: 200px; height: 150px; background-color: #ff0000; opacity: 0.5; z-index: 2; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#top",
+      "property": "background-color",
+      "value": "#0000ff"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

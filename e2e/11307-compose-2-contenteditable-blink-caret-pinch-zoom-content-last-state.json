@@ -1,0 +1,120 @@
+{
+  "_source_hash": "90de11b06e3b83e6",
+  "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then pinch-zoom the content, and assert after the last step every state machine is idle and the window reaches FrameDamage::None",
+  "name": "focus_caret_then_pinch_all_idle_contenteditable_90de11b0",
+  "description": "In one timeline, focus a contenteditable node and blink the caret, then pinch-zoom the content, and assert after the last step every state machine is idle and the window reaches no damage. [known failure 2026-12-03: unsupported_callback_change: e2e runner: CallbackChange::InjectNativeGesture is not supported by the headless runner (no platform gesture source) — this scenari]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">Hello pinch</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 200px; height: 60px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 500
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 500
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 100,
+      "center_y": 100,
+      "initial_distance": 100,
+      "current_distance": 150,
+      "duration_ms": 100,
+      "began": true,
+      "ended": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "focus_set",
+        "editing_active"
+      ]
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_state_machines_idle",
+      "damage": true
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ],
+  "expect": "fail"
+}

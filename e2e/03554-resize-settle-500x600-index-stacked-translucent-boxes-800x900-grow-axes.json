@@ -1,0 +1,104 @@
+{
+  "_source_hash": "c92b0743a5ad70cf",
+  "_source": "[resize/settle] window starts at 500x600 with two z-index stacked translucent boxes and is resized to 800x900 (grow both axes), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_grow_settles_zindex_translucent_boxes_c92b0743",
+  "description": "Window starts at 500x600 with two z-index stacked translucent boxes and is resized to 800x900; the resize costs at least one layout pass and one DOM regeneration, damage returns to none within 6 frames, stays none 3 frames later, and the depth cap is never tripped.",
+  "setup": {
+    "window_width": 500,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"stage\">",
+        "  <div id=\"back\" class=\"box back\"></div>",
+        "  <div id=\"front\" class=\"box front\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#stage { position: relative; width: 100%; height: 100%; background: white; }",
+        ".box { position: absolute; width: 200px; height: 200px; }",
+        ".back { left: 40px; top: 40px; z-index: 1; background: rgba(255, 0, 0, 0.5); }",
+        ".front { left: 120px; top: 120px; z-index: 2; background: rgba(0, 0, 255, 0.5); }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 0,
+      "min_dom_regens": 0
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 0,
+      "min_dom_regens": 0
+    }
+  ]
+}

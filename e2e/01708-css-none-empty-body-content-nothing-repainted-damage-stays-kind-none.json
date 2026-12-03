@@ -1,0 +1,78 @@
+{
+  "_source_hash": "8a5ab91e2ba06048",
+  "_source": "[css/none] mount an empty body with no content at all and change its cursor from default to pointer via set_node_css_override, assert nothing is repainted at all and the damage stays kind \"none\", then change the node's background-color in the same timeline as a POSITIVE CONTROL and assert THAT does produce damage (so the none above is a real result and not a dead engine)",
+  "name": "css_cursor_override_no_damage_empty_body_8a5ab91e",
+  "description": "Mount an empty body, change its cursor from default to pointer via set_node_css_override and assert damage stays none, then change its background-color as a positive control and assert that does produce damage and changed pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ],
+      "css": [
+        "body { background-color: white; cursor: default; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "body",
+      "property": "cursor",
+      "value": "pointer"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "body",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

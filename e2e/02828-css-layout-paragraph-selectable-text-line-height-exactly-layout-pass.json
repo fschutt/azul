@@ -1,0 +1,63 @@
+{
+  "_source_hash": "9cff7878f0589d9d",
+  "_source": "[css/layout] mount a paragraph of selectable text and change its line-height from 1.0 to 2.0 via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "line_height_override_one_layout_pass_paragraph_9cff7878",
+  "description": "Mount a paragraph of selectable text, change its line-height from 1.0 to 2.0 via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and zero event-processing passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "<p id=\"para\">The quick brown fox jumps over the lazy dog and keeps running across the field until the text wraps onto several lines.</p>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#para { width: 200px; margin: 0; font-family: \"Azul Mock Mono\"; font-size: 16px; line-height: 1.0; color: black; background: yellow; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#para",
+      "property": "line-height",
+      "value": "2.0"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "which": "present"
+    }
+  ]
+}

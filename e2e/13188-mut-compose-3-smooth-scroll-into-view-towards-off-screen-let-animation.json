@@ -1,0 +1,169 @@
+{
+  "_source_hash": "db0b6ab9b0fc5c56",
+  "_source": "[mut/compose/3] in one timeline, start a smooth scroll_into_view towards an off-screen node, then press and drag (the drag's mouse_move going to x = -1e9, y = -1e9) to start a text selection, then let the scroll animation run to a stop; HOSTILE VALUE: the drag's target position, which the original line left at an ordinary value, is -1e9; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "scroll_into_view_smooth_then_hostile_drag_selection_survives_db0b6ab9",
+  "description": "Start a smooth scroll_into_view toward an off-screen node, press and drag with the mouse_move going to (-1e9,-1e9) to start a text selection, let the scroll finish, then assert the window still works (body rect finite and sane, idle, manager invariants hold, a follow-up mouse_move renders).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <p id=\"p1\" class=\"line\">Alpha bravo charlie delta echo foxtrot</p>",
+        "    <p id=\"p2\" class=\"line\">Golf hotel india juliet kilo lima mike</p>",
+        "    <div id=\"spacer\"></div>",
+        "    <p id=\"target\" class=\"line\">Target far below the fold</p>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 300px; height: 150px; overflow: auto; background: #eeeeee; }",
+        ".line { font-family: \"Azul Mock Mono\"; font-size: 16px; height: 24px; margin: 0; }",
+        "#spacer { width: 100px; height: 800px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": -1000000000,
+      "y": -1000000000,
+      "may_refuse": true
+    },
+    {
+      "op": "mouse_up",
+      "x": 10,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X2",
+        "X3",
+        "X5",
+        "X9",
+        "X10"
+      ]
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

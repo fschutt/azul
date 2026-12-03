@@ -1,0 +1,104 @@
+{
+  "_source_hash": "369a4f1483f93222",
+  "_source": "[input/over-invalidation] mount a sticky header above a scrolling body and deliver a mouse_down without a matching mouse_up to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "mouse_down_no_over_invalidation_sticky_header_369a4f14",
+  "description": "Mount a sticky header above a scrolling body, deliver a mouse_down without mouse_up to the header and assert no paint damage, identical pixels, at most one event pass, zero DOM regens and zero layout passes; then recolour the header via set_node_css_override as a positive control that produces damage and changes pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div id=\"body\">",
+        "    <div class=\"row\">Row one</div>",
+        "    <div class=\"row\">Row two</div>",
+        "    <div class=\"row\">Row three</div>",
+        "    <div class=\"row\">Row four</div>",
+        "    <div class=\"row\">Row five</div>",
+        "    <div class=\"row\">Row six</div>",
+        "    <div class=\"row\">Row seven</div>",
+        "    <div class=\"row\">Row eight</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#header { position: sticky; top: 0px; width: 400px; height: 50px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 16px; flex-shrink: 0; }",
+        "#body { width: 400px; height: 250px; overflow: auto; background: white; }",
+        ".row { width: 380px; height: 60px; background: lightgray; margin-bottom: 4px; color: black; font-family: \"Azul Mock Mono\"; font-size: 14px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_down",
+      "x": 100,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "max_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#header",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

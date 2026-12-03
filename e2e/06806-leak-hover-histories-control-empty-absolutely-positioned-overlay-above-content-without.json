@@ -1,0 +1,98 @@
+{
+  "_source_hash": "c1205c723816a16f",
+  "_source": "[leak/hover_histories-control] snapshot the resource counters on an empty window, then sweep the pointer across an absolutely positioned overlay above the content and, WITHOUT unmounting it, assert the count of hover hit-test histories is STRICTLY GREATER than that snapshot — the positive control for the whole hover_histories family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "hover_histories_grow_pointer_sweep_overlay_c1205c72",
+  "description": "Snapshot the resource counters on a text-free window, sweep the pointer across an absolutely positioned overlay without unmounting, and assert the hover hit-test history has grown past the empty baseline (the positive control for the hover_histories family).",
+  "pending": "assert_resource_counts has no hover_histories counter; the closest honest check is has_sufficient_history_for_gestures after the sweep",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"content\">",
+        "  <div id=\"under\"></div>",
+        "  <div id=\"overlay\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#content { position: relative; width: 400px; height: 300px; background: white; }",
+        "#under { width: 400px; height: 300px; background: blue; }",
+        "#overlay { position: absolute; left: 0px; top: 0px; width: 400px; height: 300px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 60,
+      "y": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 90
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 200,
+      "y": 150
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 280,
+      "y": 210
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 350,
+      "y": 270
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "has_sufficient_history_for_gestures"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    }
+  ]
+}

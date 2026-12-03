@@ -1,0 +1,106 @@
+{
+  "_source_hash": "d3a829cb26bc3231",
+  "_source": "[loop/bounded] trigger a wheel scroll that responds by calling request_hit_test_update on every frame, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "wheel_scroll_hit_test_update_loop_reaches_fixpoint_scroller_d3a829cb",
+  "description": "Wheel-scroll a scroller while requesting a hit-test update on every frame, then assert the engine reaches a fixpoint: relayouts stay under the cap, hit_depth_cap is not tripped, and the window returns to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div id=\"tall\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 200px; height: 100px; overflow: auto; background: #cccccc; }",
+        "#tall { width: 150px; height: 1000px; background: blue; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 50,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "request_hit_test_update",
+      "position": {
+        "x": 100,
+        "y": 50
+      },
+      "repeat": 10,
+      "frame_each": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 120
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 4
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

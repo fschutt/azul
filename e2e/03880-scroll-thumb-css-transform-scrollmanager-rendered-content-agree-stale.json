@@ -1,0 +1,169 @@
+{
+  "_source_hash": "d4e8ad09dad84800",
+  "_source": "[scroll/thumb] perform a scrollbar-thumb drag on a scroll container inside a CSS transform, assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset",
+  "name": "scrollbar_thumb_drag_agrees_in_transform_scroll_column_d4e8ad09",
+  "description": "Drag the scrollbar thumb of a scroll container nested in a CSS-transformed parent, then assert the scroll offset is the clamped maximum and that the damage-driven frame equals a full repaint, so no stale row is left at the old offset. [known failure 2026-12-03: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 450.0 (± 1.0), got 0.0]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"wrap\">",
+        "<div id=\"list\">",
+        "<div class=\"row c0\"></div>",
+        "<div class=\"row c1\"></div>",
+        "<div class=\"row c2\"></div>",
+        "<div class=\"row c0\"></div>",
+        "<div class=\"row c1\"></div>",
+        "<div class=\"row c2\"></div>",
+        "<div class=\"row c0\"></div>",
+        "<div class=\"row c1\"></div>",
+        "<div class=\"row c2\"></div>",
+        "<div class=\"row c0\"></div>",
+        "<div class=\"row c1\"></div>",
+        "<div class=\"row c2\"></div>",
+        "<div class=\"row c0\"></div>",
+        "<div class=\"row c1\"></div>",
+        "<div class=\"row c2\"></div>",
+        "<div class=\"row c0\"></div>",
+        "<div class=\"row c1\"></div>",
+        "<div class=\"row c2\"></div>",
+        "<div class=\"row c0\"></div>",
+        "<div class=\"row c1\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#wrap { position: absolute; left: 0px; top: 0px; width: 200px; height: 150px; transform: translate(30px, 20px); }",
+        "#list { width: 200px; height: 150px; overflow-y: scroll; overflow-x: hidden; }",
+        ".row { width: 180px; height: 30px; flex-shrink: 0; }",
+        ".c0 { background: red; }",
+        ".c1 { background: green; }",
+        ".c2 { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 0
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "x": 226,
+      "y": 45
+    },
+    {
+      "op": "mouse_down",
+      "x": 226,
+      "y": 45,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 226,
+      "y": 400
+    },
+    {
+      "op": "mouse_up",
+      "x": 226,
+      "y": 400,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 450,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

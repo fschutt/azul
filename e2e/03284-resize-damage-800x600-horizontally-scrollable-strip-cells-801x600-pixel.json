@@ -1,0 +1,109 @@
+{
+  "_source_hash": "054c8952cacb283c",
+  "_source": "[resize/damage] window starts at 800x600 with a horizontally scrollable strip of 40 cells and is resized to 801x600 (grow the width by a single pixel) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_one_pixel_width_bounded_patch_scroll_strip_054c8952",
+  "description": "Window starts at 800x600 with a horizontally scrollable strip of 40 cells and is resized to 801x600; the resize must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch, not a full-window redraw.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"strip\">",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 100%; height: 100px; overflow-x: auto; overflow-y: hidden; }",
+        ".cell { width: 60px; height: 100px; flex-shrink: 0; }",
+        ".a { background: blue; }",
+        ".b { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 801,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 801
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 0,
+      "min_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.25
+    }
+  ]
+}

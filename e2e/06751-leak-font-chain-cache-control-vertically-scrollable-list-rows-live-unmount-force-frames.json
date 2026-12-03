@@ -1,0 +1,109 @@
+{
+  "_source_hash": "9943e4a2626f0332",
+  "_source": "[leak/font_chain_cache-control] Mount a vertically scrollable list of 40 rows, snapshot the resource counters while it is still live, then unmount it and force 3 GC frames, and assert the count of the font chain cache is STRICTLY LESS than that snapshot — proving the RELEASE path runs at all, which \"returned to baseline\" cannot show",
+  "name": "unmount_releases_font_chain_cache_scroll_list_9943e4a2",
+  "description": "Mount a vertically scrollable list of 40 rows, snapshot the resource counters while it is live, unmount it and run 3 frames, then assert the font chain cache count is strictly less than the snapshot. [known failure 2026-12-03: assert_resource_counts: assert_resource_counts: 'font_chain_cache' leaked / drifted from the baseline: expected lt 1, got 1]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row\">Row 1</div>",
+        "<div class=\"row\">Row 2</div>",
+        "<div class=\"row\">Row 3</div>",
+        "<div class=\"row\">Row 4</div>",
+        "<div class=\"row\">Row 5</div>",
+        "<div class=\"row\">Row 6</div>",
+        "<div class=\"row\">Row 7</div>",
+        "<div class=\"row\">Row 8</div>",
+        "<div class=\"row\">Row 9</div>",
+        "<div class=\"row\">Row 10</div>",
+        "<div class=\"row\">Row 11</div>",
+        "<div class=\"row\">Row 12</div>",
+        "<div class=\"row\">Row 13</div>",
+        "<div class=\"row\">Row 14</div>",
+        "<div class=\"row\">Row 15</div>",
+        "<div class=\"row\">Row 16</div>",
+        "<div class=\"row\">Row 17</div>",
+        "<div class=\"row\">Row 18</div>",
+        "<div class=\"row\">Row 19</div>",
+        "<div class=\"row\">Row 20</div>",
+        "<div class=\"row\">Row 21</div>",
+        "<div class=\"row\">Row 22</div>",
+        "<div class=\"row\">Row 23</div>",
+        "<div class=\"row\">Row 24</div>",
+        "<div class=\"row\">Row 25</div>",
+        "<div class=\"row\">Row 26</div>",
+        "<div class=\"row\">Row 27</div>",
+        "<div class=\"row\">Row 28</div>",
+        "<div class=\"row\">Row 29</div>",
+        "<div class=\"row\">Row 30</div>",
+        "<div class=\"row\">Row 31</div>",
+        "<div class=\"row\">Row 32</div>",
+        "<div class=\"row\">Row 33</div>",
+        "<div class=\"row\">Row 34</div>",
+        "<div class=\"row\">Row 35</div>",
+        "<div class=\"row\">Row 36</div>",
+        "<div class=\"row\">Row 37</div>",
+        "<div class=\"row\">Row 38</div>",
+        "<div class=\"row\">Row 39</div>",
+        "<div class=\"row\">Row 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 300px; height: 200px; overflow-y: auto; background: white; }",
+        ".row { height: 24px; font-size: 14px; font-family: LeakChainFamilyA, \"Azul Mock Mono\"; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "loaded"
+    },
+    {
+      "op": "unmount"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "loaded",
+      "font_chain_cache": "lt"
+    }
+  ],
+  "expect": "fail"
+}

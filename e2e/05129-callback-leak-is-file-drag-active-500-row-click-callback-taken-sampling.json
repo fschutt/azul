@@ -1,0 +1,117 @@
+{
+  "_source_hash": "7de7c65a71ea3cc3",
+  "_source": "[callback/leak] call CallbackInfo::is_file_drag_active 500 times in a row from one click callback and assert every resource counter is back at the snapshot taken before the loop, sampling at iteration 1, 100 and 500 so a sawtooth cannot hide between two samples",
+  "name": "file_drag_active_query_leak_free_500_calls_7de7c65a",
+  "description": "Call CallbackInfo::is_file_drag_active 500 times from a click callback and assert every resource counter equals the pre-loop snapshot at iterations 1, 100 and 500.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"btn\">Click</div>",
+        "<img id=\"pic\" class=\"pic\" />",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: row; }",
+        "#btn { width: 100px; height: 40px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".pic { width: 40px; height: 40px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_image",
+      "selector": ".pic",
+      "width": 40,
+      "height": 40,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#btn"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "base"
+    },
+    {
+      "op": "is_file_drag_active"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "base",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    },
+    {
+      "op": "is_file_drag_active",
+      "repeat": 99
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "base",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    },
+    {
+      "op": "is_file_drag_active",
+      "repeat": 400
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "base",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

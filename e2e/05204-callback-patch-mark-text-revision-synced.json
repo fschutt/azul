@@ -1,0 +1,66 @@
+{
+  "_source_hash": "f190002afaea77d0",
+  "_source": "[callback/patch] call CallbackInfo::mark_text_revision_synced from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
+  "name": "mark_text_revision_synced_patch_is_incremental_rects_editor_f190002a",
+  "description": "Call CallbackInfo::mark_text_revision_synced from a callback step and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel. [known failure 2026-12-03: assert_damage: assert_damage: wrong paint damage kind: expected rects, got none]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 200px; height: 40px; background: yellow; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mark_text_revision_synced",
+      "revision": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "min_rects": 1,
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

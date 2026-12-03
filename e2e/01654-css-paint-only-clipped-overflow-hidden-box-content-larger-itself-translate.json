@@ -1,0 +1,70 @@
+{
+  "_source_hash": "b1673c8a9199484d",
+  "_source": "[css/paint-only] mount a clipped overflow:hidden box with content larger than itself and change its transform from none to translate(20px, 0) via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "transform_override_paint_only_clipped_box_b1673c8a",
+  "description": "Change the transform of a clipped overflow:hidden box from none to translate(20px, 0) via set_node_css_override; pixels change, damage is a bounded patch, and zero layout passes are spent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\">",
+        "    <div id=\"kid\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 200px; height: 100px; background: red; overflow: hidden; display: flex; }",
+        "#kid { width: 100px; height: 200px; background: blue; flex-shrink: 0; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "transform",
+      "value": "translate(20px, 0)"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

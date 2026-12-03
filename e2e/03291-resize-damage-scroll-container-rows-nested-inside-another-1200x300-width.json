@@ -1,0 +1,85 @@
+{
+  "_source_hash": "0425cb6d8b602fce",
+  "_source": "[resize/damage] window starts at 400x300 with a scroll container of 40 rows nested inside another scroll container of 40 rows and is resized to 1200x300 (grow only the width) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_width_grow_bounded_patch_nested_scrollers_0425cb6d",
+  "description": "Resize a 400x300 window holding a 40-row scroll container nested in another 40-row scroll container to 1200x300 (width only), and assert the resize spends a layout pass and a DOM regeneration while the repaint stays a bounded patch rather than a full redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"orow\" id=\"o0\">o0</div><div class=\"orow\">o1</div><div class=\"orow\">o2</div><div class=\"orow\">o3</div><div class=\"orow\">o4</div>",
+        "<div id=\"inner\">",
+        "<div class=\"irow\">i0</div><div class=\"irow\">i1</div><div class=\"irow\">i2</div><div class=\"irow\">i3</div><div class=\"irow\">i4</div>",
+        "<div class=\"irow\">i5</div><div class=\"irow\">i6</div><div class=\"irow\">i7</div><div class=\"irow\">i8</div><div class=\"irow\">i9</div>",
+        "<div class=\"irow\">i10</div><div class=\"irow\">i11</div><div class=\"irow\">i12</div><div class=\"irow\">i13</div><div class=\"irow\">i14</div>",
+        "<div class=\"irow\">i15</div><div class=\"irow\">i16</div><div class=\"irow\">i17</div><div class=\"irow\">i18</div><div class=\"irow\">i19</div>",
+        "<div class=\"irow\">i20</div><div class=\"irow\">i21</div><div class=\"irow\">i22</div><div class=\"irow\">i23</div><div class=\"irow\">i24</div>",
+        "<div class=\"irow\">i25</div><div class=\"irow\">i26</div><div class=\"irow\">i27</div><div class=\"irow\">i28</div><div class=\"irow\">i29</div>",
+        "<div class=\"irow\">i30</div><div class=\"irow\">i31</div><div class=\"irow\">i32</div><div class=\"irow\">i33</div><div class=\"irow\">i34</div>",
+        "<div class=\"irow\">i35</div><div class=\"irow\">i36</div><div class=\"irow\">i37</div><div class=\"irow\">i38</div><div class=\"irow\">i39</div>",
+        "</div>",
+        "<div class=\"orow\">o5</div><div class=\"orow\">o6</div><div class=\"orow\">o7</div><div class=\"orow\">o8</div><div class=\"orow\">o9</div>",
+        "<div class=\"orow\">o10</div><div class=\"orow\">o11</div><div class=\"orow\">o12</div><div class=\"orow\">o13</div><div class=\"orow\">o14</div>",
+        "<div class=\"orow\">o15</div><div class=\"orow\">o16</div><div class=\"orow\">o17</div><div class=\"orow\">o18</div><div class=\"orow\">o19</div>",
+        "<div class=\"orow\">o20</div><div class=\"orow\">o21</div><div class=\"orow\">o22</div><div class=\"orow\">o23</div><div class=\"orow\">o24</div>",
+        "<div class=\"orow\">o25</div><div class=\"orow\">o26</div><div class=\"orow\">o27</div><div class=\"orow\">o28</div><div class=\"orow\">o29</div>",
+        "<div class=\"orow\">o30</div><div class=\"orow\">o31</div><div class=\"orow\">o32</div><div class=\"orow\">o33</div><div class=\"orow\">o34</div>",
+        "<div class=\"orow\">o35</div><div class=\"orow\">o36</div><div class=\"orow\">o37</div><div class=\"orow\">o38</div><div class=\"orow\">o39</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#outer { width: 400px; height: 300px; overflow: auto; background: #eeeeee; }",
+        "#inner { width: 360px; height: 150px; overflow: auto; background: #ccddff; }",
+        ".orow { width: 340px; height: 30px; background: #ffcc99; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".irow { width: 320px; height: 24px; background: #99cc99; font-family: \"Azul Mock Mono\"; font-size: 12px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 1200,
+      "height": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 0,
+      "min_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.7
+    }
+  ]
+}

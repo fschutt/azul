@@ -1,0 +1,71 @@
+{
+  "_source_hash": "67dd6f6a86c9cf77",
+  "_source": "[leak/images-control] snapshot the resource counters on an empty window, then mount an image node inside a flex row and, WITHOUT unmounting it, assert the count of registered images is STRICTLY GREATER than that snapshot — the positive control for the whole images family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "images_counter_grows_image_in_flex_row_67dd6f6a",
+  "description": "Snapshot the resource counters on an empty window, then mount an img node inside a flex row with a decoded picture and, without unmounting, assert the registered image count is strictly greater than the snapshot.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"empty\"></div>"
+      ],
+      "css": [
+        "#empty { width: 10px; height: 10px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"row\">",
+        "  <img id=\"pic\" class=\"pic\" />",
+        "</div>"
+      ],
+      "css": [
+        "#row { display: flex; flex-direction: row; width: 400px; height: 100px; background: white; }",
+        ".pic { width: 40px; height: 40px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 40,
+      "height": 40,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "images": "gt"
+    }
+  ]
+}

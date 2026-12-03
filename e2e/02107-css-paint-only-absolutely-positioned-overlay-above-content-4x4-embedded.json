@@ -1,0 +1,74 @@
+{
+  "_source_hash": "c54315f9963022b9",
+  "_source": "[css/paint-only] mount an absolutely positioned overlay above the content and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "overlay_background_image_none_to_png_pixel_identity_c54315f9",
+  "description": "Mount an absolutely positioned overlay above content, change its background-image from none to a 4x4 image via set_node_css_override, and assert the damage-driven render is pixel-identical to a full repaint of the same frame.",
+  "pending": "no data: URI PNG available: the 4x4 image is registered with add_image_to_cache and named with url(\"ovl\") instead of an embedded base64 PNG",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"content\"></div>",
+        "  <div id=\"overlay\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        "#content { width: 300px; height: 200px; background: blue; }",
+        "#overlay { position: absolute; left: 50px; top: 50px; width: 200px; height: 100px; background-image: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "ovl",
+      "width": 4,
+      "height": 4,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#overlay",
+      "property": "background-image",
+      "value": "url(\"ovl\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

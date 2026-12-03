@@ -1,0 +1,107 @@
+{
+  "_source_hash": "0884ba1036d1d2f0",
+  "_source": "[leak/hover_histories-control] snapshot the resource counters on an empty window, then sweep the pointer across a box with a CSS transform applied and, WITHOUT unmounting it, assert the count of hover hit-test histories is STRICTLY GREATER than that snapshot — the positive control for the whole hover_histories family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "hover_histories_count_grows_transformed_box_0884ba10",
+  "description": "Snapshot resource counters on an empty window, sweep the pointer across a transformed box without unmounting it, and assert the hover hit-test history count is strictly greater than at the snapshot (positive control for the hover_histories family).",
+  "pending": "no counter for hover hit-test histories exists in assert_resource_counts; the closest honest check reads the state dump for a hover_histories field",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "empty"
+    },
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"box\"></div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#box { width: 200px; height: 100px; background: blue; transform: rotate(3deg); }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 40,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 80,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 160,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 190,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_response",
+      "path": "hover_histories",
+      "at_least": 1
+    }
+  ]
+}

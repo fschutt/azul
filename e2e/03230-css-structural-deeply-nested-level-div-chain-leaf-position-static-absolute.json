@@ -1,0 +1,84 @@
+{
+  "_source_hash": "b875f399de0cfb11",
+  "_source": "[css/structural] mount a deeply nested 12-level div chain with one leaf and change its position from static to absolute via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "position_static_to_absolute_manager_keys_live_nested_chain_b875f399",
+  "description": "Mount a 12-level nested div chain with one leaf, change the leaf's position from static to absolute via set_node_css_override, and assert every manager key still points at a live node. [known failure 2026-12-03: assert_css: assert_css: '#leaf' position mismatch: expected absolute, got Position(Exact(Absolute))]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"l1\"><div id=\"l2\"><div id=\"l3\"><div id=\"l4\"><div id=\"l5\"><div id=\"l6\"><div id=\"l7\"><div id=\"l8\"><div id=\"l9\"><div id=\"l10\"><div id=\"l11\"><div id=\"l12\">",
+        "<div id=\"leaf\" tabindex=\"0\"></div>",
+        "<div id=\"after\"></div>",
+        "</div></div></div></div></div></div></div></div></div></div></div></div>"
+      ],
+      "css": [
+        "#l1 { width: 400px; height: 300px; background: white; }",
+        "#l2, #l3, #l4, #l5, #l6, #l7, #l8, #l9, #l10, #l11, #l12 { padding: 2px; }",
+        "#leaf { width: 50px; height: 50px; background: red; position: static; }",
+        "#after { width: 80px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "div",
+      "expected": 14
+    },
+    {
+      "op": "focus_node",
+      "selector": "#leaf"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#leaf",
+      "property": "position",
+      "value": "absolute"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_css",
+      "selector": "#leaf",
+      "property": "position",
+      "expected": "absolute"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#leaf"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "div",
+      "expected": 14
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ],
+  "expect": "fail"
+}

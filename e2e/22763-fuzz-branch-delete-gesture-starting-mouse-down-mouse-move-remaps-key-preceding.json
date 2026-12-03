@@ -1,0 +1,124 @@
+{
+  "_source_hash": "3e6d47eca59db915",
+  "_source": "[fuzz/branch-delete] take this manager/gesture scenario: «exercise the gesture manager by starting a drag with mouse_down + mouse_move, then assert it remaps its key when a preceding sibling is deleted». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "gesture_drag_survives_sibling_delete_flex_column_3e6d47ec",
+  "description": "Start a drag with mouse_down + mouse_move, delete the preceding sibling (preceded by a hostile delete of the same node), then assert the node is gone, the root still has a finite rect, the window settles and the manager invariants hold. [known failure 2026-12-03: assert_node_count: assert_node_count: selector '#sib' count mismatch: expected 0, got 1]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"sib\"></div>",
+        "  <div id=\"target\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        "#sib { width: 100px; height: 40px; background: red; flex-shrink: 0; }",
+        "#target { width: 100px; height: 40px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_down",
+      "x": 50,
+      "y": 60,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 120
+    },
+    {
+      "op": "delete_node",
+      "selector": "#sib",
+      "may_refuse": true
+    },
+    {
+      "op": "delete_node",
+      "selector": "#sib",
+      "may_refuse": true
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#sib",
+      "expected": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ],
+  "expect": "fail"
+}

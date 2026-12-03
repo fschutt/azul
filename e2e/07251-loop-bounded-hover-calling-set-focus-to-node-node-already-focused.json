@@ -1,0 +1,109 @@
+{
+  "_source_hash": "388c1a2007aeb74e",
+  "_source": "[loop/bounded] trigger a hover that responds by calling set_focus_to_node on the node that is already focused, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "hover_refocus_focused_node_reaches_fixpoint_two_boxes_388c1a20",
+  "description": "Hover a node, then call set_focus_to_node on the node that is already focused; assert relayouts stay under the cap, the depth cap is not hit, and the window settles to no damage. [known failure 2026-12-03: assert_idle_stable: assert_idle_stable: the window took more frames to settle than the test allows: expected <= 8 frame(s) since the counter reset, got 8196]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\" tabindex=\"0\"></div>",
+        "  <div class=\"box\" id=\"b\" tabindex=\"0\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 100px; height: 100px; background: blue; }",
+        ".box:hover { background: green; }",
+        ".box:focus { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#a"
+    },
+    {
+      "op": "set_focus_to_node",
+      "node_id": "#a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 4
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 8
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ],
+  "expect": "fail"
+}

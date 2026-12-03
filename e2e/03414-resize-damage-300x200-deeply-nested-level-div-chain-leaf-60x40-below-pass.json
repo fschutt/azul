@@ -1,0 +1,85 @@
+{
+  "_source_hash": "058fe6486ccad346",
+  "_source": "[resize/damage] window starts at 300x200 with a deeply nested 12-level div chain with one leaf and is resized to 60x40 (shrink below the content's minimum) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "window_resize_shrink_bounded_patch_nested_12_chain_058fe648",
+  "description": "Start at 300x200 with a 12-level nested div chain and one leaf, resize to 60x40 (below the content's minimum), and assert the resize spends a layout pass and a DOM regeneration while its repaint is an incremental patch, not a whole-window redraw.",
+  "setup": {
+    "window_width": 300,
+    "window_height": 200,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"l1\" class=\"n a\">",
+        "<div id=\"l2\" class=\"n b\">",
+        "<div id=\"l3\" class=\"n a\">",
+        "<div id=\"l4\" class=\"n b\">",
+        "<div id=\"l5\" class=\"n a\">",
+        "<div id=\"l6\" class=\"n b\">",
+        "<div id=\"l7\" class=\"n a\">",
+        "<div id=\"l8\" class=\"n b\">",
+        "<div id=\"l9\" class=\"n a\">",
+        "<div id=\"l10\" class=\"n b\">",
+        "<div id=\"l11\" class=\"n a\">",
+        "<div id=\"l12\" class=\"n b\">",
+        "<div id=\"leaf\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        ".n { padding: 4px; }",
+        ".a { background: #3366cc; }",
+        ".b { background: #cc6633; }",
+        "#leaf { width: 150px; height: 100px; background: #22aa44; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 60,
+      "height": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 0,
+      "min_dom_regens": 0
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

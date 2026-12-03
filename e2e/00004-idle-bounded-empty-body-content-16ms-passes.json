@@ -1,0 +1,88 @@
+{
+  "_source_hash": "615ba434a365b514",
+  "_source": "[idle/bounded] mount an empty body with no content at all, move the mouse ONCE to the centre of the window and then advance the clock in 5 steps of 16ms with no further input, assert the event converged and did not re-enter: at most one event-processing pass, zero DOM regenerations, zero layout passes, MAX_EVENT_RECURSION_DEPTH was never hit, and the last frame reports zero paint damage; then, in the same timeline, override the node's width to a different px value as a POSITIVE CONTROL and assert THAT does spend at least one layout pass and does produce damage",
+  "name": "mouse_move_converges_idle_empty_body_615ba434",
+  "description": "Mount a near-empty body, move the mouse once to the window centre and tick 5x16ms with no input: at most one event pass, zero DOM regens, zero layout passes, depth cap never hit, zero paint damage on the last frame; then a width override is a positive control that spends a layout pass and produces damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"box\"></div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#box { width: 100px; height: 50px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "x": 200,
+      "y": 150
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 5,
+      "frame_each": true
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "width",
+      "value": "200px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

@@ -1,0 +1,151 @@
+{
+  "_source_hash": "c6f8aa5912eaa79e",
+  "_source": "[compose/2] in one timeline, scroll a virtual-view list past its over-scan window, then drag the scrollbar thumb, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "scroll_then_thumb_drag_damage_matches_full_repaint_virtual_view_c6f8aa59",
+  "description": "Scroll a virtual-view list past its over-scan window, then drag the scrollbar thumb, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint. [known failure 2026-12-03: assert_changed: assert_changed: damage was reported but NO pixel changed (the engine repainted to the same value — the stale-content signature): expected diff_c]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"list\" id=\"list\"></div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        ".list { width: 300px; height: 200px; overflow: auto; background: white; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 400,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; background: #cde; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list",
+      "delta_x": 0,
+      "delta_y": 3000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 3000,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "pixel_identity": true
+    },
+    {
+      "op": "scroll_node_to",
+      "selector": "#list",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "mouse_move",
+      "x": 296,
+      "y": 10
+    },
+    {
+      "op": "mouse_down",
+      "x": 296,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 296,
+      "y": 60
+    },
+    {
+      "op": "mouse_move",
+      "x": 296,
+      "y": 120
+    },
+    {
+      "op": "mouse_up",
+      "x": 296,
+      "y": 120,
+      "button": "left"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s2"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s2",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

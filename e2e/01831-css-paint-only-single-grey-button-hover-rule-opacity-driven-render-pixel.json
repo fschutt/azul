@@ -1,0 +1,64 @@
+{
+  "_source_hash": "cb8c5c367444b73c",
+  "_source": "[css/paint-only] mount a single grey button with a :hover rule and change its opacity from 1.0 to 0.4 via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "opacity_override_damage_pixel_identity_hover_button_cb8c5c36",
+  "description": "Mount a single grey button with a :hover rule, change its opacity from 1.0 to 0.4 via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"btn\" class=\"button\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".button { width: 120px; height: 40px; margin: 20px; background: #808080; opacity: 1.0; }",
+        ".button:hover { background: #909090; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#btn",
+      "property": "opacity",
+      "value": "0.4"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

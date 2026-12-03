@@ -1,0 +1,114 @@
+{
+  "_source_hash": "69d01bb4175e0c71",
+  "_source": "[leak/hover_histories-control] snapshot the resource counters on an empty window, then sweep the pointer across an image node inside a flex row and, WITHOUT unmounting it, assert the count of hover hit-test histories is STRICTLY GREATER than that snapshot — the positive control for the whole hover_histories family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "hover_histories_grow_control_image_flex_row_69d01bb4",
+  "description": "Snapshot state on an empty window, then sweep the pointer over an image node inside a flex row without unmounting and assert the hover manager's hit-test history state moved from the snapshot (positive control for the hover_histories family).",
+  "pending": "no resource counter for hover hit-test histories: assert_resource_counts has no such key, so the closest honest test checks that the hover manager's state changes (snapshot_managers / assert_only_managers_changed) instead of a strict greater-than on the counter",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ],
+      "css": [
+        "body { background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "base"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"row\">",
+        "  <img id=\"pic\" class=\"pic\" />",
+        "  <div id=\"side\" class=\"side\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#row { display: flex; flex-direction: row; width: 400px; height: 100px; background: white; }",
+        ".pic { width: 80px; height: 60px; flex-shrink: 0; }",
+        ".side { width: 80px; height: 60px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 80,
+      "height": 60,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before_sweep"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#side"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#pic"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#side"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#pic"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "before_sweep",
+      "changed": [
+        "hover"
+      ],
+      "min_populated": 1
+    }
+  ]
+}

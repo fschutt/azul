@@ -1,0 +1,109 @@
+{
+  "_source_hash": "8802b91b4afce294",
+  "_source": "[loop/bounded] trigger a timer firing that responds by calling modify_window_state without changing anything, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "timer_noop_state_write_reaches_fixpoint_text_label_8802b91b",
+  "description": "A repeating timer fires and rewrites a text node with the text it already has (a no-op write); the engine must stay under the relayout cap, never hit the depth cap, and settle to no damage. A second timer with different text is the positive control.",
+  "pending": "no op calls modify_window_state: the closest honest test uses add_timer rewriting a text node with its own text",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\"><p id=\"label\">same</p></div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 20px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 1,
+      "interval_ms": 50,
+      "node_id": 4,
+      "text": "same"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50,
+      "repeat": 8
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 4
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "remove_timer",
+      "timer_id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 2,
+      "interval_ms": 50,
+      "node_id": 4,
+      "text": "other"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50,
+      "repeat": 3
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

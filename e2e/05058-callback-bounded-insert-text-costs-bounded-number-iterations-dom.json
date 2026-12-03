@@ -1,0 +1,75 @@
+{
+  "_source_hash": "a0d385cadedf1420",
+  "_source": "[callback/bounded] call CallbackInfo::insert_text from a callback and assert the event costs a bounded number of relayout iterations, DOM regenerations, and never trips the recursion depth cap",
+  "name": "insert_text_callback_bounded_work_contenteditable_a0d385ca",
+  "description": "Call CallbackInfo::insert_text on a focused contenteditable node and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap. [known failure 2026-12-03: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did c]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 200px; height: 40px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "insert_text",
+      "node_id": "#editor",
+      "text": "XYZ"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_relayouts": 2,
+      "max_dom_regens": 2
+    }
+  ],
+  "expect": "fail"
+}

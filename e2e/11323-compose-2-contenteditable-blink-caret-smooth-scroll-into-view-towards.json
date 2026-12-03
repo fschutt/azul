@@ -1,0 +1,145 @@
+{
+  "_source_hash": "3fc3e18306d0442d",
+  "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then start a smooth scroll_into_view towards an off-screen node, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "damage_buffer_matches_full_repaint_caret_blink_and_smooth_scroll_3fc3e183",
+  "description": "Focus a contenteditable node, blink its caret, then start a smooth scroll_into_view toward an off-screen node, and at each checkpoint assert the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure 2026-12-03: assert_damage_sound: assert_damage_sound: OVER-PAINT — the rects damage is far larger than the region that actually changed: expected area <= 4.00 x the changed]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div id=\"editor\" contenteditable=\"true\">Hello caret</div>",
+        "  <div id=\"spacer\"></div>",
+        "  <div id=\"target\">Target</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#scroller { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#editor { width: 300px; height: 40px; background: #dde; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#spacer { width: 300px; height: 1200px; background: #eee; }",
+        "#target { width: 300px; height: 60px; background: red; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "f0"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "f0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "b0"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "b0",
+      "pixel_identity": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "b0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "pixel_identity": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "pixel_identity": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

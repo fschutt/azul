@@ -1,0 +1,71 @@
+{
+  "_source_hash": "85718f5ec34e3d39",
+  "_source": "[css/paint-only] mount a form with three focusable fields and a submit button and change its background-color from #ff0000 to #0000ff via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "background_override_pixel_identity_form_fields_85718f5e",
+  "description": "Mount a form with three focusable fields and a submit button, change its background-color from #ff0000 to #0000ff via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <form id=\"form\">",
+        "    <input id=\"f1\" class=\"field\" type=\"text\" tabindex=\"1\" />",
+        "    <input id=\"f2\" class=\"field\" type=\"text\" tabindex=\"2\" />",
+        "    <input id=\"f3\" class=\"field\" type=\"text\" tabindex=\"3\" />",
+        "    <button id=\"submit\" class=\"btn\" type=\"submit\" tabindex=\"4\">Submit</button>",
+        "  </form>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#form { display: flex; flex-direction: column; width: 300px; height: 200px; background-color: #ff0000; }",
+        ".field { width: 200px; height: 30px; background: white; flex-shrink: 0; }",
+        ".btn { width: 100px; height: 30px; background: gray; font-family: \"Azul Mock Mono\"; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "background-color",
+      "value": "#0000ff"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

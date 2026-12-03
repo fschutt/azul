@@ -1,0 +1,128 @@
+{
+  "_source_hash": "a648e702ec9d1b71",
+  "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then wheel-scroll the container hard enough that momentum keeps it moving, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "compose_caret_blink_then_momentum_scroll_patch_only_editable_scroller_a648e702",
+  "description": "Focus a contenteditable node and blink its caret, then wheel-scroll the container with momentum, and assert every repaint along the way is an incremental patch and never a full redraw. [known failure 2026-12-03: assert_damage: assert_damage: paint damage area too large: expected <= 0.5000 of the window, got 0.5629]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "<div id=\"scroller\">",
+        "<div id=\"editor\" contenteditable=\"true\">hello caret</div>",
+        "<div class=\"stripe s1\"></div>",
+        "<div class=\"stripe s2\"></div>",
+        "<div class=\"stripe s3\"></div>",
+        "<div class=\"stripe s4\"></div>",
+        "<div class=\"stripe s5\"></div>",
+        "<div class=\"stripe s6\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 200px; height: 150px; overflow: auto; background: #eeeeee; }",
+        "#editor { width: 180px; height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #ffffcc; }",
+        ".stripe { width: 180px; height: 100px; flex-shrink: 0; }",
+        ".s1 { background: red; }",
+        ".s2 { background: blue; }",
+        ".s3 { background: green; }",
+        ".s4 { background: orange; }",
+        ".s5 { background: purple; }",
+        ".s6 { background: teal; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "focus_before"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "scroll_before"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 75,
+      "delta_x": 0,
+      "delta_y": -600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50,
+      "repeat": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "scroll_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

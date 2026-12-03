@@ -1,0 +1,90 @@
+{
+  "_source_hash": "a8b1d72968d53fd6",
+  "_source": "[css/none] mount a text node whose font-family is unique to it and change its cursor from default to pointer via set_node_css_override, assert ZERO layout passes are spent and the frame is pixel-identical to the snapshot before the override, then override the node's width in the same timeline as a POSITIVE CONTROL and assert THAT does spend a layout pass",
+  "name": "css_override_cursor_no_layout_text_unique_font_a8b1d729",
+  "description": "Mount a text node with a unique font-family, override its cursor from default to pointer and assert zero layout passes and a pixel-identical frame, then override its width as a positive control that spends a layout pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"label\">Hello cursor</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#label { font-family: UniqueCursorFamilyA, \"Azul Mock Mono\"; font-size: 16px; color: black; cursor: default; width: 200px; height: 40px; background: lightblue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#label",
+      "property": "cursor",
+      "value": "pointer"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#label",
+      "property": "width",
+      "value": "120px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

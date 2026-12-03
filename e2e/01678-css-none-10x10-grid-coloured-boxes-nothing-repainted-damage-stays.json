@@ -1,0 +1,96 @@
+{
+  "_source_hash": "169a1ada208c8d32",
+  "_source": "[css/none] mount a 10x10 grid of coloured boxes and change its cursor from default to pointer via set_node_css_override, assert nothing is repainted at all and the damage stays kind \"none\", then change the node's background-color in the same timeline as a POSITIVE CONTROL and assert THAT does produce damage (so the none above is a real result and not a dead engine)",
+  "name": "cursor_override_no_damage_bg_control_color_grid_169a1ada",
+  "description": "Mount a 10x10 grid of coloured boxes, override a box's cursor from default to pointer and assert damage stays none, then override its background-color as a positive control and assert that does produce damage and changed pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"row\"><div class=\"cell red\" id=\"b0\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div></div>",
+        "<div class=\"row\"><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div></div>",
+        "<div class=\"row\"><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div></div>",
+        "<div class=\"row\"><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div></div>",
+        "<div class=\"row\"><div class=\"cell red\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div></div>",
+        "<div class=\"row\"><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div></div>",
+        "<div class=\"row\"><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div></div>",
+        "<div class=\"row\"><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div></div>",
+        "<div class=\"row\"><div class=\"cell red\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div></div>",
+        "<div class=\"row\"><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div><div class=\"cell yellow\"></div><div class=\"cell red\"></div><div class=\"cell green\"></div><div class=\"cell blue\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#grid { width: 400px; height: 300px; background: white; }",
+        ".row { display: flex; flex-direction: row; height: 20px; }",
+        ".cell { width: 20px; height: 20px; cursor: default; }",
+        ".red { background: red; }",
+        ".green { background: green; }",
+        ".blue { background: blue; }",
+        ".yellow { background: yellow; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#b0",
+      "property": "cursor",
+      "value": "pointer"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#b0",
+      "property": "background-color",
+      "value": "purple"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

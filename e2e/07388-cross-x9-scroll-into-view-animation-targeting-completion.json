@@ -1,0 +1,137 @@
+{
+  "_source_hash": "54801c214f3da536",
+  "_source": "[cross/X9] run a scroll_into_view animation targeting the node to completion and assert invariant X9: scrollbar_fade_active returns to false within the fade duration of the last scroll",
+  "name": "scroll_into_view_scrollbar_fade_settles_x9_list_54801c21",
+  "description": "Run a smooth scroll_into_view animation on a node in a scroll container to completion, then assert invariant X9: scrollbar_fade_active returns to false within the fade duration of the last scroll. [known failure 2026-12-03: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X1: the scroll container (0, 3) is STILL]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"row\" id=\"r0\">Row 0</div>",
+        "    <div class=\"row\" id=\"r1\">Row 1</div>",
+        "    <div class=\"row\" id=\"r2\">Row 2</div>",
+        "    <div class=\"row\" id=\"r3\">Row 3</div>",
+        "    <div class=\"row\" id=\"r4\">Row 4</div>",
+        "    <div class=\"row\" id=\"r5\">Row 5</div>",
+        "    <div class=\"row\" id=\"r6\">Row 6</div>",
+        "    <div class=\"row\" id=\"r7\">Row 7</div>",
+        "    <div class=\"row\" id=\"r8\">Row 8</div>",
+        "    <div class=\"row\" id=\"r9\">Row 9</div>",
+        "    <div class=\"row\" id=\"r10\">Row 10</div>",
+        "    <div class=\"row\" id=\"r11\">Row 11</div>",
+        "    <div class=\"row\" id=\"target\">Target</div>",
+        "    <div class=\"row\" id=\"r13\">Row 13</div>",
+        "    <div class=\"row\" id=\"r14\">Row 14</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 300px; height: 150px; overflow: auto; background: #eeeeee; }",
+        ".row { height: 40px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #cce; border-bottom: 1px solid #888; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X1",
+        "X9"
+      ]
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ],
+  "expect": "fail"
+}

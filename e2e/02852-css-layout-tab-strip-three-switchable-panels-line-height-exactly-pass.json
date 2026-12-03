@@ -1,0 +1,69 @@
+{
+  "_source_hash": "c45b8fd5f53e1981",
+  "_source": "[css/layout] mount a tab strip with three switchable panels and change its line-height from 1.0 to 2.0 via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "line_height_override_one_layout_pass_tab_strip_c45b8fd5",
+  "description": "Mount a tab strip with three switchable panels, change its line-height from 1.0 to 2.0 via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and zero event-processing passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"tab active\" id=\"tab1\">One</div>",
+        "    <div class=\"tab\" id=\"tab2\">Two</div>",
+        "    <div class=\"tab\" id=\"tab3\">Three</div>",
+        "  </div>",
+        "  <div id=\"panels\">",
+        "    <div class=\"panel shown\" id=\"panel1\">Panel one</div>",
+        "    <div class=\"panel hidden\" id=\"panel2\">Panel two</div>",
+        "    <div class=\"panel hidden\" id=\"panel3\">Panel three</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#tabs { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; line-height: 1.0; }",
+        "#strip { display: flex; flex-direction: row; }",
+        "#strip .tab { padding: 4px 8px; background: #cccccc; }",
+        "#strip .active { background: #6699ff; }",
+        "#panels { background: #eeeeee; }",
+        ".panel { padding: 8px; }",
+        ".hidden { display: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tabs",
+      "property": "line-height",
+      "value": "2.0"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

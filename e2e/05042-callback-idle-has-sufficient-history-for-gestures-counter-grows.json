@@ -1,0 +1,79 @@
+{
+  "_source_hash": "bf9864453b75d5b1",
+  "_source": "[callback/idle] call CallbackInfo::has_sufficient_history_for_gestures on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows",
+  "name": "has_sufficient_history_idle_frames_no_damage_text_box_bf986445",
+  "description": "Call CallbackInfo::has_sufficient_history_for_gestures on each of 20 idle frames and assert the window stays at no damage and no work or resource counter grows.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\">Idle</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#box { width: 120px; height: 40px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "has_sufficient_history_for_gestures",
+      "repeat": 20,
+      "frame_each": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 0,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "parsed_fonts": "eq",
+      "font_chain_cache": "eq",
+      "font_hash_to_families": "eq",
+      "images": "eq"
+    }
+  ]
+}

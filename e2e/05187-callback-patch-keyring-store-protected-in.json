@@ -1,0 +1,78 @@
+{
+  "_source_hash": "714e53b86e66d34a",
+  "_source": "[callback/patch] call CallbackInfo::keyring_store_protected_in from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
+  "name": "keyring_store_protected_in_repaint_incremental_rects_714e53b8",
+  "description": "Call CallbackInfo::keyring_store_protected_in from a callback and assert the resulting repaint is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel. [known failure 2026-12-03: keyring_store_protected_in: keyring_store_protected_in: this run's keyring is the system's, not the scripted stand-in (a debug build, or the cargo feature test-]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"btn\"></div>",
+        "  <div class=\"box\" id=\"other\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#btn"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "keyring_store_protected_in",
+      "namespace": "azul-e2e-service",
+      "key": "token",
+      "secret": "s3cret",
+      "protection": "user_presence",
+      "prompt": "Store the token"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

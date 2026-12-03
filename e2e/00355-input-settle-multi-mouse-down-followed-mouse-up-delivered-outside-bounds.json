@@ -1,0 +1,118 @@
+{
+  "_source_hash": "2028276e8a22e51f",
+  "_source": "[input/settle] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a mouse_down on the node followed by a mouse_up delivered outside the window bounds to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "mouse_up_outside_window_settles_contenteditable_textarea_2028276e",
+  "description": "Mount a 40-line contenteditable textarea twice its own height, mouse_down on it then mouse_up outside the window: the event produces damage, then the window is at zero paint damage within 5 frames and stays at zero for 3 more frames.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"editor\" contenteditable=\"true\">",
+        "<div class=\"line\">line 1</div>",
+        "<div class=\"line\">line 2</div>",
+        "<div class=\"line\">line 3</div>",
+        "<div class=\"line\">line 4</div>",
+        "<div class=\"line\">line 5</div>",
+        "<div class=\"line\">line 6</div>",
+        "<div class=\"line\">line 7</div>",
+        "<div class=\"line\">line 8</div>",
+        "<div class=\"line\">line 9</div>",
+        "<div class=\"line\">line 10</div>",
+        "<div class=\"line\">line 11</div>",
+        "<div class=\"line\">line 12</div>",
+        "<div class=\"line\">line 13</div>",
+        "<div class=\"line\">line 14</div>",
+        "<div class=\"line\">line 15</div>",
+        "<div class=\"line\">line 16</div>",
+        "<div class=\"line\">line 17</div>",
+        "<div class=\"line\">line 18</div>",
+        "<div class=\"line\">line 19</div>",
+        "<div class=\"line\">line 20</div>",
+        "<div class=\"line\">line 21</div>",
+        "<div class=\"line\">line 22</div>",
+        "<div class=\"line\">line 23</div>",
+        "<div class=\"line\">line 24</div>",
+        "<div class=\"line\">line 25</div>",
+        "<div class=\"line\">line 26</div>",
+        "<div class=\"line\">line 27</div>",
+        "<div class=\"line\">line 28</div>",
+        "<div class=\"line\">line 29</div>",
+        "<div class=\"line\">line 30</div>",
+        "<div class=\"line\">line 31</div>",
+        "<div class=\"line\">line 32</div>",
+        "<div class=\"line\">line 33</div>",
+        "<div class=\"line\">line 34</div>",
+        "<div class=\"line\">line 35</div>",
+        "<div class=\"line\">line 36</div>",
+        "<div class=\"line\">line 37</div>",
+        "<div class=\"line\">line 38</div>",
+        "<div class=\"line\">line 39</div>",
+        "<div class=\"line\">line 40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 200px; overflow: auto; background: #dddddd; font-family: \"Azul Mock Mono\"; font-size: 10px; }",
+        ".line { height: 10px; line-height: 10px; font-size: 10px; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_down",
+      "x": 50,
+      "y": 50,
+      "button": "left"
+    },
+    {
+      "op": "mouse_up",
+      "x": 1000,
+      "y": 1000,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ]
+}

@@ -1,0 +1,133 @@
+{
+  "_source_hash": "238996ce83472fd4",
+  "_source": "[resize/noop] window starts at 800x600 with a vertically scrollable list of 40 rows and is resized to 800x600 (resize to the exact same size), assert the engine recognises the no-op: no event-processing pass runs at all, ZERO layout passes are spent, the accumulated paint damage stays kind \"none\" and the frame is pixel-identical to the one before the event, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "resize_same_size_noop_scroll_list_238996ce",
+  "description": "Window at 800x600 with a scrollable list of 40 rows is resized to the exact same 800x600: no event pass, zero layout passes, no paint damage and identical pixels; then a background-color override is a positive control that does produce damage and change pixels. [known failure 2026-12-03: assert_changed: assert_changed: damage was reported but NO pixel changed (the engine repainted to the same value — the stale-content signature): expected diff_c]",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"row\" id=\"r0\">Row 0</div>",
+        "    <div class=\"row\" id=\"r1\">Row 1</div>",
+        "    <div class=\"row\" id=\"r2\">Row 2</div>",
+        "    <div class=\"row\" id=\"r3\">Row 3</div>",
+        "    <div class=\"row\" id=\"r4\">Row 4</div>",
+        "    <div class=\"row\" id=\"r5\">Row 5</div>",
+        "    <div class=\"row\" id=\"r6\">Row 6</div>",
+        "    <div class=\"row\" id=\"r7\">Row 7</div>",
+        "    <div class=\"row\" id=\"r8\">Row 8</div>",
+        "    <div class=\"row\" id=\"r9\">Row 9</div>",
+        "    <div class=\"row\" id=\"r10\">Row 10</div>",
+        "    <div class=\"row\" id=\"r11\">Row 11</div>",
+        "    <div class=\"row\" id=\"r12\">Row 12</div>",
+        "    <div class=\"row\" id=\"r13\">Row 13</div>",
+        "    <div class=\"row\" id=\"r14\">Row 14</div>",
+        "    <div class=\"row\" id=\"r15\">Row 15</div>",
+        "    <div class=\"row\" id=\"r16\">Row 16</div>",
+        "    <div class=\"row\" id=\"r17\">Row 17</div>",
+        "    <div class=\"row\" id=\"r18\">Row 18</div>",
+        "    <div class=\"row\" id=\"r19\">Row 19</div>",
+        "    <div class=\"row\" id=\"r20\">Row 20</div>",
+        "    <div class=\"row\" id=\"r21\">Row 21</div>",
+        "    <div class=\"row\" id=\"r22\">Row 22</div>",
+        "    <div class=\"row\" id=\"r23\">Row 23</div>",
+        "    <div class=\"row\" id=\"r24\">Row 24</div>",
+        "    <div class=\"row\" id=\"r25\">Row 25</div>",
+        "    <div class=\"row\" id=\"r26\">Row 26</div>",
+        "    <div class=\"row\" id=\"r27\">Row 27</div>",
+        "    <div class=\"row\" id=\"r28\">Row 28</div>",
+        "    <div class=\"row\" id=\"r29\">Row 29</div>",
+        "    <div class=\"row\" id=\"r30\">Row 30</div>",
+        "    <div class=\"row\" id=\"r31\">Row 31</div>",
+        "    <div class=\"row\" id=\"r32\">Row 32</div>",
+        "    <div class=\"row\" id=\"r33\">Row 33</div>",
+        "    <div class=\"row\" id=\"r34\">Row 34</div>",
+        "    <div class=\"row\" id=\"r35\">Row 35</div>",
+        "    <div class=\"row\" id=\"r36\">Row 36</div>",
+        "    <div class=\"row\" id=\"r37\">Row 37</div>",
+        "    <div class=\"row\" id=\"r38\">Row 38</div>",
+        "    <div class=\"row\" id=\"r39\">Row 39</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 800px; height: 600px; background: white; }",
+        "#list { width: 800px; height: 600px; overflow: auto; background: #dddddd; }",
+        ".row { width: 780px; height: 40px; background: #88aaff; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

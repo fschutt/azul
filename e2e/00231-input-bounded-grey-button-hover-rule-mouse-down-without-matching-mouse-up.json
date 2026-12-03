@@ -1,0 +1,56 @@
+{
+  "_source_hash": "8686fdd49ad4de1e",
+  "_source": "[input/bounded] mount a single grey button with a :hover rule and deliver a mouse_down without a matching mouse_up to it, assert the work is EXACTLY what the event requires — exactly two event-processing passes, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "mouse_down_without_up_bounded_work_hover_button_8686fdd4",
+  "description": "Mount a grey button with a :hover rule, deliver a mouse_down with no mouse_up, and assert exactly two event passes, zero DOM regens, at least one layout pass and no depth-cap trip.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <button id=\"btn\" class=\"btn\">Press</button>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".btn { display: block; width: 120px; height: 40px; background: #808080; border: none; margin: 0; padding: 0; }",
+        ".btn:hover { background: #404040; width: 140px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 2,
+      "exact_dom_regens": 0,
+      "min_layout_passes": 1
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "_source_hash": "e812a54f9f49b5ca",
+  "_source": "[loop/bounded] trigger a click that responds by returning ShouldRegenerateDom unconditionally from an event handler, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "click_regenerate_dom_fixpoint_bounded_button_e812a54f",
+  "description": "Click a button whose handler always returns ShouldRegenerateDom and assert the engine reaches a fixpoint: relayouts stay under the cap, the depth cap is not hit, and the window settles to no damage.",
+  "pending": "no op attaches an event handler that returns ShouldRegenerateDom to a mounted node, so the click lands on a node with no callback; the closest honest test is written",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"btn\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#btn { width: 100px; height: 50px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "click",
+      "selector": "#btn"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 4
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_stable"
+    }
+  ]
+}

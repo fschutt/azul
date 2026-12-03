@@ -1,0 +1,124 @@
+{
+  "_source_hash": "e43555ebc300b103",
+  "_source": "[manager/hover] exercise the hover manager by moving the mouse over a node, then assert it drops its entry when the node is unmounted",
+  "name": "hover_entry_dropped_on_unmount_box_e43555eb",
+  "description": "Move the mouse over a node so the hover manager tracks it, then unmount the node and assert the hover manager's entry is dropped. [known failure 2026-12-03: assert_response: assert_response: 'result' has the wrong JSON type: expected \"object\", got string: \"FullHitTest { hovered_nodes: {DomId { inner: 0 }: HitTest { ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\" class=\"box\"></div>",
+        "  <div id=\"other\" class=\"other\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 100px; height: 100px; background: blue; }",
+        ".box:hover { background: red; }",
+        ".other { width: 100px; height: 100px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before_hover"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#box"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "before_hover",
+      "changed": [
+        "hover"
+      ],
+      "min_populated": 1
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "hover"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "get_current_hit_test"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "object"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "hovered"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"other\" class=\"other\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".other { width: 100px; height: 100px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#box"
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "hovered",
+      "changed": [
+        "hover"
+      ]
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "hover"
+      ],
+      "cross": [
+        "X2",
+        "X3",
+        "X5",
+        "X6",
+        "X9",
+        "X10"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

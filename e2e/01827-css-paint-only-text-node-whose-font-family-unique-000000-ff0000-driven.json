@@ -1,0 +1,65 @@
+{
+  "_source_hash": "69689b3e787aaab3",
+  "_source": "[css/paint-only] mount a text node whose font-family is unique to it and change its color from #000000 to #ff0000 via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "css_color_override_damage_pixel_identity_unique_font_text_69689b3e",
+  "description": "Mount a text node in a unique font-family, change its color from #000000 to #ff0000 via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <p id=\"label\">Hello unique font</p>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#label { font-family: UniqueFontFamilyZetaQ, \"Azul Mock Mono\"; font-size: 32px; color: #000000; margin: 20px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#label",
+      "property": "color",
+      "value": "#ff0000"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

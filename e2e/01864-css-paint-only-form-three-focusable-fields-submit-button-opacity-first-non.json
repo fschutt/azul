@@ -1,0 +1,88 @@
+{
+  "_source_hash": "e043e9e8af7c8855",
+  "_source": "[css/paint-only] mount a form with three focusable fields and a submit button and change its opacity from 1.0 to 0.4 via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "opacity_override_damage_then_settles_form_e043e9e8",
+  "description": "Mount a form with three focusable fields and a submit button, change its opacity from 1.0 to 0.4 via set_node_css_override, assert the change produces non-empty damage and that the window then settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <form id=\"form\">",
+        "    <input id=\"f1\" type=\"text\" class=\"field\" />",
+        "    <input id=\"f2\" type=\"text\" class=\"field\" />",
+        "    <input id=\"f3\" type=\"text\" class=\"field\" />",
+        "    <button id=\"submit\" type=\"submit\">Submit</button>",
+        "  </form>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#form { display: flex; flex-direction: column; width: 300px; padding: 10px; background: blue; opacity: 1.0; }",
+        ".field { width: 200px; height: 30px; margin-bottom: 8px; background: yellow; }",
+        "#submit { width: 100px; height: 30px; background: red; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "opacity",
+      "value": "0.4"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

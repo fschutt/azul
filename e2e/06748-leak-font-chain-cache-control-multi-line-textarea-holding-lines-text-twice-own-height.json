@@ -1,0 +1,102 @@
+{
+  "_source_hash": "d3400f0c26717947",
+  "_source": "[leak/font_chain_cache-control] snapshot the resource counters on an empty window, then mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and, WITHOUT unmounting it, assert the count of the font chain cache is STRICTLY GREATER than that snapshot — the positive control for the whole font_chain_cache family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "font_chain_cache_grows_contenteditable_textarea_d3400f0c",
+  "description": "Snapshot resource counters on an empty window, mount a contenteditable multi-line textarea with 40 lines of text (twice its own height) without unmounting, and assert font_chain_cache is strictly greater than the snapshot.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"empty\"></div>"
+      ],
+      "css": [
+        "#empty { width: 10px; height: 10px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" class=\"editor\" contenteditable=\"true\">",
+        "    <div>Line 01 of the textarea</div>",
+        "    <div>Line 02 of the textarea</div>",
+        "    <div>Line 03 of the textarea</div>",
+        "    <div>Line 04 of the textarea</div>",
+        "    <div>Line 05 of the textarea</div>",
+        "    <div>Line 06 of the textarea</div>",
+        "    <div>Line 07 of the textarea</div>",
+        "    <div>Line 08 of the textarea</div>",
+        "    <div>Line 09 of the textarea</div>",
+        "    <div>Line 10 of the textarea</div>",
+        "    <div>Line 11 of the textarea</div>",
+        "    <div>Line 12 of the textarea</div>",
+        "    <div>Line 13 of the textarea</div>",
+        "    <div>Line 14 of the textarea</div>",
+        "    <div>Line 15 of the textarea</div>",
+        "    <div>Line 16 of the textarea</div>",
+        "    <div>Line 17 of the textarea</div>",
+        "    <div>Line 18 of the textarea</div>",
+        "    <div>Line 19 of the textarea</div>",
+        "    <div>Line 20 of the textarea</div>",
+        "    <div>Line 21 of the textarea</div>",
+        "    <div>Line 22 of the textarea</div>",
+        "    <div>Line 23 of the textarea</div>",
+        "    <div>Line 24 of the textarea</div>",
+        "    <div>Line 25 of the textarea</div>",
+        "    <div>Line 26 of the textarea</div>",
+        "    <div>Line 27 of the textarea</div>",
+        "    <div>Line 28 of the textarea</div>",
+        "    <div>Line 29 of the textarea</div>",
+        "    <div>Line 30 of the textarea</div>",
+        "    <div>Line 31 of the textarea</div>",
+        "    <div>Line 32 of the textarea</div>",
+        "    <div>Line 33 of the textarea</div>",
+        "    <div>Line 34 of the textarea</div>",
+        "    <div>Line 35 of the textarea</div>",
+        "    <div>Line 36 of the textarea</div>",
+        "    <div>Line 37 of the textarea</div>",
+        "    <div>Line 38 of the textarea</div>",
+        "    <div>Line 39 of the textarea</div>",
+        "    <div>Line 40 of the textarea</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".editor { width: 300px; height: 100px; overflow: auto; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 20px; line-height: 20px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#editor"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "font_chain_cache": "gt"
+    }
+  ]
+}

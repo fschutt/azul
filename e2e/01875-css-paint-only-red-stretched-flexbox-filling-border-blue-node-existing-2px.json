@@ -1,0 +1,81 @@
+{
+  "_source_hash": "4e77b7c99fde8387",
+  "_source": "[css/paint-only] mount a red stretched flexbox filling the window and change its border-color from red to blue on the node's existing 2px border via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "border_color_override_pixel_identity_flex_fill_4e77b7c9",
+  "description": "Mount a red stretched flexbox filling the window with a 2px border, change its border-color from red to blue via set_node_css_override, and assert the damage-driven render is pixel-identical to a full repaint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"box\">",
+        "  <div id=\"kid\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#box { display: flex; flex-direction: row; align-items: stretch; width: 400px; height: 300px; box-sizing: border-box; background: red; border: 2px solid red; }",
+        "#kid { width: 100px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "border-top-color",
+      "value": "blue"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "border-right-color",
+      "value": "blue"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "border-bottom-color",
+      "value": "blue"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "border-left-color",
+      "value": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

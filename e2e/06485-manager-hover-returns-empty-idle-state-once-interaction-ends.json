@@ -1,0 +1,122 @@
+{
+  "_source_hash": "cf91a91dfcb3e3f9",
+  "_source": "[manager/hover] exercise the hover manager by moving the mouse over a node, then assert it returns to an empty/idle state once the interaction ends",
+  "name": "hover_manager_returns_idle_after_mouse_leaves_box_cf91a91d",
+  "description": "Move the mouse over a node so the hover manager tracks it, then move it away and assert the hover manager returns to an empty/idle state. [known failure 2026-12-03: assert_only_managers_changed: assert_only_managers_changed: 1 manager(s) disagree with 'changed': expected exactly [] moved, got 'hover' moved but was not liste]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".box { width: 100px; height: 100px; background: blue; }",
+        ".box:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "idle_before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#box"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "hover"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "hover_active"
+      ],
+      "fixpoint": false
+    },
+    {
+      "op": "mouse_move",
+      "x": 350,
+      "y": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "idle_before",
+      "changed": []
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "hover"
+      ]
+    },
+    {
+      "op": "assert_state_machines_idle",
+      "damage": false
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,59 @@
+{
+  "_source_hash": "d3ce708034a38d8b",
+  "_source": "[css/paint-only] mount an empty body with no content at all and change its background-color from #ff0000 to #0000ff via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "body_background_override_damage_pixel_identity_empty_body_d3ce7080",
+  "description": "Mount an empty body with a red background, change its background-color to blue via set_node_css_override, and assert the damage-driven render is pixel-identical to a full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ],
+      "css": [
+        "body { background-color: #ff0000; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "body",
+      "property": "background-color",
+      "value": "#0000ff"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

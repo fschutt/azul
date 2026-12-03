@@ -1,0 +1,67 @@
+{
+  "_source_hash": "1091bf917de20b58",
+  "_source": "[leak/font_chain_cache-control] Mount a text node whose font-family is unique to it, snapshot the resource counters while it is still live, then unmount it and force 3 GC frames, and assert the count of the font chain cache is STRICTLY LESS than that snapshot — proving the RELEASE path runs at all, which \"returned to baseline\" cannot show",
+  "name": "unmount_releases_font_chain_cache_unique_family_1091bf91",
+  "description": "Mount a text node in a font-family unique to it, snapshot the resource counters while it is live, unmount it, run 3 frames, and assert font_chain_cache is strictly less than the live snapshot, proving the release path runs. [known failure 2026-12-03: assert_resource_counts: assert_resource_counts: 'font_chain_cache' leaked / drifted from the baseline: expected lt 1, got 1]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<p id=\"label\">unique family text</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#label { font-family: UniqueLeakFamilyChainCtl, \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "loaded"
+    },
+    {
+      "op": "unmount"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "loaded",
+      "font_chain_cache": "lt"
+    }
+  ],
+  "expect": "fail"
+}

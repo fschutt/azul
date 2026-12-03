@@ -1,0 +1,123 @@
+{
+  "_source_hash": "1fcc52fab114dd70",
+  "_source": "[scroll/smooth] perform a smooth animated scroll on a scroll container inside a CSS transform, assert has_active_animations() is FIRST true while the animation runs — so an engine that never started one fails too — and that the animation then terminates: has_active_animations() goes false and the window reaches zero damage",
+  "name": "smooth_scroll_animation_terminates_in_transform_scroller_1fcc52fa",
+  "description": "Smooth animated scroll on a scroll container inside a CSS transform: the scroll animation is observed running first (so an engine that never starts one fails), then it terminates and the window reaches zero damage. [known failure 2026-12-03: assert_composition: assert_composition: 2 of the expected stage(s) were never entered: expected scroll_started -> scroll_animating, got missing [scroll_started,]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"xform\">",
+        "    <div id=\"scroller\">",
+        "      <div id=\"tall\"></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#xform { width: 250px; height: 150px; transform: translate(20px, 20px) scale(1.2); background: lightgray; }",
+        "#scroller { width: 200px; height: 100px; overflow: auto; background: yellow; }",
+        "#tall { width: 100px; height: 600px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_to_animated",
+      "node_id": "#scroller",
+      "target": {
+        "x": 0,
+        "y": 200
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "scroll_started",
+        "scroll_animating"
+      ],
+      "damage": true
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 200
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,108 @@
+{
+  "_source_hash": "5560e81199ff6658",
+  "_source": "[css/paint-only] mount a tree view with expandable nodes and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "background_image_override_damages_then_settles_tree_view_5560e811",
+  "description": "Mount a tree view, override its background-image from none to a 4x4 image via set_node_css_override, assert the change produces non-empty damage that changes pixels, then assert the window settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node\" id=\"n1\">",
+        "    <span class=\"toggle\">-</span><span class=\"label\">root</span>",
+        "    <div class=\"children\">",
+        "      <div class=\"node\" id=\"n2\"><span class=\"toggle\">+</span><span class=\"label\">child A</span></div>",
+        "      <div class=\"node\" id=\"n3\"><span class=\"toggle\">-</span><span class=\"label\">child B</span>",
+        "        <div class=\"children\">",
+        "          <div class=\"node\" id=\"n4\"><span class=\"toggle\">+</span><span class=\"label\">grandchild</span></div>",
+        "        </div>",
+        "      </div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#tree { width: 200px; height: 150px; background-color: white; background-image: none; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".node { display: block; }",
+        ".children { margin-left: 16px; }",
+        ".toggle { display: inline-block; width: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "tree-bg",
+      "width": 4,
+      "height": 4,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tree",
+      "property": "background-image",
+      "value": "url(\"tree-bg\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    }
+  ]
+}

@@ -1,0 +1,94 @@
+{
+  "_source_hash": "7dfa71e4e0ba5cbe",
+  "_source": "[idle/noop-css] mount a red stretched flexbox filling the window then apply a set_node_css_override that re-sets height to 100px, the exact value its own stylesheet already declares, assert the engine recognises the no-op: ZERO layout passes, the accumulated paint damage stays kind \"none\" and the frame is pixel-identical to the snapshot taken before the override; then override height to 240px in the same timeline as a POSITIVE CONTROL and assert THAT does spend a layout pass and does produce damage",
+  "name": "css_override_same_height_noop_then_change_flex_stretch_7dfa71e4",
+  "description": "Re-setting a red stretched flexbox's height to the 100px its stylesheet already declares costs zero layout passes and no paint damage, and the frame is unchanged. Then height 240px as a positive control spends a layout pass and produces damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"flex\">",
+        "  <div id=\"kid\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#flex { display: flex; flex-direction: row; align-items: stretch; width: 400px; height: 100px; background: red; }",
+        "#kid { width: 80px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#flex",
+      "property": "height",
+      "value": "100px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#flex",
+      "property": "height",
+      "value": "240px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

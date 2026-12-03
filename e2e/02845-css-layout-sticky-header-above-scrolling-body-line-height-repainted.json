@@ -1,0 +1,81 @@
+{
+  "_source_hash": "3dc1ea394b7a878e",
+  "_source": "[css/layout] mount a sticky header above a scrolling body and change its line-height from 1.0 to 2.0 via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "line_height_override_repaints_sticky_header_3dc1ea39",
+  "description": "Mount a sticky header above a scrolling body, change the header's line-height from 1.0 to 2.0 via set_node_css_override, and assert it is repainted, the damage covers every changed pixel, and no stale region is left on screen. [known failure 2026-12-03: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: exp]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"header\">",
+        "    <p id=\"title\">Sticky header line one and more words to wrap onto another line</p>",
+        "  </div>",
+        "  <div id=\"body\">",
+        "    <div class=\"row r1\"></div>",
+        "    <div class=\"row r2\"></div>",
+        "    <div class=\"row r3\"></div>",
+        "    <div class=\"row r4\"></div>",
+        "    <div class=\"row r5\"></div>",
+        "    <div class=\"row r6\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#header { position: sticky; top: 0px; width: 400px; background: yellow; flex-shrink: 0; }",
+        "#title { margin: 0px; width: 400px; font-family: \"Azul Mock Mono\"; font-size: 20px; line-height: 1.0; color: black; }",
+        "#body { width: 400px; height: 200px; overflow: auto; background: #dddddd; }",
+        ".row { width: 380px; height: 60px; flex-shrink: 0; }",
+        ".r1 { background: red; } .r2 { background: green; } .r3 { background: blue; }",
+        ".r4 { background: orange; } .r5 { background: purple; } .r6 { background: teal; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#title",
+      "property": "line-height",
+      "value": "2.0"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

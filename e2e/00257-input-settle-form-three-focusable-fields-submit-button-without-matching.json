@@ -1,0 +1,88 @@
+{
+  "_source_hash": "d31d628bac2ca983",
+  "_source": "[input/settle] mount a form with three focusable fields and a submit button and deliver a mouse_down without a matching mouse_up to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "mouse_down_unmatched_settles_form_fields_d31d628b",
+  "description": "Mount a form with three focusable fields and a submit button, deliver a mouse_down with no mouse_up, assert it produces non-empty damage, that the window is idle within 5 frames, and that it stays at zero damage for 3 more frames.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"form\">",
+        "  <div class=\"field\" id=\"f1\" tabindex=\"0\">Name</div>",
+        "  <div class=\"field\" id=\"f2\" tabindex=\"0\">Email</div>",
+        "  <div class=\"field\" id=\"f3\" tabindex=\"0\">Phone</div>",
+        "  <div class=\"btn\" id=\"submit\" tabindex=\"0\">Submit</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#form { display: flex; flex-direction: column; width: 400px; height: 300px; }",
+        "div { font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".field { width: 200px; height: 40px; background: lightgray; flex-shrink: 0; }",
+        ".field:focus { background: gold; }",
+        ".field:active { background: orange; }",
+        ".btn { width: 100px; height: 40px; background: steelblue; flex-shrink: 0; }",
+        ".btn:focus { background: navy; }",
+        ".btn:active { background: darkred; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_down",
+      "x": 100,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ]
+}

@@ -1,0 +1,159 @@
+{
+  "_source_hash": "8c47dcbd0fa5afee",
+  "_source": "[loop/bounded] trigger a timer firing that responds by calling scroll_to with the offset the container is already at, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "timer_scroll_to_same_offset_fixpoint_scroller_8c47dcbd",
+  "description": "A timer fires and the app calls scroll_to with the offset the container is already at; the engine must reach a fixpoint with bounded relayouts, no depth cap hit, and no further damage. [known failure 2026-12-03: add_timer: add_timer: timer_id 1 is inside the RESERVED system-timer block (< 256); registering there would overwrite an engine timer (caret blink / scroll mome]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<p id=\"label\">init</p>",
+        "<div id=\"scroller\"><div id=\"content\"></div></div>"
+      ],
+      "css": [
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 14px; height: 20px; }",
+        "#scroller { width: 200px; height: 100px; overflow: auto; background: white; }",
+        "#content { width: 180px; height: 400px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_node_to",
+      "selector": "#scroller",
+      "x": 0,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 50
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 257,
+      "interval_ms": 100,
+      "node_id": 3,
+      "text": "tick"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "tick"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "scroll_to",
+      "node_id": "#scroller",
+      "position": {
+        "x": 0,
+        "y": 50
+      }
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "x": 0,
+      "y": 50
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 2,
+      "max_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    }
+  ],
+  "expect": "fail"
+}

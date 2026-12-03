@@ -1,0 +1,128 @@
+{
+  "_source_hash": "c65950b413e5d530",
+  "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then start a smooth scroll_into_view towards an off-screen node, and assert after the last step every state machine is idle and the window reaches FrameDamage::None",
+  "name": "compose_caret_blink_smooth_scroll_idle_contenteditable_c65950b4",
+  "description": "Focus a contenteditable node and blink the caret, then start a smooth scroll_into_view towards an off-screen node, and assert every state machine is idle and the window reaches no frame damage. [known failure 2026-12-03: assert_scroll: assert_scroll: '#scroller' scroll-y mismatch: expected 680.0 (± 1.0), got 0.0]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "  <div id=\"spacer\"></div>",
+        "  <div id=\"target\">target</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#scroller { width: 400px; height: 200px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#editor { width: 300px; height: 40px; background: lightgray; }",
+        "#spacer { width: 300px; height: 800px; background: lightblue; }",
+        "#target { width: 300px; height: 40px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "end",
+      "behavior": "smooth"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 680,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ],
+  "expect": "fail"
+}

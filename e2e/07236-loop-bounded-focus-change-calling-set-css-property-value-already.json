@@ -1,0 +1,89 @@
+{
+  "_source_hash": "4d8a742f159cc309",
+  "_source": "[loop/bounded] trigger a focus change that responds by calling set_css_property with the value it already has, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "focus_set_css_property_same_value_reaches_fixpoint_4d8a742f",
+  "description": "Trigger a focus change, respond with set_css_property carrying the value the node already has, and assert the engine reaches a fixpoint: bounded relayouts, no depth cap, and no damage once idle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"field\" tabindex=\"0\" class=\"box\"></div>",
+        "  <div id=\"other\" tabindex=\"0\" class=\"box2\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 100px; height: 60px; background: blue; }",
+        ".box2 { width: 100px; height: 60px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#field"
+    },
+    {
+      "op": "set_css_property",
+      "node_id": "#field",
+      "property": "background-color: blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 0,
+      "max_relayouts": 4,
+      "max_dom_regens": 3
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

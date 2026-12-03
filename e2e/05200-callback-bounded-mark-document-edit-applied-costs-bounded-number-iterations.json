@@ -1,0 +1,57 @@
+{
+  "_source_hash": "631251555c729cd3",
+  "_source": "[callback/bounded] call CallbackInfo::mark_document_edit_applied from a callback and assert the event costs a bounded number of relayout iterations, DOM regenerations, and never trips the recursion depth cap",
+  "name": "mark_document_edit_applied_bounded_work_simple_div_63125155",
+  "description": "Call CallbackInfo::mark_document_edit_applied from a callback and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap. [known failure 2026-12-03: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-a]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".box { width: 100px; height: 50px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mark_document_edit_applied",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "mark_document_edit_applied"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 2,
+      "max_dom_regens": 2
+    }
+  ],
+  "expect": "fail"
+}

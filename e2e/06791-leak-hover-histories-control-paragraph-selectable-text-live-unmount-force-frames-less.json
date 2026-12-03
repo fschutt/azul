@@ -1,0 +1,132 @@
+{
+  "_source_hash": "4bb410bcd5e07b5a",
+  "_source": "[leak/hover_histories-control] Sweep the pointer across a paragraph of selectable text, snapshot the resource counters while it is still live, then unmount it and force 3 GC frames, and assert the count of hover hit-test histories is STRICTLY LESS than that snapshot — proving the RELEASE path runs at all, which \"returned to baseline\" cannot show",
+  "name": "unmount_releases_hover_histories_selectable_paragraph_4bb410bc",
+  "description": "Sweep the pointer across a paragraph of selectable text, snapshot resource counters while it is live, unmount it and run 3 GC frames, then assert the counters are strictly less than the live snapshot (proves the release path runs).",
+  "pending": "no op or assert_resource_counts counter exposes the count of hover hit-test histories; the closest honest check is that the counters of resources held by the live paragraph (fonts) are strictly lower after unmount",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <p id=\"para\" class=\"sel\">Selectable paragraph of text that the pointer sweeps across to fill the hover history.</p>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".sel { font-family: \"Azul Mock Mono\"; font-size: 16px; user-select: text; width: 380px; margin: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 20,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 80,
+      "y": 12
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 140,
+      "y": 14
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 200,
+      "y": 22
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 260,
+      "y": 30
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 340,
+      "y": 12
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "live"
+    },
+    {
+      "op": "unmount"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "live",
+      "fonts": "lt"
+    }
+  ]
+}

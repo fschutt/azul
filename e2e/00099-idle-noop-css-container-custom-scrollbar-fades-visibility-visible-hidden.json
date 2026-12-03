@@ -1,0 +1,178 @@
+{
+  "_source_hash": "65f2ef7bcf29763f",
+  "_source": "[idle/noop-css] mount a container of 40 rows with a custom scrollbar that fades out then apply a set_node_css_override that re-sets visibility to visible, the exact value its own stylesheet already declares, assert the engine recognises the no-op: ZERO layout passes, the accumulated paint damage stays kind \"none\" and the frame is pixel-identical to the snapshot taken before the override; then override visibility to hidden in the same timeline as a POSITIVE CONTROL and assert THAT does spend a layout pass and does produce damage",
+  "name": "noop_visibility_override_idle_scroll_list_65f2ef7b",
+  "description": "Mount a 40-row scroller with a fading custom scrollbar, re-set visibility to the value its stylesheet already declares and assert zero layout passes, no paint damage and an identical frame; then set visibility hidden as a positive control that spends a layout pass and produces damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row a\">Row 1</div>",
+        "<div class=\"row b\">Row 2</div>",
+        "<div class=\"row a\">Row 3</div>",
+        "<div class=\"row b\">Row 4</div>",
+        "<div class=\"row a\">Row 5</div>",
+        "<div class=\"row b\">Row 6</div>",
+        "<div class=\"row a\">Row 7</div>",
+        "<div class=\"row b\">Row 8</div>",
+        "<div class=\"row a\">Row 9</div>",
+        "<div class=\"row b\">Row 10</div>",
+        "<div class=\"row a\">Row 11</div>",
+        "<div class=\"row b\">Row 12</div>",
+        "<div class=\"row a\">Row 13</div>",
+        "<div class=\"row b\">Row 14</div>",
+        "<div class=\"row a\">Row 15</div>",
+        "<div class=\"row b\">Row 16</div>",
+        "<div class=\"row a\">Row 17</div>",
+        "<div class=\"row b\">Row 18</div>",
+        "<div class=\"row a\">Row 19</div>",
+        "<div class=\"row b\">Row 20</div>",
+        "<div class=\"row a\">Row 21</div>",
+        "<div class=\"row b\">Row 22</div>",
+        "<div class=\"row a\">Row 23</div>",
+        "<div class=\"row b\">Row 24</div>",
+        "<div class=\"row a\">Row 25</div>",
+        "<div class=\"row b\">Row 26</div>",
+        "<div class=\"row a\">Row 27</div>",
+        "<div class=\"row b\">Row 28</div>",
+        "<div class=\"row a\">Row 29</div>",
+        "<div class=\"row b\">Row 30</div>",
+        "<div class=\"row a\">Row 31</div>",
+        "<div class=\"row b\">Row 32</div>",
+        "<div class=\"row a\">Row 33</div>",
+        "<div class=\"row b\">Row 34</div>",
+        "<div class=\"row a\">Row 35</div>",
+        "<div class=\"row b\">Row 36</div>",
+        "<div class=\"row a\">Row 37</div>",
+        "<div class=\"row b\">Row 38</div>",
+        "<div class=\"row a\">Row 39</div>",
+        "<div class=\"row b\">Row 40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: blue; visibility: visible; -azul-scrollbar-fade-delay: 300ms; -azul-scrollbar-fade-duration: 200ms; }",
+        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".a { background: red; }",
+        ".b { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 120
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "visibility",
+      "value": "visible"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "visibility",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

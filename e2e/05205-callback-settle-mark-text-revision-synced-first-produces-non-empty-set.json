@@ -1,0 +1,70 @@
+{
+  "_source_hash": "10b8ffc204050521",
+  "_source": "[callback/settle] call CallbackInfo::mark_text_revision_synced from a click callback and assert the call FIRST produces a non-empty damage set, then the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later rather than re-invalidating forever",
+  "name": "mark_text_revision_synced_settles_to_idle_editor_10b8ffc2",
+  "description": "Call CallbackInfo::mark_text_revision_synced and assert it first produces non-empty damage, then paint damage is zero within 5 frames, and still zero 3 frames later. [known failure 2026-12-03: assert_damage: assert_damage: too few paint damage rects: expected >= 1, got 0]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 200px; height: 40px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mark_text_revision_synced",
+      "revision": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage",
+      "min_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16
+    }
+  ],
+  "expect": "fail"
+}

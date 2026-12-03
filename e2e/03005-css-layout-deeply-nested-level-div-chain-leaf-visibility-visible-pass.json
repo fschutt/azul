@@ -1,0 +1,75 @@
+{
+  "_source_hash": "2f810798defc2a5c",
+  "_source": "[css/layout] mount a deeply nested 12-level div chain with one leaf and change its visibility from visible to hidden via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "visibility_override_one_layout_pass_nested_div_chain_2f810798",
+  "description": "Mount a 12-level nested div chain with one leaf, switch the leaf's visibility from visible to hidden via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"l1\" class=\"n\">",
+        "<div id=\"l2\" class=\"n\">",
+        "<div id=\"l3\" class=\"n\">",
+        "<div id=\"l4\" class=\"n\">",
+        "<div id=\"l5\" class=\"n\">",
+        "<div id=\"l6\" class=\"n\">",
+        "<div id=\"l7\" class=\"n\">",
+        "<div id=\"l8\" class=\"n\">",
+        "<div id=\"l9\" class=\"n\">",
+        "<div id=\"l10\" class=\"n\">",
+        "<div id=\"l11\" class=\"n\">",
+        "<div id=\"leaf\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        ".n { padding: 4px; background: #dddddd; }",
+        "#leaf { width: 100px; height: 40px; background: red; visibility: visible; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#leaf",
+      "property": "visibility",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

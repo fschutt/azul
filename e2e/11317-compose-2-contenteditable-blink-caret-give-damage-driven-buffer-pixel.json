@@ -1,0 +1,159 @@
+{
+  "_source_hash": "089f8b3cefad61b8",
+  "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then click into a text node to give it focus and select the whole paragraph with ctrl+a, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "damage_buffer_matches_full_repaint_caret_click_select_all_089f8b3c",
+  "description": "Focus a contenteditable and blink its caret, click into a paragraph to focus it, select all with ctrl+a, and at each checkpoint assert the damage-driven buffer is pixel-identical to the full-repaint oracle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"editor\" contenteditable=\"true\">Edit me here</div>",
+        "<p id=\"para\" tabindex=\"0\">Select this whole paragraph of text</p>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { background: white; margin: 0; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 40px; background: #dde; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#para { width: 300px; height: 40px; margin-top: 20px; background: #edd; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "start"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "start",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "focused"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "focused",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "blink_off"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "blink_off",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "blink_on"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "blink_on",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "clicked"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "clicked",
+      "pixel_identity": true
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+{
+  "_source_hash": "5d954944686b02d6",
+  "_source": "[css/paint-only] mount a tab strip with three switchable panels and change its opacity from 1.0 to 0.4 via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "opacity_override_damage_pixel_identity_tab_strip_5d954944",
+  "description": "Mount a tab strip with three switchable panels, change its opacity from 1.0 to 0.4 via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab1\">One</div>",
+        "    <div class=\"tab\" id=\"tab2\">Two</div>",
+        "    <div class=\"tab\" id=\"tab3\">Three</div>",
+        "    <div class=\"panel\" id=\"panel1\"></div>",
+        "    <div class=\"panel\" id=\"panel2\"></div>",
+        "    <div class=\"panel\" id=\"panel3\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tabs { width: 300px; height: 200px; background: blue; opacity: 1.0; display: flex; flex-direction: row; flex-wrap: wrap; }",
+        "#tabs .tab { width: 90px; height: 30px; background: red; font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }",
+        "#tabs .panel { width: 280px; height: 100px; background: green; }",
+        "#panel2 { background: orange; }",
+        "#panel3 { background: purple; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tabs",
+      "property": "opacity",
+      "value": "0.4"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

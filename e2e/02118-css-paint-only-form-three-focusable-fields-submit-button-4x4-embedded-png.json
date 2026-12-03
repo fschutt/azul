@@ -1,0 +1,92 @@
+{
+  "_source_hash": "6c717397632f96a5",
+  "_source": "[css/paint-only] mount a form with three focusable fields and a submit button and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "background_image_override_damages_then_settles_form_6c717397",
+  "description": "Mount a form with three fields and a submit button, switch its background-image from none to a 4x4 image via set_node_css_override, assert the change produces damage and changed pixels, then assert the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" type=\"text\" />",
+        "  <input id=\"f2\" type=\"text\" />",
+        "  <input id=\"f3\" type=\"text\" />",
+        "  <button id=\"submit\" type=\"submit\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#form { width: 300px; height: 200px; background-color: white; background-image: none; display: flex; flex-direction: column; }",
+        "#f1, #f2, #f3 { width: 120px; height: 24px; }",
+        "#submit { width: 80px; height: 30px; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "form_bg",
+      "width": 4,
+      "height": 4,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "background-image",
+      "value": "url(\"form_bg\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

@@ -1,0 +1,164 @@
+{
+  "_source_hash": "d05f81f61430cddb",
+  "_source": "[css/none] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its cursor from default to pointer via set_node_css_override, assert nothing is repainted at all and the damage stays kind \"none\", then change the node's background-color in the same timeline as a POSITIVE CONTROL and assert THAT does produce damage (so the none above is a real result and not a dead engine)",
+  "name": "cursor_override_no_damage_nested_scrollers_d05f81f6",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, change the inner one's cursor default to pointer via set_node_css_override and assert damage kind none, then change its background-color as a positive control and assert that does produce damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"row\">I 1</div>",
+        "<div class=\"row\">I 2</div>",
+        "<div class=\"row\">I 3</div>",
+        "<div class=\"row\">I 4</div>",
+        "<div class=\"row\">I 5</div>",
+        "<div class=\"row\">I 6</div>",
+        "<div class=\"row\">I 7</div>",
+        "<div class=\"row\">I 8</div>",
+        "<div class=\"row\">I 9</div>",
+        "<div class=\"row\">I 10</div>",
+        "<div class=\"row\">I 11</div>",
+        "<div class=\"row\">I 12</div>",
+        "<div class=\"row\">I 13</div>",
+        "<div class=\"row\">I 14</div>",
+        "<div class=\"row\">I 15</div>",
+        "<div class=\"row\">I 16</div>",
+        "<div class=\"row\">I 17</div>",
+        "<div class=\"row\">I 18</div>",
+        "<div class=\"row\">I 19</div>",
+        "<div class=\"row\">I 20</div>",
+        "<div class=\"row\">I 21</div>",
+        "<div class=\"row\">I 22</div>",
+        "<div class=\"row\">I 23</div>",
+        "<div class=\"row\">I 24</div>",
+        "<div class=\"row\">I 25</div>",
+        "<div class=\"row\">I 26</div>",
+        "<div class=\"row\">I 27</div>",
+        "<div class=\"row\">I 28</div>",
+        "<div class=\"row\">I 29</div>",
+        "<div class=\"row\">I 30</div>",
+        "<div class=\"row\">I 31</div>",
+        "<div class=\"row\">I 32</div>",
+        "<div class=\"row\">I 33</div>",
+        "<div class=\"row\">I 34</div>",
+        "<div class=\"row\">I 35</div>",
+        "<div class=\"row\">I 36</div>",
+        "<div class=\"row\">I 37</div>",
+        "<div class=\"row\">I 38</div>",
+        "<div class=\"row\">I 39</div>",
+        "<div class=\"row\">I 40</div>",
+        "</div>",
+        "<div class=\"row\">O 1</div>",
+        "<div class=\"row\">O 2</div>",
+        "<div class=\"row\">O 3</div>",
+        "<div class=\"row\">O 4</div>",
+        "<div class=\"row\">O 5</div>",
+        "<div class=\"row\">O 6</div>",
+        "<div class=\"row\">O 7</div>",
+        "<div class=\"row\">O 8</div>",
+        "<div class=\"row\">O 9</div>",
+        "<div class=\"row\">O 10</div>",
+        "<div class=\"row\">O 11</div>",
+        "<div class=\"row\">O 12</div>",
+        "<div class=\"row\">O 13</div>",
+        "<div class=\"row\">O 14</div>",
+        "<div class=\"row\">O 15</div>",
+        "<div class=\"row\">O 16</div>",
+        "<div class=\"row\">O 17</div>",
+        "<div class=\"row\">O 18</div>",
+        "<div class=\"row\">O 19</div>",
+        "<div class=\"row\">O 20</div>",
+        "<div class=\"row\">O 21</div>",
+        "<div class=\"row\">O 22</div>",
+        "<div class=\"row\">O 23</div>",
+        "<div class=\"row\">O 24</div>",
+        "<div class=\"row\">O 25</div>",
+        "<div class=\"row\">O 26</div>",
+        "<div class=\"row\">O 27</div>",
+        "<div class=\"row\">O 28</div>",
+        "<div class=\"row\">O 29</div>",
+        "<div class=\"row\">O 30</div>",
+        "<div class=\"row\">O 31</div>",
+        "<div class=\"row\">O 32</div>",
+        "<div class=\"row\">O 33</div>",
+        "<div class=\"row\">O 34</div>",
+        "<div class=\"row\">O 35</div>",
+        "<div class=\"row\">O 36</div>",
+        "<div class=\"row\">O 37</div>",
+        "<div class=\"row\">O 38</div>",
+        "<div class=\"row\">O 39</div>",
+        "<div class=\"row\">O 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; cursor: default; }",
+        "#inner { width: 200px; height: 100px; overflow: auto; background: #cccccc; cursor: default; }",
+        ".row { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 12px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "cursor",
+      "value": "pointer"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

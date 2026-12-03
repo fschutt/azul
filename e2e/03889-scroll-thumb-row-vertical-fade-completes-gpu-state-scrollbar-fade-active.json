@@ -1,0 +1,167 @@
+{
+  "_source_hash": "af013c4e44285686",
+  "_source": "[scroll/thumb] perform a scrollbar-thumb drag on a 40-row vertical list, assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops generating frames",
+  "name": "scrollbar_thumb_drag_fade_completes_list_40_rows_af013c4e",
+  "description": "Drag the scrollbar thumb of a 40-row vertical list, then assert the scrollbar fade completes and scrollbar_fade_active returns to false so the window stops producing frames.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row a\">Row 1</div>",
+        "<div class=\"row b\">Row 2</div>",
+        "<div class=\"row a\">Row 3</div>",
+        "<div class=\"row b\">Row 4</div>",
+        "<div class=\"row a\">Row 5</div>",
+        "<div class=\"row b\">Row 6</div>",
+        "<div class=\"row a\">Row 7</div>",
+        "<div class=\"row b\">Row 8</div>",
+        "<div class=\"row a\">Row 9</div>",
+        "<div class=\"row b\">Row 10</div>",
+        "<div class=\"row a\">Row 11</div>",
+        "<div class=\"row b\">Row 12</div>",
+        "<div class=\"row a\">Row 13</div>",
+        "<div class=\"row b\">Row 14</div>",
+        "<div class=\"row a\">Row 15</div>",
+        "<div class=\"row b\">Row 16</div>",
+        "<div class=\"row a\">Row 17</div>",
+        "<div class=\"row b\">Row 18</div>",
+        "<div class=\"row a\">Row 19</div>",
+        "<div class=\"row b\">Row 20</div>",
+        "<div class=\"row a\">Row 21</div>",
+        "<div class=\"row b\">Row 22</div>",
+        "<div class=\"row a\">Row 23</div>",
+        "<div class=\"row b\">Row 24</div>",
+        "<div class=\"row a\">Row 25</div>",
+        "<div class=\"row b\">Row 26</div>",
+        "<div class=\"row a\">Row 27</div>",
+        "<div class=\"row b\">Row 28</div>",
+        "<div class=\"row a\">Row 29</div>",
+        "<div class=\"row b\">Row 30</div>",
+        "<div class=\"row a\">Row 31</div>",
+        "<div class=\"row b\">Row 32</div>",
+        "<div class=\"row a\">Row 33</div>",
+        "<div class=\"row b\">Row 34</div>",
+        "<div class=\"row a\">Row 35</div>",
+        "<div class=\"row b\">Row 36</div>",
+        "<div class=\"row a\">Row 37</div>",
+        "<div class=\"row b\">Row 38</div>",
+        "<div class=\"row a\">Row 39</div>",
+        "<div class=\"row b\">Row 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#list { width: 200px; height: 200px; overflow-y: scroll; background: white; }",
+        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".a { background: #cce; }",
+        ".b { background: #ecc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_scrollbar_info",
+      "selector": "#list",
+      "orientation": "vertical"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 20
+    },
+    {
+      "op": "mouse_down",
+      "x": 195,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 60
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 120
+    },
+    {
+      "op": "mouse_up",
+      "x": 195,
+      "y": 120,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "rest"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16,
+      "vs": "rest"
+    }
+  ]
+}

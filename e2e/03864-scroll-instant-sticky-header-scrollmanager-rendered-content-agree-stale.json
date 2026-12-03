@@ -1,0 +1,144 @@
+{
+  "_source_hash": "743c16c6ee205785",
+  "_source": "[scroll/instant] perform an instant scroll on a scroll container with a sticky header, assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset",
+  "name": "scroll_instant_offset_matches_render_sticky_header_743c16c6",
+  "description": "Perform an instant scroll on a scroll container with a sticky header; assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset. [known failure 2026-12-03: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: exp]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div id=\"hdr\">Header</div>",
+        "  <div class=\"row r0\" id=\"r0\">Row 0</div>",
+        "  <div class=\"row r1\" id=\"r1\">Row 1</div>",
+        "  <div class=\"row r2\" id=\"r2\">Row 2</div>",
+        "  <div class=\"row r3\" id=\"r3\">Row 3</div>",
+        "  <div class=\"row r4\" id=\"r4\">Row 4</div>",
+        "  <div class=\"row r5\" id=\"r5\">Row 5</div>",
+        "  <div class=\"row r6\" id=\"r6\">Row 6</div>",
+        "  <div class=\"row r7\" id=\"r7\">Row 7</div>",
+        "  <div class=\"row r8\" id=\"r8\">Row 8</div>",
+        "  <div class=\"row r9\" id=\"r9\">Row 9</div>",
+        "  <div class=\"row r10\" id=\"r10\">Row 10</div>",
+        "  <div class=\"row r11\" id=\"r11\">Row 11</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#list { width: 400px; height: 300px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#hdr { position: sticky; top: 0px; height: 30px; background: navy; color: white; }",
+        ".row { height: 50px; background: #dddddd; border-bottom: 2px solid black; }",
+        "#r1 { background: #ffaaaa; }",
+        "#r2 { background: #aaffaa; }",
+        "#r3 { background: #aaaaff; }",
+        "#r4 { background: #ffffaa; }",
+        "#r5 { background: #ffaaff; }",
+        "#r6 { background: #aaffff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "scroll_node_to",
+      "selector": "#list",
+      "x": 0,
+      "y": 160
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "x": 0,
+      "y": 160
+    },
+    {
+      "op": "get_scroll_states"
+    },
+    {
+      "op": "assert_response",
+      "contains": "160"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 160
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

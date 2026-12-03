@@ -1,0 +1,86 @@
+{
+  "_source_hash": "ac4e36be079d0e97",
+  "_source": "[css/layout] mount an image node inside a flex row and change its visibility from visible to hidden via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "visibility_hidden_repaints_image_flex_row_ac4e36be",
+  "description": "Mount an img node inside a flex row, switch its visibility from visible to hidden with set_node_css_override, and assert the change is repainted, damage covers every differing pixel, and no stale region remains.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"row\">",
+        "    <div id=\"left\"></div>",
+        "    <img id=\"pic\" />",
+        "    <div id=\"right\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#row { display: flex; flex-direction: row; background: white; }",
+        "#left { width: 60px; height: 80px; background: blue; }",
+        "#pic { width: 100px; height: 80px; visibility: visible; }",
+        "#right { width: 60px; height: 80px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 100,
+      "height": 80,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#pic",
+      "property": "visibility",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

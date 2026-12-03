@@ -1,0 +1,87 @@
+{
+  "_source_hash": "615d2674662db463",
+  "_source": "[css/paint-only] mount a sticky header above a scrolling body and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "background_image_override_pixel_identity_sticky_header_615d2674",
+  "description": "Mount a sticky header above a scrolling body, change the header's background-image from none to a 4x4 image via set_node_css_override, and assert the damage-driven render is pixel-identical to a full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div id=\"scroller\">",
+        "    <div class=\"row r1\"></div>",
+        "    <div class=\"row r2\"></div>",
+        "    <div class=\"row r3\"></div>",
+        "    <div class=\"row r4\"></div>",
+        "    <div class=\"row r5\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#header { position: sticky; top: 0; height: 40px; background-color: #cccccc; background-image: none; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#scroller { width: 400px; height: 260px; overflow: auto; }",
+        ".row { width: 380px; height: 100px; flex-shrink: 0; }",
+        ".r1 { background: #3366cc; }",
+        ".r2 { background: #33cc66; }",
+        ".r3 { background: #cc9933; }",
+        ".r4 { background: #9933cc; }",
+        ".r5 { background: #339999; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "tile4",
+      "width": 4,
+      "height": 4,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#header",
+      "property": "background-image",
+      "value": "url(\"tile4\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

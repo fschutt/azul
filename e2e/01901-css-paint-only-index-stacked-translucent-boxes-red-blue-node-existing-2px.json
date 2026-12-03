@@ -1,0 +1,67 @@
+{
+  "_source_hash": "03d5a9d966ba97bb",
+  "_source": "[css/paint-only] mount two z-index stacked translucent boxes and change its border-color from red to blue on the node's existing 2px border via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "border_color_override_pixel_identity_zindex_translucent_03d5a9d9",
+  "description": "Mount two z-index stacked translucent boxes, change the border-color of one from red to blue on its existing 2px border via set_node_css_override, and assert the damage-driven render is pixel-identical to a full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"a\" class=\"box\"></div>",
+        "  <div id=\"b\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        ".box { position: absolute; width: 120px; height: 100px; border-width: 2px; border-style: solid; }",
+        "#a { left: 40px; top: 40px; z-index: 1; background-color: rgba(0, 128, 0, 0.5); border-color: red; }",
+        "#b { left: 100px; top: 80px; z-index: 2; background-color: rgba(255, 200, 0, 0.5); border-color: black; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#a",
+      "property": "border-color",
+      "value": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

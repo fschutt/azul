@@ -1,0 +1,85 @@
+{
+  "_source_hash": "4af5de1b76beb9f7",
+  "_source": "[callback/idle] call CallbackInfo::is_dom_focused on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows",
+  "name": "is_dom_focused_idle_20_frames_no_damage_no_work_4af5de1b",
+  "description": "Call CallbackInfo::is_dom_focused on each of 20 idle frames and assert the window still reaches no damage and no work counter grows. [known failure 2026-12-03: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-a]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "is_dom_focused",
+      "repeat": 20,
+      "frame_each": true
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "bool"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "parsed_fonts": "eq",
+      "font_chain_cache": "eq",
+      "font_hash_to_families": "eq",
+      "images": "eq",
+      "fonts": "eq"
+    }
+  ],
+  "expect": "fail"
+}

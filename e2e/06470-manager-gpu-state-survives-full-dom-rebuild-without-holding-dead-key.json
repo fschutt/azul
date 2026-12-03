@@ -1,0 +1,136 @@
+{
+  "_source_hash": "39552f9c7e6f6b4a",
+  "_source": "[manager/gpu_state] exercise the gpu_state manager by scrolling so the scrollbar fades in and out, then assert it survives a full DOM rebuild without holding a dead key",
+  "name": "gpu_state_scrollbar_fade_survives_rebuild_scroll_box_39552f9c",
+  "description": "Scroll a box so its scrollbar fades in and out, then fully rebuild the DOM and assert the gpu_state manager's invariants hold (no dead key kept). [known failure 2026-12-03: assert_scroll: assert_scroll: '#scroller' scroll-y mismatch: expected 120.0 (± 1.0), got 102.7]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div id=\"tall\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 200px; height: 200px; overflow: auto; background: #dddddd; }",
+        "#tall { width: 150px; height: 800px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 120
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "gpu_state"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "gpu_state"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame2\">",
+        "  <div id=\"scroller2\">",
+        "    <div id=\"tall2\"></div>",
+        "  </div>",
+        "  <div id=\"other\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame2 { width: 400px; height: 300px; background: white; }",
+        "#scroller2 { width: 200px; height: 150px; overflow: auto; background: #cccccc; }",
+        "#tall2 { width: 120px; height: 600px; background: green; }",
+        "#other { width: 100px; height: 50px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#scroller2"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#scroller"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "gpu_state"
+      ],
+      "min_checked": 1
+    }
+  ],
+  "expect": "fail"
+}

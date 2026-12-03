@@ -1,0 +1,100 @@
+{
+  "_source_hash": "4f2a15a5adb9006a",
+  "_source": "[resize/settle] window starts at 400x300 with a clipped overflow:hidden box with content larger than itself and is resized to 400x900 (grow only the height), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_grow_height_settles_clipped_overflow_box_4f2a15a5",
+  "description": "Mount a 400x300 window with an overflow:hidden box holding larger content, grow it to 400x900, assert the resize cost at least one layout pass and DOM regeneration, damage settles to none within 6 frames, stays none 3 frames later, and the invalidation depth cap is never tripped. [known failure 2026-12-03: assert_idle_stable: assert_idle_stable: the window took more frames to settle than the test allows: expected <= 6 frame(s) since the counter reset, got 8]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\">",
+        "    <div id=\"kid\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 100%; height: 100%; background: white; }",
+        "#box { width: 200px; height: 100px; overflow: hidden; background: red; }",
+        "#kid { width: 100px; height: 400px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 400,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    },
+    {
+      "op": "assert_work_bounded"
+    }
+  ],
+  "expect": "fail"
+}

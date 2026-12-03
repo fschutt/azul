@@ -1,0 +1,77 @@
+{
+  "_source_hash": "7994f45d35398b21",
+  "_source": "[cross/X10] run a pen stroke drawn over the node to completion and assert invariant X10: no manager key refers to a node that no longer exists",
+  "name": "pen_stroke_manager_keys_valid_x10_node_7994f45d",
+  "description": "Run a pen stroke drawn over a node to completion (down, moves, up) and assert cross-manager invariant X10: no manager key refers to a node that no longer exists.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"pad\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#pad { width: 200px; height: 150px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "pen_down",
+      "x": 50,
+      "y": 50,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_move",
+      "x": 80,
+      "y": 70,
+      "pressure": 0.6
+    },
+    {
+      "op": "pen_move",
+      "x": 110,
+      "y": 90,
+      "pressure": 0.7
+    },
+    {
+      "op": "pen_move",
+      "x": 140,
+      "y": 110,
+      "pressure": 0.6
+    },
+    {
+      "op": "pen_up",
+      "x": 140,
+      "y": 110
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X10"
+      ]
+    }
+  ]
+}

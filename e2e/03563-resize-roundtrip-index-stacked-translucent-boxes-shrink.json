@@ -1,0 +1,101 @@
+{
+  "_source_hash": "bb96d13e3a6c49f3",
+  "_source": "[resize/roundtrip] window starts at 800x900 with two z-index stacked translucent boxes, snapshot the frame, resize to 500x600 (shrink both axes), let it settle, then resize back to 800x900 and assert the frame is pixel-identical to that first snapshot — a resize that loses, clips or corrupts content shows up as a diff at the ORIGINAL size, which is the only size at which a pixel comparison across a resize means anything",
+  "name": "resize_roundtrip_pixel_identical_zindex_translucent_bb96d13e",
+  "description": "Window starts at 800x900 with two z-index stacked translucent boxes, snapshot, resize to 500x600, settle, resize back to 800x900 and assert the frame is pixel-identical to the first snapshot.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 900,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"stage\">",
+        "  <div id=\"a\" class=\"box\"></div>",
+        "  <div id=\"b\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#stage { position: relative; width: 800px; height: 900px; background: white; }",
+        ".box { position: absolute; width: 300px; height: 300px; }",
+        "#a { left: 50px; top: 50px; background: rgba(255, 0, 0, 0.5); z-index: 1; }",
+        "#b { left: 150px; top: 150px; background: rgba(0, 0, 255, 0.5); z-index: 2; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "original"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 500
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 600
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 800
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 900
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "original",
+      "threshold": 0
+    }
+  ]
+}

@@ -1,0 +1,94 @@
+{
+  "_source_hash": "6edcb14b51279e3f",
+  "_source": "[input/settle] mount a single grey button with a :hover rule and deliver a mouse_down on the node followed by a mouse_up delivered outside the window bounds to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "mouse_up_outside_window_settles_idle_hover_button_6edcb14b",
+  "description": "Mount a grey button with a :hover rule, press the mouse on it and release outside the window; the input must produce non-empty damage, the window must be at zero paint damage within 5 frames, and it must still report zero damage 3 frames later. [known failure 2026-12-03: assert_idle_stable: assert_idle_stable: the window took more frames to settle than the test allows: expected <= 5 frame(s) since the counter reset, got 9]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<button id=\"btn\">Go</button>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#btn { display: block; width: 120px; height: 60px; background: #888888; border: none; }",
+        "#btn:hover { background: #444444; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_down",
+      "x": 50,
+      "y": 30,
+      "button": "left"
+    },
+    {
+      "op": "mouse_up",
+      "x": 1000,
+      "y": 900,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage",
+      "min_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16
+    }
+  ],
+  "expect": "fail"
+}

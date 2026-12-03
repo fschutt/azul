@@ -1,0 +1,120 @@
+{
+  "_source_hash": "4408b3f09d8a9c18",
+  "_source": "[css/layout] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and change its visibility from visible to hidden via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "visibility_hidden_damages_then_settles_contenteditable_textarea_4408b3f0",
+  "description": "Mount a contenteditable multi-line textarea with 40 lines (twice its height), set its visibility to hidden via set_node_css_override, assert the change produces non-empty damage and changed pixels first, then that the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"editor\" contenteditable=\"true\">",
+        "<div class=\"ln\">line 01 text</div>",
+        "<div class=\"ln\">line 02 text</div>",
+        "<div class=\"ln\">line 03 text</div>",
+        "<div class=\"ln\">line 04 text</div>",
+        "<div class=\"ln\">line 05 text</div>",
+        "<div class=\"ln\">line 06 text</div>",
+        "<div class=\"ln\">line 07 text</div>",
+        "<div class=\"ln\">line 08 text</div>",
+        "<div class=\"ln\">line 09 text</div>",
+        "<div class=\"ln\">line 10 text</div>",
+        "<div class=\"ln\">line 11 text</div>",
+        "<div class=\"ln\">line 12 text</div>",
+        "<div class=\"ln\">line 13 text</div>",
+        "<div class=\"ln\">line 14 text</div>",
+        "<div class=\"ln\">line 15 text</div>",
+        "<div class=\"ln\">line 16 text</div>",
+        "<div class=\"ln\">line 17 text</div>",
+        "<div class=\"ln\">line 18 text</div>",
+        "<div class=\"ln\">line 19 text</div>",
+        "<div class=\"ln\">line 20 text</div>",
+        "<div class=\"ln\">line 21 text</div>",
+        "<div class=\"ln\">line 22 text</div>",
+        "<div class=\"ln\">line 23 text</div>",
+        "<div class=\"ln\">line 24 text</div>",
+        "<div class=\"ln\">line 25 text</div>",
+        "<div class=\"ln\">line 26 text</div>",
+        "<div class=\"ln\">line 27 text</div>",
+        "<div class=\"ln\">line 28 text</div>",
+        "<div class=\"ln\">line 29 text</div>",
+        "<div class=\"ln\">line 30 text</div>",
+        "<div class=\"ln\">line 31 text</div>",
+        "<div class=\"ln\">line 32 text</div>",
+        "<div class=\"ln\">line 33 text</div>",
+        "<div class=\"ln\">line 34 text</div>",
+        "<div class=\"ln\">line 35 text</div>",
+        "<div class=\"ln\">line 36 text</div>",
+        "<div class=\"ln\">line 37 text</div>",
+        "<div class=\"ln\">line 38 text</div>",
+        "<div class=\"ln\">line 39 text</div>",
+        "<div class=\"ln\">line 40 text</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 200px; background: yellow; overflow: auto; visibility: visible; font-family: \"Azul Mock Mono\"; font-size: 10px; color: black; }",
+        ".ln { height: 10px; line-height: 10px; font-size: 10px; margin: 0; padding: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#editor"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#editor",
+      "property": "visibility",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

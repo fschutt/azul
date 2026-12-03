@@ -1,0 +1,107 @@
+{
+  "_source_hash": "26c75e5add5465e6",
+  "_source": "[css/paint-only] mount a table with 20 rows and 5 columns and change its border-color from red to blue on the node's existing 2px border via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "border_color_override_damages_then_settles_table_20x5_26c75e5a",
+  "description": "Mount a 20x5 table with a 2px red border, override its border-color to blue, assert the change produces damage and changed pixels, then assert the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<table id=\"grid\">",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "</table>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#grid { border: 2px solid red; background: #dddddd; }",
+        "td { width: 40px; height: 10px; font-family: \"Azul Mock Mono\"; font-size: 8px; background: #dddddd; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "tr",
+      "expected": 20
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "border-color",
+      "value": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

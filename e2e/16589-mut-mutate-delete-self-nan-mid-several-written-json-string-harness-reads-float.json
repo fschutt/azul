@@ -1,0 +1,185 @@
+{
+  "_source_hash": "a5892a81d7beacc0",
+  "_source": "[mut/mutate/delete-self] start a node drag (the drag's mouse_move going to x = NaN, y = NaN) on the node, then delete the node itself mid-drag, after several mouse_move steps; HOSTILE VALUE: the drag's target position, which the original line left at an ordinary value, is NaN (written as the JSON string \"NaN\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "delete_self_mid_drag_nan_target_body_a5892a81",
+  "description": "Start a node drag, move the mouse several times, then move to NaN,NaN and delete the dragged node itself mid-drag; the window must stay alive, render, answer sane rects, settle, keep manager invariants and still take a follow-up mouse_move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"drag\" class=\"box\" draggable=\"true\">Drag</div>",
+        "  <div id=\"other\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 80px; height: 60px; background: blue; font-family: \"Azul Mock Mono\"; }",
+        "#other { background: green; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#drag"
+    },
+    {
+      "op": "mouse_down",
+      "x": 40,
+      "y": 30,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 35
+    },
+    {
+      "op": "mouse_move",
+      "x": 70,
+      "y": 40
+    },
+    {
+      "op": "mouse_move",
+      "x": 100,
+      "y": 50
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 60
+    },
+    {
+      "op": "mouse_move",
+      "x": "NaN",
+      "y": "NaN",
+      "may_refuse": true
+    },
+    {
+      "op": "delete_node",
+      "selector": "#drag",
+      "may_refuse": true
+    },
+    {
+      "op": "mouse_up",
+      "x": 120,
+      "y": 60,
+      "button": "left",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X2",
+        "X3",
+        "X5",
+        "X9",
+        "X10"
+      ]
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

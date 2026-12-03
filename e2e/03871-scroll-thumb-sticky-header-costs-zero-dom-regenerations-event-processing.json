@@ -1,0 +1,106 @@
+{
+  "_source_hash": "2aca71292c3c04be",
+  "_source": "[scroll/thumb] perform a scrollbar-thumb drag on a scroll container with a sticky header, assert the scroll costs zero DOM regenerations, no event-processing pass at all, and at most one layout pass — moving an offset is not a reason to re-lay-out the tree",
+  "name": "scrollbar_thumb_drag_no_regen_sticky_header_2aca7129",
+  "description": "Drag the scrollbar thumb of a scroll container with a sticky header and assert zero DOM regenerations, no event-processing pass, and at most one layout pass, while the content really scrolled. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: wrong number of event-processing iterations (relayout_iterations): expected exactly 0, got 1]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div class=\"row r0\"></div>",
+        "  <div class=\"row r1\"></div>",
+        "  <div class=\"row r0\"></div>",
+        "  <div class=\"row r1\"></div>",
+        "  <div class=\"row r0\"></div>",
+        "  <div class=\"row r1\"></div>",
+        "  <div class=\"row r0\"></div>",
+        "  <div class=\"row r1\"></div>",
+        "  <div class=\"row r0\"></div>",
+        "  <div class=\"row r1\"></div>",
+        "  <div class=\"row r0\"></div>",
+        "  <div class=\"row r1\"></div>",
+        "  <div class=\"row r0\"></div>",
+        "  <div class=\"row r1\"></div>",
+        "  <div class=\"row r0\"></div>",
+        "  <div class=\"row r1\"></div>",
+        "  <div class=\"row r0\"></div>",
+        "  <div class=\"row r1\"></div>",
+        "  <div class=\"row r0\"></div>",
+        "  <div class=\"row r1\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#scroller { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#header { position: sticky; top: 0px; height: 30px; background: black; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".row { height: 50px; width: 360px; }",
+        ".r0 { background: red; }",
+        ".r1 { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "x": 395,
+      "y": 20
+    },
+    {
+      "op": "mouse_down",
+      "x": 395,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 395,
+      "y": 70
+    },
+    {
+      "op": "mouse_move",
+      "x": 395,
+      "y": 120
+    },
+    {
+      "op": "mouse_up",
+      "x": 395,
+      "y": 120,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0,
+      "max_layout_passes": 1
+    }
+  ],
+  "expect": "fail"
+}

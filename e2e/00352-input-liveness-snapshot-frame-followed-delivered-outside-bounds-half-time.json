@@ -1,0 +1,76 @@
+{
+  "_source_hash": "d50d3a0bf4ea73d6",
+  "_source": "[input/liveness] mount a contenteditable single-line input, snapshot the frame, deliver a mouse_down on the node followed by a mouse_up delivered outside the window bounds to it one half at a time — asserting the pixels change after the FIRST half — and assert that after the SECOND half the frame is pixel-identical to the first snapshot again: the style must be both applied and undone, and comparing only the end state to the start state proves neither",
+  "name": "active_style_applied_and_undone_contenteditable_input_d50d3a0b",
+  "description": "Mount a contenteditable single-line input, snapshot, mouse_down on it (pixels must change), then mouse_up outside the window (frame must be pixel-identical to the first snapshot again). [known failure 2026-12-03: assert_idle_frames: assert_idle_frames: frame 1 of 3 (+16 ms) is not the frame it is held to, though no damage said so: expected identical pixels, got 17 px dif]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"input\" contenteditable=\"true\"></div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#input { width: 200px; height: 30px; background-color: #cccccc; font-family: \"Azul Mock Mono\"; font-size: 14px; white-space: nowrap; }",
+        "#input:active { background-color: #ff0000; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "first"
+    },
+    {
+      "op": "mouse_down",
+      "x": 50,
+      "y": 15,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "first",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "mouse_up",
+      "x": 450,
+      "y": 350,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "first"
+    }
+  ],
+  "expect": "fail"
+}

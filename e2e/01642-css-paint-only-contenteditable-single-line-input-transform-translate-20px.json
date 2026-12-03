@@ -1,0 +1,65 @@
+{
+  "_source_hash": "ffa0fd49b306dbc5",
+  "_source": "[css/paint-only] mount a contenteditable single-line input and change its transform from none to translate(20px, 0) via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "transform_override_paint_only_contenteditable_input_ffa0fd49",
+  "description": "Mount a contenteditable single-line input, change its transform from none to translate(20px, 0) via set_node_css_override, and assert the pixels change, the damage is a bounded patch, and zero layout passes run.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"input\" contenteditable=\"true\">hello</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#input { width: 150px; height: 30px; margin-left: 10px; margin-top: 10px; background: red; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; white-space: nowrap; transform: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#input",
+      "property": "transform",
+      "value": "translate(20px, 0)"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

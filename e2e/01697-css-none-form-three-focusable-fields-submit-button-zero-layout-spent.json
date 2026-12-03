@@ -1,0 +1,89 @@
+{
+  "_source_hash": "7f29020701a22775",
+  "_source": "[css/none] mount a form with three focusable fields and a submit button and change its cursor from default to pointer via set_node_css_override, assert ZERO layout passes are spent and the frame is pixel-identical to the snapshot before the override, then override the node's width in the same timeline as a POSITIVE CONTROL and assert THAT does spend a layout pass",
+  "name": "cursor_override_zero_layout_pixel_identical_form_7f290207",
+  "description": "Mount a form with three focusable fields and a submit button, override the button's cursor from default to pointer and assert zero layout passes and an unchanged frame, then override its width as a positive control and assert a layout pass is spent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" type=\"text\" class=\"field\" />",
+        "  <input id=\"f2\" type=\"text\" class=\"field\" />",
+        "  <input id=\"f3\" type=\"text\" class=\"field\" />",
+        "  <button id=\"submit\" type=\"submit\">Send</button>",
+        "</form>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#form { display: flex; flex-direction: column; width: 300px; padding: 10px; }",
+        ".field { display: block; width: 200px; height: 30px; background: #dddddd; margin-bottom: 8px; }",
+        "#submit { display: block; width: 100px; height: 40px; background: blue; cursor: default; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#submit",
+      "property": "cursor",
+      "value": "pointer"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#submit",
+      "property": "width",
+      "value": "200px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    }
+  ]
+}

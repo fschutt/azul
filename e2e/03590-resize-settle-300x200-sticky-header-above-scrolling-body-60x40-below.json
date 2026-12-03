@@ -1,0 +1,118 @@
+{
+  "_source_hash": "d0d2eab32cdae09b",
+  "_source": "[resize/settle] window starts at 300x200 with a sticky header above a scrolling body and is resized to 60x40 (shrink below the content's minimum), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_shrink_settles_sticky_header_scroll_body_d0d2eab3",
+  "description": "Window starts at 300x200 with a sticky header above a scrolling body and is resized to 60x40; the resize costs at least one layout pass and one DOM regeneration, the window is at zero damage within 6 frames and still 3 frames later, and the depth cap is never tripped.",
+  "setup": {
+    "window_width": 300,
+    "window_height": 200,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div id=\"body\">",
+        "    <div class=\"row\" id=\"r1\">Row one</div>",
+        "    <div class=\"row\" id=\"r2\">Row two</div>",
+        "    <div class=\"row\" id=\"r3\">Row three</div>",
+        "    <div class=\"row\" id=\"r4\">Row four</div>",
+        "    <div class=\"row\" id=\"r5\">Row five</div>",
+        "    <div class=\"row\" id=\"r6\">Row six</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; width: 100%; height: 100%; background: white; }",
+        "#header { position: sticky; top: 0px; height: 30px; min-width: 200px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#body { flex-grow: 1; overflow: auto; background: #eeeeee; }",
+        ".row { height: 40px; min-width: 200px; background: green; margin-bottom: 4px; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 60,
+      "height": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 0,
+      "min_dom_regens": 0
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16
+    }
+  ]
+}

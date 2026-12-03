@@ -1,0 +1,123 @@
+{
+  "_source_hash": "05ebc973f366f59a",
+  "_source": "[leak/hover_histories-control] snapshot the resource counters on an empty window, then sweep the pointer across a clipped overflow:hidden box with content larger than itself and, WITHOUT unmounting it, assert the count of hover hit-test histories is STRICTLY GREATER than that snapshot — the positive control for the whole hover_histories family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "hover_history_grows_clipped_box_control_05ebc973",
+  "description": "Snapshot resources on an empty window, mount a clipped overflow:hidden box with larger content, sweep the pointer across it without unmounting and check the hover hit-test history grew (positive control for the hover_histories family).",
+  "pending": "no hover_histories counter in assert_resource_counts: the closest honest check is that the hover manager's state changed (and only it) across the sweep",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "empty"
+    },
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\">",
+        "    <div id=\"kid\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 200px; height: 100px; overflow: hidden; background: red; }",
+        "#kid { width: 100px; height: 200px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before_sweep"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#box"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 20,
+      "y": 20
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 60,
+      "y": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 100,
+      "y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 140,
+      "y": 80
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 180,
+      "y": 90
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "before_sweep",
+      "changed": [
+        "hover"
+      ],
+      "min_populated": 1
+    }
+  ]
+}

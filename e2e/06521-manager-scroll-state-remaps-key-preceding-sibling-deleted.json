@@ -1,0 +1,122 @@
+{
+  "_source_hash": "f17da8648a453397",
+  "_source": "[manager/scroll_state] exercise the scroll_state manager by scrolling a container, then assert it remaps its key when a preceding sibling is deleted",
+  "name": "scroll_state_remaps_key_on_preceding_sibling_delete_f17da864",
+  "description": "Scroll a container, delete a preceding sibling so node ids renumber, and assert the scroll manager keeps the container's scroll offset (remaps its key) and stays consistent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"before\"></div>",
+        "  <div id=\"scroller\">",
+        "    <div id=\"kid\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        "#before { width: 200px; height: 50px; background: green; flex-shrink: 0; }",
+        "#scroller { width: 200px; height: 100px; overflow: auto; background: yellow; flex-shrink: 0; }",
+        "#kid { width: 180px; height: 400px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#scroller",
+      "delta_x": 0,
+      "delta_y": 60
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 60
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "delete_node",
+      "selector": "#before"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#before"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#scroller"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 60
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll"
+      ],
+      "min_checked": 1
+    }
+  ]
+}

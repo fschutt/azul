@@ -1,0 +1,108 @@
+{
+  "_source_hash": "c1d0cb34ddbe4cad",
+  "_source": "[css/paint-only] mount a horizontally scrollable strip of 40 cells and change its transform from none to translate(20px, 0) via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "transform_override_paint_only_no_layout_scroll_strip_c1d0cb34",
+  "description": "Mount a horizontally scrollable strip of 40 cells, change its transform from none to translate(20px, 0) via set_node_css_override, and assert the pixels change, the damage is a bounded patch, and zero layout passes are spent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"strip\">",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 300px; height: 60px; overflow-x: auto; overflow-y: hidden; transform: none; }",
+        ".cell { width: 50px; height: 60px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "transform",
+      "value": "translate(20px, 0)"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

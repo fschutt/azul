@@ -1,0 +1,68 @@
+{
+  "_source_hash": "399ea6b9d5fc5cf1",
+  "_source": "[css/layout] mount a form with three focusable fields and a submit button and change its letter-spacing from 0px to 4px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "letter_spacing_override_damage_sound_form_399ea6b9",
+  "description": "Mount a form with three focusable fields and a submit button, change its letter-spacing from 0px to 4px via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel and no stale region is left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" type=\"text\" value=\"alpha name\" tabindex=\"1\" />",
+        "  <input id=\"f2\" type=\"text\" value=\"beta email\" tabindex=\"2\" />",
+        "  <input id=\"f3\" type=\"text\" value=\"gamma phone\" tabindex=\"3\" />",
+        "  <button id=\"submit\" type=\"submit\" tabindex=\"4\">Submit form</button>",
+        "</form>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#form { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; letter-spacing: 0px; color: black; }",
+        "input { width: 300px; height: 30px; margin: 6px; background: #dde; color: black; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "button { width: 200px; height: 34px; margin: 6px; background: #3366cc; color: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "letter-spacing",
+      "value": "4px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

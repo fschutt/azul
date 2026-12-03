@@ -1,0 +1,79 @@
+{
+  "_source_hash": "8b47821c5ec2c09b",
+  "_source": "[leak/font_chain_cache-control] Mount a sticky header above a scrolling body, snapshot the resource counters while it is still live, then unmount it and force 3 GC frames, and assert the count of the font chain cache is STRICTLY LESS than that snapshot — proving the RELEASE path runs at all, which \"returned to baseline\" cannot show",
+  "name": "unmount_releases_font_chain_cache_sticky_header_8b47821c",
+  "description": "Mount a sticky header above a scrolling body, snapshot the resource counters while it is live, unmount it and run 3 GC frames, then assert the font chain cache count is strictly less than the live snapshot, proving the release path runs. [known failure 2026-12-03: assert_resource_counts: assert_resource_counts: 'font_chain_cache' leaked / drifted from the baseline: expected lt 2, got 2]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "<div id=\"header\">Sticky header</div>",
+        "<div id=\"body\">",
+        "<p class=\"row\">Row one</p>",
+        "<p class=\"row\">Row two</p>",
+        "<p class=\"row\">Row three</p>",
+        "<p class=\"row\">Row four</p>",
+        "<p class=\"row\">Row five</p>",
+        "<p class=\"row\">Row six</p>",
+        "<p class=\"row\">Row seven</p>",
+        "<p class=\"row\">Row eight</p>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#header { position: sticky; top: 0; height: 40px; background: navy; color: white; font-family: StickyHeaderFamily, \"Azul Mock Wide\"; font-size: 18px; }",
+        "#body { height: 200px; overflow: auto; background: #eeeeee; }",
+        ".row { height: 40px; font-family: ScrollBodyFamily, \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "live"
+    },
+    {
+      "op": "unmount"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "live",
+      "font_chain_cache": "lt"
+    }
+  ],
+  "expect": "fail"
+}

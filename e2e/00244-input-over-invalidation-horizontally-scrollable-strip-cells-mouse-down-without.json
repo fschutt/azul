@@ -1,0 +1,131 @@
+{
+  "_source_hash": "8a922c3cfd006d4f",
+  "_source": "[input/over-invalidation] mount a horizontally scrollable strip of 40 cells and deliver a mouse_down without a matching mouse_up to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "mouse_down_no_change_scroll_strip_over_invalidation_8a922c3c",
+  "description": "Mount a horizontally scrollable strip of 40 cells, deliver a mouse_down with no mouse_up, assert no damage, identical pixels and no layout or DOM regeneration, then recolour a cell as a positive control that does produce damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"strip\">",
+        "<div class=\"cell\" id=\"c0\"></div>",
+        "<div class=\"cell\" id=\"c1\"></div>",
+        "<div class=\"cell\" id=\"c2\"></div>",
+        "<div class=\"cell\" id=\"c3\"></div>",
+        "<div class=\"cell\" id=\"c4\"></div>",
+        "<div class=\"cell\" id=\"c5\"></div>",
+        "<div class=\"cell\" id=\"c6\"></div>",
+        "<div class=\"cell\" id=\"c7\"></div>",
+        "<div class=\"cell\" id=\"c8\"></div>",
+        "<div class=\"cell\" id=\"c9\"></div>",
+        "<div class=\"cell\" id=\"c10\"></div>",
+        "<div class=\"cell\" id=\"c11\"></div>",
+        "<div class=\"cell\" id=\"c12\"></div>",
+        "<div class=\"cell\" id=\"c13\"></div>",
+        "<div class=\"cell\" id=\"c14\"></div>",
+        "<div class=\"cell\" id=\"c15\"></div>",
+        "<div class=\"cell\" id=\"c16\"></div>",
+        "<div class=\"cell\" id=\"c17\"></div>",
+        "<div class=\"cell\" id=\"c18\"></div>",
+        "<div class=\"cell\" id=\"c19\"></div>",
+        "<div class=\"cell\" id=\"c20\"></div>",
+        "<div class=\"cell\" id=\"c21\"></div>",
+        "<div class=\"cell\" id=\"c22\"></div>",
+        "<div class=\"cell\" id=\"c23\"></div>",
+        "<div class=\"cell\" id=\"c24\"></div>",
+        "<div class=\"cell\" id=\"c25\"></div>",
+        "<div class=\"cell\" id=\"c26\"></div>",
+        "<div class=\"cell\" id=\"c27\"></div>",
+        "<div class=\"cell\" id=\"c28\"></div>",
+        "<div class=\"cell\" id=\"c29\"></div>",
+        "<div class=\"cell\" id=\"c30\"></div>",
+        "<div class=\"cell\" id=\"c31\"></div>",
+        "<div class=\"cell\" id=\"c32\"></div>",
+        "<div class=\"cell\" id=\"c33\"></div>",
+        "<div class=\"cell\" id=\"c34\"></div>",
+        "<div class=\"cell\" id=\"c35\"></div>",
+        "<div class=\"cell\" id=\"c36\"></div>",
+        "<div class=\"cell\" id=\"c37\"></div>",
+        "<div class=\"cell\" id=\"c38\"></div>",
+        "<div class=\"cell\" id=\"c39\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#strip { display: flex; flex-direction: row; width: 400px; height: 60px; overflow-x: auto; overflow-y: hidden; background: white; }",
+        ".cell { flex-shrink: 0; width: 50px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_down",
+      "x": 50,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#c0",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

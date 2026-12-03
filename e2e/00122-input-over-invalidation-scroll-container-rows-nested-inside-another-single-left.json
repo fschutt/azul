@@ -1,0 +1,174 @@
+{
+  "_source_hash": "0b80e5a4875b80e3",
+  "_source": "[input/over-invalidation] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and deliver a single left click to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "click_no_over_invalidation_nested_scroll_containers_0b80e5a4",
+  "description": "Click once on a scroll container of 40 rows nested in another scroll container of 40 rows: no damage, pixels identical, at most one event pass, zero DOM regens and zero layout passes; then a background-color override as a positive control does repaint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"irow\" id=\"irow-0\"></div>",
+        "<div class=\"irow\" id=\"irow-1\"></div>",
+        "<div class=\"irow\" id=\"irow-2\"></div>",
+        "<div class=\"irow\" id=\"irow-3\"></div>",
+        "<div class=\"irow\" id=\"irow-4\"></div>",
+        "<div class=\"irow\" id=\"irow-5\"></div>",
+        "<div class=\"irow\" id=\"irow-6\"></div>",
+        "<div class=\"irow\" id=\"irow-7\"></div>",
+        "<div class=\"irow\" id=\"irow-8\"></div>",
+        "<div class=\"irow\" id=\"irow-9\"></div>",
+        "<div class=\"irow\" id=\"irow-10\"></div>",
+        "<div class=\"irow\" id=\"irow-11\"></div>",
+        "<div class=\"irow\" id=\"irow-12\"></div>",
+        "<div class=\"irow\" id=\"irow-13\"></div>",
+        "<div class=\"irow\" id=\"irow-14\"></div>",
+        "<div class=\"irow\" id=\"irow-15\"></div>",
+        "<div class=\"irow\" id=\"irow-16\"></div>",
+        "<div class=\"irow\" id=\"irow-17\"></div>",
+        "<div class=\"irow\" id=\"irow-18\"></div>",
+        "<div class=\"irow\" id=\"irow-19\"></div>",
+        "<div class=\"irow\" id=\"irow-20\"></div>",
+        "<div class=\"irow\" id=\"irow-21\"></div>",
+        "<div class=\"irow\" id=\"irow-22\"></div>",
+        "<div class=\"irow\" id=\"irow-23\"></div>",
+        "<div class=\"irow\" id=\"irow-24\"></div>",
+        "<div class=\"irow\" id=\"irow-25\"></div>",
+        "<div class=\"irow\" id=\"irow-26\"></div>",
+        "<div class=\"irow\" id=\"irow-27\"></div>",
+        "<div class=\"irow\" id=\"irow-28\"></div>",
+        "<div class=\"irow\" id=\"irow-29\"></div>",
+        "<div class=\"irow\" id=\"irow-30\"></div>",
+        "<div class=\"irow\" id=\"irow-31\"></div>",
+        "<div class=\"irow\" id=\"irow-32\"></div>",
+        "<div class=\"irow\" id=\"irow-33\"></div>",
+        "<div class=\"irow\" id=\"irow-34\"></div>",
+        "<div class=\"irow\" id=\"irow-35\"></div>",
+        "<div class=\"irow\" id=\"irow-36\"></div>",
+        "<div class=\"irow\" id=\"irow-37\"></div>",
+        "<div class=\"irow\" id=\"irow-38\"></div>",
+        "<div class=\"irow\" id=\"irow-39\"></div>",
+        "</div>",
+        "<div class=\"orow\" id=\"orow-1\"></div>",
+        "<div class=\"orow\" id=\"orow-2\"></div>",
+        "<div class=\"orow\" id=\"orow-3\"></div>",
+        "<div class=\"orow\" id=\"orow-4\"></div>",
+        "<div class=\"orow\" id=\"orow-5\"></div>",
+        "<div class=\"orow\" id=\"orow-6\"></div>",
+        "<div class=\"orow\" id=\"orow-7\"></div>",
+        "<div class=\"orow\" id=\"orow-8\"></div>",
+        "<div class=\"orow\" id=\"orow-9\"></div>",
+        "<div class=\"orow\" id=\"orow-10\"></div>",
+        "<div class=\"orow\" id=\"orow-11\"></div>",
+        "<div class=\"orow\" id=\"orow-12\"></div>",
+        "<div class=\"orow\" id=\"orow-13\"></div>",
+        "<div class=\"orow\" id=\"orow-14\"></div>",
+        "<div class=\"orow\" id=\"orow-15\"></div>",
+        "<div class=\"orow\" id=\"orow-16\"></div>",
+        "<div class=\"orow\" id=\"orow-17\"></div>",
+        "<div class=\"orow\" id=\"orow-18\"></div>",
+        "<div class=\"orow\" id=\"orow-19\"></div>",
+        "<div class=\"orow\" id=\"orow-20\"></div>",
+        "<div class=\"orow\" id=\"orow-21\"></div>",
+        "<div class=\"orow\" id=\"orow-22\"></div>",
+        "<div class=\"orow\" id=\"orow-23\"></div>",
+        "<div class=\"orow\" id=\"orow-24\"></div>",
+        "<div class=\"orow\" id=\"orow-25\"></div>",
+        "<div class=\"orow\" id=\"orow-26\"></div>",
+        "<div class=\"orow\" id=\"orow-27\"></div>",
+        "<div class=\"orow\" id=\"orow-28\"></div>",
+        "<div class=\"orow\" id=\"orow-29\"></div>",
+        "<div class=\"orow\" id=\"orow-30\"></div>",
+        "<div class=\"orow\" id=\"orow-31\"></div>",
+        "<div class=\"orow\" id=\"orow-32\"></div>",
+        "<div class=\"orow\" id=\"orow-33\"></div>",
+        "<div class=\"orow\" id=\"orow-34\"></div>",
+        "<div class=\"orow\" id=\"orow-35\"></div>",
+        "<div class=\"orow\" id=\"orow-36\"></div>",
+        "<div class=\"orow\" id=\"orow-37\"></div>",
+        "<div class=\"orow\" id=\"orow-38\"></div>",
+        "<div class=\"orow\" id=\"orow-39\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#outer { width: 380px; height: 280px; overflow: auto; background: #dddddd; }",
+        "#inner { width: 300px; height: 120px; overflow: auto; background: #bbbbbb; flex-shrink: 0; }",
+        "#inner .irow { width: 280px; height: 20px; background: lightgray; flex-shrink: 0; }",
+        ".orow { width: 340px; height: 30px; background: #99bbdd; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#irow-2",
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#irow-2",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

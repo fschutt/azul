@@ -1,0 +1,112 @@
+{
+  "_source_hash": "a1e9f0b05cab69a1",
+  "_source": "[input/over-invalidation] mount a deeply nested 12-level div chain with one leaf and deliver a middle click to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "middle_click_no_over_invalidation_nested_div_chain_a1e9f0b0",
+  "description": "Middle-click the leaf of a 12-level nested div chain and assert no damage, no layout and no DOM regeneration; then recolour the leaf as a positive control that must damage and change pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"l1\" class=\"w\">",
+        "<div id=\"l2\" class=\"w\">",
+        "<div id=\"l3\" class=\"w\">",
+        "<div id=\"l4\" class=\"w\">",
+        "<div id=\"l5\" class=\"w\">",
+        "<div id=\"l6\" class=\"w\">",
+        "<div id=\"l7\" class=\"w\">",
+        "<div id=\"l8\" class=\"w\">",
+        "<div id=\"l9\" class=\"w\">",
+        "<div id=\"l10\" class=\"w\">",
+        "<div id=\"l11\" class=\"w\">",
+        "<div id=\"leaf\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#l1 { width: 400px; height: 300px; background: white; }",
+        ".w { width: 380px; height: 280px; background: white; }",
+        "#leaf { width: 100px; height: 50px; background: blue; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#leaf",
+      "button": "middle"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#leaf",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

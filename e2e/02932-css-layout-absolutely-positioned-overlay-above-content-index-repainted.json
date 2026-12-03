@@ -1,0 +1,66 @@
+{
+  "_source_hash": "57afa2895687323b",
+  "_source": "[css/layout] mount an absolutely positioned overlay above the content and change its z-index from 0 to 5 via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "z_index_raise_repaints_sound_abs_overlay_57afa289",
+  "description": "Mount an absolutely positioned overlay and raise its z-index from 0 to 5 via set_node_css_override; assert the change repaints, the damage covers every differing pixel, and no stale region is left. [known failure 2026-12-03: assert_damage_sound: assert_damage_sound: OVER-PAINT — the rects damage is far larger than the region that actually changed: expected area <= 4.00 x the changed]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"content\"></div>",
+        "  <div id=\"overlay\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        "#content { position: absolute; left: 20px; top: 20px; width: 150px; height: 100px; background: blue; z-index: 1; }",
+        "#overlay { position: absolute; left: 80px; top: 60px; width: 150px; height: 100px; background: red; z-index: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#overlay",
+      "property": "z-index",
+      "value": "5"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

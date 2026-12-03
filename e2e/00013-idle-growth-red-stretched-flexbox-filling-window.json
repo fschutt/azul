@@ -1,0 +1,94 @@
+{
+  "_source_hash": "c4b583042c18bb14",
+  "_source": "[idle/growth] mount a red stretched flexbox filling the window, snapshot the resource counters, then drive 40 idle frames as explicit tick_ms(16) + wait_frame pairs, re-snapshotting and comparing the font and image counters at frames 1, 10, 20 and 40, and assert all four samples equal the baseline — four samples, not two, so a counter that rises and is swept cannot hide between them",
+  "name": "idle_resource_counts_stable_four_samples_flex_row_c4b58304",
+  "description": "Mount a red stretched flexbox filling the window, snapshot resource counters, drive 40 idle tick_ms(16)+wait_frame frames, and assert the font and image counters equal the baseline at frames 1, 10, 20 and 40.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"fill\">idle</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; align-items: stretch; width: 400px; height: 300px; background: red; }",
+        "#fill { flex-grow: 1; font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "images": "eq"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 9,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "images": "eq"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 10,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "images": "eq"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 20,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "images": "eq"
+    }
+  ]
+}

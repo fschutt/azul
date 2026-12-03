@@ -1,0 +1,103 @@
+{
+  "_source_hash": "52050f6b206444c0",
+  "_source": "[loop/bounded] trigger a text_input that responds by toggling a class on and off in the same callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "text_input_class_toggle_reaches_fixpoint_contenteditable_52050f6b",
+  "description": "Type into a contenteditable, toggle a class on and off in response, and assert the engine reaches a fixpoint: relayouts stay under the cap, the depth cap is not hit, and the window settles to no damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" class=\"off\" contenteditable=\"true\">hi</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 200px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".off { background: blue; }",
+        ".on { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "text_input",
+      "text": "a"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#editor",
+      "classes": [
+        "on"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#editor",
+      "classes": [
+        "off"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 0,
+      "max_relayouts": 4
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

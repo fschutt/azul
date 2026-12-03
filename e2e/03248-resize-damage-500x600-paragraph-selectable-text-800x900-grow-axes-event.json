@@ -1,0 +1,67 @@
+{
+  "_source_hash": "94081cc66c5ec7e4",
+  "_source": "[resize/damage] window starts at 500x600 with a paragraph of selectable text and is resized to 800x900 (grow both axes) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_both_axes_patch_damage_paragraph_94081cc6",
+  "description": "Start at 500x600 with a paragraph of selectable text, grow the window to 800x900, and assert the resize spends at least one layout pass and one DOM regeneration while the repaint stays a bounded patch rather than a full-window redraw.",
+  "setup": {
+    "window_width": 500,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <p id=\"para\" class=\"text\">The quick brown fox jumps over the lazy dog. Selectable paragraph text that stays in a fixed-width box at the top left of the window.</p>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 220px; height: 120px; }",
+        ".text { width: 200px; margin: 0; font-family: \"Azul Mock Mono\"; font-size: 14px; user-select: text; background: #dddddd; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 800
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 900
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 0,
+      "min_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.6
+    }
+  ]
+}

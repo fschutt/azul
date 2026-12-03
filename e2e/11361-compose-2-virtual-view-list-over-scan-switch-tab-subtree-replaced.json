@@ -1,0 +1,161 @@
+{
+  "_source_hash": "3fbe042c0d888760",
+  "_source": "[compose/2] in one timeline, scroll a virtual-view list past its over-scan window, then switch a tab so a whole subtree is replaced, and assert after the last step every state machine is idle and the window reaches FrameDamage::None",
+  "name": "compose_vview_scroll_then_tab_swap_idle_3fbe042c",
+  "description": "Scroll a virtual-view list past its over-scan window, then replace a whole tab subtree, and assert every state machine is idle and the last frame has no damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div class=\"list\" id=\"list\"></div>",
+        "<div id=\"content\">",
+        "<div id=\"panela\">",
+        "<div class=\"a1\"></div>",
+        "<div class=\"a2\"></div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".list { width: 200px; height: 300px; overflow: auto; }",
+        "#content { width: 200px; height: 300px; }",
+        "#panela { width: 200px; height: 300px; background: #dddddd; }",
+        ".a1 { width: 100px; height: 50px; background: red; }",
+        ".a2 { width: 100px; height: 50px; background: blue; }",
+        ".panelb { width: 200px; height: 300px; background: green; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": ".list",
+      "delta_x": 0,
+      "delta_y": 300,
+      "repeat": 10,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_virtual_view_states"
+    },
+    {
+      "op": "assert_response",
+      "contains": "was_invoked"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panela"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#content",
+      "node_type": "div",
+      "classes": [
+        "panelb"
+      ],
+      "id": "panelb"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panelb"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panela"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

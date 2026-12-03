@@ -1,0 +1,111 @@
+{
+  "_source_hash": "1cb007fbfa1bdb25",
+  "_source": "[css/paint-only] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its box-shadow from none to 0 0 8px black via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "box_shadow_override_damages_then_idles_nested_scrollers_1cb007fb",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, override the inner box's box-shadow from none to 0 0 8px black, assert the change first produces damage and different pixels, then that the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"orow\"></div>",
+        "<div id=\"inner\">",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "</div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#outer { width: 300px; height: 250px; overflow: auto; background: #eeeeee; }",
+        "#inner { width: 200px; height: 120px; margin: 20px; overflow: auto; background: white; box-shadow: none; }",
+        ".orow { height: 24px; border-bottom: 1px solid #cccccc; }",
+        ".irow { height: 20px; background: #99ccff; border-bottom: 1px solid #336699; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "box-shadow",
+      "value": "0 0 8px black"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

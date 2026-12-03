@@ -1,0 +1,99 @@
+{
+  "_source_hash": "0645676c214f3f86",
+  "_source": "[cross/X6] run typing into the node until an undo stack is recorded against it to completion and assert invariant X6: multi_cursor is Some only while a contenteditable node that exists has focus",
+  "name": "manager_invariant_x6_multi_cursor_typing_undo_contenteditable_0645676c",
+  "description": "Type into a focused contenteditable node until an undo stack is recorded for it, then assert cross-manager invariant X6: multi_cursor is Some only while an existing contenteditable node has focus.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "  <div id=\"other\">other</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 40px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#other { width: 300px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "text_input",
+      "text": "a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "commit_undo_snapshot"
+    },
+    {
+      "op": "text_input",
+      "text": "b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "commit_undo_snapshot"
+    },
+    {
+      "op": "text_input",
+      "text": "c"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "can_undo",
+      "node_id": "#editor"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "text_edit",
+        "focus",
+        "selection",
+        "undo_redo",
+        "text_input"
+      ],
+      "cross": [
+        "X6"
+      ],
+      "min_checked": 1
+    }
+  ]
+}

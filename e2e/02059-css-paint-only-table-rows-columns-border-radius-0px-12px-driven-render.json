@@ -1,0 +1,86 @@
+{
+  "_source_hash": "048e52a8661f4a5a",
+  "_source": "[css/paint-only] mount a table with 20 rows and 5 columns and change its border-radius from 0px to 12px via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "border_radius_override_pixel_identity_table_20x5_048e52a8",
+  "description": "Mount a table with 20 rows and 5 columns, change its border-radius from 0px to 12px via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame. [known failure 2026-12-03: assert_damage_sound: assert_damage_sound: OVER-PAINT — the rects damage is far larger than the region that actually changed: expected area <= 4.00 x the changed]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<table id=\"tbl\">",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "</table>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tbl { width: 300px; background: blue; border-radius: 0px; font-family: \"Azul Mock Mono\"; font-size: 10px; color: white; }",
+        "td { width: 60px; height: 12px; background: navy; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tbl",
+      "property": "border-radius",
+      "value": "12px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

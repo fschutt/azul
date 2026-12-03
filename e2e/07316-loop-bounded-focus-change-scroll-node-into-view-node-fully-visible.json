@@ -1,0 +1,111 @@
+{
+  "_source_hash": "12a95797f5d05ee6",
+  "_source": "[loop/bounded] trigger a focus change that responds by calling scroll_node_into_view on a node that is already fully visible, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "focus_scroll_into_view_visible_fixpoint_scroller_12a95797",
+  "description": "Move focus to a node in a scroller that is already fully visible, call scroll_into_view on it, and assert the engine reaches a fixpoint: bounded relayouts, no depth cap, and no damage once settled.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <button id=\"a\" tabindex=\"0\">A</button>",
+        "    <button id=\"b\" tabindex=\"0\">B</button>",
+        "    <div id=\"tall\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 300px; height: 200px; overflow: auto; background: #eeeeee; }",
+        "#a { display: block; width: 100px; height: 30px; background: green; }",
+        "#b { display: block; width: 100px; height: 30px; background: orange; }",
+        "#tall { width: 50px; height: 800px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#b"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 0
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 0,
+      "max_relayouts": 4,
+      "max_dom_regens": 3
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before",
+      "max_frames": 8
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

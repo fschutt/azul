@@ -1,0 +1,87 @@
+{
+  "_source_hash": "84fdc12aa5c5873f",
+  "_source": "[css/paint-only] mount a tab strip with three switchable panels and change its color from #000000 to #ff0000 via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "color_override_damages_then_settles_tab_strip_84fdc12a",
+  "description": "Mount a tab strip with three switchable panels, change its color from #000000 to #ff0000 via set_node_css_override, assert the change first produces damage and changed pixels, and that the window then settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tabs\">",
+        "    <div id=\"strip\">",
+        "      <div class=\"tab\" id=\"tab1\">One</div>",
+        "      <div class=\"tab\" id=\"tab2\">Two</div>",
+        "      <div class=\"tab\" id=\"tab3\">Three</div>",
+        "    </div>",
+        "    <div class=\"panel\" id=\"panel1\">Panel one text</div>",
+        "    <div class=\"panel hidden\" id=\"panel2\">Panel two text</div>",
+        "    <div class=\"panel hidden\" id=\"panel3\">Panel three text</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tabs { color: #000000; font-family: \"Azul Mock Mono\"; font-size: 20px; }",
+        "#strip { display: flex; flex-direction: row; }",
+        ".tab { width: 100px; height: 30px; }",
+        ".panel { width: 380px; height: 100px; }",
+        ".hidden { display: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tabs",
+      "property": "color",
+      "value": "#ff0000"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

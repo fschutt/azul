@@ -1,0 +1,74 @@
+{
+  "_source_hash": "52f24b9863d118cc",
+  "_source": "[resize/damage] window starts at 400x300 with a scroll container of 40 rows nested inside another scroll container of 40 rows and is resized to 400x900 (grow only the height) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_height_bounded_patch_nested_scrollers_52f24b98",
+  "description": "Resize a 400x300 window holding a 40-row scroll container nested in another 40-row scroll container to 400x900, then assert the resize spent a layout pass and a DOM regeneration and that the repaint is a bounded patch, not a full redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"ir\">I1</div><div class=\"ir\">I2</div><div class=\"ir\">I3</div><div class=\"ir\">I4</div><div class=\"ir\">I5</div><div class=\"ir\">I6</div><div class=\"ir\">I7</div><div class=\"ir\">I8</div><div class=\"ir\">I9</div><div class=\"ir\">I10</div>",
+        "<div class=\"ir\">I11</div><div class=\"ir\">I12</div><div class=\"ir\">I13</div><div class=\"ir\">I14</div><div class=\"ir\">I15</div><div class=\"ir\">I16</div><div class=\"ir\">I17</div><div class=\"ir\">I18</div><div class=\"ir\">I19</div><div class=\"ir\">I20</div>",
+        "<div class=\"ir\">I21</div><div class=\"ir\">I22</div><div class=\"ir\">I23</div><div class=\"ir\">I24</div><div class=\"ir\">I25</div><div class=\"ir\">I26</div><div class=\"ir\">I27</div><div class=\"ir\">I28</div><div class=\"ir\">I29</div><div class=\"ir\">I30</div>",
+        "<div class=\"ir\">I31</div><div class=\"ir\">I32</div><div class=\"ir\">I33</div><div class=\"ir\">I34</div><div class=\"ir\">I35</div><div class=\"ir\">I36</div><div class=\"ir\">I37</div><div class=\"ir\">I38</div><div class=\"ir\">I39</div><div class=\"ir\">I40</div>",
+        "</div>",
+        "<div class=\"or\">O1</div><div class=\"or\">O2</div><div class=\"or\">O3</div><div class=\"or\">O4</div><div class=\"or\">O5</div><div class=\"or\">O6</div><div class=\"or\">O7</div><div class=\"or\">O8</div><div class=\"or\">O9</div><div class=\"or\">O10</div>",
+        "<div class=\"or\">O11</div><div class=\"or\">O12</div><div class=\"or\">O13</div><div class=\"or\">O14</div><div class=\"or\">O15</div><div class=\"or\">O16</div><div class=\"or\">O17</div><div class=\"or\">O18</div><div class=\"or\">O19</div><div class=\"or\">O20</div>",
+        "<div class=\"or\">O21</div><div class=\"or\">O22</div><div class=\"or\">O23</div><div class=\"or\">O24</div><div class=\"or\">O25</div><div class=\"or\">O26</div><div class=\"or\">O27</div><div class=\"or\">O28</div><div class=\"or\">O29</div><div class=\"or\">O30</div>",
+        "<div class=\"or\">O31</div><div class=\"or\">O32</div><div class=\"or\">O33</div><div class=\"or\">O34</div><div class=\"or\">O35</div><div class=\"or\">O36</div><div class=\"or\">O37</div><div class=\"or\">O38</div><div class=\"or\">O39</div><div class=\"or\">O40</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#outer { width: 400px; height: 300px; overflow: auto; background: #dddddd; }",
+        "#inner { width: 300px; height: 150px; overflow: auto; background: #aaccff; }",
+        ".ir { height: 24px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #88aaff; }",
+        ".or { height: 24px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #cccccc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 400,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.7
+    }
+  ]
+}

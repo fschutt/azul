@@ -1,0 +1,125 @@
+{
+  "_source_hash": "2f09d2fab93209ac",
+  "_source": "[resize/roundtrip] window starts at 500x600 with a horizontally scrollable strip of 40 cells, snapshot the frame, resize to 800x900 (grow both axes), let it settle, then resize back to 500x600 and assert the frame is pixel-identical to that first snapshot — a resize that loses, clips or corrupts content shows up as a diff at the ORIGINAL size, which is the only size at which a pixel comparison across a resize means anything",
+  "name": "resize_roundtrip_pixel_identical_scroll_strip_2f09d2fa",
+  "description": "Start at 500x600 with a horizontally scrollable strip of 40 cells, snapshot, grow to 800x900, settle, shrink back to 500x600 and assert the frame is pixel-identical to the first snapshot. [known failure 2026-12-03: assert_idle_frames: assert_idle_frames: frame 1 of 3 (+16 ms) is not the frame it is held to, though no damage said so: expected identical pixels, got 5999 px d]",
+  "setup": {
+    "window_width": 500,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "<div id=\"strip\">",
+        "<div class=\"cell c0\" id=\"k0\"></div>",
+        "<div class=\"cell c1\" id=\"k1\"></div>",
+        "<div class=\"cell c2\" id=\"k2\"></div>",
+        "<div class=\"cell c3\" id=\"k3\"></div>",
+        "<div class=\"cell c0\" id=\"k4\"></div>",
+        "<div class=\"cell c1\" id=\"k5\"></div>",
+        "<div class=\"cell c2\" id=\"k6\"></div>",
+        "<div class=\"cell c3\" id=\"k7\"></div>",
+        "<div class=\"cell c0\" id=\"k8\"></div>",
+        "<div class=\"cell c1\" id=\"k9\"></div>",
+        "<div class=\"cell c2\" id=\"k10\"></div>",
+        "<div class=\"cell c3\" id=\"k11\"></div>",
+        "<div class=\"cell c0\" id=\"k12\"></div>",
+        "<div class=\"cell c1\" id=\"k13\"></div>",
+        "<div class=\"cell c2\" id=\"k14\"></div>",
+        "<div class=\"cell c3\" id=\"k15\"></div>",
+        "<div class=\"cell c0\" id=\"k16\"></div>",
+        "<div class=\"cell c1\" id=\"k17\"></div>",
+        "<div class=\"cell c2\" id=\"k18\"></div>",
+        "<div class=\"cell c3\" id=\"k19\"></div>",
+        "<div class=\"cell c0\" id=\"k20\"></div>",
+        "<div class=\"cell c1\" id=\"k21\"></div>",
+        "<div class=\"cell c2\" id=\"k22\"></div>",
+        "<div class=\"cell c3\" id=\"k23\"></div>",
+        "<div class=\"cell c0\" id=\"k24\"></div>",
+        "<div class=\"cell c1\" id=\"k25\"></div>",
+        "<div class=\"cell c2\" id=\"k26\"></div>",
+        "<div class=\"cell c3\" id=\"k27\"></div>",
+        "<div class=\"cell c0\" id=\"k28\"></div>",
+        "<div class=\"cell c1\" id=\"k29\"></div>",
+        "<div class=\"cell c2\" id=\"k30\"></div>",
+        "<div class=\"cell c3\" id=\"k31\"></div>",
+        "<div class=\"cell c0\" id=\"k32\"></div>",
+        "<div class=\"cell c1\" id=\"k33\"></div>",
+        "<div class=\"cell c2\" id=\"k34\"></div>",
+        "<div class=\"cell c3\" id=\"k35\"></div>",
+        "<div class=\"cell c0\" id=\"k36\"></div>",
+        "<div class=\"cell c1\" id=\"k37\"></div>",
+        "<div class=\"cell c2\" id=\"k38\"></div>",
+        "<div class=\"cell c3\" id=\"k39\"></div>",
+        "</div>",
+        "<div id=\"below\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#page { width: 100%; }",
+        "#strip { display: flex; flex-direction: row; width: 100%; height: 120px; overflow-x: auto; overflow-y: hidden; background: #eeeeee; }",
+        ".cell { width: 60px; height: 100px; flex-shrink: 0; }",
+        ".c0 { background: red; }",
+        ".c1 { background: green; }",
+        ".c2 { background: blue; }",
+        ".c3 { background: orange; }",
+        "#below { width: 200px; height: 80px; background: purple; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "orig"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 500
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 600
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "orig"
+    }
+  ],
+  "expect": "fail"
+}

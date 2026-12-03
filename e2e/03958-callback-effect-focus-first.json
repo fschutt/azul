@@ -1,0 +1,64 @@
+{
+  "_source_hash": "a978a79233f5e285",
+  "_source": "[callback/effect] call CallbackInfo::focus_first from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "focus_first_callback_refreshes_frame_tabindex_boxes_a978a792",
+  "description": "Call CallbackInfo::focus_first after a click and assert the resulting frame repaints (damage non-empty) and the pixels differ from before. [known failure 2026-12-03: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did c]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"first\" class=\"f\" tabindex=\"0\"></div>",
+        "  <div id=\"second\" class=\"f\" tabindex=\"0\"></div>",
+        "  <div id=\"target\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".f { width: 80px; height: 60px; background: blue; }",
+        ".f:focus { background: red; }",
+        "#target { width: 80px; height: 60px; background: green; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#target"
+    },
+    {
+      "op": "focus_first"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

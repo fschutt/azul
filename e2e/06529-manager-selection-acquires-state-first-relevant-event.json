@@ -1,0 +1,74 @@
+{
+  "_source_hash": "ea374487e3533a15",
+  "_source": "[manager/selection] exercise the selection manager by selecting a run of text, then assert it acquires state on the first relevant event",
+  "name": "double_click_acquires_selection_state_text_paragraph_ea374487",
+  "description": "Select a run of text in a paragraph with a double click and assert the selection manager holds no state before it and acquires state on that first event, with manager invariants still holding. [known failure 2026-12-03: assert_response: assert_response: 'result' differs: expected true, got false]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "<p id=\"para\">hello world selectable text</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; margin: 20px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "has_selection"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "double_click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "has_selection"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "selection"
+      ],
+      "min_checked": 1
+    }
+  ],
+  "expect": "fail"
+}

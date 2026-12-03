@@ -1,0 +1,53 @@
+{
+  "_source_hash": "df0570006f91e3c6",
+  "_source": "[css/layout] mount a single grey button with a :hover rule and change its text-align from left to right via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "text_align_override_one_layout_pass_button_hover_df057000",
+  "description": "Mount a single grey button with a :hover rule, change its text-align from left to right via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and zero event-processing passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"btn\">Click</div>"
+      ],
+      "css": [
+        "#btn { width: 200px; height: 40px; background: grey; text-align: left; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#btn:hover { background: lightgrey; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#btn",
+      "property": "text-align",
+      "value": "right"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

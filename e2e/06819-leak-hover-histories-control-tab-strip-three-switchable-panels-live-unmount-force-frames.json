@@ -1,0 +1,117 @@
+{
+  "_source_hash": "28d36a49d2808892",
+  "_source": "[leak/hover_histories-control] Sweep the pointer across a tab strip with three switchable panels, snapshot the resource counters while it is still live, then unmount it and force 3 GC frames, and assert the count of hover hit-test histories is STRICTLY LESS than that snapshot — proving the RELEASE path runs at all, which \"returned to baseline\" cannot show",
+  "name": "unmount_releases_resources_lt_snapshot_tab_strip_28d36a49",
+  "description": "Sweep the pointer across a three-tab strip with three panels, snapshot the live resource counters, unmount, run 3 settle frames, and assert the counters are strictly below the live snapshot (the release path ran).",
+  "pending": "no op or assert_resource_counts counter exposes the count of hover hit-test histories; the closest honest check is that the font counters fall strictly below the live snapshot after unmount",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"strip\">",
+        "  <div class=\"tab\" id=\"tab1\">One</div>",
+        "  <div class=\"tab\" id=\"tab2\">Two</div>",
+        "  <div class=\"tab\" id=\"tab3\">Three</div>",
+        "</div>",
+        "<div id=\"panels\">",
+        "  <div class=\"panel\" id=\"p1\">Panel one</div>",
+        "  <div class=\"panel\" id=\"p2\">Panel two</div>",
+        "  <div class=\"panel\" id=\"p3\">Panel three</div>",
+        "</div>"
+      ],
+      "css": [
+        "#strip { display: flex; flex-direction: row; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".tab { width: 80px; height: 30px; background: #cccccc; }",
+        ".tab:hover { background: #8888ff; }",
+        "#panels { font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".panel { width: 300px; height: 40px; background: #eeeeee; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#tab1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#tab2"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#tab3"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#tab2"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#tab1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "live"
+    },
+    {
+      "op": "unmount"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "live",
+      "fonts": "lt",
+      "font_hash_map": "lt"
+    }
+  ]
+}

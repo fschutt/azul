@@ -1,0 +1,111 @@
+{
+  "_source_hash": "ec533503c14be48e",
+  "_source": "[input/over-invalidation] mount a table with 20 rows and 5 columns and deliver a mouse_move that stays inside the node and changes nothing to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "mouse_move_no_over_invalidation_table_20x5_ec533503",
+  "description": "Mount a 20-row, 5-column table, deliver a mouse_move inside it that changes nothing and assert no damage, identical pixels and no layout or DOM regeneration; then recolour the table as a positive control and assert it does damage and change pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"table\">",
+        "<div class=\"r\"><div class=\"c\">1a</div><div class=\"c\">1b</div><div class=\"c\">1c</div><div class=\"c\">1d</div><div class=\"c\">1e</div></div>",
+        "<div class=\"r\"><div class=\"c\">2a</div><div class=\"c\">2b</div><div class=\"c\">2c</div><div class=\"c\">2d</div><div class=\"c\">2e</div></div>",
+        "<div class=\"r\"><div class=\"c\">3a</div><div class=\"c\">3b</div><div class=\"c\">3c</div><div class=\"c\">3d</div><div class=\"c\">3e</div></div>",
+        "<div class=\"r\"><div class=\"c\">4a</div><div class=\"c\">4b</div><div class=\"c\">4c</div><div class=\"c\">4d</div><div class=\"c\">4e</div></div>",
+        "<div class=\"r\"><div class=\"c\">5a</div><div class=\"c\">5b</div><div class=\"c\">5c</div><div class=\"c\">5d</div><div class=\"c\">5e</div></div>",
+        "<div class=\"r\"><div class=\"c\">6a</div><div class=\"c\">6b</div><div class=\"c\">6c</div><div class=\"c\">6d</div><div class=\"c\">6e</div></div>",
+        "<div class=\"r\"><div class=\"c\">7a</div><div class=\"c\">7b</div><div class=\"c\">7c</div><div class=\"c\">7d</div><div class=\"c\">7e</div></div>",
+        "<div class=\"r\"><div class=\"c\">8a</div><div class=\"c\">8b</div><div class=\"c\">8c</div><div class=\"c\">8d</div><div class=\"c\">8e</div></div>",
+        "<div class=\"r\"><div class=\"c\">9a</div><div class=\"c\">9b</div><div class=\"c\">9c</div><div class=\"c\">9d</div><div class=\"c\">9e</div></div>",
+        "<div class=\"r\"><div class=\"c\">10a</div><div class=\"c\">10b</div><div class=\"c\">10c</div><div class=\"c\">10d</div><div class=\"c\">10e</div></div>",
+        "<div class=\"r\"><div class=\"c\">11a</div><div class=\"c\">11b</div><div class=\"c\">11c</div><div class=\"c\">11d</div><div class=\"c\">11e</div></div>",
+        "<div class=\"r\"><div class=\"c\">12a</div><div class=\"c\">12b</div><div class=\"c\">12c</div><div class=\"c\">12d</div><div class=\"c\">12e</div></div>",
+        "<div class=\"r\"><div class=\"c\">13a</div><div class=\"c\">13b</div><div class=\"c\">13c</div><div class=\"c\">13d</div><div class=\"c\">13e</div></div>",
+        "<div class=\"r\"><div class=\"c\">14a</div><div class=\"c\">14b</div><div class=\"c\">14c</div><div class=\"c\">14d</div><div class=\"c\">14e</div></div>",
+        "<div class=\"r\"><div class=\"c\">15a</div><div class=\"c\">15b</div><div class=\"c\">15c</div><div class=\"c\">15d</div><div class=\"c\">15e</div></div>",
+        "<div class=\"r\"><div class=\"c\">16a</div><div class=\"c\">16b</div><div class=\"c\">16c</div><div class=\"c\">16d</div><div class=\"c\">16e</div></div>",
+        "<div class=\"r\"><div class=\"c\">17a</div><div class=\"c\">17b</div><div class=\"c\">17c</div><div class=\"c\">17d</div><div class=\"c\">17e</div></div>",
+        "<div class=\"r\"><div class=\"c\">18a</div><div class=\"c\">18b</div><div class=\"c\">18c</div><div class=\"c\">18d</div><div class=\"c\">18e</div></div>",
+        "<div class=\"r\"><div class=\"c\">19a</div><div class=\"c\">19b</div><div class=\"c\">19c</div><div class=\"c\">19d</div><div class=\"c\">19e</div></div>",
+        "<div class=\"r\"><div class=\"c\">20a</div><div class=\"c\">20b</div><div class=\"c\">20c</div><div class=\"c\">20d</div><div class=\"c\">20e</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: #dddddd; margin: 0; }",
+        "#table { width: 300px; height: 280px; background: white; }",
+        ".r { display: flex; flex-direction: row; height: 14px; }",
+        ".c { width: 60px; height: 14px; font-size: 10px; font-family: \"Azul Mock Mono\"; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#table"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#table",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

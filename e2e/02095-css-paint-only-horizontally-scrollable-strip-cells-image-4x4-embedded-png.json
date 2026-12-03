@@ -1,0 +1,82 @@
+{
+  "_source_hash": "22f3e1f16b5609bc",
+  "_source": "[css/paint-only] mount a horizontally scrollable strip of 40 cells and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "background_image_override_pixel_identity_scroll_strip_22f3e1f1",
+  "description": "Mount a horizontally scrollable strip of 40 cells, change its background-image from none to a 4x4 image via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"strip\">",
+        "<div class=\"cell\">1</div><div class=\"cell\">2</div><div class=\"cell\">3</div><div class=\"cell\">4</div><div class=\"cell\">5</div>",
+        "<div class=\"cell\">6</div><div class=\"cell\">7</div><div class=\"cell\">8</div><div class=\"cell\">9</div><div class=\"cell\">10</div>",
+        "<div class=\"cell\">11</div><div class=\"cell\">12</div><div class=\"cell\">13</div><div class=\"cell\">14</div><div class=\"cell\">15</div>",
+        "<div class=\"cell\">16</div><div class=\"cell\">17</div><div class=\"cell\">18</div><div class=\"cell\">19</div><div class=\"cell\">20</div>",
+        "<div class=\"cell\">21</div><div class=\"cell\">22</div><div class=\"cell\">23</div><div class=\"cell\">24</div><div class=\"cell\">25</div>",
+        "<div class=\"cell\">26</div><div class=\"cell\">27</div><div class=\"cell\">28</div><div class=\"cell\">29</div><div class=\"cell\">30</div>",
+        "<div class=\"cell\">31</div><div class=\"cell\">32</div><div class=\"cell\">33</div><div class=\"cell\">34</div><div class=\"cell\">35</div>",
+        "<div class=\"cell\">36</div><div class=\"cell\">37</div><div class=\"cell\">38</div><div class=\"cell\">39</div><div class=\"cell\">40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 400px; height: 80px; overflow-x: auto; overflow-y: hidden; background-color: white; background-image: none; }",
+        ".cell { width: 50px; height: 40px; flex-shrink: 0; border: 1px solid blue; font-family: \"Azul Mock Mono\"; font-size: 12px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "tile4",
+      "width": 4,
+      "height": 4,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "background-image",
+      "value": "url(\"tile4\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

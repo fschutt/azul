@@ -1,0 +1,79 @@
+{
+  "_source_hash": "204d083f73279140",
+  "_source": "[loop/bounded] trigger a window resize that responds by mutating the DOM from a timer that fires every frame, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "resize_timer_mutation_reaches_fixpoint_text_label_204d083f",
+  "description": "Resize the window while a per-frame timer rewrites a text node, then assert the engine reaches a fixpoint: bounded relayouts, no depth-cap hit, and no damage while the timer keeps firing. [known failure 2026-12-03: add_timer: add_timer: timer_id 1 is inside the RESERVED system-timer block (< 256); registering there would overwrite an engine timer (caret blink / scroll mome]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"label\">tick</div>"
+      ],
+      "css": [
+        "#label { width: 200px; height: 40px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 257,
+      "interval_ms": 16,
+      "node_id": 3,
+      "text": "ticked"
+    },
+    {
+      "op": "resize",
+      "width": 300,
+      "height": 200
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 20,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "ticked"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 300
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 4
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16
+    }
+  ],
+  "expect": "fail"
+}

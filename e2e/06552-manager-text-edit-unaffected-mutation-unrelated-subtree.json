@@ -1,0 +1,138 @@
+{
+  "_source_hash": "0d5d5bdbb2e245c9",
+  "_source": "[manager/text_edit] exercise the text_edit manager by typing into a contenteditable node, then assert it is unaffected by a mutation in an unrelated subtree",
+  "name": "text_edit_unaffected_by_unrelated_mutation_contenteditable_0d5d5bdb",
+  "description": "Type into a contenteditable node, then mutate an unrelated subtree and assert the text_edit manager (and every other manager) is unaffected by the mutation. [known failure 2026-12-03: text_input: No focused node - text input requires focus on contenteditable]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" contenteditable=\"true\" class=\"editor\">abc</div>",
+        "  <div id=\"other\" class=\"other\"><div id=\"swatch\" class=\"swatch\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".editor { width: 200px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: #eeeeee; }",
+        ".other { width: 200px; height: 60px; background: white; }",
+        ".swatch { width: 50px; height: 50px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "text_input",
+      "text": "xyz"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_text",
+      "selector": "#editor",
+      "expected": "abcxyz"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "managers_before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#swatch",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "managers_before",
+      "changed": [],
+      "min_populated": 1
+    },
+    {
+      "op": "assert_text",
+      "selector": "#editor",
+      "expected": "abcxyz"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "text_edit",
+        "focus",
+        "selection",
+        "undo_redo",
+        "text_input"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

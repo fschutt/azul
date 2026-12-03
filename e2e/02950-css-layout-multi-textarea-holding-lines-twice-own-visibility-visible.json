@@ -1,0 +1,74 @@
+{
+  "_source_hash": "153d3497e90a398e",
+  "_source": "[css/layout] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and change its visibility from visible to hidden via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "visibility_hidden_repaints_contenteditable_textarea_40_lines_153d3497",
+  "description": "Mount a contenteditable multi-line textarea with 40 lines of text (content twice its height), switch visibility from visible to hidden via set_node_css_override, and assert the change is repainted, damage covers every changed pixel, and no stale region is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"area\" contenteditable=\"true\">",
+        "<div>Line 1</div><div>Line 2</div><div>Line 3</div><div>Line 4</div><div>Line 5</div>",
+        "<div>Line 6</div><div>Line 7</div><div>Line 8</div><div>Line 9</div><div>Line 10</div>",
+        "<div>Line 11</div><div>Line 12</div><div>Line 13</div><div>Line 14</div><div>Line 15</div>",
+        "<div>Line 16</div><div>Line 17</div><div>Line 18</div><div>Line 19</div><div>Line 20</div>",
+        "<div>Line 21</div><div>Line 22</div><div>Line 23</div><div>Line 24</div><div>Line 25</div>",
+        "<div>Line 26</div><div>Line 27</div><div>Line 28</div><div>Line 29</div><div>Line 30</div>",
+        "<div>Line 31</div><div>Line 32</div><div>Line 33</div><div>Line 34</div><div>Line 35</div>",
+        "<div>Line 36</div><div>Line 37</div><div>Line 38</div><div>Line 39</div><div>Line 40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#area { width: 300px; height: 200px; overflow: hidden; background: #ffcc00; color: black; font-family: \"Azul Mock Mono\"; font-size: 20px; line-height: 20px; visibility: visible; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#area",
+      "property": "visibility",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

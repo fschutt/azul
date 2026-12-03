@@ -1,0 +1,140 @@
+{
+  "_source_hash": "90dffea14a2edd73",
+  "_source": "[compose/2] in one timeline, scroll a virtual-view list past its over-scan window, then drag the scrollbar thumb, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_scroll_then_thumb_drag_virtual_view_list_90dffea1",
+  "description": "In one timeline, scroll a virtual-view list past its over-scan window, then drag the scrollbar thumb, and assert scroll_started then drag_active were entered in that order and everything settled to a fixpoint. [known failure 2026-12-03: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected scroll_started -> drag_active, got missing [drag_active]; observ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"list\" id=\"list\"></div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        ".list { width: 300px; height: 200px; overflow: auto; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 200,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list",
+      "delta_x": 0,
+      "delta_y": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 600
+    },
+    {
+      "op": "mouse_move",
+      "x": 294,
+      "y": 32
+    },
+    {
+      "op": "mouse_down",
+      "x": 294,
+      "y": 32,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 294,
+      "y": 80
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 294,
+      "y": 120
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 294,
+      "y": 120,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "scroll_started",
+        "drag_active"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

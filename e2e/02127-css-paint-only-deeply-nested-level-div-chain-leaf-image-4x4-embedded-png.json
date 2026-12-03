@@ -1,0 +1,92 @@
+{
+  "_source_hash": "bdc247ba1a86721e",
+  "_source": "[css/paint-only] mount a deeply nested 12-level div chain with one leaf and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "background_image_set_damage_pixel_identical_nested_chain_bdc247ba",
+  "description": "Mount a 12-level nested div chain with one leaf, change the leaf's background-image from none to a 4x4 image via set_node_css_override, and assert the damage-driven render is pixel-identical to a full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div class=\"n\" id=\"l1\">",
+        "<div class=\"n\" id=\"l2\">",
+        "<div class=\"n\" id=\"l3\">",
+        "<div class=\"n\" id=\"l4\">",
+        "<div class=\"n\" id=\"l5\">",
+        "<div class=\"n\" id=\"l6\">",
+        "<div class=\"n\" id=\"l7\">",
+        "<div class=\"n\" id=\"l8\">",
+        "<div class=\"n\" id=\"l9\">",
+        "<div class=\"n\" id=\"l10\">",
+        "<div class=\"n\" id=\"l11\">",
+        "<div id=\"leaf\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        ".n { padding: 4px; background-color: #dddddd; }",
+        "#leaf { width: 100px; height: 60px; background-color: blue; background-image: none; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "tiny4",
+      "width": 4,
+      "height": 4,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#leaf",
+      "property": "background-image",
+      "value": "url(\"tiny4\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

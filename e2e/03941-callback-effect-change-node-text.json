@@ -1,0 +1,76 @@
+{
+  "_source_hash": "0e340f4128006df3",
+  "_source": "[callback/effect] call CallbackInfo::change_node_text from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "change_node_text_refreshes_frame_label_0e340f41",
+  "description": "Call CallbackInfo::change_node_text from a click callback and assert the resulting frame refreshes: damage is non-empty and the pixels differ.",
+  "pending": "no op calls CallbackInfo::change_node_text",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"btn\"><p id=\"label\">AAAA</p></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#btn { width: 200px; height: 60px; background: #dddddd; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 24px; color: black; margin: 0; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#btn"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_text",
+      "selector": "#label",
+      "text": "WWWWWWWWWWWW"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "WWWWWWWWWWWW"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

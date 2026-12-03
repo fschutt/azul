@@ -1,0 +1,96 @@
+{
+  "_source_hash": "febfb04ae0348d12",
+  "_source": "[leak/hover_histories-control] snapshot the resource counters on an empty window, then sweep the pointer across a paragraph of selectable text and, WITHOUT unmounting it, assert the count of hover hit-test histories is STRICTLY GREATER than that snapshot — the positive control for the whole hover_histories family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "hover_histories_grow_while_mounted_selectable_text_febfb04a",
+  "description": "Snapshot resources on an empty window, mount a paragraph of selectable text, sweep the pointer across it without unmounting, and expect the hover state to have been populated (positive control for the hover_histories leak family).",
+  "pending": "no op can read the hover hit-test history count: assert_resource_counts has no hover_histories counter, so the closest honest check is that the hover state machine was entered (assert_composition hover_active)",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "empty_baseline"
+    },
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"wrap\">",
+        "<p id=\"para\">Selectable paragraph text for the pointer to sweep across</p>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#wrap { width: 400px; height: 300px; background: white; }",
+        "#para { width: 300px; height: 40px; margin: 0; font-family: \"Azul Mock Mono\"; font-size: 14px; user-select: text; background: #eeeeee; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 20
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 100,
+      "y": 20
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 200,
+      "y": 20
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 290,
+      "y": 20
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "hover_active"
+      ],
+      "fixpoint": false
+    }
+  ]
+}

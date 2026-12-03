@@ -1,0 +1,181 @@
+{
+  "_source_hash": "2e0169c605e9ca31",
+  "_source": "[compose/2] in one timeline, scroll a virtual-view list past its over-scan window, then press and drag to start a text selection, and assert no manager key points at a dead node at any checkpoint",
+  "name": "manager_invariants_hold_scroll_then_select_virtual_view_list_2e0169c6",
+  "description": "In one timeline, scroll a virtual-view list past its over-scan window, then press and drag to start a text selection, and assert no manager key points at a dead node at any checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"list\" id=\"list\"></div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        ".list { width: 300px; height: 200px; overflow: auto; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n} some selectable text</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1,
+      "cross": [
+        "X2",
+        "X3",
+        "X5",
+        "X9",
+        "X10"
+      ]
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": ".list",
+      "delta_x": 0,
+      "delta_y": 6000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": ".list",
+      "y": 6000
+    },
+    {
+      "op": "get_virtual_view_states"
+    },
+    {
+      "op": "assert_response",
+      "contains": "was_invoked"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1,
+      "cross": [
+        "X2",
+        "X3",
+        "X5",
+        "X9",
+        "X10"
+      ]
+    },
+    {
+      "op": "mouse_move",
+      "x": 20,
+      "y": 30
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 30,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1,
+      "cross": [
+        "X2",
+        "X3",
+        "X5",
+        "X9",
+        "X10"
+      ]
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 30
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 200,
+      "y": 90
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1,
+      "cross": [
+        "X2",
+        "X3",
+        "X5",
+        "X9",
+        "X10"
+      ]
+    },
+    {
+      "op": "mouse_up",
+      "x": 200,
+      "y": 90,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1,
+      "cross": [
+        "X2",
+        "X3",
+        "X5",
+        "X9",
+        "X10"
+      ]
+    }
+  ]
+}

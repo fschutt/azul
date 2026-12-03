@@ -1,0 +1,84 @@
+{
+  "_source_hash": "c8f0c23419787daa",
+  "_source": "[manager/selection] exercise the selection manager by selecting a run of text, then assert it does not grow across 200 idle frames",
+  "name": "selection_stable_200_idle_frames_text_run_c8f0c234",
+  "description": "Select a run of text (double-click a word), then assert the selection manager does not grow or change across 200 idle frames. [known failure 2026-12-03: assert_idle_frames: assert_idle_frames: frames is 200, which is not a whole number from 1 to 120]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"para\">hello selectable world of text</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; margin: 10px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "double_click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "selection_state"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "sel"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "sel_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 200,
+      "step_ms": 16,
+      "vs": "sel_frame"
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "sel",
+      "changed": [],
+      "min_populated": 1
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "selection"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

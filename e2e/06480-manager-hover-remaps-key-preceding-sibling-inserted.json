@@ -1,0 +1,112 @@
+{
+  "_source_hash": "880583b6e0517b8e",
+  "_source": "[manager/hover] exercise the hover manager by moving the mouse over a node, then assert it remaps its key when a preceding sibling is inserted",
+  "name": "hover_key_remaps_on_preceding_insert_column_list_880583b6",
+  "description": "Move the mouse over a node, insert a preceding sibling, and assert the hover manager remaps its key so the same node stays hovered. [known failure 2026-12-03: insert_node: insert_node: node 3 is not on the DOM's rightmost spine. The flat DFS hierarchy derives a node's first child as `id + 1`, so a node appended at the]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"item\" id=\"a\"></div>",
+        "  <div class=\"item\" id=\"b\"></div>",
+        "  <div class=\"item\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { background: white; margin: 0; }",
+        "#list { display: flex; flex-direction: column; }",
+        ".item { width: 100px; height: 40px; background: blue; flex-shrink: 0; }",
+        ".item:hover { background: red; }",
+        ".ghost { width: 0px; height: 0px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "hovered"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#list",
+      "node_type": "div",
+      "position": 0,
+      "classes": [
+        "ghost"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".ghost",
+      "expected": 1
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".item",
+      "expected": 3
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "hovered"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "hover"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

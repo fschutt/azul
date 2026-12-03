@@ -1,0 +1,126 @@
+{
+  "_source_hash": "26d1072ac1eb002d",
+  "_source": "[resize/settle] window starts at 400x300 with a form with three focusable fields and a submit button and is resized to 400x900 (grow only the height), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_grow_height_settles_form_fields_26d1072a",
+  "description": "Resize a 400x300 window holding a form with three focusable fields and a submit button to 400x900; the resize costs at least one layout pass and one DOM regeneration, the window is at zero paint damage within 6 frames, stays idle 3 frames later, and never trips the invalidation depth cap. [known failure 2026-12-03: assert_idle_stable: assert_idle_stable: the window took more frames to settle than the test allows: expected <= 6 frame(s) since the counter reset, got 10]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" type=\"text\" tabindex=\"1\" />",
+        "  <input id=\"f2\" type=\"text\" tabindex=\"2\" />",
+        "  <input id=\"f3\" type=\"text\" tabindex=\"3\" />",
+        "  <button id=\"submit\" tabindex=\"4\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#form { display: flex; flex-direction: column; width: 400px; padding: 10px; }",
+        "input { width: 200px; height: 30px; margin-bottom: 10px; background: #eeeeff; border: 1px solid black; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "button { width: 100px; height: 30px; background: #3366cc; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 400,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 900
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 400
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "settled"
+    },
+    {
+      "op": "assert_work_bounded"
+    }
+  ],
+  "expect": "fail"
+}

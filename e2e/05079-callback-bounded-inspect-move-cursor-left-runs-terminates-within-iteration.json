@@ -1,0 +1,60 @@
+{
+  "_source_hash": "1ef7213df2fbdd86",
+  "_source": "[callback/bounded] call CallbackInfo::inspect_move_cursor_left from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
+  "name": "inspect_move_cursor_left_bounded_work_contenteditable_1ef7213d",
+  "description": "Call CallbackInfo::inspect_move_cursor_left from a callback on a focused contenteditable and assert the event it runs in terminates within the relayout budget and never trips the recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"editor\" contenteditable=\"true\">hello world</div>"
+      ],
+      "css": [
+        "#editor { width: 200px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "inspect_move_cursor_left",
+      "target": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 0,
+      "max_relayouts": 2
+    }
+  ]
+}

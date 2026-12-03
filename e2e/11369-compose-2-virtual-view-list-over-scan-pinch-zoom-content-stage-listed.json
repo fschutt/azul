@@ -1,0 +1,115 @@
+{
+  "_source_hash": "28aefff3bf8fd56a",
+  "_source": "[compose/2] in one timeline, scroll a virtual-view list past its over-scan window, then pinch-zoom the content, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_scroll_then_pinch_fixpoint_virtual_view_28aefff3",
+  "description": "In one timeline, scroll a virtual-view list past its over-scan window, then pinch-zoom the content, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint. [known failure 2026-12-03: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected scroll_started -> scroll_animating, got missing [scroll_animatin]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"list\" id=\"list\"></div>"
+      ],
+      "css": [
+        ".list { width: 300px; height: 200px; overflow: auto; background: white; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-size: 14px; font-family: \"Azul Mock Mono\"; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wheel",
+      "x": 150,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -240,
+      "repeat": 10
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_virtual_view_states"
+    },
+    {
+      "op": "assert_response",
+      "contains": "was_invoked"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.2,
+      "center_x": 150,
+      "center_y": 100,
+      "initial_distance": 100,
+      "current_distance": 120,
+      "began": true
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 150,
+      "center_y": 100,
+      "initial_distance": 100,
+      "current_distance": 150,
+      "ended": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "scroll_started",
+        "scroll_animating"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

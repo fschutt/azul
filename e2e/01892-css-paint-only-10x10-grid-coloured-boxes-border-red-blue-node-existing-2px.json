@@ -1,0 +1,98 @@
+{
+  "_source_hash": "1fb6d6d4d0d89887",
+  "_source": "[css/paint-only] mount a 10x10 grid of coloured boxes and change its border-color from red to blue on the node's existing 2px border via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "border_color_override_damages_then_settles_grid_1fb6d6d4",
+  "description": "Mount a 10x10 grid of coloured boxes, change a node's border-color from red to blue on its existing 2px border via set_node_css_override, assert it first produces non-empty damage and then settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"row\"><div class=\"cell c0\" id=\"target\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c0\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c4\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c0\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c4\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#grid { width: 400px; height: 300px; background: white; }",
+        "#grid .row { display: flex; flex-direction: row; height: 30px; }",
+        "#grid .cell { width: 40px; height: 30px; box-sizing: border-box; }",
+        "#grid .c0 { background: green; }",
+        "#grid .c1 { background: yellow; }",
+        "#grid .c2 { background: orange; }",
+        "#grid .c3 { background: purple; }",
+        "#grid .c4 { background: teal; }",
+        "#target { border-width: 2px; border-style: solid; border-color: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#target",
+      "property": "border-color",
+      "value": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    }
+  ]
+}

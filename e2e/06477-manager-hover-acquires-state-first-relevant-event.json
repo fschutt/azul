@@ -1,0 +1,74 @@
+{
+  "_source_hash": "01b4f229bd0e9368",
+  "_source": "[manager/hover] exercise the hover manager by moving the mouse over a node, then assert it acquires state on the first relevant event",
+  "name": "hover_manager_acquires_state_on_mouse_move_box_01b4f229",
+  "description": "Exercise the hover manager by moving the mouse over a node, then assert it acquires state on the first relevant event.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".box { width: 120px; height: 80px; background: blue; }",
+        ".box:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#box"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "before",
+      "changed": [
+        "hover"
+      ],
+      "min_populated": 1
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "hover_active"
+      ],
+      "fixpoint": false
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "hover"
+      ],
+      "min_checked": 1
+    }
+  ]
+}

@@ -1,0 +1,66 @@
+{
+  "_source_hash": "b7bc3ec57bde442a",
+  "_source": "[css/paint-only] mount a deeply nested 12-level div chain with one leaf and change its border-color from red to blue on the node's existing 2px border via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "border_color_override_paints_only_nested_chain_b7bc3ec5",
+  "description": "Mount a 12-level nested div chain with a leaf having a 2px red border, override its border-color to blue, and assert pixels change, damage is a bounded patch, and zero layout passes run.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "<div class=\"n\" id=\"n1\"><div class=\"n\" id=\"n2\"><div class=\"n\" id=\"n3\"><div class=\"n\" id=\"n4\"><div class=\"n\" id=\"n5\"><div class=\"n\" id=\"n6\"><div class=\"n\" id=\"n7\"><div class=\"n\" id=\"n8\"><div class=\"n\" id=\"n9\"><div class=\"n\" id=\"n10\"><div class=\"n\" id=\"n11\"><div class=\"n\" id=\"n12\"><div id=\"leaf\"></div></div></div></div></div></div></div></div></div></div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".n { padding: 4px; }",
+        "#leaf { width: 80px; height: 40px; background: yellow; border: 2px solid red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#leaf",
+      "property": "border-color",
+      "value": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

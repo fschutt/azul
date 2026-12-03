@@ -1,0 +1,88 @@
+{
+  "_source_hash": "8d76cb7bb5f3bda6",
+  "_source": "[css/paint-only] mount an image node inside a flex row and change its box-shadow from none to 0 0 8px black via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "box_shadow_override_damages_then_settles_image_flex_row_8d76cb7b",
+  "description": "Mount an img in a flex row, change its box-shadow from none to 0 0 8px black via set_node_css_override, assert the change produces non-empty damage and changed pixels, then assert the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"row\">",
+        "  <div class=\"box\" id=\"left\"></div>",
+        "  <img id=\"pic\" class=\"pic\" />",
+        "  <div class=\"box\" id=\"right\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { background: white; margin: 0; }",
+        "#row { display: flex; flex-direction: row; padding: 40px; gap: 40px; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; }",
+        ".pic { width: 60px; height: 40px; background-color: red; box-shadow: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#pic",
+      "property": "box-shadow",
+      "value": "0 0 8px black"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

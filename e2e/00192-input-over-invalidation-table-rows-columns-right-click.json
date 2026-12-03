@@ -1,0 +1,111 @@
+{
+  "_source_hash": "27946d2aa3e5f6cc",
+  "_source": "[input/over-invalidation] mount a table with 20 rows and 5 columns and deliver a right click to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "right_click_no_invalidation_table_20x5_27946d2a",
+  "description": "Mount a 20x5 table, right-click a cell and assert no damage, identical pixels, at most one event pass, zero DOM regens and zero layout passes; then recolour a cell as a positive control that does produce damage and change pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"table\">",
+        "<div class=\"row\"><div class=\"cell\" id=\"r0c0\">R0C0</div><div class=\"cell\" id=\"r0c1\">R0C1</div><div class=\"cell\" id=\"r0c2\">R0C2</div><div class=\"cell\" id=\"r0c3\">R0C3</div><div class=\"cell\" id=\"r0c4\">R0C4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r1c0\">R1C0</div><div class=\"cell\" id=\"r1c1\">R1C1</div><div class=\"cell\" id=\"r1c2\">R1C2</div><div class=\"cell\" id=\"r1c3\">R1C3</div><div class=\"cell\" id=\"r1c4\">R1C4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r2c0\">R2C0</div><div class=\"cell\" id=\"r2c1\">R2C1</div><div class=\"cell\" id=\"r2c2\">R2C2</div><div class=\"cell\" id=\"r2c3\">R2C3</div><div class=\"cell\" id=\"r2c4\">R2C4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r3c0\">R3C0</div><div class=\"cell\" id=\"r3c1\">R3C1</div><div class=\"cell\" id=\"r3c2\">R3C2</div><div class=\"cell\" id=\"r3c3\">R3C3</div><div class=\"cell\" id=\"r3c4\">R3C4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r4c0\">R4C0</div><div class=\"cell\" id=\"r4c1\">R4C1</div><div class=\"cell\" id=\"r4c2\">R4C2</div><div class=\"cell\" id=\"r4c3\">R4C3</div><div class=\"cell\" id=\"r4c4\">R4C4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r5c0\">R5C0</div><div class=\"cell\" id=\"r5c1\">R5C1</div><div class=\"cell\" id=\"r5c2\">R5C2</div><div class=\"cell\" id=\"r5c3\">R5C3</div><div class=\"cell\" id=\"r5c4\">R5C4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r6c0\">R6C0</div><div class=\"cell\" id=\"r6c1\">R6C1</div><div class=\"cell\" id=\"r6c2\">R6C2</div><div class=\"cell\" id=\"r6c3\">R6C3</div><div class=\"cell\" id=\"r6c4\">R6C4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r7c0\">R7C0</div><div class=\"cell\" id=\"r7c1\">R7C1</div><div class=\"cell\" id=\"r7c2\">R7C2</div><div class=\"cell\" id=\"r7c3\">R7C3</div><div class=\"cell\" id=\"r7c4\">R7C4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r8c0\">R8C0</div><div class=\"cell\" id=\"r8c1\">R8C1</div><div class=\"cell\" id=\"r8c2\">R8C2</div><div class=\"cell\" id=\"r8c3\">R8C3</div><div class=\"cell\" id=\"r8c4\">R8C4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r9c0\">R9C0</div><div class=\"cell\" id=\"r9c1\">R9C1</div><div class=\"cell\" id=\"r9c2\">R9C2</div><div class=\"cell\" id=\"r9c3\">R9C3</div><div class=\"cell\" id=\"r9c4\">R9C4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r10c0\">R10C0</div><div class=\"cell\" id=\"r10c1\">R10C1</div><div class=\"cell\" id=\"r10c2\">R10C2</div><div class=\"cell\" id=\"r10c3\">R10C3</div><div class=\"cell\" id=\"r10c4\">R10C4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r11c0\">R11C0</div><div class=\"cell\" id=\"r11c1\">R11C1</div><div class=\"cell\" id=\"r11c2\">R11C2</div><div class=\"cell\" id=\"r11c3\">R11C3</div><div class=\"cell\" id=\"r11c4\">R11C4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r12c0\">R12C0</div><div class=\"cell\" id=\"r12c1\">R12C1</div><div class=\"cell\" id=\"r12c2\">R12C2</div><div class=\"cell\" id=\"r12c3\">R12C3</div><div class=\"cell\" id=\"r12c4\">R12C4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r13c0\">R13C0</div><div class=\"cell\" id=\"r13c1\">R13C1</div><div class=\"cell\" id=\"r13c2\">R13C2</div><div class=\"cell\" id=\"r13c3\">R13C3</div><div class=\"cell\" id=\"r13c4\">R13C4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r14c0\">R14C0</div><div class=\"cell\" id=\"r14c1\">R14C1</div><div class=\"cell\" id=\"r14c2\">R14C2</div><div class=\"cell\" id=\"r14c3\">R14C3</div><div class=\"cell\" id=\"r14c4\">R14C4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r15c0\">R15C0</div><div class=\"cell\" id=\"r15c1\">R15C1</div><div class=\"cell\" id=\"r15c2\">R15C2</div><div class=\"cell\" id=\"r15c3\">R15C3</div><div class=\"cell\" id=\"r15c4\">R15C4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r16c0\">R16C0</div><div class=\"cell\" id=\"r16c1\">R16C1</div><div class=\"cell\" id=\"r16c2\">R16C2</div><div class=\"cell\" id=\"r16c3\">R16C3</div><div class=\"cell\" id=\"r16c4\">R16C4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r17c0\">R17C0</div><div class=\"cell\" id=\"r17c1\">R17C1</div><div class=\"cell\" id=\"r17c2\">R17C2</div><div class=\"cell\" id=\"r17c3\">R17C3</div><div class=\"cell\" id=\"r17c4\">R17C4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r18c0\">R18C0</div><div class=\"cell\" id=\"r18c1\">R18C1</div><div class=\"cell\" id=\"r18c2\">R18C2</div><div class=\"cell\" id=\"r18c3\">R18C3</div><div class=\"cell\" id=\"r18c4\">R18C4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r19c0\">R19C0</div><div class=\"cell\" id=\"r19c1\">R19C1</div><div class=\"cell\" id=\"r19c2\">R19C2</div><div class=\"cell\" id=\"r19c3\">R19C3</div><div class=\"cell\" id=\"r19c4\">R19C4</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#table { width: 400px; height: 300px; background: white; }",
+        ".row { display: flex; flex-direction: row; height: 14px; }",
+        ".cell { width: 70px; height: 14px; font-size: 10px; font-family: \"Azul Mock Mono\"; background-color: #cde; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#r3c2",
+      "button": "right"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#r0c0",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

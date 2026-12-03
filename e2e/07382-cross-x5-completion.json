@@ -1,0 +1,149 @@
+{
+  "_source_hash": "64eab5d1fb79b743",
+  "_source": "[cross/X5] run a text-selection drag across the node to completion and assert invariant X5: the selection anchor's node exists for the whole drag, or the selection is cleared outright",
+  "name": "selection_drag_anchor_exists_x5_text_block_64eab5d1",
+  "description": "Run a text-selection drag across the text node to completion and assert cross-manager invariant X5: the selection anchor's node exists for the whole drag, or the selection is cleared outright. [known failure 2026-12-03: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected drag_active -> selection_grew, got missing [drag_active]; observ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"para\" class=\"txt\">The quick brown fox jumps over the lazy dog</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".txt { font-family: \"Azul Mock Mono\"; font-size: 16px; width: 380px; height: 40px; margin: 10px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#para"
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 30,
+      "button": "left"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "selection",
+        "hover",
+        "focus",
+        "text_edit"
+      ],
+      "cross": [
+        "X5"
+      ]
+    },
+    {
+      "op": "mouse_move",
+      "x": 80,
+      "y": 30
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "selection",
+        "hover",
+        "focus",
+        "text_edit"
+      ],
+      "cross": [
+        "X5"
+      ]
+    },
+    {
+      "op": "mouse_move",
+      "x": 160,
+      "y": 30
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "selection",
+        "hover",
+        "focus",
+        "text_edit"
+      ],
+      "cross": [
+        "X5"
+      ]
+    },
+    {
+      "op": "mouse_move",
+      "x": 260,
+      "y": 30
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "selection",
+        "hover",
+        "focus",
+        "text_edit"
+      ],
+      "cross": [
+        "X5"
+      ]
+    },
+    {
+      "op": "mouse_up",
+      "x": 260,
+      "y": 30,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X5"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "drag_active",
+        "selection_grew"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

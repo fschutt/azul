@@ -1,0 +1,96 @@
+{
+  "_source_hash": "0bfaa0e3a2175f41",
+  "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then click into a text node to give it focus and select the whole paragraph with ctrl+a, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_focus_blink_select_all_fixpoint_contenteditable_0bfaa0e3",
+  "description": "Focus a contenteditable node and blink the caret, click into a paragraph to focus it and select all with ctrl+a, then assert focus_set, editing_active and selection_grew were entered in that order and everything settled. [known failure 2026-12-03: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected focus_set -> editing_active -> selection_grew, got missing [sele]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" contenteditable=\"true\">Editable first line</div>",
+        "  <p id=\"para\" contenteditable=\"true\">The quick brown fox jumps over the lazy dog. Second sentence of the paragraph.</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#editor { width: 300px; height: 40px; background: #eef; }",
+        "#para { width: 300px; height: 80px; background: #efe; margin-top: 20px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "focus_set",
+        "editing_active",
+        "selection_grew"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

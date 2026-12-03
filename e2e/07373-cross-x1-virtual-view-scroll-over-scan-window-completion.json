@@ -1,0 +1,102 @@
+{
+  "_source_hash": "8960e805635e5b1e",
+  "_source": "[cross/X1] run a virtual-view scroll that has the node in its over-scan window to completion and assert invariant X1: scroll_into_view and ScrollManager agree on which container scrolled and by how much",
+  "name": "scroll_into_view_agrees_with_scroll_manager_virtual_view_overscan_8960e805",
+  "description": "Scroll a virtual view within its over-scan window to completion, then scroll_into_view the view inside its outer scroller and assert invariant X1 (scroll_into_view and ScrollManager agree on the container and the amount scrolled). [known failure 2026-12-03: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X1: after scroll_into_view, target (0, 4]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "<div id=\"spacer\"></div>",
+        "<div id=\"list\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#spacer { width: 300px; height: 500px; background: green; flex-shrink: 0; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: blue; flex-shrink: 0; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-size: 14px; font-family: \"Azul Mock Mono\"; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list",
+      "delta_x": 0,
+      "delta_y": 120
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 120
+    },
+    {
+      "op": "get_virtual_view_states"
+    },
+    {
+      "op": "assert_response",
+      "contains": "was_invoked"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#list",
+      "block": "start",
+      "inline": "nearest",
+      "behavior": "auto"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll",
+        "virtual_view"
+      ],
+      "cross": [
+        "X1"
+      ],
+      "min_checked": 1
+    }
+  ],
+  "expect": "fail"
+}

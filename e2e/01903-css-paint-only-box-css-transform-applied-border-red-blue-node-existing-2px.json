@@ -1,0 +1,82 @@
+{
+  "_source_hash": "066455dcc6a03e32",
+  "_source": "[css/paint-only] mount a box with a CSS transform applied and change its border-color from red to blue on the node's existing 2px border via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "border_color_override_pixel_identity_transformed_box_066455dc",
+  "description": "Mount a transformed box with a 2px red border, override its border-color to blue via set_node_css_override, and assert the damage-driven render is pixel-identical to a full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 120px; height: 80px; margin: 60px; background: yellow; border: 2px solid red; transform: rotate(10deg); }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "border-top-color",
+      "value": "blue"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "border-right-color",
+      "value": "blue"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "border-bottom-color",
+      "value": "blue"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "border-left-color",
+      "value": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

@@ -1,0 +1,161 @@
+{
+  "_source_hash": "3c0a3a8a4f639fa6",
+  "_source": "[resize/roundtrip] window starts at 500x600 with a scroll container of 40 rows nested inside another scroll container of 40 rows, snapshot the frame, resize to 800x900 (grow both axes), let it settle, then resize back to 500x600 and assert the frame is pixel-identical to that first snapshot — a resize that loses, clips or corrupts content shows up as a diff at the ORIGINAL size, which is the only size at which a pixel comparison across a resize means anything",
+  "name": "resize_roundtrip_pixel_identical_nested_scrollers_3c0a3a8a",
+  "description": "Start at 500x600 with a 40-row scroll container nested in another 40-row scroll container, snapshot, grow to 800x900, settle, resize back to 500x600 and assert the frame is pixel-identical to the first snapshot.",
+  "setup": {
+    "window_width": 500,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"orow\">O1</div>",
+        "<div class=\"orow\">O2</div>",
+        "<div class=\"orow\">O3</div>",
+        "<div class=\"orow\">O4</div>",
+        "<div class=\"orow\">O5</div>",
+        "<div class=\"orow\">O6</div>",
+        "<div class=\"orow\">O7</div>",
+        "<div class=\"orow\">O8</div>",
+        "<div class=\"orow\">O9</div>",
+        "<div class=\"orow\">O10</div>",
+        "<div class=\"orow\">O11</div>",
+        "<div class=\"orow\">O12</div>",
+        "<div class=\"orow\">O13</div>",
+        "<div class=\"orow\">O14</div>",
+        "<div class=\"orow\">O15</div>",
+        "<div class=\"orow\">O16</div>",
+        "<div class=\"orow\">O17</div>",
+        "<div class=\"orow\">O18</div>",
+        "<div class=\"orow\">O19</div>",
+        "<div class=\"orow\">O20</div>",
+        "<div id=\"inner\">",
+        "<div class=\"irow\">I1</div>",
+        "<div class=\"irow\">I2</div>",
+        "<div class=\"irow\">I3</div>",
+        "<div class=\"irow\">I4</div>",
+        "<div class=\"irow\">I5</div>",
+        "<div class=\"irow\">I6</div>",
+        "<div class=\"irow\">I7</div>",
+        "<div class=\"irow\">I8</div>",
+        "<div class=\"irow\">I9</div>",
+        "<div class=\"irow\">I10</div>",
+        "<div class=\"irow\">I11</div>",
+        "<div class=\"irow\">I12</div>",
+        "<div class=\"irow\">I13</div>",
+        "<div class=\"irow\">I14</div>",
+        "<div class=\"irow\">I15</div>",
+        "<div class=\"irow\">I16</div>",
+        "<div class=\"irow\">I17</div>",
+        "<div class=\"irow\">I18</div>",
+        "<div class=\"irow\">I19</div>",
+        "<div class=\"irow\">I20</div>",
+        "<div class=\"irow\">I21</div>",
+        "<div class=\"irow\">I22</div>",
+        "<div class=\"irow\">I23</div>",
+        "<div class=\"irow\">I24</div>",
+        "<div class=\"irow\">I25</div>",
+        "<div class=\"irow\">I26</div>",
+        "<div class=\"irow\">I27</div>",
+        "<div class=\"irow\">I28</div>",
+        "<div class=\"irow\">I29</div>",
+        "<div class=\"irow\">I30</div>",
+        "<div class=\"irow\">I31</div>",
+        "<div class=\"irow\">I32</div>",
+        "<div class=\"irow\">I33</div>",
+        "<div class=\"irow\">I34</div>",
+        "<div class=\"irow\">I35</div>",
+        "<div class=\"irow\">I36</div>",
+        "<div class=\"irow\">I37</div>",
+        "<div class=\"irow\">I38</div>",
+        "<div class=\"irow\">I39</div>",
+        "<div class=\"irow\">I40</div>",
+        "</div>",
+        "<div class=\"orow\">O21</div>",
+        "<div class=\"orow\">O22</div>",
+        "<div class=\"orow\">O23</div>",
+        "<div class=\"orow\">O24</div>",
+        "<div class=\"orow\">O25</div>",
+        "<div class=\"orow\">O26</div>",
+        "<div class=\"orow\">O27</div>",
+        "<div class=\"orow\">O28</div>",
+        "<div class=\"orow\">O29</div>",
+        "<div class=\"orow\">O30</div>",
+        "<div class=\"orow\">O31</div>",
+        "<div class=\"orow\">O32</div>",
+        "<div class=\"orow\">O33</div>",
+        "<div class=\"orow\">O34</div>",
+        "<div class=\"orow\">O35</div>",
+        "<div class=\"orow\">O36</div>",
+        "<div class=\"orow\">O37</div>",
+        "<div class=\"orow\">O38</div>",
+        "<div class=\"orow\">O39</div>",
+        "<div class=\"orow\">O40</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#outer { width: 480px; height: 580px; overflow: auto; background: #dde; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#inner { width: 400px; height: 200px; overflow: auto; background: #ded; }",
+        ".orow { height: 24px; width: 440px; background: #aac; color: black; }",
+        ".irow { height: 20px; width: 360px; background: #aca; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "orig"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 2,
+      "step_ms": 16,
+      "vs": "orig",
+      "threshold": 0
+    }
+  ]
+}

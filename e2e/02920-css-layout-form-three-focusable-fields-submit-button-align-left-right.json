@@ -1,0 +1,72 @@
+{
+  "_source_hash": "c4cd632b0f21755b",
+  "_source": "[css/layout] mount a form with three focusable fields and a submit button and change its text-align from left to right via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "text_align_override_repaints_soundly_form_fields_c4cd632b",
+  "description": "Mount a form with three focusable fields and a submit button, switch its text-align from left to right via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<form id=\"f\">",
+        "  <div class=\"field\" id=\"f1\" tabindex=\"0\">Name</div>",
+        "  <div class=\"field\" id=\"f2\" tabindex=\"0\">Email</div>",
+        "  <div class=\"field\" id=\"f3\" tabindex=\"0\">Phone</div>",
+        "  <button id=\"submit\" tabindex=\"0\">Send</button>",
+        "</form>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#f { display: block; width: 360px; padding: 10px; text-align: left; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; background: #dddddd; }",
+        ".field { display: block; width: 340px; height: 30px; margin-bottom: 8px; background: #ffffff; }",
+        "#submit { display: block; width: 340px; height: 30px; background: #ffffff; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#f"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#f",
+      "property": "text-align",
+      "value": "right"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

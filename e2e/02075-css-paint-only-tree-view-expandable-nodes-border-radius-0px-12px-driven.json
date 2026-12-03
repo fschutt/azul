@@ -1,0 +1,87 @@
+{
+  "_source_hash": "35dbab1fb5e6d644",
+  "_source": "[css/paint-only] mount a tree view with expandable nodes and change its border-radius from 0px to 12px via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "border_radius_override_damage_pixel_identical_tree_view_35dbab1f",
+  "description": "Mount a tree view with expandable nodes, change its border-radius from 0px to 12px via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tree\">",
+        "    <div class=\"node\" id=\"n1\">",
+        "      <div class=\"label\" id=\"l1\">Root</div>",
+        "      <div class=\"children\" id=\"c1\">",
+        "        <div class=\"node\" id=\"n2\">",
+        "          <div class=\"label\" id=\"l2\">Folder A</div>",
+        "          <div class=\"children\" id=\"c2\">",
+        "            <div class=\"leaf\" id=\"f1\">file1</div>",
+        "            <div class=\"leaf\" id=\"f2\">file2</div>",
+        "          </div>",
+        "        </div>",
+        "        <div class=\"node\" id=\"n3\">",
+        "          <div class=\"label\" id=\"l3\">Folder B</div>",
+        "          <div class=\"children\" id=\"c3\">",
+        "            <div class=\"leaf\" id=\"f3\">file3</div>",
+        "          </div>",
+        "        </div>",
+        "      </div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tree { width: 240px; height: 200px; background: #3366cc; border: 4px solid #cc3333; border-radius: 0px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }",
+        ".node { background: #2a9d5c; margin: 4px; padding: 4px; }",
+        ".children { margin-left: 16px; }",
+        ".label { height: 20px; background: #224488; }",
+        ".leaf { height: 18px; background: #aa7722; margin-top: 2px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tree",
+      "property": "border-radius",
+      "value": "12px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

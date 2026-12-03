@@ -1,0 +1,94 @@
+{
+  "_source_hash": "07b72d14f8caf6e7",
+  "_source": "[css/paint-only] mount a form with three focusable fields and a submit button and change its border-color from red to blue on the node's existing 2px border via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "border_color_override_damages_then_settles_form_07b72d14",
+  "description": "Mount a form with three focusable fields and a submit button, change the form's border-color from red to blue on its existing 2px border via set_node_css_override, assert it first produces non-empty damage and the window then settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" type=\"text\" tabindex=\"0\" />",
+        "  <input id=\"f2\" type=\"text\" tabindex=\"0\" />",
+        "  <input id=\"f3\" type=\"text\" tabindex=\"0\" />",
+        "  <button id=\"submit\" type=\"submit\" tabindex=\"0\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#form { display: flex; flex-direction: column; width: 300px; height: 200px; margin: 20px; background: white; border: 2px solid red; font-family: \"Azul Mock Mono\"; }",
+        "input { width: 150px; height: 24px; margin: 4px; }",
+        "button { width: 80px; height: 28px; margin: 4px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "border-color",
+      "value": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

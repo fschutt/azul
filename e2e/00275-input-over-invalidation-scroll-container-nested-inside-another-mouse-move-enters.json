@@ -1,0 +1,108 @@
+{
+  "_source_hash": "946cfa2f515d6a86",
+  "_source": "[input/over-invalidation] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and deliver a mouse_move that enters the node to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "mouse_move_no_over_invalidation_nested_scroll_containers_946cfa2f",
+  "description": "Mouse-move into a scroll container nested in another scroll container (40 rows each) changes nothing renderable, so it must cause no damage, no pixel change, at most one event pass, no DOM regeneration and no layout pass; recolouring the node afterwards is the positive control that does damage and change pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"r\">I1</div><div class=\"r\">I2</div><div class=\"r\">I3</div><div class=\"r\">I4</div><div class=\"r\">I5</div>",
+        "<div class=\"r\">I6</div><div class=\"r\">I7</div><div class=\"r\">I8</div><div class=\"r\">I9</div><div class=\"r\">I10</div>",
+        "<div class=\"r\">I11</div><div class=\"r\">I12</div><div class=\"r\">I13</div><div class=\"r\">I14</div><div class=\"r\">I15</div>",
+        "<div class=\"r\">I16</div><div class=\"r\">I17</div><div class=\"r\">I18</div><div class=\"r\">I19</div><div class=\"r\">I20</div>",
+        "<div class=\"r\">I21</div><div class=\"r\">I22</div><div class=\"r\">I23</div><div class=\"r\">I24</div><div class=\"r\">I25</div>",
+        "<div class=\"r\">I26</div><div class=\"r\">I27</div><div class=\"r\">I28</div><div class=\"r\">I29</div><div class=\"r\">I30</div>",
+        "<div class=\"r\">I31</div><div class=\"r\">I32</div><div class=\"r\">I33</div><div class=\"r\">I34</div><div class=\"r\">I35</div>",
+        "<div class=\"r\">I36</div><div class=\"r\">I37</div><div class=\"r\">I38</div><div class=\"r\">I39</div><div class=\"r\">I40</div>",
+        "</div>",
+        "<div class=\"r\">O1</div><div class=\"r\">O2</div><div class=\"r\">O3</div><div class=\"r\">O4</div><div class=\"r\">O5</div>",
+        "<div class=\"r\">O6</div><div class=\"r\">O7</div><div class=\"r\">O8</div><div class=\"r\">O9</div><div class=\"r\">O10</div>",
+        "<div class=\"r\">O11</div><div class=\"r\">O12</div><div class=\"r\">O13</div><div class=\"r\">O14</div><div class=\"r\">O15</div>",
+        "<div class=\"r\">O16</div><div class=\"r\">O17</div><div class=\"r\">O18</div><div class=\"r\">O19</div><div class=\"r\">O20</div>",
+        "<div class=\"r\">O21</div><div class=\"r\">O22</div><div class=\"r\">O23</div><div class=\"r\">O24</div><div class=\"r\">O25</div>",
+        "<div class=\"r\">O26</div><div class=\"r\">O27</div><div class=\"r\">O28</div><div class=\"r\">O29</div><div class=\"r\">O30</div>",
+        "<div class=\"r\">O31</div><div class=\"r\">O32</div><div class=\"r\">O33</div><div class=\"r\">O34</div><div class=\"r\">O35</div>",
+        "<div class=\"r\">O36</div><div class=\"r\">O37</div><div class=\"r\">O38</div><div class=\"r\">O39</div><div class=\"r\">O40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 380px; height: 280px; overflow: auto; background: white; }",
+        "#inner { width: 300px; height: 120px; overflow: auto; background: lightblue; }",
+        ".r { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 12px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#inner"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "max_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

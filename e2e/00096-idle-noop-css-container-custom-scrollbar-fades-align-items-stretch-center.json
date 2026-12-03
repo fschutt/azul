@@ -1,0 +1,176 @@
+{
+  "_source_hash": "a7522992306ef50d",
+  "_source": "[idle/noop-css] mount a container of 40 rows with a custom scrollbar that fades out then apply a set_node_css_override that re-sets align-items to stretch, the exact value its own stylesheet already declares, assert the engine recognises the no-op: ZERO layout passes, the accumulated paint damage stays kind \"none\" and the frame is pixel-identical to the snapshot taken before the override; then override align-items to center in the same timeline as a POSITIVE CONTROL and assert THAT does spend a layout pass and does produce damage",
+  "name": "noop_align_items_zero_layout_damage_scrollbar_fade_column_40_rows_a7522992",
+  "description": "Mount a 40-row scrollable flex column with a fading custom scrollbar, re-set align-items to stretch (its stylesheet value) and assert zero layout passes, no paint damage and an identical frame; then override align-items to center as a positive control that spends a layout pass and produces damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row\" id=\"row-1\">Row 1</div>",
+        "<div class=\"row\" id=\"row-2\">Row 2</div>",
+        "<div class=\"row\" id=\"row-3\">Row 3</div>",
+        "<div class=\"row\" id=\"row-4\">Row 4</div>",
+        "<div class=\"row\" id=\"row-5\">Row 5</div>",
+        "<div class=\"row\" id=\"row-6\">Row 6</div>",
+        "<div class=\"row\" id=\"row-7\">Row 7</div>",
+        "<div class=\"row\" id=\"row-8\">Row 8</div>",
+        "<div class=\"row\" id=\"row-9\">Row 9</div>",
+        "<div class=\"row\" id=\"row-10\">Row 10</div>",
+        "<div class=\"row\" id=\"row-11\">Row 11</div>",
+        "<div class=\"row\" id=\"row-12\">Row 12</div>",
+        "<div class=\"row\" id=\"row-13\">Row 13</div>",
+        "<div class=\"row\" id=\"row-14\">Row 14</div>",
+        "<div class=\"row\" id=\"row-15\">Row 15</div>",
+        "<div class=\"row\" id=\"row-16\">Row 16</div>",
+        "<div class=\"row\" id=\"row-17\">Row 17</div>",
+        "<div class=\"row\" id=\"row-18\">Row 18</div>",
+        "<div class=\"row\" id=\"row-19\">Row 19</div>",
+        "<div class=\"row\" id=\"row-20\">Row 20</div>",
+        "<div class=\"row\" id=\"row-21\">Row 21</div>",
+        "<div class=\"row\" id=\"row-22\">Row 22</div>",
+        "<div class=\"row\" id=\"row-23\">Row 23</div>",
+        "<div class=\"row\" id=\"row-24\">Row 24</div>",
+        "<div class=\"row\" id=\"row-25\">Row 25</div>",
+        "<div class=\"row\" id=\"row-26\">Row 26</div>",
+        "<div class=\"row\" id=\"row-27\">Row 27</div>",
+        "<div class=\"row\" id=\"row-28\">Row 28</div>",
+        "<div class=\"row\" id=\"row-29\">Row 29</div>",
+        "<div class=\"row\" id=\"row-30\">Row 30</div>",
+        "<div class=\"row\" id=\"row-31\">Row 31</div>",
+        "<div class=\"row\" id=\"row-32\">Row 32</div>",
+        "<div class=\"row\" id=\"row-33\">Row 33</div>",
+        "<div class=\"row\" id=\"row-34\">Row 34</div>",
+        "<div class=\"row\" id=\"row-35\">Row 35</div>",
+        "<div class=\"row\" id=\"row-36\">Row 36</div>",
+        "<div class=\"row\" id=\"row-37\">Row 37</div>",
+        "<div class=\"row\" id=\"row-38\">Row 38</div>",
+        "<div class=\"row\" id=\"row-39\">Row 39</div>",
+        "<div class=\"row\" id=\"row-40\">Row 40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { display: flex; flex-direction: column; align-items: stretch; width: 300px; height: 200px; overflow: auto; background: white; -azul-scrollbar-fade-delay: 300ms; -azul-scrollbar-fade-duration: 200ms; }",
+        ".row { height: 30px; flex-shrink: 0; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 120
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "align-items",
+      "value": "stretch"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

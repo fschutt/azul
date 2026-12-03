@@ -1,0 +1,120 @@
+{
+  "_source_hash": "36c15bead80512cd",
+  "_source": "[cross/X10] run a hover held over the node to completion and assert invariant X10: no manager key refers to a node that no longer exists",
+  "name": "hover_invariant_x10_no_dangling_keys_flex_row_36c15bea",
+  "description": "Hold a hover over a node, delete the node, let things settle, and assert cross-manager invariant X10: no manager key refers to a node that no longer exists.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div class=\"box\" id=\"a\"></div>",
+        "<div class=\"box\" id=\"b\"></div>",
+        "<div class=\"box\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; }",
+        ".box:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "hover",
+        "focus",
+        "scroll",
+        "selection",
+        "gesture"
+      ],
+      "cross": [
+        "X10"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "delete_node",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#b"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X10"
+      ]
+    }
+  ]
+}

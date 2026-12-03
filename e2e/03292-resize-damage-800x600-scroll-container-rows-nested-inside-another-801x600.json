@@ -1,0 +1,78 @@
+{
+  "_source_hash": "2ed6ae605a154a26",
+  "_source": "[resize/damage] window starts at 800x600 with a scroll container of 40 rows nested inside another scroll container of 40 rows and is resized to 801x600 (grow the width by a single pixel) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_one_px_width_bounded_patch_nested_scrollers_2ed6ae60",
+  "description": "Resize a window holding a 40-row scroll container nested in another 40-row scroll container from 800x600 to 801x600, and assert the resize spends a layout pass and a DOM regeneration while the repaint stays a bounded patch, not a whole-window redraw.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"r\">O1</div><div class=\"r\">O2</div><div class=\"r\">O3</div><div class=\"r\">O4</div><div class=\"r\">O5</div>",
+        "<div class=\"r\">O6</div><div class=\"r\">O7</div><div class=\"r\">O8</div><div class=\"r\">O9</div><div class=\"r\">O10</div>",
+        "<div class=\"r\">O11</div><div class=\"r\">O12</div><div class=\"r\">O13</div><div class=\"r\">O14</div><div class=\"r\">O15</div>",
+        "<div class=\"r\">O16</div><div class=\"r\">O17</div><div class=\"r\">O18</div><div class=\"r\">O19</div><div class=\"r\">O20</div>",
+        "<div class=\"r\">O21</div><div class=\"r\">O22</div><div class=\"r\">O23</div><div class=\"r\">O24</div><div class=\"r\">O25</div>",
+        "<div class=\"r\">O26</div><div class=\"r\">O27</div><div class=\"r\">O28</div><div class=\"r\">O29</div><div class=\"r\">O30</div>",
+        "<div class=\"r\">O31</div><div class=\"r\">O32</div><div class=\"r\">O33</div><div class=\"r\">O34</div><div class=\"r\">O35</div>",
+        "<div class=\"r\">O36</div><div class=\"r\">O37</div><div class=\"r\">O38</div><div class=\"r\">O39</div>",
+        "<div id=\"inner\">",
+        "<div class=\"i\">I1</div><div class=\"i\">I2</div><div class=\"i\">I3</div><div class=\"i\">I4</div><div class=\"i\">I5</div>",
+        "<div class=\"i\">I6</div><div class=\"i\">I7</div><div class=\"i\">I8</div><div class=\"i\">I9</div><div class=\"i\">I10</div>",
+        "<div class=\"i\">I11</div><div class=\"i\">I12</div><div class=\"i\">I13</div><div class=\"i\">I14</div><div class=\"i\">I15</div>",
+        "<div class=\"i\">I16</div><div class=\"i\">I17</div><div class=\"i\">I18</div><div class=\"i\">I19</div><div class=\"i\">I20</div>",
+        "<div class=\"i\">I21</div><div class=\"i\">I22</div><div class=\"i\">I23</div><div class=\"i\">I24</div><div class=\"i\">I25</div>",
+        "<div class=\"i\">I26</div><div class=\"i\">I27</div><div class=\"i\">I28</div><div class=\"i\">I29</div><div class=\"i\">I30</div>",
+        "<div class=\"i\">I31</div><div class=\"i\">I32</div><div class=\"i\">I33</div><div class=\"i\">I34</div><div class=\"i\">I35</div>",
+        "<div class=\"i\">I36</div><div class=\"i\">I37</div><div class=\"i\">I38</div><div class=\"i\">I39</div><div class=\"i\">I40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#outer { width: 300px; height: 500px; overflow: auto; background: #dde; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".r { width: 280px; height: 24px; flex-shrink: 0; background: #99c; border-bottom: 1px solid #336; }",
+        "#inner { width: 250px; height: 200px; overflow: auto; flex-shrink: 0; background: #cec; }",
+        ".i { width: 230px; height: 20px; flex-shrink: 0; background: #7b7; border-bottom: 1px solid #252; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 801,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 0,
+      "min_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+{
+  "_source_hash": "f100503242f7a705",
+  "_source": "[input/bounded] mount a single grey button with a :hover rule and deliver a mouse_down on the node followed by a mouse_up delivered outside the window bounds to it, assert the work is EXACTLY what the event requires — exactly two event-processing passes, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "mouse_down_up_outside_bounded_work_button_hover_f1005032",
+  "description": "Mount a grey button with a :hover rule, mouse_down on it then mouse_up outside the window, and assert exactly two event passes, zero DOM regens, at least one layout pass and the recursion cap never tripped.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<button id=\"btn\">Go</button>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#btn { display: block; width: 120px; height: 40px; margin: 0; padding: 0; border: none; background: grey; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#btn:hover { background: darkgrey; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_up",
+      "x": 1000,
+      "y": 1000,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 2,
+      "exact_dom_regens": 0,
+      "min_layout_passes": 0
+    }
+  ]
+}

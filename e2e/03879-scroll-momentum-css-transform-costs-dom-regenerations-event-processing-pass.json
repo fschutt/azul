@@ -1,0 +1,86 @@
+{
+  "_source_hash": "f9d026a7fc2ddf18",
+  "_source": "[scroll/momentum] perform a wheel scroll with momentum on a scroll container inside a CSS transform, assert the scroll costs zero DOM regenerations, no event-processing pass at all, and at most one layout pass — moving an offset is not a reason to re-lay-out the tree",
+  "name": "wheel_momentum_scroll_no_regen_in_transform_container_f9d026a7",
+  "description": "Wheel-scroll with momentum a scroll container inside a CSS transform, then assert zero DOM regenerations, zero event-processing passes and at most one layout pass. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: wrong number of event-processing iterations (relayout_iterations): expected exactly 0, got 1]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"xf\">",
+        "  <div id=\"scroller\">",
+        "    <div id=\"tall\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#xf { width: 250px; height: 200px; transform: translate(10px, 10px); background: white; }",
+        "#scroller { width: 200px; height: 150px; overflow: auto; background: yellow; }",
+        "#tall { width: 180px; height: 600px; background: blue; flex-shrink: 0; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 120
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0,
+      "max_layout_passes": 1
+    }
+  ],
+  "expect": "fail"
+}

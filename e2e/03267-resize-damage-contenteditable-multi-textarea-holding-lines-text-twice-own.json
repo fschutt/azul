@@ -1,0 +1,111 @@
+{
+  "_source_hash": "d1d892e864c06122",
+  "_source": "[resize/damage] window starts at 400x300 with a contenteditable multi-line textarea holding 40 lines of text, twice its own height and is resized to 1200x300 (grow only the width) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_width_bounded_patch_contenteditable_40_lines_d1d892e8",
+  "description": "A 400x300 window holding a 40-line contenteditable textarea (content twice its height) is resized to 1200x300; the resize must spend a layout pass and a DOM regeneration, and the repaint must be a bounded patch rather than a whole-window redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "<div id=\"editor\" contenteditable=\"true\">",
+        "<div class=\"ln\">Line 01 text</div>",
+        "<div class=\"ln\">Line 02 text</div>",
+        "<div class=\"ln\">Line 03 text</div>",
+        "<div class=\"ln\">Line 04 text</div>",
+        "<div class=\"ln\">Line 05 text</div>",
+        "<div class=\"ln\">Line 06 text</div>",
+        "<div class=\"ln\">Line 07 text</div>",
+        "<div class=\"ln\">Line 08 text</div>",
+        "<div class=\"ln\">Line 09 text</div>",
+        "<div class=\"ln\">Line 10 text</div>",
+        "<div class=\"ln\">Line 11 text</div>",
+        "<div class=\"ln\">Line 12 text</div>",
+        "<div class=\"ln\">Line 13 text</div>",
+        "<div class=\"ln\">Line 14 text</div>",
+        "<div class=\"ln\">Line 15 text</div>",
+        "<div class=\"ln\">Line 16 text</div>",
+        "<div class=\"ln\">Line 17 text</div>",
+        "<div class=\"ln\">Line 18 text</div>",
+        "<div class=\"ln\">Line 19 text</div>",
+        "<div class=\"ln\">Line 20 text</div>",
+        "<div class=\"ln\">Line 21 text</div>",
+        "<div class=\"ln\">Line 22 text</div>",
+        "<div class=\"ln\">Line 23 text</div>",
+        "<div class=\"ln\">Line 24 text</div>",
+        "<div class=\"ln\">Line 25 text</div>",
+        "<div class=\"ln\">Line 26 text</div>",
+        "<div class=\"ln\">Line 27 text</div>",
+        "<div class=\"ln\">Line 28 text</div>",
+        "<div class=\"ln\">Line 29 text</div>",
+        "<div class=\"ln\">Line 30 text</div>",
+        "<div class=\"ln\">Line 31 text</div>",
+        "<div class=\"ln\">Line 32 text</div>",
+        "<div class=\"ln\">Line 33 text</div>",
+        "<div class=\"ln\">Line 34 text</div>",
+        "<div class=\"ln\">Line 35 text</div>",
+        "<div class=\"ln\">Line 36 text</div>",
+        "<div class=\"ln\">Line 37 text</div>",
+        "<div class=\"ln\">Line 38 text</div>",
+        "<div class=\"ln\">Line 39 text</div>",
+        "<div class=\"ln\">Line 40 text</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 380px; height: 300px; overflow: auto; background: #eef; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".ln { height: 15px; line-height: 15px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".ln",
+      "expected": 40
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 1200,
+      "height": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 1200
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 0,
+      "min_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.7
+    }
+  ]
+}

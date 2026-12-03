@@ -1,0 +1,69 @@
+{
+  "_source_hash": "1675883891b48ffb",
+  "_source": "[manager/hover] exercise the hover manager by moving the mouse over a node, then assert it holds exactly one key per live node and no key for a node the DOM does not contain, as assert_manager_invariants sweeps it",
+  "name": "hover_manager_invariants_after_mouse_move_16758838",
+  "description": "Move the mouse over a node, then assert the hover manager holds exactly one key per live node and no key for a node the DOM does not contain, as assert_manager_invariants sweeps it.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <div class=\"box\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; }",
+        ".box:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "before",
+      "changed": [
+        "hover"
+      ],
+      "min_populated": 1
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "hover"
+      ],
+      "min_checked": 1
+    }
+  ]
+}

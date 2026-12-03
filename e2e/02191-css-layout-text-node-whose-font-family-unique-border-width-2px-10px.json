@@ -1,0 +1,63 @@
+{
+  "_source_hash": "013adb0397e593ec",
+  "_source": "[css/layout] mount a text node whose font-family is unique to it and change its border-width from 2px to 10px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "border_width_change_repaints_sound_text_unique_font_013adb03",
+  "description": "Mount a text node with a unique font-family and a 2px solid border, change its border-width to 10px via set_node_css_override, and assert the change is repainted with damage covering every differing pixel and no stale region left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"label\">Unique text</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#label { font-family: UniqueFamilyBorderTest, \"Azul Mock Mono\"; font-size: 16px; width: 200px; height: 60px; background: yellow; border-width: 2px; border-style: solid; border-color: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#label",
+      "property": "border-width",
+      "value": "10px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

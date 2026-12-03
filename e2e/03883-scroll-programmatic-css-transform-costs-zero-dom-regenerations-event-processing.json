@@ -1,0 +1,92 @@
+{
+  "_source_hash": "489ef2364dba9904",
+  "_source": "[scroll/programmatic] perform a programmatic scroll_node_to on a scroll container inside a CSS transform, assert the scroll costs zero DOM regenerations, no event-processing pass at all, and at most one layout pass — moving an offset is not a reason to re-lay-out the tree",
+  "name": "scroll_node_to_transformed_container_work_bounded_489ef236",
+  "description": "Perform a programmatic scroll_node_to on a scroll container inside a CSS transform and assert zero DOM regenerations, zero event passes and at most one layout pass. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: wrong number of DOM regenerations: expected exactly 0, got 1]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"xf\">",
+        "    <div id=\"scroller\">",
+        "      <div class=\"row r1\"></div>",
+        "      <div class=\"row r2\"></div>",
+        "      <div class=\"row r3\"></div>",
+        "      <div class=\"row r4\"></div>",
+        "      <div class=\"row r5\"></div>",
+        "      <div class=\"row r6\"></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#xf { width: 200px; height: 150px; transform: translate(20px, 10px) scale(1.2); background: gray; }",
+        "#scroller { width: 200px; height: 150px; overflow: auto; background: yellow; }",
+        ".row { width: 180px; height: 60px; flex-shrink: 0; }",
+        ".r1 { background: red; }",
+        ".r2 { background: blue; }",
+        ".r3 { background: green; }",
+        ".r4 { background: orange; }",
+        ".r5 { background: purple; }",
+        ".r6 { background: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "scroll_node_to",
+      "selector": "#scroller",
+      "x": 0,
+      "y": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0,
+      "max_layout_passes": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

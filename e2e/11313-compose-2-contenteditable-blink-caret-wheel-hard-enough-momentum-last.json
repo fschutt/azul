@@ -1,0 +1,87 @@
+{
+  "_source_hash": "b0b83100a38c8e72",
+  "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then wheel-scroll the container hard enough that momentum keeps it moving, and assert after the last step every state machine is idle and the window reaches FrameDamage::None",
+  "name": "focus_caret_blink_then_wheel_momentum_idle_scroll_container_b0b83100",
+  "description": "Focus a contenteditable inside a scroll container and blink its caret, then wheel-scroll the container hard so momentum keeps it moving; after the last step every state machine is idle and the window reaches FrameDamage::None.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "<div id=\"editor\" contenteditable=\"true\">hello caret</div>",
+        "<div id=\"spacer\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#scroller { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#editor { width: 400px; height: 40px; background: #ddeeff; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#spacer { width: 400px; height: 1460px; background: #ffeedd; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wheel",
+      "x": 200,
+      "y": 150,
+      "delta_x": 0,
+      "delta_y": -5000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250,
+      "repeat": 12,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 1200,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

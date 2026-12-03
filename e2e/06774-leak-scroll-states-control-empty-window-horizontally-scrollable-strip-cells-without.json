@@ -1,0 +1,119 @@
+{
+  "_source_hash": "d5236a0f0e68a128",
+  "_source": "[leak/scroll_states-control] snapshot the resource counters on an empty window, then scroll to a non-zero offset in a horizontally scrollable strip of 40 cells and, WITHOUT unmounting it, assert the count of scroll manager states is STRICTLY GREATER than that snapshot — the positive control for the whole scroll_states family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "scroll_states_grow_after_scroll_h_strip_40_cells_d5236a0f",
+  "description": "Snapshot resources on an empty window, then scroll a 40-cell horizontal strip to a non-zero offset without unmounting and check the scroll manager now holds state (positive control for the scroll_states leak family).",
+  "pending": "no scroll_states counter in assert_resource_counts: the strict-greater-than comparison against the snapshot cannot be expressed; closest honest test proves the scroll happened and reads the scroll states",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<body></body>"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "empty"
+    },
+    {
+      "op": "get_scroll_states"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"strip\">",
+        "<div class=\"cell\">0</div>",
+        "<div class=\"cell\">1</div>",
+        "<div class=\"cell\">2</div>",
+        "<div class=\"cell\">3</div>",
+        "<div class=\"cell\">4</div>",
+        "<div class=\"cell\">5</div>",
+        "<div class=\"cell\">6</div>",
+        "<div class=\"cell\">7</div>",
+        "<div class=\"cell\">8</div>",
+        "<div class=\"cell\">9</div>",
+        "<div class=\"cell\">10</div>",
+        "<div class=\"cell\">11</div>",
+        "<div class=\"cell\">12</div>",
+        "<div class=\"cell\">13</div>",
+        "<div class=\"cell\">14</div>",
+        "<div class=\"cell\">15</div>",
+        "<div class=\"cell\">16</div>",
+        "<div class=\"cell\">17</div>",
+        "<div class=\"cell\">18</div>",
+        "<div class=\"cell\">19</div>",
+        "<div class=\"cell\">20</div>",
+        "<div class=\"cell\">21</div>",
+        "<div class=\"cell\">22</div>",
+        "<div class=\"cell\">23</div>",
+        "<div class=\"cell\">24</div>",
+        "<div class=\"cell\">25</div>",
+        "<div class=\"cell\">26</div>",
+        "<div class=\"cell\">27</div>",
+        "<div class=\"cell\">28</div>",
+        "<div class=\"cell\">29</div>",
+        "<div class=\"cell\">30</div>",
+        "<div class=\"cell\">31</div>",
+        "<div class=\"cell\">32</div>",
+        "<div class=\"cell\">33</div>",
+        "<div class=\"cell\">34</div>",
+        "<div class=\"cell\">35</div>",
+        "<div class=\"cell\">36</div>",
+        "<div class=\"cell\">37</div>",
+        "<div class=\"cell\">38</div>",
+        "<div class=\"cell\">39</div>",
+        "</div>"
+      ],
+      "css": [
+        "#strip { display: flex; flex-direction: row; width: 300px; height: 80px; overflow-x: scroll; overflow-y: hidden; background: white; }",
+        ".cell { width: 100px; height: 60px; flex-shrink: 0; background: blue; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_node_to",
+      "selector": "#strip",
+      "x": 200,
+      "y": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#strip",
+      "x": 200,
+      "tolerance": 1
+    },
+    {
+      "op": "get_scroll_states"
+    }
+  ]
+}

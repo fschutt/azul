@@ -1,0 +1,104 @@
+{
+  "_source_hash": "6fee2cd8a547557a",
+  "_source": "[idle/noop-class] mount an image node inside a flex row then call set_node_classes with exactly the class list AND the exact id the node already has, assert the engine recognises the no-op: ZERO layout passes, the accumulated paint damage stays kind \"none\" and no pixel differs from the pre-call snapshot; then set a class the stylesheet styles differently as a POSITIVE CONTROL and assert THAT does spend a layout pass and does produce damage",
+  "name": "set_node_classes_noop_zero_layout_image_flex_row_6fee2cd8",
+  "description": "Mount an image in a flex row, call set_node_classes with the class list and id the node already has and assert zero layout passes, no paint damage and no pixel change; then add a styled class as a positive control that spends a layout pass and produces damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"row\">",
+        "    <img id=\"pic\" class=\"pic\"/>",
+        "    <div id=\"side\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#row { display: flex; flex-direction: row; }",
+        ".pic { width: 60px; height: 40px; background-color: blue; flex-shrink: 0; }",
+        ".wide { width: 120px; background-color: red; }",
+        "#side { width: 50px; height: 40px; background-color: green; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#pic",
+      "classes": [
+        "pic"
+      ],
+      "id": "pic"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#pic",
+      "classes": [
+        "pic",
+        "wide"
+      ],
+      "id": "pic"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

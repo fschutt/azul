@@ -1,0 +1,65 @@
+{
+  "_source_hash": "082a1f4c65ec0139",
+  "_source": "[callback/bounded] call CallbackInfo::inspect_delete from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
+  "name": "inspect_delete_callback_bounded_editor_082a1f4c",
+  "description": "Call CallbackInfo::inspect_delete from a callback on a contenteditable node and assert the event pass still terminates within the relayout budget and never trips the recursion depth cap. [known failure 2026-12-03: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-a]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"editor\" contenteditable=\"true\">hello world</div>"
+      ],
+      "css": [
+        "#editor { width: 200px; height: 40px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "inspect_delete",
+      "target": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "inspect_delete"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 2,
+      "max_dom_regens": 1
+    }
+  ],
+  "expect": "fail"
+}

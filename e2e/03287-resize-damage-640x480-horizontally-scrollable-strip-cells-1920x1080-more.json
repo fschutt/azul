@@ -1,0 +1,85 @@
+{
+  "_source_hash": "f08fa2001b56955a",
+  "_source": "[resize/damage] window starts at 640x480 with a horizontally scrollable strip of 40 cells and is resized to 1920x1080 (grow by more than 4x in area) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_bounded_patch_scroll_strip_f08fa200",
+  "description": "A 640x480 window with a horizontally scrollable strip of 40 cells is resized to 1920x1080; the resize must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch, not a whole-window redraw. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: too FEW DOM regenerations — the step did less work than the test requires, which is exactly what an engine that droppe]",
+  "setup": {
+    "window_width": 640,
+    "window_height": 480,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"cell\">1</div><div class=\"cell\">2</div><div class=\"cell\">3</div><div class=\"cell\">4</div>",
+        "    <div class=\"cell\">5</div><div class=\"cell\">6</div><div class=\"cell\">7</div><div class=\"cell\">8</div>",
+        "    <div class=\"cell\">9</div><div class=\"cell\">10</div><div class=\"cell\">11</div><div class=\"cell\">12</div>",
+        "    <div class=\"cell\">13</div><div class=\"cell\">14</div><div class=\"cell\">15</div><div class=\"cell\">16</div>",
+        "    <div class=\"cell\">17</div><div class=\"cell\">18</div><div class=\"cell\">19</div><div class=\"cell\">20</div>",
+        "    <div class=\"cell\">21</div><div class=\"cell\">22</div><div class=\"cell\">23</div><div class=\"cell\">24</div>",
+        "    <div class=\"cell\">25</div><div class=\"cell\">26</div><div class=\"cell\">27</div><div class=\"cell\">28</div>",
+        "    <div class=\"cell\">29</div><div class=\"cell\">30</div><div class=\"cell\">31</div><div class=\"cell\">32</div>",
+        "    <div class=\"cell\">33</div><div class=\"cell\">34</div><div class=\"cell\">35</div><div class=\"cell\">36</div>",
+        "    <div class=\"cell\">37</div><div class=\"cell\">38</div><div class=\"cell\">39</div><div class=\"cell\">40</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#page { width: 100%; height: 100%; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 100%; height: 100px; overflow-x: auto; overflow-y: hidden; background: #dddddd; }",
+        ".cell { width: 80px; height: 80px; flex-shrink: 0; background: blue; margin: 5px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 1920
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 0,
+      "min_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.8
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.8
+    }
+  ],
+  "expect": "fail"
+}

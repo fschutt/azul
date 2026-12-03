@@ -1,0 +1,160 @@
+{
+  "_source_hash": "88c3b263bc4b886c",
+  "_source": "[leak/hover_histories-control] Sweep the pointer across a vertically scrollable list of 40 rows, snapshot the resource counters while it is still live, then unmount it and force 3 GC frames, and assert the count of hover hit-test histories is STRICTLY LESS than that snapshot — proving the RELEASE path runs at all, which \"returned to baseline\" cannot show",
+  "name": "unmount_releases_hover_history_resources_scroll_list_88c3b263",
+  "description": "Sweep the pointer over a scrollable 40-row list, snapshot the resource counters while it is live, unmount it and run 3 frames, then assert the counters are strictly below the live snapshot (the release path ran).",
+  "pending": "no resource counter for hover hit-test histories exists in assert_resource_counts: this asserts the release path through the font counter (the list's drawn font is released on unmount) as the closest honest stand-in",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "snapshot_resources",
+      "as": "base"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row\" id=\"r0\">Row 0</div>",
+        "<div class=\"row\" id=\"r1\">Row 1</div>",
+        "<div class=\"row\" id=\"r2\">Row 2</div>",
+        "<div class=\"row\" id=\"r3\">Row 3</div>",
+        "<div class=\"row\" id=\"r4\">Row 4</div>",
+        "<div class=\"row\" id=\"r5\">Row 5</div>",
+        "<div class=\"row\" id=\"r6\">Row 6</div>",
+        "<div class=\"row\" id=\"r7\">Row 7</div>",
+        "<div class=\"row\" id=\"r8\">Row 8</div>",
+        "<div class=\"row\" id=\"r9\">Row 9</div>",
+        "<div class=\"row\" id=\"r10\">Row 10</div>",
+        "<div class=\"row\" id=\"r11\">Row 11</div>",
+        "<div class=\"row\" id=\"r12\">Row 12</div>",
+        "<div class=\"row\" id=\"r13\">Row 13</div>",
+        "<div class=\"row\" id=\"r14\">Row 14</div>",
+        "<div class=\"row\" id=\"r15\">Row 15</div>",
+        "<div class=\"row\" id=\"r16\">Row 16</div>",
+        "<div class=\"row\" id=\"r17\">Row 17</div>",
+        "<div class=\"row\" id=\"r18\">Row 18</div>",
+        "<div class=\"row\" id=\"r19\">Row 19</div>",
+        "<div class=\"row\" id=\"r20\">Row 20</div>",
+        "<div class=\"row\" id=\"r21\">Row 21</div>",
+        "<div class=\"row\" id=\"r22\">Row 22</div>",
+        "<div class=\"row\" id=\"r23\">Row 23</div>",
+        "<div class=\"row\" id=\"r24\">Row 24</div>",
+        "<div class=\"row\" id=\"r25\">Row 25</div>",
+        "<div class=\"row\" id=\"r26\">Row 26</div>",
+        "<div class=\"row\" id=\"r27\">Row 27</div>",
+        "<div class=\"row\" id=\"r28\">Row 28</div>",
+        "<div class=\"row\" id=\"r29\">Row 29</div>",
+        "<div class=\"row\" id=\"r30\">Row 30</div>",
+        "<div class=\"row\" id=\"r31\">Row 31</div>",
+        "<div class=\"row\" id=\"r32\">Row 32</div>",
+        "<div class=\"row\" id=\"r33\">Row 33</div>",
+        "<div class=\"row\" id=\"r34\">Row 34</div>",
+        "<div class=\"row\" id=\"r35\">Row 35</div>",
+        "<div class=\"row\" id=\"r36\">Row 36</div>",
+        "<div class=\"row\" id=\"r37\">Row 37</div>",
+        "<div class=\"row\" id=\"r38\">Row 38</div>",
+        "<div class=\"row\" id=\"r39\">Row 39</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 400px; height: 300px; overflow-y: auto; background: white; }",
+        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #eeeeee; }",
+        ".row:hover { background: #99ccff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 15
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 75
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 135
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 195
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 255
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 105
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "live"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "base",
+      "fonts": "gt"
+    },
+    {
+      "op": "unmount"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "live",
+      "fonts": "lt"
+    }
+  ]
+}

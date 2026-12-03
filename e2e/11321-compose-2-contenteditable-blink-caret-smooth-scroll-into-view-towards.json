@@ -1,0 +1,122 @@
+{
+  "_source_hash": "2ce24e80784cfb78",
+  "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then start a smooth scroll_into_view towards an off-screen node, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_focus_blink_smooth_scroll_fixpoint_editable_scroller_2ce24e80",
+  "description": "Focus a contenteditable node and blink the caret, then start a smooth scroll_into_view towards an off-screen node, and assert every stage is entered in order and everything reaches a fixpoint. [known failure 2026-12-03: assert_composition: assert_composition: 2 of the expected stage(s) were never entered: expected focus_set -> editing_active -> scroll_started -> scroll_animatin]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "  <div id=\"spacer\"></div>",
+        "  <div id=\"target\">far away</div>",
+        "</div>"
+      ],
+      "css": [
+        "#scroller { width: 400px; height: 200px; overflow: auto; background: white; }",
+        "#editor { width: 300px; height: 60px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#spacer { width: 300px; height: 800px; background: #cccccc; }",
+        "#target { width: 300px; height: 40px; background: red; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "focus_set",
+        "editing_active",
+        "scroll_started",
+        "scroll_animating"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

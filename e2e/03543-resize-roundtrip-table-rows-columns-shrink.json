@@ -1,0 +1,128 @@
+{
+  "_source_hash": "413abeabafd18c64",
+  "_source": "[resize/roundtrip] window starts at 800x900 with a table with 20 rows and 5 columns, snapshot the frame, resize to 500x600 (shrink both axes), let it settle, then resize back to 800x900 and assert the frame is pixel-identical to that first snapshot — a resize that loses, clips or corrupts content shows up as a diff at the ORIGINAL size, which is the only size at which a pixel comparison across a resize means anything",
+  "name": "resize_roundtrip_pixel_identical_table_20x5_413abeab",
+  "description": "Window starts at 800x900 with a 20-row, 5-column table; snapshot, shrink to 500x600, settle, resize back to 800x900 and assert the frame is pixel-identical to the first snapshot.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 900,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<table id=\"grid\">",
+        "<tr class=\"row\"><td>r1c1</td><td>r1c2</td><td>r1c3</td><td>r1c4</td><td>r1c5</td></tr>",
+        "<tr class=\"row\"><td>r2c1</td><td>r2c2</td><td>r2c3</td><td>r2c4</td><td>r2c5</td></tr>",
+        "<tr class=\"row\"><td>r3c1</td><td>r3c2</td><td>r3c3</td><td>r3c4</td><td>r3c5</td></tr>",
+        "<tr class=\"row\"><td>r4c1</td><td>r4c2</td><td>r4c3</td><td>r4c4</td><td>r4c5</td></tr>",
+        "<tr class=\"row\"><td>r5c1</td><td>r5c2</td><td>r5c3</td><td>r5c4</td><td>r5c5</td></tr>",
+        "<tr class=\"row\"><td>r6c1</td><td>r6c2</td><td>r6c3</td><td>r6c4</td><td>r6c5</td></tr>",
+        "<tr class=\"row\"><td>r7c1</td><td>r7c2</td><td>r7c3</td><td>r7c4</td><td>r7c5</td></tr>",
+        "<tr class=\"row\"><td>r8c1</td><td>r8c2</td><td>r8c3</td><td>r8c4</td><td>r8c5</td></tr>",
+        "<tr class=\"row\"><td>r9c1</td><td>r9c2</td><td>r9c3</td><td>r9c4</td><td>r9c5</td></tr>",
+        "<tr class=\"row\"><td>r10c1</td><td>r10c2</td><td>r10c3</td><td>r10c4</td><td>r10c5</td></tr>",
+        "<tr class=\"row\"><td>r11c1</td><td>r11c2</td><td>r11c3</td><td>r11c4</td><td>r11c5</td></tr>",
+        "<tr class=\"row\"><td>r12c1</td><td>r12c2</td><td>r12c3</td><td>r12c4</td><td>r12c5</td></tr>",
+        "<tr class=\"row\"><td>r13c1</td><td>r13c2</td><td>r13c3</td><td>r13c4</td><td>r13c5</td></tr>",
+        "<tr class=\"row\"><td>r14c1</td><td>r14c2</td><td>r14c3</td><td>r14c4</td><td>r14c5</td></tr>",
+        "<tr class=\"row\"><td>r15c1</td><td>r15c2</td><td>r15c3</td><td>r15c4</td><td>r15c5</td></tr>",
+        "<tr class=\"row\"><td>r16c1</td><td>r16c2</td><td>r16c3</td><td>r16c4</td><td>r16c5</td></tr>",
+        "<tr class=\"row\"><td>r17c1</td><td>r17c2</td><td>r17c3</td><td>r17c4</td><td>r17c5</td></tr>",
+        "<tr class=\"row\"><td>r18c1</td><td>r18c2</td><td>r18c3</td><td>r18c4</td><td>r18c5</td></tr>",
+        "<tr class=\"row\"><td>r19c1</td><td>r19c2</td><td>r19c3</td><td>r19c4</td><td>r19c5</td></tr>",
+        "<tr class=\"row\"><td>r20c1</td><td>r20c2</td><td>r20c3</td><td>r20c4</td><td>r20c5</td></tr>",
+        "</table>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#grid { border-collapse: collapse; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }",
+        "td { width: 100px; height: 30px; background: #cde; border: 1px solid #345; padding: 0px; }",
+        "tr:nth-child(even) td { background: #edc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".row",
+      "expected": 20
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 500
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 600
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 800
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 900
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".row",
+      "expected": 20
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "before",
+      "threshold": 0
+    }
+  ]
+}

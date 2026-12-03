@@ -1,0 +1,98 @@
+{
+  "_source_hash": "7af197d3c8edf4f1",
+  "_source": "[input/liveness] mount a form with three focusable fields and a submit button and deliver a mouse_down without a matching mouse_up to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "mouse_down_without_up_repaints_patch_form_buttons_7af197d3",
+  "description": "Mount a form with three focusable fields and a submit button, deliver a mouse_down without a mouse_up on the button, and assert the damage is non-empty, the pixels changed, and the repaint is a rects patch that does not cover the whole window.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"form\">",
+        "  <div class=\"field\" id=\"f1\" tabindex=\"0\"></div>",
+        "  <div class=\"field\" id=\"f2\" tabindex=\"0\"></div>",
+        "  <div class=\"field\" id=\"f3\" tabindex=\"0\"></div>",
+        "  <div id=\"submit\" tabindex=\"0\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#form { position: relative; width: 400px; height: 300px; background: white; }",
+        ".field { position: absolute; left: 20px; width: 200px; height: 30px; background: #dddddd; }",
+        ".field:focus { background: #99ccff; }",
+        "#f1 { top: 20px; }",
+        "#f2 { top: 70px; }",
+        "#f3 { top: 120px; }",
+        "#submit { position: absolute; left: 20px; top: 200px; width: 100px; height: 40px; background: #888888; }",
+        "#submit:active { background: #ff0000; }",
+        "#submit:focus { background: #0000ff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#submit"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_down",
+      "x": 70,
+      "y": 220,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

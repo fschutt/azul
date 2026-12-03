@@ -1,0 +1,150 @@
+{
+  "_source_hash": "69e1e2bd5462f7be",
+  "_source": "[manager/media_player] exercise the media_player manager by calling media_play, media_seek and media_pause on a <video> node, then assert it does not latch a permanently-dirty flag",
+  "name": "media_play_seek_pause_no_latched_dirty_video_69e1e2bd",
+  "description": "Call media_play, media_seek and media_pause on a <video> node, then assert the media_player manager does not latch a permanently-dirty flag.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <video id=\"vid\" class=\"vid\"></video>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".vid { width: 200px; height: 100px; background: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "media_set_duration",
+      "node": "#vid",
+      "duration_s": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "media_play",
+      "node": "#vid"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "media_seek",
+      "node": "#vid",
+      "position_s": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "media_pause",
+      "node": "#vid"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "is_media_playing",
+      "node": "#vid"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "get_media_position",
+      "node": "#vid"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 10
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16,
+      "vs": "after"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "media_player"
+      ]
+    }
+  ]
+}

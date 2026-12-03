@@ -1,0 +1,180 @@
+{
+  "_source_hash": "95bbabd9b750715f",
+  "_source": "[compose/2] in one timeline, scroll a virtual-view list past its over-scan window, then switch a tab so a whole subtree is replaced, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "scroll_then_tab_switch_patches_only_virtual_view_list_95bbabd9",
+  "description": "Scroll a virtual-view list far past its over-scan window, then switch a tab so a whole panel subtree is replaced, and assert each repaint is an incremental patch and never a full redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tabs\"><div class=\"tab\" id=\"tabA\"></div><div class=\"tab tabB\" id=\"tabB\"></div></div>",
+        "  <div class=\"panel\" id=\"panelA\"><div class=\"list\"></div></div>",
+        "  <div class=\"panel off\" id=\"panelB\"><div class=\"kid k1\"></div><div class=\"kid k2\"></div><div class=\"kid k3\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; width: 400px; }",
+        "#tabs .tab { width: 60px; height: 30px; background: green; }",
+        "#tabs .tabB { background: orange; }",
+        ".panel { width: 300px; height: 150px; background: #dddddd; }",
+        ".off { display: none; }",
+        ".list { width: 300px; height: 150px; overflow: auto; }",
+        ".kid { width: 80px; height: 40px; flex-shrink: 0; }",
+        ".k1 { background: red; }",
+        ".k2 { background: blue; }",
+        ".k3 { background: purple; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-size: 14px; font-family: \"Azul Mock Mono\"; background: #88aaff; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_scroll"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": ".list",
+      "delta_x": 0,
+      "delta_y": 3000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": ".list",
+      "y": 3000,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_scroll",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before_scroll",
+      "forbid_full": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_tab"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelA",
+      "classes": [
+        "panel",
+        "off"
+      ],
+      "id": "panelA"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelB",
+      "classes": [
+        "panel"
+      ],
+      "id": "panelB"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_tab",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before_tab",
+      "forbid_full": true
+    }
+  ]
+}

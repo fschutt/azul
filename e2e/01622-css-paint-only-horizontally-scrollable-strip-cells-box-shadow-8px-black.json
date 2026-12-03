@@ -1,0 +1,77 @@
+{
+  "_source_hash": "90f74eebdfb5c637",
+  "_source": "[css/paint-only] mount a horizontally scrollable strip of 40 cells and change its box-shadow from none to 0 0 8px black via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "box_shadow_override_paint_only_scroll_strip_90f74eeb",
+  "description": "Mount a horizontally scrollable strip of 40 cells, change its box-shadow from none to 0 0 8px black via set_node_css_override, and assert pixels change, damage is a bounded patch, and zero layout passes are spent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"cell\">0</div><div class=\"cell\">1</div><div class=\"cell\">2</div><div class=\"cell\">3</div><div class=\"cell\">4</div>",
+        "    <div class=\"cell\">5</div><div class=\"cell\">6</div><div class=\"cell\">7</div><div class=\"cell\">8</div><div class=\"cell\">9</div>",
+        "    <div class=\"cell\">10</div><div class=\"cell\">11</div><div class=\"cell\">12</div><div class=\"cell\">13</div><div class=\"cell\">14</div>",
+        "    <div class=\"cell\">15</div><div class=\"cell\">16</div><div class=\"cell\">17</div><div class=\"cell\">18</div><div class=\"cell\">19</div>",
+        "    <div class=\"cell\">20</div><div class=\"cell\">21</div><div class=\"cell\">22</div><div class=\"cell\">23</div><div class=\"cell\">24</div>",
+        "    <div class=\"cell\">25</div><div class=\"cell\">26</div><div class=\"cell\">27</div><div class=\"cell\">28</div><div class=\"cell\">29</div>",
+        "    <div class=\"cell\">30</div><div class=\"cell\">31</div><div class=\"cell\">32</div><div class=\"cell\">33</div><div class=\"cell\">34</div>",
+        "    <div class=\"cell\">35</div><div class=\"cell\">36</div><div class=\"cell\">37</div><div class=\"cell\">38</div><div class=\"cell\">39</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#strip { position: relative; top: 60px; left: 60px; width: 280px; height: 80px; display: flex; flex-direction: row; overflow-x: auto; overflow-y: hidden; background: #dddddd; box-shadow: none; }",
+        ".cell { width: 60px; height: 60px; flex-shrink: 0; background: #3366cc; margin: 5px; font-family: \"Azul Mock Mono\"; font-size: 12px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "box-shadow",
+      "value": "0 0 8px black"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

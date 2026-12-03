@@ -1,0 +1,107 @@
+{
+  "_source_hash": "df419c23013408ee",
+  "_source": "[css/none] mount a table with 20 rows and 5 columns and change its cursor from default to pointer via set_node_css_override, assert ZERO layout passes are spent and the frame is pixel-identical to the snapshot before the override, then override the node's width in the same timeline as a POSITIVE CONTROL and assert THAT does spend a layout pass",
+  "name": "cursor_override_zero_layout_table_20x5_df419c23",
+  "description": "Mount a 20x5 table, override its cursor default->pointer and assert zero layout passes and an identical frame, then override its width as a positive control and assert a layout pass is spent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<table id=\"grid\">",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "</table>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#grid { width: 300px; background: blue; cursor: default; font-family: \"Azul Mock Mono\"; font-size: 10px; color: white; }",
+        "td { background: blue; height: 12px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "cursor",
+      "value": "pointer"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 1,
+      "step_ms": 16,
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "width",
+      "value": "200px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    }
+  ]
+}

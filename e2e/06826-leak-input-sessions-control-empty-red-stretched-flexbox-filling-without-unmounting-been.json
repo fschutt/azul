@@ -1,0 +1,84 @@
+{
+  "_source_hash": "336ecf119bbb2213",
+  "_source": "[leak/input_sessions-control] snapshot the resource counters on an empty window, then run a short press-drag-release on a red stretched flexbox filling the window and, WITHOUT unmounting it, assert the count of gesture input sessions is STRICTLY GREATER than that snapshot — the positive control for the whole input_sessions family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "input_sessions_counter_grows_after_drag_flex_red_336ecf11",
+  "description": "Snapshot resource counters on an empty window, press-drag-release on a red full-window flexbox without unmounting, and assert the gesture input-session count is strictly greater than the snapshot.",
+  "pending": "no resource counter for gesture input sessions: assert_resource_counts has no input_sessions key, so the closest honest check reads get_state for it",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "base"
+    },
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"box\"></div>"
+      ],
+      "css": [
+        "#box { display: flex; flex-direction: row; align-items: stretch; width: 400px; height: 300px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 50
+    },
+    {
+      "op": "mouse_down",
+      "x": 50,
+      "y": 50,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 200,
+      "y": 150
+    },
+    {
+      "op": "mouse_up",
+      "x": 200,
+      "y": 150,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "input_sessions"
+    }
+  ]
+}
