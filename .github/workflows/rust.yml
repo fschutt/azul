@@ -2034,7 +2034,8 @@ jobs:
           set -o pipefail
           cargo test -p azul-css -p azul-core -p azul-layout -p webrender -p webrender_build --lib --tests \
             --features azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/updater \
-            --no-fail-fast 2>&1 | tee workspace-tests.txt
+            --no-fail-fast -- --skip run_all_e2e_scenarios 2>&1 | tee workspace-tests.txt
+          # The e2e scenarios (thousands, every core, debug assertions) run once, in their own step below.
           ./scripts/zero_test_guard.sh workspace-tests.txt
 
       - name: Run the system-style IO test (required-features gate)
