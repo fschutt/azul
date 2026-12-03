@@ -1299,7 +1299,7 @@ impl Sidebar {
         self
     }
 
-    /// The expanded width on a desktop, px (held to 160 .. 420; 0 is 15 rem: 240 px at the default text size, wider at a larger one, never more than 45 % of the frame).
+    /// The expanded width on a desktop, px (held to 160 .. 420; 0 is 240).
     pub const fn set_expanded_width(&mut self, width: f32) {
         self.expanded_width = width;
     }
@@ -2716,10 +2716,6 @@ fn build(sb: Sidebar) -> Dom {
 
     // ---- the rail: navigation at the top, quick access at the bottom, then the foot ----
     if !expanded {
-        // a window of COMPACT HEIGHT (a phone held sideways, 411 dp): the quick strip and the foot together are taller than the window
-        // (four buttons of 48 dp, help, the pies, the toggle) and the navigation list shrank to nothing while the toggle stood below the
-        // window: the strip stands at the end of the scrolling list instead, so that the foot (help, pies, toggle) keeps its place
-        let compact = crate::widgets::tabs::compact_height_build();
         // every group is as wide as the face and its slop, so that the slop is inside the group's
         // own clip; the rail itself clips nothing
         let group_w = RAIL_WIDTH + RAIL_SLOP;
@@ -2743,10 +2739,6 @@ fn build(sb: Sidebar) -> Dom {
             first_section = false;
             nav.extend(buttons);
         }
-        if compact && !quick.is_empty() {
-            nav.push(rule("width: 12px;"));
-            nav.extend(quick.iter().enumerate().map(|(i, a)| quick_button(&ctx, a, i)));
-        }
         kids.push(
             styled(
                 Dom::create_div().with_children(DomVec::from_vec(nav)),
@@ -2760,7 +2752,7 @@ fn build(sb: Sidebar) -> Dom {
             .with_ids_and_classes(classes(SIDEBAR_LIST_CLASS, &[]))
             .with_accessibility_info(AccessibilityInfo::named(label, AccessibilityRole::Outline)),
         );
-        if !compact && !quick.is_empty() {
+        if !quick.is_empty() {
             kids.push(rule("width: 12px;"));
             let buttons: Vec<Dom> = quick.iter().enumerate().map(|(i, a)| quick_button(&ctx, a, i)).collect();
             kids.push(
