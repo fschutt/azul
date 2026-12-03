@@ -180,6 +180,11 @@ mod popup_ops_tests;
 #[cfg(test)]
 mod select_all_ops_tests;
 
+// The value and the states an app declares on a node in place (`set_accessibility_value`, `set_accessibility_state`) are in the
+// accessibility tree at once, through the real dispatcher.
+#[cfg(all(test, feature = "a11y"))]
+mod a11y_declaration_ops_tests;
+
 // A callback that writes a layout property on the override channel is laid out by the pass the write asks for, on every
 // write: the touch ops (no hover to ride on) and the mouse, through the real dispatcher.
 #[cfg(test)]
