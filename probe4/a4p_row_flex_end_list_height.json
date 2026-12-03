@@ -1,0 +1,93 @@
+{
+ "name": "probe_a4p_row_flex_end_list_height",
+ "description": "probe_a4p_row_flex_end_list_height",
+ "config": {
+  "continue_on_failure": true
+ },
+ "setup": {
+  "window_width": 400,
+  "window_height": 300,
+  "dpi": 96
+ },
+ "steps": [
+  {
+   "op": "mount",
+   "collapse_whitespace": true,
+   "html": [
+    "<div id=\"wrap\"><div id=\"list\"></div></div>"
+   ],
+   "css": [
+    "html, body { margin: 0; background: white; }",
+    "#wrap { display: flex; flex-direction: row; align-items: flex-start; width: 400px; height: 300px; }",
+    "#list { width: 200px; height: 100px; overflow: auto; background: blue; flex-shrink: 0; }"
+   ],
+   "virtual_views": [
+    {
+     "selector": "#list",
+     "rows": 5000,
+     "row_height": 24,
+     "row_html": [
+      "<div class=\"label\">Row {n}</div>"
+     ],
+     "row_css": [
+      ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; background: #cde; }"
+     ]
+    }
+   ]
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "wait_settled"
+  },
+  {
+   "op": "reset_frame_counters"
+  },
+  {
+   "op": "snapshot_frame",
+   "as": "before"
+  },
+  {
+   "op": "set_node_css_override",
+   "selector": "#wrap",
+   "property": "align-items",
+   "value": "flex-end"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "get_frame_report"
+  },
+  {
+   "op": "assert_response",
+   "path": "",
+   "equals": "__PROBE__ a4p_row_flex_end_list_height frame report"
+  },
+  {
+   "op": "assert_changed",
+   "vs": "before",
+   "min_damage_rects": 1
+  },
+  {
+   "op": "assert_damage_sound",
+   "vs": "before",
+   "which": "present",
+   "pixel_identity": true
+  },
+  {
+   "op": "assert_damage_covers_changes",
+   "vs": "before",
+   "which": "present"
+  }
+ ]
+}

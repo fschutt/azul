@@ -1,0 +1,97 @@
+{
+ "name": "probe_a6_row_container_in_view_document",
+ "description": "probe_a6_row_container_in_view_document",
+ "config": {
+  "continue_on_failure": true
+ },
+ "setup": {
+  "window_width": 400,
+  "window_height": 300,
+  "dpi": 96
+ },
+ "steps": [
+  {
+   "op": "mount",
+   "collapse_whitespace": true,
+   "html": [
+    "<div id=\"wrap\"><div id=\"list\"></div></div>"
+   ],
+   "css": [
+    "html, body { margin: 0; background: white; }",
+    "#wrap { width: 400px; height: 300px; }",
+    "#list { width: 300px; height: 200px; overflow: auto; background: white; }"
+   ],
+   "virtual_views": [
+    {
+     "selector": "#list",
+     "rows": 50,
+     "row_height": 24,
+     "row_html": [
+      "<div class=\"label\">Row {n}</div>"
+     ],
+     "row_css": [
+      ".e2e-row { display: flex; flex-direction: row; align-items: flex-start; } .label { width: 120px; height: 10px; background: #cde; font-family: \"Azul Mock Mono\"; font-size: 8px; color: black; }"
+     ]
+    }
+   ]
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "wait_settled"
+  },
+  {
+   "op": "list_doms"
+  },
+  {
+   "op": "assert_response",
+   "path": "",
+   "equals": "__PROBE__ a6 doms"
+  },
+  {
+   "op": "reset_frame_counters"
+  },
+  {
+   "op": "snapshot_frame",
+   "as": "before"
+  },
+  {
+   "op": "set_node_css_override",
+   "selector": "#row-0",
+   "dom_id": 1,
+   "property": "align-items",
+   "value": "flex-end"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "get_frame_report"
+  },
+  {
+   "op": "assert_response",
+   "path": "",
+   "equals": "__PROBE__ a6 frame report"
+  },
+  {
+   "op": "assert_changed",
+   "vs": "before",
+   "min_damage_rects": 1
+  },
+  {
+   "op": "assert_damage_sound",
+   "vs": "before",
+   "which": "present",
+   "pixel_identity": true
+  }
+ ]
+}

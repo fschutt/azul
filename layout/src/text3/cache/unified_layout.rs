@@ -694,9 +694,39 @@ impl UnifiedLayout {
         })
     }
 
-    /// Get a cursor at the first cluster (leading edge) in the layout.
+    /// The cursor BEFORE the first cluster of the text, in the order the text is read (leading edge): the cluster
+    /// with the lowest `(source_run, start_byte_in_run)`.
+    ///
+    /// The items stand in VISUAL order, which runs the other way in right-to-left text: the first item of a Hebrew
+    /// paragraph is the LAST letter of its text. Taking the first item made the start of such a text its end, so a
+    /// select-all of a two-letter word was an empty range and of a longer one only its middle.
     #[must_use]
     pub fn get_first_cluster_cursor(&self) -> Option<TextCursor> {
+        let first = self
+            .items
+            .iter()
+            .filter_map(|item| match &item.item {
+                ShapedItem::Cluster(cluster) => Some(cluster.source_cluster_id),
+                _ => None,
+            })
+            .min_by_key(|id| (id.source_run, id.start_byte_in_run))?;
+        Some(TextCursor {
+            cluster_id: first,
+            affinity: CursorAffinity::Leading,
+        })
+    }
+
+    /// The cursor AFTER the last cluster of the text, in the order the text is read (trailing edge)
+    /// ([`Self::end_cursor`]): the end of the text, not its last item in visual order.
+    #[must_use]
+    pub fn get_last_cluster_cursor(&self) -> Option<TextCursor> {
+        self.end_cursor()
+    }
+
+    /// The leading edge of the first cluster in VISUAL order: where a walk over the items towards their start ends.
+    /// Word movement walks the items, so this is where it stops; the start of the text is
+    /// [`Self::get_first_cluster_cursor`].
+    fn first_visual_cluster_cursor(&self) -> Option<TextCursor> {
         for item in &self.items {
             if let ShapedItem::Cluster(cluster) = &item.item {
                 return Some(TextCursor {
@@ -708,9 +738,9 @@ impl UnifiedLayout {
         None
     }
 
-    /// Get a cursor at the last cluster (trailing edge) in the layout.
-    #[must_use]
-    pub fn get_last_cluster_cursor(&self) -> Option<TextCursor> {
+    /// The trailing edge of the last cluster in VISUAL order: where a walk over the items towards their end ends
+    /// ([`Self::first_visual_cluster_cursor`]).
+    fn last_visual_cluster_cursor(&self) -> Option<TextCursor> {
         for item in self.items.iter().rev() {
             if let ShapedItem::Cluster(cluster) = &item.item {
                 return Some(TextCursor {
@@ -1298,7 +1328,7 @@ impl UnifiedLayout {
 
         // If we exhausted the search, go to first cluster
         if pos.is_none() {
-            if let Some(first) = self.get_first_cluster_cursor() {
+            if let Some(first) = self.first_visual_cluster_cursor() {
                 return first;
             }
         }
@@ -1372,7 +1402,7 @@ impl UnifiedLayout {
         }
 
         // Reached end of text
-        if let Some(last) = self.get_last_cluster_cursor() {
+        if let Some(last) = self.last_visual_cluster_cursor() {
             return last;
         }
 

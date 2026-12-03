@@ -1,0 +1,81 @@
+{
+ "name": "probe_a7_plain_row_center",
+ "description": "probe_a7_plain_row_center",
+ "config": {
+  "continue_on_failure": true
+ },
+ "setup": {
+  "window_width": 400,
+  "window_height": 300,
+  "dpi": 96
+ },
+ "steps": [
+  {
+   "op": "mount",
+   "collapse_whitespace": true,
+   "html": [
+    "<div id=\"wrap\"><div id=\"box\"></div><div id=\"side\"></div></div>"
+   ],
+   "css": [
+    "html, body { margin: 0; background: white; }",
+    "#wrap { display: flex; flex-direction: row; align-items: flex-start; width: 400px; height: 300px; }",
+    "#box { width: 200px; height: 100px; background: blue; flex-shrink: 0; }",
+    "#side { width: 100px; height: 50px; background: red; }"
+   ]
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "wait_settled"
+  },
+  {
+   "op": "reset_frame_counters"
+  },
+  {
+   "op": "snapshot_frame",
+   "as": "before"
+  },
+  {
+   "op": "set_node_css_override",
+   "selector": "#wrap",
+   "property": "align-items",
+   "value": "flex-end"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "get_frame_report"
+  },
+  {
+   "op": "assert_response",
+   "path": "",
+   "equals": "__PROBE__ a7 frame report"
+  },
+  {
+   "op": "assert_changed",
+   "vs": "before",
+   "min_damage_rects": 1
+  },
+  {
+   "op": "assert_damage_sound",
+   "vs": "before",
+   "pixel_identity": true
+  },
+  {
+   "op": "assert_damage_sound",
+   "vs": "before",
+   "which": "present",
+   "pixel_identity": true
+  }
+ ]
+}
