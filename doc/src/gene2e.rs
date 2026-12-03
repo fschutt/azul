@@ -192,6 +192,8 @@ pub struct GenE2eOptions {
     /// send nothing.
     pub show_prompt: bool,
     pub redo: bool,
+    /// Send the lines parked after [`MAX_FAILED_ATTEMPTS`] failures again.
+    pub retry_failed: bool,
     pub limit: Option<usize>,
     pub filter: Option<String>,
     /// Delete artifacts whose source line no longer exists in the corpus.
@@ -249,6 +251,7 @@ impl GenE2eOptions {
             dry_run: false,
             show_prompt: false,
             redo: false,
+            retry_failed: false,
             limit: None,
             filter: None,
             prune: false,
@@ -288,6 +291,7 @@ impl GenE2eOptions {
                     opts.dry_run = true;
                 }
                 "--redo" => opts.redo = true,
+                "--retry-failed" => opts.retry_failed = true,
                 "--prune" => opts.prune = true,
                 "--review-batch" => {
                     opts.review_batch = Some(next(args, &mut i, "--review-batch")?.parse()?);
@@ -2521,7 +2525,12 @@ pub fn validate(schema: &Schema, json: &str) -> Result<()> {
                     .iter()
                     .any(|(p, _)| p == "selector" || p == "parent_selector")
             });
-            check_node_ids(i, op, s, nodes, selector_form)?;
+            // A step marked `may_refuse` hands the op a hostile node on purpose (a text node, a
+            // deleted one, an id past the end): that is the input under test, not a miscount.
+            let hostile = s.get("may_refuse").and_then(serde_json::Value::as_bool) == Some(true);
+            if !hostile {
+                check_node_ids(i, op, s, nodes, selector_form)?;
+            }
         }
         dom.apply(i, op, s);
         if FRAME_STEPS.contains(&op) {
@@ -2957,6 +2966,13 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
         bail!("gen-e2e: empty work list ({})", txt.display());
     }
     let corpus_hashes: BTreeSet<String> = all.iter().map(|w| w.hash.clone()).collect();
+    // A line the model failed on MAX_FAILED_ATTEMPTS times is parked: every
+    // further try costs a call and most likely fails the same way, so it waits
+    // for a fixed prompt or gate and `--retry-failed`.
+    fs::create_dir_all(&out_dir)?;
+    let failed_file = out_dir.join(FAILED_FILE);
+    let parked = parked_hashes(&fs::read_to_string(&failed_file).unwrap_or_default());
+    let mut parked_now = 0usize;
     let work: Vec<Work> = all
         .iter()
         .filter(|w| {
@@ -2964,8 +2980,20 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
                 .as_ref()
                 .is_none_or(|f| w.tag.contains(f.as_str()))
         })
+        .filter(|w| {
+            let park = !opts.retry_failed && !opts.redo && parked.contains(&w.hash);
+            parked_now += usize::from(park);
+            !park
+        })
         .cloned()
         .collect();
+    if parked_now > 0 {
+        println!(
+            "[gen-e2e] parked: {parked_now} lines failed {MAX_FAILED_ATTEMPTS} times and are not \
+             sent (listed in {}; --retry-failed sends them again)",
+            failed_file.display()
+        );
+    }
     if work.is_empty() {
         bail!(
             "gen-e2e: --filter {:?} matched no corpus line",
@@ -3207,6 +3235,12 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
     let corpus_name = txt.display().to_string();
     let tracker = ApiCostTracker::default();
     let halt = std::sync::OnceLock::new();
+    let failed_out = Mutex::new(
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&failed_file)?,
+    );
     let g = Generator {
         project_root,
         opts,
@@ -3218,6 +3252,7 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
         corpus: &corpus_name,
         out_dir: &out_dir,
         halt: &halt,
+        failed_out: &failed_out,
     };
 
     let done_out = Mutex::new(
@@ -3311,6 +3346,10 @@ fn run_work_item(g: &Generator<'_>, w: &Work, done_out: &Mutex<fs::File>) -> Opt
                 }
                 return Some(HALTED.to_string());
             }
+            if let Ok(mut f) = g.failed_out.lock() {
+                let first = msg.lines().next().unwrap_or_default();
+                let _ = writeln!(f, "{}\t{:05}\t{first}", w.hash, w.index);
+            }
             println!(
                 "[fail] {:05} [{}] — {e:#}  (not marked done)",
                 w.index, w.tag
@@ -3318,6 +3357,30 @@ fn run_work_item(g: &Generator<'_>, w: &Work, done_out: &Mutex<fs::File>) -> Opt
             Some(format!("{e:#}"))
         }
     }
+}
+
+/// The file in the out-dir that lists every rejected attempt, one
+/// `<hash>\t<line>\t<first line of the error>` per failure.
+const FAILED_FILE: &str = ".failed-gen-e2e";
+
+/// After this many rejected attempts a line is parked: not sent again until
+/// `--retry-failed`.
+const MAX_FAILED_ATTEMPTS: usize = 3;
+
+/// The hashes listed at least [`MAX_FAILED_ATTEMPTS`] times in a
+/// [`FAILED_FILE`]'s text.
+fn parked_hashes(failed: &str) -> BTreeSet<String> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for hash in failed.lines().filter_map(|l| l.split('\t').next()) {
+        if !hash.is_empty() {
+            *counts.entry(hash).or_default() += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .filter(|&(_, n)| n >= MAX_FAILED_ATTEMPTS)
+        .map(|(h, _)| h.to_string())
+        .collect()
 }
 
 /// The outcome of a line that was never sent because the run had stopped.
@@ -4158,6 +4221,8 @@ struct Generator<'a> {
     /// up, spend limit hit, key rejected): every later line is left for the
     /// next run instead of being sent.
     halt: &'a std::sync::OnceLock<String>,
+    /// Where each rejected line is appended (see [`parked_hashes`]).
+    failed_out: &'a Mutex<fs::File>,
 }
 
 /// Give every entry the result of ITS OWN test.
@@ -5627,6 +5692,14 @@ mod tests {
     /// `add_timer` a text node: an id of the wrong kind is refused with the
     /// right one named.
     #[test]
+    fn a_line_is_parked_after_three_failures() {
+        let failed = "aa\t00001\tx\nbb\t00002\ty\naa\t00001\tx\naa\t00001\tz\nbb\t00002\ty\n";
+        let parked = parked_hashes(failed);
+        assert!(parked.contains("aa"));
+        assert!(!parked.contains("bb"), "two failures are not enough");
+    }
+
+    #[test]
     fn the_gate_knows_which_kind_of_node_an_op_takes() {
         let s = parse_schema(&root()).unwrap();
         // html0 body1 #p2 "hi"3 #pic4
@@ -5648,6 +5721,28 @@ mod tests {
             &on(r#"{"op":"set_node_text","node_id":1,"text":"bye"}"#),
             "is `<body>`",
         );
+        // the same hostile node is the point of a `may_refuse` step: the engine must take it
+        validate(
+            &s,
+            &on(r#"{"op":"set_node_text","node_id":1,"text":"bye","may_refuse":true}"#),
+        )
+        .unwrap();
+        validate(
+            &s,
+            &on(r#"{"op":"set_node_text","node_id":99,"text":"bye","may_refuse":true}"#),
+        )
+        .unwrap();
+        // the same hostile node is the point of a `may_refuse` step: the engine must take it
+        validate(
+            &s,
+            &on(r#"{"op":"set_node_text","node_id":1,"text":"bye","may_refuse":true}"#),
+        )
+        .unwrap();
+        validate(
+            &s,
+            &on(r#"{"op":"set_node_text","node_id":99,"text":"bye","may_refuse":true}"#),
+        )
+        .unwrap();
         validate(
             &s,
             &on(r##"{"op":"set_node_text","selector":"#p","text":"bye"}"##),
