@@ -9688,6 +9688,11 @@ pub const ASSERTIONS: &[(&str, &str, &str)] = &[
     ("assert_scroll", "selector, x?, y?, tolerance?",
      "the scroll offset of the scrollable node `selector` is `x` / `y` (logical px), within \
       `tolerance` (default 1.0)"),
+    ("assert_above_keyboard", "selector?, tolerance?",
+     "the first node matching `selector` (else the focused one) is drawn above the soft \
+      keyboard: the bottom edge of its box is at most the keyboard's top edge, within \
+      `tolerance` (default 0.5 px). Fails while no keyboard is up, so it never holds for any \
+      layout: put one up with `set_keyboard_inset` first"),
     ("assert_screenshot", "reference, threshold?, max_diff_ratio?, save_actual?",
      "the frame matches the reference PNG at `reference` (`threshold`: per-channel tolerance, \
       default 2; `max_diff_ratio`: fraction of pixels allowed to differ, default 0)"),
