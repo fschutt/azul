@@ -1871,7 +1871,12 @@ impl CallbackInfo {
                     // state per frame): the runner MUST yield here, or every
                     // post-click step executes against the pre-click DOM and
                     // the queued states only apply after the test finishes.
-                    CallbackChange::QueueWindowStateSequence { .. }
+                    CallbackChange::QueueWindowStateSequence { .. } |
+                    // The focus: the NEXT step of a scenario types into the node this one
+                    // focused (`focus_node`, then `text_input`: the order the corpus'
+                    // generator is told to write). Applied only after the slice, the focus
+                    // reached the next step a step late and `text_input` found none.
+                    CallbackChange::SetFocusTarget { .. }
                     )
                 })
             })
@@ -8571,8 +8576,8 @@ impl CallbackInfo {
     #[must_use]
     pub fn get_redo_text(&self, node_id: NodeId) -> Option<AzString> {
         self.get_undo_redo_manager()
-            .peek_redo(node_id)
-            .map(|op| op.pre_state.text_content.clone())
+            .peek_redo_text(node_id)
+            .map(AzString::from)
     }
 
     // Clipboard Helper Methods
@@ -10822,6 +10827,11 @@ mod autotest_generated {
             info.queue_window_state_sequence(FullWindowStateVec::from_vec(vec![
                 FullWindowState::default(),
             ]));
+            assert!(info.has_pending_relayout_change());
+        });
+        // Known-true: a focus change, which the next step reads (`focus_node`, then `text_input`).
+        with_info(node_none(), |info| {
+            info.focus_next();
             assert!(info.has_pending_relayout_change());
         });
         // A relayout change anywhere in the log counts, not just at the head.
