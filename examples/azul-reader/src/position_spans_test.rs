@@ -14,3 +14,11 @@ fn a_column_with_no_break_is_one_page_and_an_empty_one_is_a_page_of_nothing() {
     assert_eq!(PageMap::from_breaks(&[], 420.5).spans_text(), "0.0:420.5");
     assert_eq!(PageMap::from_breaks(&[], 0.0).spans_text(), "0.0:0.0");
 }
+
+#[test]
+fn the_column_report_sets_the_screens_height_beside_the_paginations() {
+    let pages = PageMap::from_breaks(&[600.0], 1000.0);
+    assert_eq!(pages.column_report(1000.0), "screen=1000.0 pagination=1000.0 delta=0.0");
+    assert_eq!(pages.column_report(1054.5), "screen=1054.5 pagination=1000.0 delta=54.5");
+    assert_eq!(pages.column_report(940.0), "screen=940.0 pagination=1000.0 delta=-60.0");
+}

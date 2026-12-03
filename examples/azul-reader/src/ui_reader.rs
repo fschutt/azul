@@ -212,8 +212,11 @@ fn spread(
         if let Some((run, k)) = picture {
             row.add_child(page_picture(run, k, geometry, colors, i, gutter));
         } else if page < pages.page_count() {
-            let column = paginate::column_dom(xml, &st.effective_settings(), geometry.text_width, st.flora)
+            let mut column = paginate::column_dom(xml, &st.effective_settings(), geometry.text_width, st.flora)
                 .with_class(ids::COLUMN_CLASS);
+            if i == 0 {
+                column = column.with_marker(OptionString::Some(st.column_marker.clone()));
+            }
             row.add_child(page_frame(column, pages.span(page), geometry, colors, i, gutter));
         } else {
             row.add_child(blank_page(geometry, colors, i, gutter));
