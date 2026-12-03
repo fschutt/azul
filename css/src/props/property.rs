@@ -5252,11 +5252,15 @@ pub fn parse_combined_css_property(
         }
     };
 
-    // `overflow: auto` (`LayoutOverflow::Auto`) and `text-decoration: auto` (auto thickness) are
-    // typed values handled by their property parsers rather than the CSS-wide `auto` keyword.
-    let has_typed_auto = matches!(key, Overflow | TextDecoration);
+    // `overflow: auto` (`LayoutOverflow::Auto`), `text-decoration: auto` (auto thickness) and
+    // `flex: auto` (`1 1 auto`) are typed values handled by their property parsers rather than
+    // the CSS-wide `auto` keyword.
+    let has_typed_auto = matches!(key, Overflow | TextDecoration | Flex);
     // `list-style: none` and `border*: none` are typed `none` values (`border: none` resets
-    // style to `none` with initial width and color per CSS Backgrounds 3 rather than unsetting).
+    // style to `none` with initial width and color per CSS Backgrounds 3 rather than unsetting),
+    // and `flex: none` is the typed value `0 0 auto` (CSS Flexbox 1, 7.1.1); the generic arm
+    // would give its three longhands `none`, which resolves to their initial values `0 1 auto`
+    // (an item that still shrinks).
     let has_typed_none = matches!(
         key,
         ListStyle
@@ -5269,6 +5273,7 @@ pub fn parse_combined_css_property(
             | FontVariant
             | FontSynthesis
             | TextDecoration
+            | Flex
     );
 
     match value {
@@ -5714,6 +5719,24 @@ pub fn parse_combined_css_property(
                     CssProperty::FlexShrink(
                         LayoutFlexShrink {
                             inner: crate::props::basic::length::FloatValue::const_new(0),
+                        }
+                        .into(),
+                    ),
+                    CssProperty::FlexBasis(LayoutFlexBasis::Auto.into()),
+                ]);
+            }
+            if parts.len() == 1 && parts[0] == "auto" {
+                // CSS spec: flex: auto => grow: 1, shrink: 1, basis: auto
+                return Ok(vec![
+                    CssProperty::FlexGrow(
+                        LayoutFlexGrow {
+                            inner: crate::props::basic::length::FloatValue::const_new(1),
+                        }
+                        .into(),
+                    ),
+                    CssProperty::FlexShrink(
+                        LayoutFlexShrink {
+                            inner: crate::props::basic::length::FloatValue::const_new(1),
                         }
                         .into(),
                     ),
