@@ -1,0 +1,91 @@
+{
+  "_source_hash": "1f1447566351a778",
+  "_source": "[css/structural] mount a paragraph of selectable text and change its display from block to none via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "display_none_keeps_manager_invariants_text_paragraph_1f144756",
+  "description": "Mount a paragraph of selectable text, switch its display from block to none via set_node_css_override, and assert every manager key still points at a live node. [known failure 2026-12-03, E97: assert_css: assert_css: '#para' display mismatch: expected block, got Display(Exact(Block))]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <p id=\"para\">Selectable paragraph text that can be selected by the user.</p>",
+        "  <div id=\"after\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#para { display: block; font-family: \"Azul Mock Mono\"; font-size: 16px; background: #ccddff; }",
+        "#after { width: 100px; height: 40px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#para"
+    },
+    {
+      "op": "assert_css",
+      "selector": "#para",
+      "property": "display",
+      "expected": "block"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#para",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_css",
+      "selector": "#para",
+      "property": "display",
+      "expected": "none"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ],
+  "expect": "fail"
+}

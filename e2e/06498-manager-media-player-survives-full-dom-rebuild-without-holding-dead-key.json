@@ -2,7 +2,7 @@
   "_source_hash": "0072977dc0d07176",
   "_source": "[manager/media_player] exercise the media_player manager by calling media_play, media_seek and media_pause on a <video> node, then assert it survives a full DOM rebuild without holding a dead key",
   "name": "media_play_seek_pause_survives_rebuild_video_0072977d",
-  "description": "Call media_play, media_seek and media_pause on a <video> node, then rebuild the whole DOM without it and assert the media_player manager holds no dead key. [known failure 2026-12-03: assert_response: assert_response: 'result' differs: expected true, got false]",
+  "description": "Call media_play, media_seek and media_pause on a <video> node, then rebuild the whole DOM without it and assert the media_player manager holds no dead key. [known failure 2026-12-03, E97: assert_response: assert_response: 'result' differs: expected true, got false]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

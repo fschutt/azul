@@ -2,7 +2,7 @@
   "_source_hash": "de1f5a447d2ab1b0",
   "_source": "[loop/bounded] trigger a focus change that responds by toggling a class on and off in the same callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "focus_class_toggle_reaches_fixpoint_two_boxes_de1f5a44",
-  "description": "Change focus, then toggle a class on and off on the focused node, and assert the engine reaches a fixpoint: relayouts bounded, hit_depth_cap never trips, and the window returns to zero damage. A positive control follows.",
+  "description": "Change focus, then toggle a class on and off on the focused node, and assert the engine reaches a fixpoint: relayouts bounded, hit_depth_cap never trips, and the window returns to zero damage. A positive control follows. [known failure 2026-12-03, E97: assert_work_bounded: assert_work_bounded: too FEW event-processing iterations (relayout_iterations) — the step did less work than the test requires, which is exactly what]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -73,7 +73,7 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_relayouts": 0,
+      "min_relayouts": 1,
       "max_relayouts": 4
     },
     {
@@ -122,5 +122,6 @@
       "vs": "ctl_before",
       "min_damage_rects": 1
     }
-  ]
+  ],
+  "expect": "fail"
 }

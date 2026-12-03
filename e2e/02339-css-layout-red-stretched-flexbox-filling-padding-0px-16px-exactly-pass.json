@@ -1,0 +1,65 @@
+{
+  "_source_hash": "8146697f40c87983",
+  "_source": "[css/layout] mount a red stretched flexbox filling the window and change its padding from 0px to 16px via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "padding_override_one_layout_pass_flex_stretch_8146697f",
+  "description": "Mount a red stretched flexbox filling the window, change its padding from 0px to 16px via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and zero event passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"flex\">",
+        "  <div id=\"kid\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#flex { display: flex; flex-direction: row; align-items: stretch; width: 400px; height: 300px; padding: 0px; background: red; }",
+        "#kid { width: 100px; background: blue; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#flex",
+      "property": "padding",
+      "value": "16px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

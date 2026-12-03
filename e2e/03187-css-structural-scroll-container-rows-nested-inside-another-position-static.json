@@ -1,0 +1,117 @@
+{
+  "_source_hash": "69d7d4e425deb7c0",
+  "_source": "[css/structural] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its position from static to absolute via set_node_css_override, assert the repaint covers every changed pixel, is declared structural if it goes Full, and the window settles afterwards",
+  "name": "position_static_to_absolute_nested_scrollers_damage_sound_69d7d4e4",
+  "description": "Mount a 40-row scroll container nested inside another 40-row scroll container, override the inner one's position from static to absolute, assert the repaint covers every changed pixel (a Full repaint is allowed as the structural fallback), and that the window settles afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div>",
+        "<div id=\"inner\">",
+        "<div class=\"i a\"></div><div class=\"i b\"></div><div class=\"i a\"></div><div class=\"i b\"></div><div class=\"i a\"></div>",
+        "<div class=\"i b\"></div><div class=\"i a\"></div><div class=\"i b\"></div><div class=\"i a\"></div><div class=\"i b\"></div>",
+        "<div class=\"i a\"></div><div class=\"i b\"></div><div class=\"i a\"></div><div class=\"i b\"></div><div class=\"i a\"></div>",
+        "<div class=\"i b\"></div><div class=\"i a\"></div><div class=\"i b\"></div><div class=\"i a\"></div><div class=\"i b\"></div>",
+        "<div class=\"i a\"></div><div class=\"i b\"></div><div class=\"i a\"></div><div class=\"i b\"></div><div class=\"i a\"></div>",
+        "<div class=\"i b\"></div><div class=\"i a\"></div><div class=\"i b\"></div><div class=\"i a\"></div><div class=\"i b\"></div>",
+        "<div class=\"i a\"></div><div class=\"i b\"></div><div class=\"i a\"></div><div class=\"i b\"></div><div class=\"i a\"></div>",
+        "<div class=\"i b\"></div><div class=\"i a\"></div><div class=\"i b\"></div><div class=\"i a\"></div><div class=\"i b\"></div>",
+        "</div>",
+        "<div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div>",
+        "<div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div>",
+        "<div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div>",
+        "<div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div>",
+        "<div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div>",
+        "<div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div>",
+        "<div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div>",
+        "<div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div>",
+        "<div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div>",
+        "<div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div>",
+        "<div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div>",
+        "<div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div>",
+        "<div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div>",
+        "<div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div>",
+        "<div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div>",
+        "<div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div>",
+        "<div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div>",
+        "<div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div>",
+        "<div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#inner { width: 200px; height: 100px; overflow: auto; background: #dddddd; }",
+        "#outer .r { width: 300px; height: 20px; flex-shrink: 0; }",
+        "#inner .i { width: 150px; height: 20px; flex-shrink: 0; }",
+        ".a { background: #cc2222; }",
+        ".b { background: #2244cc; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "position",
+      "value": "absolute"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

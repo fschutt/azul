@@ -1,0 +1,105 @@
+{
+  "_source_hash": "63cdd48cb2fb27ef",
+  "_source": "[op/smoke] drive the scroll_into_view debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "scroll_into_view_op_accepted_scroll_container_63cdd48c",
+  "description": "Drive the scroll_into_view debug op against a mounted DOM with a scrollable container, assert the op is accepted, no panic occurs, and the process stays alive. [known failure 2026-12-03, E97: assert_response: assert_response: the response has no 'error': expected error, got {\"scrolled\":true,\"node_id\":21,\"adjustments_count\":0}]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\" id=\"r0\">Row 0</div>",
+        "  <div class=\"row\" id=\"r1\">Row 1</div>",
+        "  <div class=\"row\" id=\"r2\">Row 2</div>",
+        "  <div class=\"row\" id=\"r3\">Row 3</div>",
+        "  <div class=\"row\" id=\"r4\">Row 4</div>",
+        "  <div class=\"row\" id=\"r5\">Row 5</div>",
+        "  <div class=\"row\" id=\"r6\">Row 6</div>",
+        "  <div class=\"row\" id=\"r7\">Row 7</div>",
+        "  <div class=\"row\" id=\"r8\">Row 8</div>",
+        "  <div class=\"row\" id=\"r9\">Row 9</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 300px; height: 120px; overflow: auto; background: white; }",
+        ".row { width: 280px; height: 40px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#r9"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#r9",
+      "block": "nearest",
+      "inline": "nearest",
+      "behavior": "auto"
+    },
+    {
+      "op": "assert_response",
+      "path": "error",
+      "equals": null
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#list"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".row",
+      "expected": 10
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ],
+  "expect": "fail"
+}

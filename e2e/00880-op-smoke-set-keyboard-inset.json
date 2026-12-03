@@ -1,0 +1,88 @@
+{
+  "_source_hash": "0cac0b5f609c8b85",
+  "_source": "[op/smoke] drive the set_keyboard_inset debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "set_keyboard_inset_accepted_smoke_text_field_0cac0b5f",
+  "description": "Drive the set_keyboard_inset debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"top\" class=\"box\"></div>",
+        "  <input id=\"field\" type=\"text\" />",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        ".box { width: 100px; height: 40px; background: blue; }",
+        "#field { width: 200px; height: 30px; background: yellow; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_keyboard_inset",
+      "height": 120
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_display_features"
+    },
+    {
+      "op": "assert_response",
+      "path": "keyboard.height",
+      "equals": 120
+    },
+    {
+      "op": "set_keyboard_inset",
+      "height": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_display_features"
+    },
+    {
+      "op": "assert_response",
+      "path": "keyboard",
+      "equals": null
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#field"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 7
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "_source_hash": "175625406777998d",
+  "_source": "[css/structural] mount a sticky header above a scrolling body and change its display from block to none via set_node_css_override, assert the change costs exactly one layout pass and ZERO DOM regenerations — a CSS override re-lays-out, it does not re-run the layout callback",
+  "name": "css_display_none_sticky_header_one_layout_no_regen_17562540",
+  "description": "Mount a sticky header above a scrolling body, change the header's display from block to none via set_node_css_override, and assert it costs exactly one layout pass and zero DOM regenerations.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div id=\"body\">",
+        "    <div class=\"row r1\"></div>",
+        "    <div class=\"row r2\"></div>",
+        "    <div class=\"row r3\"></div>",
+        "    <div class=\"row r4\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#header { display: block; position: sticky; top: 0px; height: 40px; background: red; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#body { height: 260px; overflow: auto; background: lightgray; }",
+        ".row { width: 300px; height: 100px; }",
+        ".r1 { background: blue; }",
+        ".r2 { background: green; }",
+        ".r3 { background: orange; }",
+        ".r4 { background: purple; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#header",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "which": "present"
+    }
+  ]
+}

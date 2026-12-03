@@ -1,0 +1,105 @@
+{
+  "_source_hash": "f7824e70abc1eb5a",
+  "_source": "[callback/free] call CallbackInfo::get_cursor_relative_to_viewport from inside a click callback and assert that merely reading it produces NO damage, spends ZERO layout passes and does not mark the display list dirty (its NUMERIC result is reftest territory, not this suite's), then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "get_cursor_relative_to_viewport_no_damage_bg_control_box_f7824e70",
+  "description": "Call CallbackInfo::get_cursor_relative_to_viewport from a click callback and assert it produces no damage, zero layout passes and no dirty display list; then change the node's background-color as a positive control that does produce damage and changes pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 120px; height: 80px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#box"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#box"
+    },
+    {
+      "op": "get_cursor_relative_to_viewport"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

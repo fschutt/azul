@@ -1,0 +1,97 @@
+{
+  "_source_hash": "4955d9c7fc041eb5",
+  "_source": "[dpi/damage] mount two z-index stacked translucent boxes and change the DPI scale from 1.0 to 2.0 via dpi_changed, assert the engine treats it as the geometry change it is: at least one layout pass and at least one DOM regeneration are spent, the reported damage kind is FULL rather than a stale patch of the old scale, and the window then settles to zero damage",
+  "name": "dpi_change_full_damage_translucent_stack_4955d9c7",
+  "description": "Mount two z-index stacked translucent boxes, change DPI from 1.0 to 2.0 via dpi_changed, assert at least one layout pass and DOM regeneration, FULL damage, and then settling to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"low\" class=\"box\"></div>",
+        "  <div id=\"high\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        ".box { position: absolute; width: 120px; height: 100px; }",
+        "#low { left: 20px; top: 20px; z-index: 1; background: rgba(255, 0, 0, 0.5); }",
+        "#high { left: 80px; top: 60px; z-index: 2; background: rgba(0, 0, 255, 0.5); }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#low"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#high"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "dpi",
+      "expected": 192
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "full"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

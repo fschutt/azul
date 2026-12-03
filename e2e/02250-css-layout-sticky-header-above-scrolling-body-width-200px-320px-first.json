@@ -1,0 +1,105 @@
+{
+  "_source_hash": "d7cbc8b808ba1528",
+  "_source": "[css/layout] mount a sticky header above a scrolling body and change its width from 200px to 320px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "css_override_width_damage_then_settles_sticky_header_d7cbc8b8",
+  "description": "Mount a sticky header above a scrolling body, change the header's width from 200px to 320px via set_node_css_override, assert the change first produces non-empty damage and pixels differ, then the window settles back to zero damage. [known failure 2026-12-03, E97: assert_damage: assert_damage: wrong paint damage kind: expected none, got rects]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"header\"></div>",
+        "  <div id=\"body\">",
+        "    <div class=\"row\"></div>",
+        "    <div class=\"row alt\"></div>",
+        "    <div class=\"row\"></div>",
+        "    <div class=\"row alt\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#header { position: sticky; top: 0px; width: 200px; height: 40px; background: red; flex-shrink: 0; }",
+        "#body { width: 400px; height: 200px; overflow: auto; background: #dddddd; }",
+        ".row { width: 300px; height: 80px; background: blue; flex-shrink: 0; }",
+        ".alt { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#header",
+      "property": "width",
+      "value": "320px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ],
+  "expect": "fail"
+}

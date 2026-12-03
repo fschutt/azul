@@ -1,0 +1,142 @@
+{
+  "_source_hash": "d3232bc87516fc55",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then focus a contenteditable node and blink the caret, then re-run the interaction against the subtree that replaced the old one, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_tab_switch_focus_caret_fixpoint_contenteditable_d3232bc8",
+  "description": "In one timeline switch a tab so a whole subtree is replaced, focus a contenteditable node and blink the caret, then repeat against the replacing subtree, and assert the stages are entered in order and everything settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "<div id=\"tabs\"><div id=\"tab-a\" class=\"tab\">A</div><div id=\"tab-b\" class=\"tab\">B</div><div id=\"tab-c\" class=\"tab\">C</div></div>",
+        "<div id=\"panel\"><div id=\"ed-a\" class=\"ed\" contenteditable=\"true\">alpha</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: lightgray; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        "#panel { width: 400px; height: 200px; background: white; }",
+        ".ed { width: 300px; height: 40px; background: lightyellow; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "<div id=\"tabs\"><div id=\"tab-a\" class=\"tab\">A</div><div id=\"tab-b\" class=\"tab sel\">B</div><div id=\"tab-c\" class=\"tab\">C</div></div>",
+        "<div id=\"panel\"><div id=\"ed-b\" class=\"ed\" contenteditable=\"true\">bravo</div><div id=\"extra-b\" class=\"extra\">extra b</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: lightgray; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        ".sel { background: blue; }",
+        "#panel { width: 400px; height: 200px; background: white; }",
+        ".ed { width: 300px; height: 40px; background: lightyellow; }",
+        ".extra { width: 200px; height: 30px; background: lightgreen; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 500
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 500
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "<div id=\"tabs\"><div id=\"tab-a\" class=\"tab\">A</div><div id=\"tab-b\" class=\"tab\">B</div><div id=\"tab-c\" class=\"tab sel\">C</div></div>",
+        "<div id=\"panel\"><div id=\"ed-c\" class=\"ed\" contenteditable=\"true\">charlie</div><div id=\"extra-c\" class=\"extra\">extra c</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: lightgray; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        ".sel { background: red; }",
+        "#panel { width: 400px; height: 200px; background: white; }",
+        ".ed { width: 300px; height: 40px; background: lightyellow; }",
+        ".extra { width: 200px; height: 30px; background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed-c"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 500
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 500
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "damage_full",
+        "focus_set",
+        "editing_active"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,139 @@
+{
+  "_source_hash": "42d600cbb30e67ef",
+  "_source": "[resize/roundtrip] window starts at 500x600 with a container of 40 rows with a custom scrollbar that fades out, snapshot the frame, resize to 800x900 (grow both axes), let it settle, then resize back to 500x600 and assert the frame is pixel-identical to that first snapshot — a resize that loses, clips or corrupts content shows up as a diff at the ORIGINAL size, which is the only size at which a pixel comparison across a resize means anything",
+  "name": "resize_roundtrip_pixel_identical_scroll_rows_42d600cb",
+  "description": "Window starts at 500x600 with a 40-row container with a fading custom scrollbar; snapshot, grow to 800x900, settle, resize back to 500x600 and assert the frame is pixel-identical to the first snapshot.",
+  "setup": {
+    "window_width": 500,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row a\" id=\"r0\">Row 0</div>",
+        "<div class=\"row b\" id=\"r1\">Row 1</div>",
+        "<div class=\"row a\" id=\"r2\">Row 2</div>",
+        "<div class=\"row b\" id=\"r3\">Row 3</div>",
+        "<div class=\"row a\" id=\"r4\">Row 4</div>",
+        "<div class=\"row b\" id=\"r5\">Row 5</div>",
+        "<div class=\"row a\" id=\"r6\">Row 6</div>",
+        "<div class=\"row b\" id=\"r7\">Row 7</div>",
+        "<div class=\"row a\" id=\"r8\">Row 8</div>",
+        "<div class=\"row b\" id=\"r9\">Row 9</div>",
+        "<div class=\"row a\" id=\"r10\">Row 10</div>",
+        "<div class=\"row b\" id=\"r11\">Row 11</div>",
+        "<div class=\"row a\" id=\"r12\">Row 12</div>",
+        "<div class=\"row b\" id=\"r13\">Row 13</div>",
+        "<div class=\"row a\" id=\"r14\">Row 14</div>",
+        "<div class=\"row b\" id=\"r15\">Row 15</div>",
+        "<div class=\"row a\" id=\"r16\">Row 16</div>",
+        "<div class=\"row b\" id=\"r17\">Row 17</div>",
+        "<div class=\"row a\" id=\"r18\">Row 18</div>",
+        "<div class=\"row b\" id=\"r19\">Row 19</div>",
+        "<div class=\"row a\" id=\"r20\">Row 20</div>",
+        "<div class=\"row b\" id=\"r21\">Row 21</div>",
+        "<div class=\"row a\" id=\"r22\">Row 22</div>",
+        "<div class=\"row b\" id=\"r23\">Row 23</div>",
+        "<div class=\"row a\" id=\"r24\">Row 24</div>",
+        "<div class=\"row b\" id=\"r25\">Row 25</div>",
+        "<div class=\"row a\" id=\"r26\">Row 26</div>",
+        "<div class=\"row b\" id=\"r27\">Row 27</div>",
+        "<div class=\"row a\" id=\"r28\">Row 28</div>",
+        "<div class=\"row b\" id=\"r29\">Row 29</div>",
+        "<div class=\"row a\" id=\"r30\">Row 30</div>",
+        "<div class=\"row b\" id=\"r31\">Row 31</div>",
+        "<div class=\"row a\" id=\"r32\">Row 32</div>",
+        "<div class=\"row b\" id=\"r33\">Row 33</div>",
+        "<div class=\"row a\" id=\"r34\">Row 34</div>",
+        "<div class=\"row b\" id=\"r35\">Row 35</div>",
+        "<div class=\"row a\" id=\"r36\">Row 36</div>",
+        "<div class=\"row b\" id=\"r37\">Row 37</div>",
+        "<div class=\"row a\" id=\"r38\">Row 38</div>",
+        "<div class=\"row b\" id=\"r39\">Row 39</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#list { width: 400px; height: 500px; overflow: auto; background: #eeeeee; -azul-scrollbar-fade-delay: 300ms; -azul-scrollbar-fade-duration: 200ms; }",
+        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; flex-shrink: 0; }",
+        ".a { background: #ffcccc; }",
+        ".b { background: #ccccff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "first"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 800
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 900
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 500
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 600
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 1,
+      "step_ms": 16,
+      "vs": "first",
+      "threshold": 0
+    }
+  ]
+}

@@ -1,0 +1,108 @@
+{
+  "_source_hash": "cdceee490fc70a81",
+  "_source": "[input/liveness] mount a sticky header above a scrolling body and deliver a touch_start / touch_move / touch_end sequence to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "touch_drag_scroll_repaints_rects_sticky_header_cdceee49",
+  "description": "Mount a sticky header above a scrolling body, deliver touch_start / touch_move / touch_end to the body, and assert the damage is non-empty, the pixels changed, and the repaint is a rects patch rather than a full-window redraw. [known failure 2026-12-03, E97: assert_scroll: assert_scroll: '#scroller' scroll-y mismatch: expected 80.0 (± 79.0), got 0.0]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div id=\"scroller\">",
+        "    <div class=\"stripe red\"></div>",
+        "    <div class=\"stripe blue\"></div>",
+        "    <div class=\"stripe red\"></div>",
+        "    <div class=\"stripe blue\"></div>",
+        "    <div class=\"stripe red\"></div>",
+        "    <div class=\"stripe blue\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#header { position: sticky; top: 0px; width: 400px; height: 40px; flex-shrink: 0; background: green; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#scroller { width: 200px; height: 200px; flex-shrink: 0; overflow: auto; background: white; }",
+        ".stripe { width: 180px; height: 100px; flex-shrink: 0; }",
+        ".red { background: red; }",
+        ".blue { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "touch_start",
+      "id": 0,
+      "x": 100,
+      "y": 220
+    },
+    {
+      "op": "touch_move",
+      "id": 0,
+      "x": 100,
+      "y": 200
+    },
+    {
+      "op": "touch_move",
+      "id": 0,
+      "x": 100,
+      "y": 170
+    },
+    {
+      "op": "touch_move",
+      "id": 0,
+      "x": 100,
+      "y": 140
+    },
+    {
+      "op": "touch_end",
+      "id": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 80,
+      "tolerance": 79
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

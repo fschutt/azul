@@ -1,0 +1,81 @@
+{
+  "_source_hash": "426b41e1fb919ac0",
+  "_source": "[css/layout] mount a sticky header above a scrolling body and change its justify-content from flex-start to space-between via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "justify_content_override_repaints_sound_sticky_header_426b41e1",
+  "description": "Mount a sticky header above a scrolling body, change the header's justify-content from flex-start to space-between via set_node_css_override, and assert it is repainted, damage covers every changed pixel, and no stale region remains. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"header\">",
+        "    <div class=\"item\" id=\"h1\"></div>",
+        "    <div class=\"item\" id=\"h2\"></div>",
+        "    <div class=\"item\" id=\"h3\"></div>",
+        "  </div>",
+        "  <div id=\"body\">",
+        "    <div class=\"row\" id=\"r1\"></div>",
+        "    <div class=\"row\" id=\"r2\"></div>",
+        "    <div class=\"row\" id=\"r3\"></div>",
+        "    <div class=\"row\" id=\"r4\"></div>",
+        "    <div class=\"row\" id=\"r5\"></div>",
+        "    <div class=\"row\" id=\"r6\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#header { position: sticky; top: 0px; width: 400px; height: 50px; background: #dddddd; display: flex; flex-direction: row; justify-content: flex-start; flex-shrink: 0; }",
+        ".item { width: 60px; height: 50px; background: blue; flex-shrink: 0; }",
+        "#body { width: 400px; height: 250px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 380px; height: 80px; background: green; margin-bottom: 4px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#header",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

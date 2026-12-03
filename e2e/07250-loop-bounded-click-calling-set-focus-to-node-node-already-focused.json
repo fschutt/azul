@@ -2,7 +2,7 @@
   "_source_hash": "f0f4f6b3a16fdecc",
   "_source": "[loop/bounded] trigger a click that responds by calling set_focus_to_node on the node that is already focused, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "focus_same_node_click_fixpoint_button_f0f4f6b3",
-  "description": "Click a focused button, call set_focus_to_node on the node that already has focus, and assert the engine reaches a fixpoint: bounded relayouts, no depth cap, and no damage once settled. [known failure 2026-12-03: assert_response: assert_response: the response has no 'result.focused_node': expected result.focused_node, got {\"has_focus\":true,\"focused_node\":{\"dom_id\":0,\"nod]",
+  "description": "Click a focused button, call set_focus_to_node on the node that already has focus, and assert the engine reaches a fixpoint: bounded relayouts, no depth cap, and no damage once settled. [known failure 2026-12-03, E97: assert_response: assert_response: the response has no 'result.focused_node': expected result.focused_node, got {\"has_focus\":true,\"focused_node\":{\"dom_id\":0,\"node_id\":3,\"s]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -2,7 +2,7 @@
   "_source_hash": "3bd928fb807fbced",
   "_source": "[callback/nodamage] call CallbackInfo::add_timer from a click callback and assert it schedules NO repaint of its own: the accumulated damage stays kind \"none\" and ZERO layout passes are spent, because nothing it changes is on screen, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
   "name": "add_timer_no_damage_then_recolor_control_box_3bd928fb",
-  "description": "Registering a timer (CallbackInfo::add_timer) after a click schedules no repaint and no layout pass; recolouring the box via set_node_css_override is the positive control that does produce damage and changed pixels. [known failure 2026-12-03: add_timer: add_timer: timer_id 7 is inside the RESERVED system-timer block (< 256); registering there would overwrite an engine timer (caret blink / scroll mome]",
+  "description": "Registering a timer (CallbackInfo::add_timer) after a click schedules no repaint and no layout pass; recolouring the box via set_node_css_override is the positive control that does produce damage and changed pixels. [known failure 2026-12-03, E97: assert_damage: assert_damage: wrong paint damage kind: expected none, got rects]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

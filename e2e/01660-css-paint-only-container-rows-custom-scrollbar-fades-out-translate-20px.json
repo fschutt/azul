@@ -2,7 +2,7 @@
   "_source_hash": "5317ef822bac06fa",
   "_source": "[css/paint-only] mount a container of 40 rows with a custom scrollbar that fades out and change its transform from none to translate(20px, 0) via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
   "name": "transform_override_paint_only_no_layout_scroll_list_40_rows_5317ef82",
-  "description": "Mount a 40-row scroll container with a fading custom scrollbar, override its transform from none to translate(20px, 0), and assert the pixels change, the damage is a bounded patch and no layout pass runs. [known failure 2026-12-03: assert_damage_incremental: assert_damage_incremental: paint repaint is not incremental enough: expected area <= 0.5000 of the window, got 0.5500]",
+  "description": "Mount a 40-row scroll container with a fading custom scrollbar, override its transform from none to translate(20px, 0), and assert the pixels change, the damage is a bounded patch and no layout pass runs. [known failure 2026-12-03, E93: assert_damage_incremental: assert_damage_incremental: paint repaint is not incremental enough: expected area <= 0.5000 of the window, got 0.5500]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

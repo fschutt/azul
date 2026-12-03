@@ -1,0 +1,74 @@
+{
+  "_source_hash": "1b308cfbcfd63f3e",
+  "_source": "[callback/patch] call CallbackInfo::delete_node from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
+  "name": "delete_node_repaint_is_rects_patch_matches_oracle_column_1b308cfb",
+  "description": "Delete a painted node (as CallbackInfo::delete_node does from a click callback) and assert the repaint is an incremental Rects patch, not a full redraw, and matches the full-repaint oracle pixel for pixel.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <div class=\"box\" id=\"victim\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        ".box { width: 100px; height: 40px; background: green; flex-shrink: 0; }",
+        "#victim { background: blue; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#victim"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#victim"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#victim"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "min_rects": 1,
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

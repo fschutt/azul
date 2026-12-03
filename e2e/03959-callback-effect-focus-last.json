@@ -2,7 +2,7 @@
   "_source_hash": "3dbe14a90b297fcf",
   "_source": "[callback/effect] call CallbackInfo::focus_last from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
   "name": "focus_last_refreshes_frame_focus_ring_buttons_3dbe14a9",
-  "description": "Call CallbackInfo::focus_last from a click callback and assert the resulting frame refreshes: damage is non-empty and the pixels differ. [known failure 2026-12-03: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'ctl_before' - nothing the scenario d]",
+  "description": "Call CallbackInfo::focus_last from a click callback and assert the resulting frame refreshes: damage is non-empty and the pixels differ. [known failure 2026-12-03, E97: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'ctl_before' - nothing the scenario did changed]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

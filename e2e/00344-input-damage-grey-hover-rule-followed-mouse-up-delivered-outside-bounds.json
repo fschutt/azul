@@ -2,7 +2,7 @@
   "_source_hash": "0b1547b082497442",
   "_source": "[input/damage] mount a single grey button with a :hover rule and deliver a mouse_down on the node followed by a mouse_up delivered outside the window bounds to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
   "name": "mouse_down_up_outside_window_damage_sound_button_hover_0b1547b0",
-  "description": "Mount a single grey button with a :hover rule, deliver mouse_down on it then mouse_up outside the window bounds, and assert the repaint is sound and tight against the earlier snapshot: changed pixels lie inside the damage, the damage-driven buffer matches a full repaint, and it is a bounded patch. [known failure 2026-12-03: assert_changed: assert_changed: damage was reported but NO pixel changed (the engine repainted to the same value — the stale-content signature): expected diff_c]",
+  "description": "Mount a single grey button with a :hover rule, deliver mouse_down on it then mouse_up outside the window bounds, and assert the repaint is sound and tight against the earlier snapshot: changed pixels lie inside the damage, the damage-driven buffer matches a full repaint, and it is a bounded patch. [known failure 2026-12-03, E97: assert_changed: assert_changed: damage was reported but NO pixel changed (the engine repainted to the same value — the stale-content signature): expected diff_count > 0, ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -1,0 +1,94 @@
+{
+  "_source_hash": "e0787d900278065a",
+  "_source": "[css/layout] mount a tree view with expandable nodes and change its white-space from normal to nowrap via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "white_space_nowrap_damage_then_settle_tree_view_e0787d90",
+  "description": "Mount a tree view with expandable nodes, change its white-space from normal to nowrap via set_node_css_override, assert the change first produces non-empty damage and the window then settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node\" id=\"n1\">",
+        "    <div class=\"label\" id=\"l1\">Root folder with a rather long label that should wrap when allowed to</div>",
+        "    <div class=\"children\" id=\"c1\">",
+        "      <div class=\"node\" id=\"n2\">",
+        "        <div class=\"label\" id=\"l2\">Child folder number one with another long descriptive label text</div>",
+        "      </div>",
+        "      <div class=\"node\" id=\"n3\">",
+        "        <div class=\"label\" id=\"l3\">Child folder number two with yet another long descriptive label text</div>",
+        "      </div>",
+        "    </div>",
+        "  </div>",
+        "  <div class=\"node\" id=\"n4\">",
+        "    <div class=\"label\" id=\"l4\">Second root folder with a long label that also wraps in normal mode</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#tree { width: 200px; font-family: \"Azul Mock Mono\"; font-size: 14px; white-space: normal; background: #dde; }",
+        ".node { background: #aac; margin: 2px; padding: 2px; }",
+        ".children { margin-left: 16px; background: #cca; }",
+        ".label { background: #8c8; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#tree"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tree",
+      "property": "white-space",
+      "value": "nowrap"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

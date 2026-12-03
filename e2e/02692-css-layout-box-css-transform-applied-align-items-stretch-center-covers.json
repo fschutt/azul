@@ -1,0 +1,74 @@
+{
+  "_source_hash": "46f3ec69895e67f6",
+  "_source": "[css/layout] mount a box with a CSS transform applied and change its align-items from stretch to center via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "align_items_override_repaints_transformed_box_46f3ec69",
+  "description": "Mount a flex box with a CSS transform, change its align-items from stretch to center via set_node_css_override, and assert the change is repainted with damage that covers every changed pixel and leaves no stale region. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\">",
+        "    <div id=\"kid\"></div>",
+        "    <div id=\"kid2\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { display: flex; flex-direction: row; align-items: stretch; width: 200px; height: 120px; background: yellow; transform: translateX(20px) rotate(5deg); }",
+        "#kid { width: 50px; background: red; }",
+        "#kid2 { width: 50px; height: 30px; background: blue; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    }
+  ],
+  "expect": "fail"
+}

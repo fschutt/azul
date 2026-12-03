@@ -1,0 +1,118 @@
+{
+  "_source_hash": "086467d0f56a4664",
+  "_source": "[cross/X9] run a scrollbar-thumb drag on the node's scroll container and abort it halfway with an Escape keypress, then assert invariant X9 still holds: scrollbar_fade_active returns to false within the fade duration of the last scroll",
+  "name": "scrollbar_thumb_drag_escape_abort_x9_scroll_container_086467d0",
+  "description": "Drag a scrollbar thumb on a scroll container, abort it halfway with Escape, then assert cross-manager invariant X9 holds and scrollbar_fade_active returns to false within the fade duration.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div id=\"content\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#scroller { width: 200px; height: 100px; overflow: auto; background: white; }",
+        "#content { width: 150px; height: 600px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 10
+    },
+    {
+      "op": "mouse_down",
+      "x": 195,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "Escape"
+    },
+    {
+      "op": "key_up",
+      "key": "Escape"
+    },
+    {
+      "op": "mouse_up",
+      "x": 195,
+      "y": 50,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll"
+      ],
+      "cross": [
+        "X9"
+      ]
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll"
+      ],
+      "cross": [
+        "X9"
+      ]
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

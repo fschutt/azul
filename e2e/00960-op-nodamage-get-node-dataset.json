@@ -1,0 +1,91 @@
+{
+  "_source_hash": "086d400a42336cab",
+  "_source": "[op/nodamage] drive the get_node_dataset debug op against a mounted DOM, assert merely issuing it produces NO damage, spends ZERO layout passes, and leaves the next frame's incremental render state undisturbed, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "get_node_dataset_no_damage_then_recolour_control_box_086d400a",
+  "description": "Issue get_node_dataset against a mounted DOM and assert no damage, zero layout passes and an undisturbed idle frame; then recolour the node with set_node_css_override as a positive control that must produce damage and change pixels. [known failure 2026-12-03, E97: get_node_dataset: Node 2 has no dataset]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"box\"></div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#box { width: 100px; height: 100px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "get_node_dataset",
+      "node_id": 2
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "background-color",
+      "value": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

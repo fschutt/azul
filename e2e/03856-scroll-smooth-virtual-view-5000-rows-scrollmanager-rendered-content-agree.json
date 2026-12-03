@@ -2,7 +2,7 @@
   "_source_hash": "bbf1ec106f535f8f",
   "_source": "[scroll/smooth] perform a smooth animated scroll on a virtual-view list of 5000 rows, assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset",
   "name": "smooth_wheel_scroll_offset_matches_content_virtual_view_5000_rows_bbf1ec10",
-  "description": "Smooth-glide a 5000-row virtual-view list with a wheel notch run, then assert the ScrollManager offset, the rendered rows and the damage agree, with no stale row left at the old offset. [known failure 2026-12-03: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scrollbar waiting to fade out]",
+  "description": "Smooth-glide a 5000-row virtual-view list with a wheel notch run, then assert the ScrollManager offset, the rendered rows and the damage agree, with no stale row left at the old offset. [known failure 2026-12-03, E97: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scrollbar waiting to fade out]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

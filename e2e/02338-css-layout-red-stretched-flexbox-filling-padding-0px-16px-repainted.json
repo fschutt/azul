@@ -1,0 +1,63 @@
+{
+  "_source_hash": "e0a5f275478faa33",
+  "_source": "[css/layout] mount a red stretched flexbox filling the window and change its padding from 0px to 16px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "padding_change_repaints_soundly_red_flex_box_e0a5f275",
+  "description": "Mount a red stretched flexbox filling the window with a painted child, change its padding from 0px to 16px via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"box\">",
+        "  <div id=\"kid\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#box { display: flex; flex-direction: row; align-items: stretch; box-sizing: border-box; width: 400px; height: 300px; padding: 0px; background: red; }",
+        "#kid { width: 100px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "padding",
+      "value": "16px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

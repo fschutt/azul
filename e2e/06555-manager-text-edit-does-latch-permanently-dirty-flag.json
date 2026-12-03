@@ -2,7 +2,7 @@
   "_source_hash": "053832b2172c9a7c",
   "_source": "[manager/text_edit] exercise the text_edit manager by typing into a contenteditable node, then assert it does not latch a permanently-dirty flag",
   "name": "typing_contenteditable_does_not_latch_dirty_text_edit_053832b2",
-  "description": "Type into a contenteditable node, then assert the text_edit manager does not latch a permanently-dirty flag: all state machines return to idle and the window settles with no damage. [known failure 2026-12-03: assert_only_managers_changed: assert_only_managers_changed: 2 manager(s) disagree with 'changed': expected exactly [text_edit] moved, got 'undo_redo' moved but ]",
+  "description": "Type into a contenteditable node, then assert the text_edit manager does not latch a permanently-dirty flag: all state machines return to idle and the window settles with no damage. [known failure 2026-12-03, E97: assert_only_managers_changed: assert_only_managers_changed: 2 manager(s) disagree with 'changed': expected exactly [text_edit] moved, got 'undo_redo' moved but was not li]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

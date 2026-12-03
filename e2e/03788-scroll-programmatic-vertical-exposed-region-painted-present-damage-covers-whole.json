@@ -1,0 +1,157 @@
+{
+  "_source_hash": "645b26e23581d363",
+  "_source": "[scroll/programmatic] perform a programmatic scroll_node_to on a 40-row vertical list, assert the exposed strip is the only region PAINTED while the present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly",
+  "name": "scroll_node_to_paints_strip_present_covers_clip_list_40_rows_645b26e2",
+  "description": "Programmatic scroll_node_to on a 40-row vertical list: only the exposed strip is painted, present damage covers the whole memmoved clip, and the damage-driven buffer equals a full repaint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"row r0\" id=\"row0\"></div>",
+        "    <div class=\"row r1\" id=\"row1\"></div>",
+        "    <div class=\"row r0\" id=\"row2\"></div>",
+        "    <div class=\"row r1\" id=\"row3\"></div>",
+        "    <div class=\"row r0\" id=\"row4\"></div>",
+        "    <div class=\"row r1\" id=\"row5\"></div>",
+        "    <div class=\"row r0\" id=\"row6\"></div>",
+        "    <div class=\"row r1\" id=\"row7\"></div>",
+        "    <div class=\"row r0\" id=\"row8\"></div>",
+        "    <div class=\"row r1\" id=\"row9\"></div>",
+        "    <div class=\"row r0\" id=\"row10\"></div>",
+        "    <div class=\"row r1\" id=\"row11\"></div>",
+        "    <div class=\"row r0\" id=\"row12\"></div>",
+        "    <div class=\"row r1\" id=\"row13\"></div>",
+        "    <div class=\"row r0\" id=\"row14\"></div>",
+        "    <div class=\"row r1\" id=\"row15\"></div>",
+        "    <div class=\"row r0\" id=\"row16\"></div>",
+        "    <div class=\"row r1\" id=\"row17\"></div>",
+        "    <div class=\"row r0\" id=\"row18\"></div>",
+        "    <div class=\"row r1\" id=\"row19\"></div>",
+        "    <div class=\"row r0\" id=\"row20\"></div>",
+        "    <div class=\"row r1\" id=\"row21\"></div>",
+        "    <div class=\"row r0\" id=\"row22\"></div>",
+        "    <div class=\"row r1\" id=\"row23\"></div>",
+        "    <div class=\"row r0\" id=\"row24\"></div>",
+        "    <div class=\"row r1\" id=\"row25\"></div>",
+        "    <div class=\"row r0\" id=\"row26\"></div>",
+        "    <div class=\"row r1\" id=\"row27\"></div>",
+        "    <div class=\"row r0\" id=\"row28\"></div>",
+        "    <div class=\"row r1\" id=\"row29\"></div>",
+        "    <div class=\"row r0\" id=\"row30\"></div>",
+        "    <div class=\"row r1\" id=\"row31\"></div>",
+        "    <div class=\"row r0\" id=\"row32\"></div>",
+        "    <div class=\"row r1\" id=\"row33\"></div>",
+        "    <div class=\"row r0\" id=\"row34\"></div>",
+        "    <div class=\"row r1\" id=\"row35\"></div>",
+        "    <div class=\"row r0\" id=\"row36\"></div>",
+        "    <div class=\"row r1\" id=\"row37\"></div>",
+        "    <div class=\"row r0\" id=\"row38\"></div>",
+        "    <div class=\"row r1\" id=\"row39\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: white; }",
+        ".row { width: 280px; height: 30px; flex-shrink: 0; }",
+        ".r0 { background: #3060c0; }",
+        ".r1 { background: #e0a030; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "scroll_node_to",
+      "selector": "#list",
+      "x": 0,
+      "y": 30
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 30
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "which": "paint",
+      "max_area_ratio": 0.2
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before",
+      "which": "present"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true,
+      "which": "present"
+    }
+  ]
+}

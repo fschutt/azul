@@ -1,0 +1,110 @@
+{
+  "_source_hash": "8cffa5ae2574211d",
+  "_source": "[compose/3] in one timeline, resize the window, then press and drag to start a text selection, then copy the selection to the clipboard, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_resize_drag_select_copy_text_block_8cffa5ae",
+  "description": "In one timeline, resize the window, press and drag to start a text selection, copy it to the clipboard, and assert each stage is entered in order and everything reaches a fixpoint. [known failure 2026-12-03, E97: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected damage_full -> drag_active -> selection_grew, got missing [drag_active]; o]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"t\">The quick brown fox jumps over the lazy dog</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#t { margin: 0; padding: 0; width: 380px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 20px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 350
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 5,
+      "y": 10
+    },
+    {
+      "op": "mouse_down",
+      "x": 5,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 60,
+      "y": 12
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 12
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 120,
+      "y": 12,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "damage_full",
+        "drag_active",
+        "selection_grew"
+      ],
+      "fixpoint": true
+    }
+  ],
+  "expect": "fail"
+}

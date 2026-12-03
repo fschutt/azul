@@ -1,0 +1,74 @@
+{
+  "_source_hash": "e1abd90915d574b7",
+  "_source": "[css/layout] mount a deeply nested 12-level div chain with one leaf and change its flex-direction from row to column via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "flex_direction_override_one_layout_pass_nested_chain_e1abd909",
+  "description": "Mount a 12-level nested div chain with one leaf, change flex-direction row to column via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and zero event-processing passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"l1\" class=\"n\">",
+        "<div id=\"l2\" class=\"n\">",
+        "<div id=\"l3\" class=\"n\">",
+        "<div id=\"l4\" class=\"n\">",
+        "<div id=\"l5\" class=\"n\">",
+        "<div id=\"l6\" class=\"n\">",
+        "<div id=\"l7\" class=\"n\">",
+        "<div id=\"l8\" class=\"n\">",
+        "<div id=\"l9\" class=\"n\">",
+        "<div id=\"l10\" class=\"n\">",
+        "<div id=\"l11\" class=\"n\">",
+        "<div id=\"l12\" class=\"n\">",
+        "<div id=\"leaf\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        ".n { display: flex; flex-direction: row; background: #eeeeee; }",
+        "#l1 { width: 300px; height: 200px; }",
+        "#leaf { width: 50px; height: 30px; background: red; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#l1",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

@@ -1,0 +1,184 @@
+{
+  "_source_hash": "bc3fb4da3d5ca78e",
+  "_source": "[fuzz/branch-delete] take this op/interleave scenario: «drive the key_up debug op against a mounted DOM, issue the op while a smooth scroll animation started earlier in the same timeline is still running, and assert both the animation and the op complete and the window settles». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "key_up_deleted_node_during_smooth_scroll_scroller_bc3fb4da",
+  "description": "Fuzz branch-delete: key_up issued while a wheel-started smooth scroll is still gliding, with the innermost element deleted just before it; the window must still work and settle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div id=\"content\">",
+        "      <div id=\"inner\">Row</div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 200px; height: 100px; overflow: auto; background: #eeeeee; }",
+        "#content { width: 180px; height: 600px; background: #ccddff; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#inner { width: 100px; height: 30px; background: blue; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 50,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "find_node_by_text",
+      "text": "Row"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#inner",
+      "may_refuse": true
+    },
+    {
+      "op": "key_up",
+      "key": "a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#inner",
+      "expected": 0
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_most": 10000000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

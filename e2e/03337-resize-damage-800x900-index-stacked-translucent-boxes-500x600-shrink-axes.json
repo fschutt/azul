@@ -1,0 +1,77 @@
+{
+  "_source_hash": "e04649fc9bfa6dd3",
+  "_source": "[resize/damage] window starts at 800x900 with two z-index stacked translucent boxes and is resized to 500x600 (shrink both axes) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_shrink_bounded_patch_zindex_translucent_boxes_e04649fc",
+  "description": "Window starts at 800x900 with two z-index stacked translucent boxes and is resized to 500x600; the resize must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch, not a whole-window redraw. [known failure 2026-12-03, E96: assert_damage: assert_damage: paint damage area too large: expected <= 0.5000 of the window, got 1.0000]",
+  "setup": {
+    "window_width": 800,
+    "window_height": 900,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"stage\">",
+        "  <div class=\"box\" id=\"low\"></div>",
+        "  <div class=\"box\" id=\"high\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#stage { position: relative; width: 800px; height: 900px; background: white; }",
+        ".box { position: absolute; width: 200px; height: 200px; }",
+        "#low { left: 20px; top: 20px; z-index: 1; background: rgba(255, 0, 0, 0.5); }",
+        "#high { left: 100px; top: 100px; z-index: 2; background: rgba(0, 0, 255, 0.5); }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 800
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 500
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 600
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

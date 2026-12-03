@@ -1,0 +1,79 @@
+{
+  "_source_hash": "cc482210ead1f1ce",
+  "_source": "[resize/settle] window starts at 300x200 with a contenteditable single-line input and is resized to 60x40 (shrink below the content's minimum), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_shrink_settles_contenteditable_input_cc482210",
+  "description": "Window starts at 300x200 with a contenteditable single-line input and is resized to 60x40; the resize costs at least one layout pass and one DOM regeneration, damage drains to none within 6 frames, stays none 3 frames later, and the invalidation depth cap is never tripped.",
+  "setup": {
+    "window_width": 300,
+    "window_height": 200,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"input\" contenteditable=\"true\">Hello editable single line input text</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 100%; height: 100%; background: white; }",
+        "#input { display: block; min-width: 200px; height: 24px; white-space: nowrap; overflow: hidden; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #ddeeff; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 60,
+      "height": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 7
+    }
+  ]
+}

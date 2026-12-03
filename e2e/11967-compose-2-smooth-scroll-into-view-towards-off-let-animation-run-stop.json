@@ -1,0 +1,140 @@
+{
+  "_source_hash": "7b4d973a3f4ce18f",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then let the scroll animation run to a stop, and assert after the last step every state machine is idle and the window reaches FrameDamage::None",
+  "name": "scroll_into_view_smooth_settles_idle_scroll_list_7b4d973a",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, let the scroll animation run to a stop, then assert every state machine is idle and the window reaches no damage. [known failure 2026-12-03, E97: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\" id=\"r0\">Row 0</div>",
+        "  <div class=\"row\" id=\"r1\">Row 1</div>",
+        "  <div class=\"row\" id=\"r2\">Row 2</div>",
+        "  <div class=\"row\" id=\"r3\">Row 3</div>",
+        "  <div class=\"row\" id=\"r4\">Row 4</div>",
+        "  <div class=\"row\" id=\"r5\">Row 5</div>",
+        "  <div class=\"row\" id=\"r6\">Row 6</div>",
+        "  <div class=\"row\" id=\"r7\">Row 7</div>",
+        "  <div class=\"row\" id=\"r8\">Row 8</div>",
+        "  <div class=\"row\" id=\"r9\">Row 9</div>",
+        "  <div class=\"row\" id=\"r10\">Row 10</div>",
+        "  <div class=\"row\" id=\"r11\">Row 11</div>",
+        "  <div class=\"row\" id=\"r12\">Row 12</div>",
+        "  <div class=\"row\" id=\"r13\">Row 13</div>",
+        "  <div class=\"row\" id=\"r14\">Row 14</div>",
+        "  <div class=\"row\" id=\"r15\">Row 15</div>",
+        "  <div class=\"row\" id=\"r16\">Row 16</div>",
+        "  <div class=\"row\" id=\"r17\">Row 17</div>",
+        "  <div class=\"row\" id=\"r18\">Row 18</div>",
+        "  <div class=\"row\" id=\"r19\">Row 19</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 400px; height: 300px; overflow: auto; background: white; }",
+        ".row { height: 50px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: lightblue; border-bottom: 1px solid blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#r15",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ],
+  "expect": "fail"
+}

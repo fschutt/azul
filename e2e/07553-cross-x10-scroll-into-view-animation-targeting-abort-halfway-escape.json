@@ -1,0 +1,86 @@
+{
+  "_source_hash": "14ebf7a46961e9de",
+  "_source": "[cross/X10] run a scroll_into_view animation targeting the node and abort it halfway with an Escape keypress, then assert invariant X10 still holds: no manager key refers to a node that no longer exists",
+  "name": "scroll_into_view_abort_escape_x10_holds_scroll_list_14ebf7a4",
+  "description": "Run a smooth scroll_into_view animation toward a node, abort it halfway with an Escape keypress, then assert cross-manager invariant X10 (no manager key refers to a node that no longer exists) still holds.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\" id=\"r0\">Row 0</div>",
+        "  <div class=\"row\" id=\"r1\">Row 1</div>",
+        "  <div class=\"row\" id=\"r2\">Row 2</div>",
+        "  <div class=\"row\" id=\"r3\">Row 3</div>",
+        "  <div class=\"row\" id=\"r4\">Row 4</div>",
+        "  <div class=\"row\" id=\"r5\">Row 5</div>",
+        "  <div class=\"row\" id=\"r6\">Row 6</div>",
+        "  <div class=\"row\" id=\"r7\">Row 7</div>",
+        "  <div class=\"row\" id=\"r8\">Row 8</div>",
+        "  <div class=\"row\" id=\"r9\">Row 9</div>",
+        "  <div class=\"row\" id=\"target\">Target</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 300px; height: 150px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; }",
+        ".row { width: 280px; height: 60px; background: lightblue; flex-shrink: 0; }",
+        "#target { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "Escape"
+    },
+    {
+      "op": "key_up",
+      "key": "Escape"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X10"
+      ],
+      "min_checked": 1
+    }
+  ]
+}

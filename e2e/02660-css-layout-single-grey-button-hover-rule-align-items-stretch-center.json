@@ -1,0 +1,57 @@
+{
+  "_source_hash": "fb1f9a64b1236774",
+  "_source": "[css/layout] mount a single grey button with a :hover rule and change its align-items from stretch to center via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "align_items_override_one_layout_pass_hover_button_fb1f9a64",
+  "description": "Mount a single grey button with a :hover rule, change its align-items from stretch to center via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and zero event-processing passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"btn\" class=\"button\"><div id=\"inner\" class=\"inner\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".button { display: flex; flex-direction: row; align-items: stretch; width: 200px; height: 100px; background: #808080; }",
+        ".button:hover { background: #909090; }",
+        ".inner { width: 50px; height: 20px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#btn",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_relayouts": 0,
+      "exact_dom_regens": 0
+    }
+  ]
+}

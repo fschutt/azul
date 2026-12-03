@@ -1,0 +1,71 @@
+{
+  "_source_hash": "a498c65804969b07",
+  "_source": "[input/bounded] mount a form with three focusable fields and a submit button and deliver a pen_down / pen_move / pen_up sequence to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "pen_sequence_work_bounded_form_a498c658",
+  "description": "Mount a form with three focusable fields and a submit button, deliver pen_down / pen_move / pen_up to it, and assert exactly one event pass, zero DOM regenerations, at least one layout pass, and the recursion depth cap never tripped. [known failure 2026-12-03, E97: assert_work_bounded: assert_work_bounded: wrong number of event-processing iterations (relayout_iterations): expected exactly 1, got 2]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" type=\"text\" />",
+        "  <input id=\"f2\" type=\"text\" />",
+        "  <input id=\"f3\" type=\"text\" />",
+        "  <button id=\"submit\" type=\"submit\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "#form { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        "input { width: 200px; height: 30px; background: #eeeeee; margin: 4px; }",
+        "button { width: 100px; height: 30px; background: #3366cc; margin: 4px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "pen_down",
+      "x": 50,
+      "y": 20,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_move",
+      "x": 60,
+      "y": 22,
+      "pressure": 0.6
+    },
+    {
+      "op": "pen_up",
+      "x": 60,
+      "y": 22
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 1,
+      "exact_dom_regens": 0,
+      "min_layout_passes": 1
+    }
+  ],
+  "expect": "fail"
+}

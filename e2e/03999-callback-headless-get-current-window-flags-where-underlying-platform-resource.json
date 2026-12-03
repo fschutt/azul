@@ -2,7 +2,7 @@
   "_source_hash": "90a25f1f4e9e7c06",
   "_source": "[callback/headless] call CallbackInfo::get_current_window_flags under AZ_BACKEND=headless where the underlying platform resource is absent, and assert it degrades cleanly (None/default, no panic, no abort)",
   "name": "get_current_window_flags_degrades_headless_90a25f1f",
-  "description": "Call CallbackInfo::get_current_window_flags under the headless backend where no platform window resource exists and assert it degrades cleanly: an answer with no panic or abort, and the engine keeps working. [known failure 2026-12-03: assert_response: assert_response: 'result' has the wrong JSON type: expected \"object\", got string: \"WindowFlags { frame: Normal, decorations: Normal, background]",
+  "description": "Call CallbackInfo::get_current_window_flags under the headless backend where no platform window resource exists and assert it degrades cleanly: an answer with no panic or abort, and the engine keeps working. [known failure 2026-12-03, E97: assert_response: assert_response: 'result' has the wrong JSON type: expected \"object\", got string: \"WindowFlags { frame: Normal, decorations: Normal, background_material:]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

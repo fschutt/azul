@@ -1,0 +1,126 @@
+{
+  "_source_hash": "8f78e2e415f6f4e5",
+  "_source": "[contract/inspect-delete] mount a contenteditable div#ed holding \"a\\U0001F468\\u200D\\U0001F469\\u200D\\U0001F467b\" (one family emoji ZWJ sequence, 18 bytes, between two ASCII letters), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 0}, wait_frame, call inspect_backspace on #ed and keep the range and text it predicts, then call delete_backward {\"target\": \"#ed\"}, wait_frame, and assert get_node_text_content on #ed is the original text with EXACTLY that range removed (byte-exact, a whole grapheme cluster or nothing), get_node_text_length dropped by the predicted length, and at the edge where nothing can be deleted the prediction is null AND the text is unchanged",
+  "name": "inspect_delete_backspace_grapheme_zwj_contenteditable_8f78e2e4",
+  "description": "Contenteditable div#ed holds a family-emoji ZWJ sequence between two ASCII letters. Backspace at byte 0 predicts null and leaves the text unchanged. Backspace after the emoji removes the whole 18-byte cluster, as predicted.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">a👨‍👩‍👧b</div>"
+      ],
+      "css": [
+        "#ed { width: 300px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 20
+    },
+    {
+      "op": "inspect_backspace",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "delete_backward",
+      "target": "#ed"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "a👨‍👩‍👧b"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 20
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 19
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_backspace",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "not_equals": null
+    },
+    {
+      "op": "delete_backward",
+      "target": "#ed"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "ab"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 2
+    }
+  ]
+}

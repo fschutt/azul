@@ -1,0 +1,125 @@
+{
+  "_source_hash": "0006d30f3c9e439b",
+  "_source": "[compose/3] in one timeline, change the DPI, then wheel-scroll the container hard enough that momentum keeps it moving, then let the scroll animation run to a stop, and assert no manager key points at a dead node at any checkpoint",
+  "name": "dpi_change_then_wheel_momentum_manager_invariants_scroller_0006d30f",
+  "description": "Change the DPI, wheel-scroll a container hard enough for momentum, let the scroll animation run to a stop, and assert no manager key points at a dead node at any checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div id=\"tall\">",
+        "    <div id=\"top\"></div>",
+        "    <div id=\"bottom\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#scroller { width: 200px; height: 200px; overflow: auto; background: #eeeeee; }",
+        "#tall { width: 180px; height: 600px; display: flex; flex-direction: column; }",
+        "#top { width: 180px; height: 300px; background: red; flex-shrink: 0; }",
+        "#bottom { width: 180px; height: 300px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -3000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 400,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

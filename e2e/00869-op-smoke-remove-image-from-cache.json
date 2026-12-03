@@ -1,0 +1,92 @@
+{
+  "_source_hash": "453f6e550904cdcb",
+  "_source": "[op/smoke] drive the remove_image_from_cache debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "remove_image_from_cache_accepted_mounted_dom_453f6e55",
+  "description": "Drive the remove_image_from_cache op against a mounted DOM, assert the op is accepted, nothing panics, and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"pic\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#pic { width: 100px; height: 100px; background-image: url(\"smoke_img\"); }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "smoke_img",
+      "width": 40,
+      "height": 40,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "remove_image_from_cache",
+      "css_id": "smoke_img"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#pic"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#root",
+      "expected": 1
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "images": "le"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    }
+  ]
+}

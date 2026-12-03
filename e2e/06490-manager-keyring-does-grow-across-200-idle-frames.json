@@ -2,7 +2,7 @@
   "_source_hash": "fe8d62dcbd8ac8b3",
   "_source": "[manager/keyring] exercise the keyring manager by storing and reading a keyring secret from a callback, then assert it does not grow across 200 idle frames",
   "name": "keyring_store_get_no_growth_idle_frames_text_label_fe8d62dc",
-  "description": "Store and read a keyring secret via the keyring callback ops, then assert nothing grows (resources, memory, frames, layout work) across 200 idle frames. [known failure 2026-12-03: keyring_store: keyring_store: this run's keyring is the system's, not the scripted stand-in (a debug build, or the cargo feature test-hooks in a headless run); ]",
+  "description": "Store and read a keyring secret via the keyring callback ops, then assert nothing grows (resources, memory, frames, layout work) across 200 idle frames.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -102,6 +102,5 @@
     {
       "op": "assert_state_machines_idle"
     }
-  ],
-  "expect": "fail"
+  ]
 }

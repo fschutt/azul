@@ -1,0 +1,94 @@
+{
+  "_source_hash": "59a00798bed791d2",
+  "_source": "[contract/extend-selection] mount a contenteditable div#ed with dir=\"rtl\" holding the Hebrew word \"\\u05e9\\u05dc\\u05d5\\u05dd\" (4 letters, 8 bytes), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 4}, wait_frame, call move_cursor_to_line_start {\"target\": \"#ed\", \"extend_selection\": true}, wait_frame, then assert get_node_selection_ranges on #ed returns exactly ONE range whose start (the anchor, ranges are not sorted) has offset 4 and whose end (the focus) is where inspect_move_cursor_to_line_start (called before the move) said the caret would go, node_has_selection is true unless the caret could not move, and get_selection_state agrees with both",
+  "name": "extend_selection_to_line_start_rtl_contenteditable_59a00798",
+  "description": "In an RTL contenteditable holding a 4-letter Hebrew word, put the caret at byte 4, extend the selection to the line start, and check there is one range anchored at 4 whose focus is where inspect_move_cursor_to_line_start said, with node_has_selection and get_selection_state agreeing. [known failure 2026-12-03, E97: assert_response: assert_response: 'result.offset' differs: expected 0, got 6]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\" dir=\"rtl\">שלום</div>"
+      ],
+      "css": [
+        "#ed { font-family: \"Azul Mock Mono\"; font-size: 20px; width: 200px; height: 40px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 4
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_move_cursor_to_line_start",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 0
+    },
+    {
+      "op": "move_cursor_to_line_start",
+      "target": "#ed",
+      "extend_selection": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_selection_ranges",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 1
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].start.offset",
+      "equals": 4
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].end.offset",
+      "equals": 0
+    },
+    {
+      "op": "node_has_selection",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "selection_state"
+    }
+  ],
+  "expect": "fail"
+}

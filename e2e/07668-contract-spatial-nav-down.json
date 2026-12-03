@@ -1,0 +1,91 @@
+{
+  "_source_hash": "33aa31e192e34d8d",
+  "_source": "[contract/spatial-nav] mount a 3x2 grid of 80x40px buttons with 10px gaps, ids #a #b #c on the top row and #d #e #f on the bottom row, wait_frame, call spatial_navigation_search {\"node_id\": \"#a\", \"direction\": \"down\", \"options\": null} and assert the answer is #d (the nearest focusable in that direction), and get_focusable_areas on the body with mode \"visible\" lists exactly the six buttons",
+  "name": "spatial_nav_down_and_focusable_areas_button_grid_33aa31e1",
+  "description": "Mount a 3x2 grid of 80x40px buttons with 10px gaps, search down from #a and expect #d, then list the visible focusable areas of the body and expect exactly the six buttons.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "  <div class=\"row\" id=\"r1\">",
+        "    <button id=\"a\">A</button>",
+        "    <button id=\"b\">B</button>",
+        "    <button id=\"c\">C</button>",
+        "  </div>",
+        "  <div class=\"row\" id=\"r2\">",
+        "    <button id=\"d\">D</button>",
+        "    <button id=\"e\">E</button>",
+        "    <button id=\"f\">F</button>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#grid { display: flex; flex-direction: column; }",
+        "#r1 { display: flex; flex-direction: row; margin-bottom: 10px; }",
+        "#r2 { display: flex; flex-direction: row; }",
+        "button { width: 80px; height: 40px; margin-right: 10px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "spatial_navigation_search",
+      "node_id": "#a",
+      "direction": "down",
+      "options": null
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#d"
+    },
+    {
+      "op": "get_focusable_areas",
+      "node_id": "body",
+      "mode": "visible"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 6
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].selector",
+      "contains": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result[1].selector",
+      "contains": "#b"
+    },
+    {
+      "op": "assert_response",
+      "path": "result[2].selector",
+      "contains": "#c"
+    },
+    {
+      "op": "assert_response",
+      "path": "result[3].selector",
+      "contains": "#d"
+    },
+    {
+      "op": "assert_response",
+      "path": "result[4].selector",
+      "contains": "#e"
+    },
+    {
+      "op": "assert_response",
+      "path": "result[5].selector",
+      "contains": "#f"
+    }
+  ]
+}

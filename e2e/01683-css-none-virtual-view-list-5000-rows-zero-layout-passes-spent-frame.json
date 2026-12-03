@@ -2,7 +2,7 @@
   "_source_hash": "be4fa4cd4f2cff5c",
   "_source": "[css/none] mount a virtual-view list with 5000 virtual rows and change its cursor from default to pointer via set_node_css_override, assert ZERO layout passes are spent and the frame is pixel-identical to the snapshot before the override, then override the node's width in the same timeline as a POSITIVE CONTROL and assert THAT does spend a layout pass",
   "name": "cursor_override_zero_layout_width_control_virtual_view_5000_be4fa4cd",
-  "description": "Mount a 5000-row virtual-view list, override its cursor from default to pointer and assert zero layout passes and a pixel-identical frame; then override its width as a positive control and assert a layout pass is spent. [known failure 2026-12-03: assert_idle_stable: assert_idle_stable: an IDLE window still reports paint damage — it will re-render (and burn CPU) forever: expected paint damage = none, got ]",
+  "description": "Mount a 5000-row virtual-view list, override its cursor from default to pointer and assert zero layout passes and a pixel-identical frame; then override its width as a positive control and assert a layout pass is spent. [known failure 2026-12-03, E97: assert_idle_stable: assert_idle_stable: an IDLE window still reports paint damage — it will re-render (and burn CPU) forever: expected paint damage = none, got rects (1 r]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

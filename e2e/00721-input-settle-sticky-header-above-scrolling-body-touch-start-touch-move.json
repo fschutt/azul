@@ -1,0 +1,108 @@
+{
+  "_source_hash": "024232692837d6bf",
+  "_source": "[input/settle] mount a sticky header above a scrolling body and deliver a touch_start / touch_move / touch_end sequence to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "touch_scroll_settles_sticky_header_scroll_body_02423269",
+  "description": "Mount a sticky header above a scrolling body, deliver touch_start/touch_move/touch_end to it, assert non-empty damage first, then zero paint damage within 5 frames, and still zero damage 3 frames later. [known failure 2026-12-03, E97: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div id=\"scroller\">",
+        "    <div class=\"row r1\"></div>",
+        "    <div class=\"row r2\"></div>",
+        "    <div class=\"row r1\"></div>",
+        "    <div class=\"row r2\"></div>",
+        "    <div class=\"row r1\"></div>",
+        "    <div class=\"row r2\"></div>",
+        "    <div class=\"row r1\"></div>",
+        "    <div class=\"row r2\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#page { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#header { position: sticky; top: 0px; height: 40px; flex-shrink: 0; background: navy; color: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#scroller { width: 400px; height: 260px; overflow-y: scroll; scrollbar-width: none; }",
+        ".row { width: 400px; height: 120px; flex-shrink: 0; }",
+        ".r1 { background: crimson; }",
+        ".r2 { background: seagreen; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 200,
+      "y": 250
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 200,
+      "y": 200
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 200,
+      "y": 150
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ],
+  "expect": "fail"
+}

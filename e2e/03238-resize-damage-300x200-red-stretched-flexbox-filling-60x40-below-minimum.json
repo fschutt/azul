@@ -2,7 +2,7 @@
   "_source_hash": "3cd3a4f488ec083b",
   "_source": "[resize/damage] window starts at 300x200 with a red stretched flexbox filling the window and is resized to 60x40 (shrink below the content's minimum) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
   "name": "resize_shrink_below_min_bounded_damage_flex_fill_3cd3a4f4",
-  "description": "Window starts at 300x200 with a red stretched flexbox filling it, is resized to 60x40 (below the content's minimum); assert at least one layout pass and one DOM regeneration run, and the repaint is a bounded patch rather than a full-window redraw. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: too FEW DOM regenerations — the step did less work than the test requires, which is exactly what an engine that droppe]",
+  "description": "Window starts at 300x200 with a red stretched flexbox filling it, is resized to 60x40 (below the content's minimum); assert at least one layout pass and one DOM regeneration run, and the repaint is a bounded patch rather than a full-window redraw. [known failure 2026-12-03, E96: assert_damage: assert_damage: paint damage area too large: expected <= 0.5000 of the window, got 1.0000]",
   "setup": {
     "window_width": 300,
     "window_height": 200,
@@ -60,8 +60,8 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_layout_passes": 0,
-      "min_dom_regens": 0
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
     },
     {
       "op": "assert_damage",

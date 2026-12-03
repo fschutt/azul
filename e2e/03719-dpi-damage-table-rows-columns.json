@@ -1,0 +1,133 @@
+{
+  "_source_hash": "590e6dc242853256",
+  "_source": "[dpi/damage] mount a table with 20 rows and 5 columns and change the DPI scale from 1.0 to 2.0 via dpi_changed, assert the engine treats it as the geometry change it is: at least one layout pass and at least one DOM regeneration are spent, the reported damage kind is FULL rather than a stale patch of the old scale, and the window then settles to zero damage",
+  "name": "dpi_change_full_damage_table_20x5_590e6dc2",
+  "description": "Mount a 20-row, 5-column table and change DPI from 1.0 to 2.0 via dpi_changed; assert at least one layout pass and one DOM regeneration, FULL damage, then settling to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"table\">",
+        "<div class=\"row\"><div class=\"cell\">A1</div><div class=\"cell\">B1</div><div class=\"cell\">C1</div><div class=\"cell\">D1</div><div class=\"cell\">E1</div></div>",
+        "<div class=\"row\"><div class=\"cell\">A2</div><div class=\"cell\">B2</div><div class=\"cell\">C2</div><div class=\"cell\">D2</div><div class=\"cell\">E2</div></div>",
+        "<div class=\"row\"><div class=\"cell\">A3</div><div class=\"cell\">B3</div><div class=\"cell\">C3</div><div class=\"cell\">D3</div><div class=\"cell\">E3</div></div>",
+        "<div class=\"row\"><div class=\"cell\">A4</div><div class=\"cell\">B4</div><div class=\"cell\">C4</div><div class=\"cell\">D4</div><div class=\"cell\">E4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">A5</div><div class=\"cell\">B5</div><div class=\"cell\">C5</div><div class=\"cell\">D5</div><div class=\"cell\">E5</div></div>",
+        "<div class=\"row\"><div class=\"cell\">A6</div><div class=\"cell\">B6</div><div class=\"cell\">C6</div><div class=\"cell\">D6</div><div class=\"cell\">E6</div></div>",
+        "<div class=\"row\"><div class=\"cell\">A7</div><div class=\"cell\">B7</div><div class=\"cell\">C7</div><div class=\"cell\">D7</div><div class=\"cell\">E7</div></div>",
+        "<div class=\"row\"><div class=\"cell\">A8</div><div class=\"cell\">B8</div><div class=\"cell\">C8</div><div class=\"cell\">D8</div><div class=\"cell\">E8</div></div>",
+        "<div class=\"row\"><div class=\"cell\">A9</div><div class=\"cell\">B9</div><div class=\"cell\">C9</div><div class=\"cell\">D9</div><div class=\"cell\">E9</div></div>",
+        "<div class=\"row\"><div class=\"cell\">A10</div><div class=\"cell\">B10</div><div class=\"cell\">C10</div><div class=\"cell\">D10</div><div class=\"cell\">E10</div></div>",
+        "<div class=\"row\"><div class=\"cell\">A11</div><div class=\"cell\">B11</div><div class=\"cell\">C11</div><div class=\"cell\">D11</div><div class=\"cell\">E11</div></div>",
+        "<div class=\"row\"><div class=\"cell\">A12</div><div class=\"cell\">B12</div><div class=\"cell\">C12</div><div class=\"cell\">D12</div><div class=\"cell\">E12</div></div>",
+        "<div class=\"row\"><div class=\"cell\">A13</div><div class=\"cell\">B13</div><div class=\"cell\">C13</div><div class=\"cell\">D13</div><div class=\"cell\">E13</div></div>",
+        "<div class=\"row\"><div class=\"cell\">A14</div><div class=\"cell\">B14</div><div class=\"cell\">C14</div><div class=\"cell\">D14</div><div class=\"cell\">E14</div></div>",
+        "<div class=\"row\"><div class=\"cell\">A15</div><div class=\"cell\">B15</div><div class=\"cell\">C15</div><div class=\"cell\">D15</div><div class=\"cell\">E15</div></div>",
+        "<div class=\"row\"><div class=\"cell\">A16</div><div class=\"cell\">B16</div><div class=\"cell\">C16</div><div class=\"cell\">D16</div><div class=\"cell\">E16</div></div>",
+        "<div class=\"row\"><div class=\"cell\">A17</div><div class=\"cell\">B17</div><div class=\"cell\">C17</div><div class=\"cell\">D17</div><div class=\"cell\">E17</div></div>",
+        "<div class=\"row\"><div class=\"cell\">A18</div><div class=\"cell\">B18</div><div class=\"cell\">C18</div><div class=\"cell\">D18</div><div class=\"cell\">E18</div></div>",
+        "<div class=\"row\"><div class=\"cell\">A19</div><div class=\"cell\">B19</div><div class=\"cell\">C19</div><div class=\"cell\">D19</div><div class=\"cell\">E19</div></div>",
+        "<div class=\"row\"><div class=\"cell\">A20</div><div class=\"cell\">B20</div><div class=\"cell\">C20</div><div class=\"cell\">D20</div><div class=\"cell\">E20</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#table { display: flex; flex-direction: column; }",
+        ".row { display: flex; flex-direction: row; height: 14px; }",
+        ".cell { width: 70px; height: 14px; font-family: \"Azul Mock Mono\"; font-size: 10px; background: #cde; border-right-width: 1px; border-right-style: solid; border-right-color: #468; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".row",
+      "expected": 20
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".cell",
+      "expected": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "dpi",
+      "expected": 192
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "full"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

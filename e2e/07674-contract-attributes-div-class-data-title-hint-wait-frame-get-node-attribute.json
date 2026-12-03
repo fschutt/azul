@@ -1,0 +1,108 @@
+{
+  "_source_hash": "0d0c8a99311c4049",
+  "_source": "[contract/attributes] mount a div#t with class=\"x y\", data-k=\"v\" and title=\"hint\", wait_frame, assert get_node_attribute for \"title\" is \"hint\" and for \"data-k\" is \"v\" and for \"nope\" is null, get_node_classes lists exactly x and y, get_node_tag_name is div, then set_node_classes to [\"z\"], wait_frame, and assert get_node_classes is exactly [\"z\"]",
+  "name": "node_attributes_classes_tag_roundtrip_div_0d0c8a99",
+  "description": "Mount a div#t with class x y, data-k and title, then assert get_node_attribute, get_node_classes and get_node_tag_name answers, then set_node_classes to z and assert get_node_classes is exactly [z].",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"t\" class=\"x y\" data-k=\"v\" title=\"hint\">content</div>"
+      ],
+      "css": [
+        "#t { width: 100px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_node_attribute",
+      "node_id": "#t",
+      "attr_name": "title"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "hint"
+    },
+    {
+      "op": "get_node_attribute",
+      "node_id": "#t",
+      "attr_name": "data-k"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "v"
+    },
+    {
+      "op": "get_node_attribute",
+      "node_id": "#t",
+      "attr_name": "nope"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "get_node_classes",
+      "node_id": "#t"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 2
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "contains": "x"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "contains": "y"
+    },
+    {
+      "op": "get_node_tag_name",
+      "node_id": "#t"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "div"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#t",
+      "classes": [
+        "z"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_classes",
+      "node_id": "#t"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": [
+        "z"
+      ]
+    }
+  ]
+}

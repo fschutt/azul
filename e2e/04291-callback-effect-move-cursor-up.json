@@ -1,0 +1,75 @@
+{
+  "_source_hash": "0e3de2c074a7f504",
+  "_source": "[callback/effect] call CallbackInfo::move_cursor_up from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "move_cursor_up_refreshes_frame_contenteditable_wrapped_0e3de2c0",
+  "description": "Call CallbackInfo::move_cursor_up (via the callback op) on a focused multi-line contenteditable after a click, and assert the resulting frame has damage and different pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">alpha beta gamma delta epsilon zeta eta theta</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 80px; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; background: #dddddd; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "move_cursor_to_document_end",
+      "target": "#editor",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "move_cursor_up",
+      "target": "#editor",
+      "extend_selection": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

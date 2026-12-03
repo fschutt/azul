@@ -1,0 +1,151 @@
+{
+  "_source_hash": "f5c7e9b2166bc9be",
+  "_source": "[css/layout] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its height from 100px to 240px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "css_height_override_repaints_nested_scroll_containers_f5c7e9b2",
+  "description": "Mount a scroll container of 40 rows nested in another scroll container of 40 rows, change the inner container's height from 100px to 240px via set_node_css_override, and assert it is repainted, the damage covers every differing pixel, and no stale region is left. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: OVER-PAINT — the rects damage is far larger than the region that actually changed: expected area <= 4.00 x the changed bbox, got]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"outer\">",
+        "    <div class=\"orow o1\">o1</div>",
+        "    <div class=\"orow o2\">o2</div>",
+        "    <div class=\"orow o3\">o3</div>",
+        "    <div class=\"orow o4\">o4</div>",
+        "    <div class=\"orow o5\">o5</div>",
+        "    <div class=\"orow o6\">o6</div>",
+        "    <div class=\"orow o7\">o7</div>",
+        "    <div class=\"orow o8\">o8</div>",
+        "    <div class=\"orow o9\">o9</div>",
+        "    <div class=\"orow o10\">o10</div>",
+        "    <div class=\"orow o11\">o11</div>",
+        "    <div class=\"orow o12\">o12</div>",
+        "    <div class=\"orow o13\">o13</div>",
+        "    <div class=\"orow o14\">o14</div>",
+        "    <div class=\"orow o15\">o15</div>",
+        "    <div class=\"orow o16\">o16</div>",
+        "    <div class=\"orow o17\">o17</div>",
+        "    <div class=\"orow o18\">o18</div>",
+        "    <div class=\"orow o19\">o19</div>",
+        "    <div class=\"orow o20\">o20</div>",
+        "    <div id=\"inner\">",
+        "      <div class=\"irow i1\">i1</div>",
+        "      <div class=\"irow i2\">i2</div>",
+        "      <div class=\"irow i3\">i3</div>",
+        "      <div class=\"irow i4\">i4</div>",
+        "      <div class=\"irow i5\">i5</div>",
+        "      <div class=\"irow i6\">i6</div>",
+        "      <div class=\"irow i7\">i7</div>",
+        "      <div class=\"irow i8\">i8</div>",
+        "      <div class=\"irow i9\">i9</div>",
+        "      <div class=\"irow i10\">i10</div>",
+        "      <div class=\"irow i11\">i11</div>",
+        "      <div class=\"irow i12\">i12</div>",
+        "      <div class=\"irow i13\">i13</div>",
+        "      <div class=\"irow i14\">i14</div>",
+        "      <div class=\"irow i15\">i15</div>",
+        "      <div class=\"irow i16\">i16</div>",
+        "      <div class=\"irow i17\">i17</div>",
+        "      <div class=\"irow i18\">i18</div>",
+        "      <div class=\"irow i19\">i19</div>",
+        "      <div class=\"irow i20\">i20</div>",
+        "      <div class=\"irow i21\">i21</div>",
+        "      <div class=\"irow i22\">i22</div>",
+        "      <div class=\"irow i23\">i23</div>",
+        "      <div class=\"irow i24\">i24</div>",
+        "      <div class=\"irow i25\">i25</div>",
+        "      <div class=\"irow i26\">i26</div>",
+        "      <div class=\"irow i27\">i27</div>",
+        "      <div class=\"irow i28\">i28</div>",
+        "      <div class=\"irow i29\">i29</div>",
+        "      <div class=\"irow i30\">i30</div>",
+        "      <div class=\"irow i31\">i31</div>",
+        "      <div class=\"irow i32\">i32</div>",
+        "      <div class=\"irow i33\">i33</div>",
+        "      <div class=\"irow i34\">i34</div>",
+        "      <div class=\"irow i35\">i35</div>",
+        "      <div class=\"irow i36\">i36</div>",
+        "      <div class=\"irow i37\">i37</div>",
+        "      <div class=\"irow i38\">i38</div>",
+        "      <div class=\"irow i39\">i39</div>",
+        "      <div class=\"irow i40\">i40</div>",
+        "    </div>",
+        "    <div class=\"orow o21\">o21</div>",
+        "    <div class=\"orow o22\">o22</div>",
+        "    <div class=\"orow o23\">o23</div>",
+        "    <div class=\"orow o24\">o24</div>",
+        "    <div class=\"orow o25\">o25</div>",
+        "    <div class=\"orow o26\">o26</div>",
+        "    <div class=\"orow o27\">o27</div>",
+        "    <div class=\"orow o28\">o28</div>",
+        "    <div class=\"orow o29\">o29</div>",
+        "    <div class=\"orow o30\">o30</div>",
+        "    <div class=\"orow o31\">o31</div>",
+        "    <div class=\"orow o32\">o32</div>",
+        "    <div class=\"orow o33\">o33</div>",
+        "    <div class=\"orow o34\">o34</div>",
+        "    <div class=\"orow o35\">o35</div>",
+        "    <div class=\"orow o36\">o36</div>",
+        "    <div class=\"orow o37\">o37</div>",
+        "    <div class=\"orow o38\">o38</div>",
+        "    <div class=\"orow o39\">o39</div>",
+        "    <div class=\"orow o40\">o40</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#outer { width: 360px; height: 280px; overflow: auto; background: #dddddd; }",
+        ".orow { width: 300px; height: 24px; flex-shrink: 0; background: #99ccff; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        "#inner { width: 260px; height: 100px; overflow: auto; background: #ffcc00; }",
+        ".irow { width: 220px; height: 20px; flex-shrink: 0; background: #ff6644; font-family: \"Azul Mock Mono\"; font-size: 12px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "height",
+      "value": "240px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

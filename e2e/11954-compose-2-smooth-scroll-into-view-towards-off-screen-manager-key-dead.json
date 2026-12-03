@@ -1,0 +1,117 @@
+{
+  "_source_hash": "a15f656c31bdbed0",
+  "_source": "[compose/2] in one timeline, click into a text node to give it focus and select the whole paragraph with ctrl+a, then start a smooth scroll_into_view towards an off-screen node, and assert no manager key points at a dead node at any checkpoint",
+  "name": "focus_select_all_smooth_scroll_no_dead_node_refs_scroller_a15f656c",
+  "description": "Click into a contenteditable paragraph to focus it, select all with ctrl+a, start a smooth scroll_into_view to an off-screen node, and assert no manager points at a dead node at every checkpoint. [known failure 2026-12-03, E97: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <p id=\"para\" contenteditable=\"true\">Select this whole paragraph of text</p>",
+        "  <div id=\"spacer\"></div>",
+        "  <div id=\"far\">Far away target</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#scroller { width: 400px; height: 200px; overflow: auto; background: #eeeeee; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; margin: 0; height: 40px; background: #ddeeff; }",
+        "#spacer { width: 100px; height: 800px; background: #ffdddd; }",
+        "#far { font-family: \"Azul Mock Mono\"; font-size: 16px; height: 40px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#far",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ],
+  "expect": "fail"
+}

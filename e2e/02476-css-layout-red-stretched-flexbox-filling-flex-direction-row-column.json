@@ -1,0 +1,70 @@
+{
+  "_source_hash": "4d865ba34afb61dc",
+  "_source": "[css/layout] mount a red stretched flexbox filling the window and change its flex-direction from row to column via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_direction_row_to_column_repaint_sound_red_flex_4d865ba3",
+  "description": "Mount a red window-filling stretched flexbox, switch flex-direction from row to column via set_node_css_override, and assert the change repaints, the damage covers every differing pixel, and nothing stale is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"item\" id=\"a\"></div>",
+        "  <div class=\"item\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#root { display: flex; flex-direction: row; align-items: stretch; width: 400px; height: 300px; background: red; }",
+        ".item { width: 100px; height: 60px; flex-shrink: 0; }",
+        "#a { background: blue; }",
+        "#b { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#root",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

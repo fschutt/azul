@@ -1,0 +1,72 @@
+{
+  "_source_hash": "c024a97226b19cb7",
+  "_source": "[resize/damage] window starts at 300x200 with a form with three focusable fields and a submit button and is resized to 60x40 (shrink below the content's minimum) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_shrink_bounded_patch_form_fields_c024a972",
+  "description": "Window starts at 300x200 with a form of three focusable fields and a submit button, is resized to 60x40 (below content minimum); assert the resize spends at least one layout pass and one DOM regeneration, and the repaint is a bounded patch rather than a whole-window redraw. [known failure 2026-12-03, E96: assert_damage: assert_damage: paint damage area too large: expected <= 0.5000 of the window, got 1.0000]",
+  "setup": {
+    "window_width": 300,
+    "window_height": 200,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" class=\"field\" type=\"text\" tabindex=\"1\"/>",
+        "  <input id=\"f2\" class=\"field\" type=\"text\" tabindex=\"2\"/>",
+        "  <input id=\"f3\" class=\"field\" type=\"text\" tabindex=\"3\"/>",
+        "  <button id=\"submit\" class=\"btn\" tabindex=\"4\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#form { display: flex; flex-direction: column; width: 300px; height: 200px; background: white; }",
+        ".field { width: 280px; height: 30px; background: #ddeeff; border: 1px solid black; font-family: \"Azul Mock Mono\"; }",
+        ".btn { width: 100px; height: 30px; background: green; color: white; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 60,
+      "height": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

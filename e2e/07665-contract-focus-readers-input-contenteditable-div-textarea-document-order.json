@@ -1,0 +1,139 @@
+{
+  "_source_hash": "6cfde31525639838",
+  "_source": "[contract/focus-readers] mount an input#i, a contenteditable div#ed and a textarea#t in document order, wait_frame, focus #t with focus_node, wait_frame, and assert every focus reader agrees: get_focused_node names #t, has_focus and is_node_focused on #t are true and on every other listed node false, is_node_focused_for_seat for seat 0 matches, and get_focus_state names the same node",
+  "name": "focus_readers_agree_input_editable_textarea_6cfde315",
+  "description": "Mount input#i, contenteditable div#ed and textarea#t, focus #t with focus_node, and assert get_focused_node, has_focus, is_node_focused, is_node_focused_for_seat (seat 0) and get_focus_state all agree that #t is focused and the others are not.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <input id=\"i\" type=\"text\" />",
+        "  <div id=\"ed\" contenteditable=\"true\">editable</div>",
+        "  <textarea id=\"t\">text</textarea>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; }",
+        "#i { width: 200px; height: 30px; }",
+        "#ed { width: 200px; height: 30px; }",
+        "#t { width: 200px; height: 60px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#t"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#t"
+    },
+    {
+      "op": "has_focus",
+      "node_id": "#t"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "has_focus",
+      "node_id": "#i"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "has_focus",
+      "node_id": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused",
+      "node_id": "#t"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "is_node_focused",
+      "node_id": "#i"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused",
+      "node_id": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused_for_seat",
+      "seat_id": 0,
+      "node_id": "#t"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "is_node_focused_for_seat",
+      "seat_id": 0,
+      "node_id": "#i"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused_for_seat",
+      "seat_id": 0,
+      "node_id": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "#t"
+    }
+  ]
+}

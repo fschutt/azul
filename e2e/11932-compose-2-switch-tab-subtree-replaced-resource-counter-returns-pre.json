@@ -1,0 +1,134 @@
+{
+  "_source_hash": "d6090709f156d7dc",
+  "_source": "[compose/2] in one timeline, click into a text node to give it focus and select the whole paragraph with ctrl+a, then switch a tab so a whole subtree is replaced, and assert every resource counter returns to the pre-composition baseline",
+  "name": "focus_select_all_tab_switch_resources_return_tabbed_paragraph_d6090709",
+  "description": "Click into a text paragraph to focus it, select all with ctrl+a, switch a tab so a whole subtree is replaced, and assert every resource counter returns to the pre-composition baseline.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab active\" id=\"tab_a\"></div>",
+        "    <div class=\"tab\" id=\"tab_b\"></div>",
+        "  </div>",
+        "  <div id=\"panel_a\" class=\"panel\">",
+        "    <p id=\"para\" contenteditable=\"true\">Hello composed world</p>",
+        "    <p id=\"para2\">Second paragraph of tab A</p>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; }",
+        ".active { background: blue; }",
+        ".panel { width: 400px; height: 200px; background: #eeeeee; }",
+        "p { font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab_a\"></div>",
+        "    <div class=\"tab active\" id=\"tab_b\"></div>",
+        "  </div>",
+        "  <div id=\"panel_b\" class=\"panel\">",
+        "    <p id=\"para3\">Tab B replaced subtree</p>",
+        "    <p id=\"para4\">Another paragraph in tab B</p>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; }",
+        ".active { background: blue; }",
+        ".panel { width: 400px; height: 200px; background: #eeeeee; }",
+        "p { font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#para"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panel_b"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "font_families_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

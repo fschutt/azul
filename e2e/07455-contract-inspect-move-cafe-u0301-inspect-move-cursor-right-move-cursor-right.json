@@ -1,0 +1,68 @@
+{
+  "_source_hash": "4a2e24f5fb052b76",
+  "_source": "[contract/inspect-move] mount a contenteditable div#ed holding \"cafe\\u0301 ok\" (the e and the combining acute accent are ONE grapheme cluster, 3 bytes), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 9} and wait_frame, then call inspect_move_cursor_right on #ed and keep its result, then call move_cursor_right {\"target\": \"#ed\", \"extend_selection\": false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the cursor inspect_move_cursor_right predicted (same byte, same affinity); a grapheme cluster is never split, so the byte is never inside a multi-byte cluster",
+  "name": "inspect_move_cursor_right_matches_actual_move_grapheme_contenteditable_4a2e24f5",
+  "description": "Place the caret in a contenteditable holding a combining-accent grapheme cluster, check that inspect_move_cursor_right predicts the cursor that move_cursor_right then produces, and that the byte never lands inside a multi-byte cluster. [known failure 2026-12-03, E97: assert_response: assert_response: 'result' differs: expected null, got {\"run\":0,\"byte\":8,\"affinity\":\"trailing\",\"offset\":9}]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">café ok</div>"
+      ],
+      "css": [
+        "#ed { width: 300px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 9
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_move_cursor_right",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "move_cursor_right",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_cursor_position",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 9
+    }
+  ],
+  "expect": "fail"
+}

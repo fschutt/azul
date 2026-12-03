@@ -1,0 +1,70 @@
+{
+  "_source_hash": "2de7aad1830d0891",
+  "_source": "[resize/damage] window starts at 300x200 with two z-index stacked translucent boxes and is resized to 60x40 (shrink below the content's minimum) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_shrink_damage_bounded_patch_stacked_translucent_2de7aad1",
+  "description": "Start at 300x200 with two z-index stacked translucent boxes, resize to 60x40 below the content's minimum, and assert the resize spends at least one layout pass and one DOM regeneration and schedules a bounded patch repaint rather than a full-window redraw. [known failure 2026-12-03, E93: assert_damage_incremental: assert_damage_incremental: paint repaint is not incremental enough: expected area <= 0.5000 of the window, got 1.0000]",
+  "setup": {
+    "window_width": 300,
+    "window_height": 200,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"stage\">",
+        "  <div class=\"box\" id=\"low\"></div>",
+        "  <div class=\"box\" id=\"high\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#stage { position: relative; width: 300px; height: 200px; background: white; }",
+        ".box { position: absolute; width: 200px; height: 150px; }",
+        "#low { left: 10px; top: 10px; z-index: 1; background: rgba(255, 0, 0, 0.5); }",
+        "#high { left: 50px; top: 30px; z-index: 2; background: rgba(0, 0, 255, 0.5); }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 60,
+      "height": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

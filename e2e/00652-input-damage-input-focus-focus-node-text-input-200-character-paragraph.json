@@ -1,0 +1,99 @@
+{
+  "_source_hash": "87c888ee5feca45e",
+  "_source": "[input/damage] mount a contenteditable single-line input and focus its contenteditable node with focus_node, then deliver a text_input of a 200 character paragraph to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "text_input_long_paragraph_damage_sound_tight_contenteditable_87c888ee",
+  "description": "Mount a single-line contenteditable input, focus it with focus_node, deliver a 200 character text_input, and assert the repaint is sound (every changed pixel inside damage, damage-driven buffer matches full repaint) and tight (a bounded patch, not a full-window redraw).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">x</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 24px; margin: 20px; background: #dddddd; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; overflow: hidden; white-space: nowrap; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "text_input",
+      "text": "The quick brown fox jumps over the lazy dog while the five boxing wizards jump quickly and seven big jackals quietly vex the lazy zebra, so pack my box with five dozen liquor jugs and then sphinx of black quartz judge my vow today!!"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

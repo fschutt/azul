@@ -1,0 +1,125 @@
+{
+  "_source_hash": "b1305c66db53a105",
+  "_source": "[compose/3] in one timeline, change the DPI, then drag the scrollbar thumb, then hover a sibling node while the drag is live, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_dpi_scrollbar_drag_sibling_hover_fixpoint_b1305c66",
+  "description": "In one timeline: change the DPI, drag the scrollbar thumb, hover a sibling node while the drag is live, then assert each stage was entered in order and everything reaches a fixpoint. [known failure 2026-12-03, E97: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected damage_full -> drag_active -> scroll_started -> hover_active, got missing ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"wrap\">",
+        "<div id=\"scroller\"><div id=\"tall\"></div></div>",
+        "<div id=\"sibling\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin:0; }",
+        "#wrap { display:flex; flex-direction:row; width:400px; height:300px; background:white; }",
+        "#scroller { width:150px; height:200px; overflow-y:scroll; background:#dddddd; flex-shrink:0; }",
+        "#tall { width:120px; height:1000px; background:green; }",
+        "#sibling { width:100px; height:100px; background:blue; flex-shrink:0; }",
+        "#sibling:hover { background:red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 146,
+      "y": 20
+    },
+    {
+      "op": "mouse_down",
+      "x": 146,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 146,
+      "y": 80
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#sibling"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 200,
+      "y": 50,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "damage_full",
+        "drag_active",
+        "scroll_started",
+        "hover_active"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

@@ -2,7 +2,7 @@
   "_source_hash": "dd7662813f0ab877",
   "_source": "[scroll/noop] perform a smooth animated scroll on a scroll container whose content exactly fits (no overflow), assert the engine recognises there is nothing to scroll: the ScrollManager offset does not move, the accumulated paint damage stays kind \"none\", ZERO layout passes are spent and no scrollbar fade animation is armed; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
   "name": "smooth_scroll_noop_no_damage_fit_content_dd766281",
-  "description": "A smooth animated scroll on a scroll container whose content exactly fits changes no offset, produces no damage, spends no layout pass and arms no fade; a background-color override on the same node then does damage and change pixels as a positive control. [known failure 2026-12-03: assert_scroll: assert_scroll: node '#box' is not scrollable or has no scroll state]",
+  "description": "A smooth animated scroll on a scroll container whose content exactly fits changes no offset, produces no damage, spends no layout pass and arms no fade; a background-color override on the same node then does damage and change pixels as a positive control. [known failure 2026-12-03, E97: assert_scroll: assert_scroll: node '#box' is not scrollable or has no scroll state]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

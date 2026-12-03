@@ -1,0 +1,71 @@
+{
+  "_source_hash": "f61dcf8f63c46ae2",
+  "_source": "[op/smoke] drive the pen_up debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "pen_up_accepted_no_panic_basic_dom_f61dcf8f",
+  "description": "Drive the pen_up debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "pen_down",
+      "x": 50,
+      "y": 50,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_up",
+      "x": 50,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    },
+    {
+      "op": "get_pen_state"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_pen_state"
+    }
+  ]
+}

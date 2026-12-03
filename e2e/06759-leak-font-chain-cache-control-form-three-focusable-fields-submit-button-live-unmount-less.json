@@ -2,7 +2,7 @@
   "_source_hash": "10a98a7f37d6b6d9",
   "_source": "[leak/font_chain_cache-control] Mount a form with three focusable fields and a submit button, snapshot the resource counters while it is still live, then unmount it and force 3 GC frames, and assert the count of the font chain cache is STRICTLY LESS than that snapshot — proving the RELEASE path runs at all, which \"returned to baseline\" cannot show",
   "name": "unmount_releases_font_chain_cache_form_10a98a7f",
-  "description": "Mount a form with three focusable fields and a submit button, snapshot the resource counters while live, unmount and run 3 GC frames, then assert the font chain cache count is strictly less than the live snapshot. [known failure 2026-12-03: assert_resource_counts: assert_resource_counts: 'font_chain_cache' leaked / drifted from the baseline: expected lt 2, got 2]",
+  "description": "Mount a form with three focusable fields and a submit button, snapshot the resource counters while live, unmount and run 3 GC frames, then assert the font chain cache count is strictly less than the live snapshot. [known failure 2026-12-03, E95: assert_resource_counts: assert_resource_counts: 'font_chain_cache' leaked / drifted from the baseline: expected lt 2, got 2]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

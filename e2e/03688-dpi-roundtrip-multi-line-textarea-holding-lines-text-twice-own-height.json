@@ -1,0 +1,121 @@
+{
+  "_source_hash": "61a88639ff4605fd",
+  "_source": "[dpi/roundtrip] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height, snapshot the frame, change the DPI scale from 1.0 to 2.0 via dpi_changed, let it settle, then change it back to 1.0 and assert the frame is pixel-identical to that first snapshot — the doubled scale changes the SCREENSHOT DIMENSIONS, so a one-way DPI change auto-passes every pixel assertion in the harness and only the round trip is a real comparison",
+  "name": "dpi_roundtrip_pixel_identical_contenteditable_textarea_61a88639",
+  "description": "Mount a contenteditable multi-line textarea with 40 lines of text (twice its height), snapshot the frame, switch DPI 1.0 -> 2.0 -> 1.0 via dpi_changed, and assert the final frame is pixel-identical to the first snapshot.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">",
+        "    <p>Line 1 of text</p><p>Line 2 of text</p><p>Line 3 of text</p><p>Line 4 of text</p><p>Line 5 of text</p>",
+        "    <p>Line 6 of text</p><p>Line 7 of text</p><p>Line 8 of text</p><p>Line 9 of text</p><p>Line 10 of text</p>",
+        "    <p>Line 11 of text</p><p>Line 12 of text</p><p>Line 13 of text</p><p>Line 14 of text</p><p>Line 15 of text</p>",
+        "    <p>Line 16 of text</p><p>Line 17 of text</p><p>Line 18 of text</p><p>Line 19 of text</p><p>Line 20 of text</p>",
+        "    <p>Line 21 of text</p><p>Line 22 of text</p><p>Line 23 of text</p><p>Line 24 of text</p><p>Line 25 of text</p>",
+        "    <p>Line 26 of text</p><p>Line 27 of text</p><p>Line 28 of text</p><p>Line 29 of text</p><p>Line 30 of text</p>",
+        "    <p>Line 31 of text</p><p>Line 32 of text</p><p>Line 33 of text</p><p>Line 34 of text</p><p>Line 35 of text</p>",
+        "    <p>Line 36 of text</p><p>Line 37 of text</p><p>Line 38 of text</p><p>Line 39 of text</p><p>Line 40 of text</p>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 150px; overflow: auto; background: #dde8ff; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }",
+        "p { margin: 0; height: 15px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "first"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "hidpi_factor",
+      "expected": 2.0,
+      "tolerance": 0.01
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 96
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "hidpi_factor",
+      "expected": 1.0,
+      "tolerance": 0.01
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "first",
+      "threshold": 0
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "_source_hash": "88d69cae9e8c2509",
   "_source": "[manager/text_edit] exercise the text_edit manager by typing into a contenteditable node, then assert it remaps its key when a preceding sibling is deleted",
   "name": "text_edit_remaps_key_on_preceding_sibling_delete_contenteditable_88d69cae",
-  "description": "Type into a contenteditable node, delete a preceding sibling so node ids shift, then assert the text_edit manager remapped its key: typing still lands in the editor and the managers stay consistent. [known failure 2026-12-03: text_input: No focused node - text input requires focus on contenteditable]",
+  "description": "Type into a contenteditable node, delete a preceding sibling so node ids shift, then assert the text_edit manager remapped its key: typing still lands in the editor and the managers stay consistent. [known failure 2026-12-03, E97: text_input: No focused node - text input requires focus on contenteditable]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

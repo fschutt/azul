@@ -2,7 +2,7 @@
   "_source_hash": "55eb6b14663a8c77",
   "_source": "[resize/roundtrip] window starts at 500x600 with a sticky header above a scrolling body, snapshot the frame, resize to 800x900 (grow both axes), let it settle, then resize back to 500x600 and assert the frame is pixel-identical to that first snapshot — a resize that loses, clips or corrupts content shows up as a diff at the ORIGINAL size, which is the only size at which a pixel comparison across a resize means anything",
   "name": "resize_roundtrip_pixel_identical_sticky_header_scroll_body_55eb6b14",
-  "description": "Start at 500x600 with a sticky header above a scrolling body, snapshot, resize to 800x900 and settle, resize back to 500x600 and assert the frame is pixel-identical to the first snapshot. [known failure 2026-12-03: assert_idle_frames: assert_idle_frames: frame 1 of 3 (+16 ms) is not the frame it is held to, though no damage said so: expected identical pixels, got 6600 px d]",
+  "description": "Start at 500x600 with a sticky header above a scrolling body, snapshot, resize to 800x900 and settle, resize back to 500x600 and assert the frame is pixel-identical to the first snapshot. [known failure 2026-12-03, E97: assert_idle_frames: assert_idle_frames: frame 1 of 3 (+16 ms) is not the frame it is held to, though no damage said so: expected identical pixels, got 6600 px differ]",
   "setup": {
     "window_width": 500,
     "window_height": 600,

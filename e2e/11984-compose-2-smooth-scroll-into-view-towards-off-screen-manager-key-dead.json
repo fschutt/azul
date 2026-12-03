@@ -1,0 +1,187 @@
+{
+  "_source_hash": "4b4b01bef23c3014",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then drag the scrollbar thumb, and assert no manager key points at a dead node at any checkpoint",
+  "name": "scroll_into_view_smooth_then_thumb_drag_manager_invariants_tall_list_4b4b01be",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then drag the scrollbar thumb, and assert no manager key points at a dead node at any checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\" id=\"r0\">0</div>",
+        "  <div class=\"row\" id=\"r1\">1</div>",
+        "  <div class=\"row\" id=\"r2\">2</div>",
+        "  <div class=\"row\" id=\"r3\">3</div>",
+        "  <div class=\"row\" id=\"r4\">4</div>",
+        "  <div class=\"row\" id=\"r5\">5</div>",
+        "  <div class=\"row\" id=\"r6\">6</div>",
+        "  <div class=\"row\" id=\"r7\">7</div>",
+        "  <div class=\"row\" id=\"r8\">8</div>",
+        "  <div class=\"row\" id=\"r9\">9</div>",
+        "  <div class=\"row\" id=\"r10\">10</div>",
+        "  <div class=\"row\" id=\"r11\">11</div>",
+        "  <div class=\"row\" id=\"r12\">12</div>",
+        "  <div class=\"row\" id=\"r13\">13</div>",
+        "  <div class=\"row\" id=\"r14\">14</div>",
+        "  <div class=\"row\" id=\"r15\">15</div>",
+        "  <div class=\"row\" id=\"r16\">16</div>",
+        "  <div class=\"row\" id=\"r17\">17</div>",
+        "  <div class=\"row\" id=\"r18\">18</div>",
+        "  <div class=\"row\" id=\"target\">target</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 260px; height: 50px; flex-shrink: 0; background: steelblue; border-bottom: 1px solid white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#target { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_move",
+      "x": 296,
+      "y": 20
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_down",
+      "x": 296,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_move",
+      "x": 296,
+      "y": 80
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_move",
+      "x": 296,
+      "y": 150
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_up",
+      "x": 296,
+      "y": 150,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

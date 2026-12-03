@@ -1,0 +1,60 @@
+{
+  "_source_hash": "64325faa7f2016ea",
+  "_source": "[css/layout] mount a clipped overflow:hidden box with content larger than itself and change its align-items from stretch to center via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "align_items_override_one_layout_pass_clipped_box_64325faa",
+  "description": "Mount a clipped overflow:hidden flex box with larger content, change align-items from stretch to center via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and zero event passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\">",
+        "    <div id=\"kid\"></div>",
+        "    <div id=\"kid2\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { display: flex; flex-direction: row; align-items: stretch; overflow: hidden; width: 200px; height: 100px; background: red; }",
+        "#kid { width: 100px; height: 200px; background: blue; flex-shrink: 0; }",
+        "#kid2 { width: 50px; background: green; flex-shrink: 0; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

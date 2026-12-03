@@ -1,0 +1,123 @@
+{
+  "_source_hash": "41d077c8357df5cd",
+  "_source": "[compose/3] in one timeline, resize the window, then press and drag to start a text selection, then hover a sibling node while the drag is live, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "compose_resize_drag_select_hover_pixel_identity_text_sibling_41d077c8",
+  "description": "Resize the window, press and drag to start a text selection, then hover a sibling node while the drag is live, asserting at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: OVER-PAINT — the rects damage is far larger than the region that actually changed: expected area <= 4.00 x the changed bbox, got]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"para\">Hello selectable text in a paragraph</div>",
+        "  <div id=\"sib\">sibling</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#root { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; height: 30px; color: black; }",
+        "#sib { font-family: \"Azul Mock Mono\"; font-size: 16px; width: 120px; height: 40px; margin-top: 20px; background: blue; color: white; }",
+        "#sib:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "pre_resize"
+    },
+    {
+      "op": "resize",
+      "width": 360,
+      "height": 260
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "pre_resize",
+      "pixel_identity": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "pre_drag"
+    },
+    {
+      "op": "mouse_down",
+      "x": 2,
+      "y": 5,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 5
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "pre_drag",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "pre_hover"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#sib"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "pre_hover",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

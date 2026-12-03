@@ -1,0 +1,75 @@
+{
+  "_source_hash": "dd68c11664b8f1db",
+  "_source": "[css/layout] mount a table with 20 rows and 5 columns and change its width from 200px to 320px via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "css_override_width_one_layout_pass_table_20x5_dd68c116",
+  "description": "Mount a 20-row, 5-column table, change its width from 200px to 320px via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tbl\">",
+        "<div class=\"row\"><div class=\"cell\">a1</div><div class=\"cell\">b1</div><div class=\"cell\">c1</div><div class=\"cell\">d1</div><div class=\"cell\">e1</div></div>",
+        "<div class=\"row\"><div class=\"cell\">a2</div><div class=\"cell\">b2</div><div class=\"cell\">c2</div><div class=\"cell\">d2</div><div class=\"cell\">e2</div></div>",
+        "<div class=\"row\"><div class=\"cell\">a3</div><div class=\"cell\">b3</div><div class=\"cell\">c3</div><div class=\"cell\">d3</div><div class=\"cell\">e3</div></div>",
+        "<div class=\"row\"><div class=\"cell\">a4</div><div class=\"cell\">b4</div><div class=\"cell\">c4</div><div class=\"cell\">d4</div><div class=\"cell\">e4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">a5</div><div class=\"cell\">b5</div><div class=\"cell\">c5</div><div class=\"cell\">d5</div><div class=\"cell\">e5</div></div>",
+        "<div class=\"row\"><div class=\"cell\">a6</div><div class=\"cell\">b6</div><div class=\"cell\">c6</div><div class=\"cell\">d6</div><div class=\"cell\">e6</div></div>",
+        "<div class=\"row\"><div class=\"cell\">a7</div><div class=\"cell\">b7</div><div class=\"cell\">c7</div><div class=\"cell\">d7</div><div class=\"cell\">e7</div></div>",
+        "<div class=\"row\"><div class=\"cell\">a8</div><div class=\"cell\">b8</div><div class=\"cell\">c8</div><div class=\"cell\">d8</div><div class=\"cell\">e8</div></div>",
+        "<div class=\"row\"><div class=\"cell\">a9</div><div class=\"cell\">b9</div><div class=\"cell\">c9</div><div class=\"cell\">d9</div><div class=\"cell\">e9</div></div>",
+        "<div class=\"row\"><div class=\"cell\">a10</div><div class=\"cell\">b10</div><div class=\"cell\">c10</div><div class=\"cell\">d10</div><div class=\"cell\">e10</div></div>",
+        "<div class=\"row\"><div class=\"cell\">a11</div><div class=\"cell\">b11</div><div class=\"cell\">c11</div><div class=\"cell\">d11</div><div class=\"cell\">e11</div></div>",
+        "<div class=\"row\"><div class=\"cell\">a12</div><div class=\"cell\">b12</div><div class=\"cell\">c12</div><div class=\"cell\">d12</div><div class=\"cell\">e12</div></div>",
+        "<div class=\"row\"><div class=\"cell\">a13</div><div class=\"cell\">b13</div><div class=\"cell\">c13</div><div class=\"cell\">d13</div><div class=\"cell\">e13</div></div>",
+        "<div class=\"row\"><div class=\"cell\">a14</div><div class=\"cell\">b14</div><div class=\"cell\">c14</div><div class=\"cell\">d14</div><div class=\"cell\">e14</div></div>",
+        "<div class=\"row\"><div class=\"cell\">a15</div><div class=\"cell\">b15</div><div class=\"cell\">c15</div><div class=\"cell\">d15</div><div class=\"cell\">e15</div></div>",
+        "<div class=\"row\"><div class=\"cell\">a16</div><div class=\"cell\">b16</div><div class=\"cell\">c16</div><div class=\"cell\">d16</div><div class=\"cell\">e16</div></div>",
+        "<div class=\"row\"><div class=\"cell\">a17</div><div class=\"cell\">b17</div><div class=\"cell\">c17</div><div class=\"cell\">d17</div><div class=\"cell\">e17</div></div>",
+        "<div class=\"row\"><div class=\"cell\">a18</div><div class=\"cell\">b18</div><div class=\"cell\">c18</div><div class=\"cell\">d18</div><div class=\"cell\">e18</div></div>",
+        "<div class=\"row\"><div class=\"cell\">a19</div><div class=\"cell\">b19</div><div class=\"cell\">c19</div><div class=\"cell\">d19</div><div class=\"cell\">e19</div></div>",
+        "<div class=\"row\"><div class=\"cell\">a20</div><div class=\"cell\">b20</div><div class=\"cell\">c20</div><div class=\"cell\">d20</div><div class=\"cell\">e20</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#tbl { display: table; width: 200px; background: white; font-family: \"Azul Mock Mono\"; font-size: 10px; }",
+        ".row { display: table-row; }",
+        ".cell { display: table-cell; background: lightblue; border: 1px solid black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tbl",
+      "property": "width",
+      "value": "320px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

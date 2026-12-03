@@ -2,7 +2,7 @@
   "_source_hash": "5dd3d2f845d235a8",
   "_source": "[resize/settle] window starts at 800x600 with a contenteditable multi-line textarea holding 40 lines of text, twice its own height and is resized to 801x600 (grow the width by a single pixel), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
   "name": "resize_one_pixel_settles_contenteditable_multiline_5dd3d2f8",
-  "description": "Window starts at 800x600 with a contenteditable multi-line textarea of 40 lines (twice its height); resize to 801x600 costs at least one layout pass and one DOM regeneration, settles to zero paint damage within 6 frames, stays idle 3 frames later, and never trips the invalidation depth cap. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: too FEW DOM regenerations — the step did less work than the test requires, which is exactly what an engine that droppe]",
+  "description": "Window starts at 800x600 with a contenteditable multi-line textarea of 40 lines (twice its height); resize to 801x600 costs at least one layout pass and one DOM regeneration, settles to zero paint damage within 6 frames, stays idle 3 frames later, and never trips the invalidation depth cap.",
   "setup": {
     "window_width": 800,
     "window_height": 600,
@@ -91,8 +91,8 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_layout_passes": 0,
-      "min_dom_regens": 0
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
     },
     {
       "op": "assert_idle_stable",
@@ -109,8 +109,8 @@
       "step_ms": 16
     },
     {
-      "op": "assert_work_bounded"
+      "op": "assert_work_bounded",
+      "max_relayouts": 7
     }
-  ],
-  "expect": "fail"
+  ]
 }

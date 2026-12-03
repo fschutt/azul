@@ -2,8 +2,7 @@
   "_source_hash": "90e1da0296c1b6ec",
   "_source": "[callback/bounded] call CallbackInfo::inject_native_gesture from a callback and assert the event costs a bounded number of relayout iterations, DOM regenerations, and never trips the recursion depth cap",
   "name": "inject_native_gesture_bounded_work_box_90e1da02",
-  "description": "Call CallbackInfo::inject_native_gesture from a callback and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap.",
-  "pending": "no op calls CallbackInfo::inject_native_gesture; the closest honest drive is a native pinch gesture injected through the pinch op",
+  "description": "Call CallbackInfo::inject_native_gesture from a callback and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap. [known failure 2026-12-03, E97: assert_work_bounded: assert_work_bounded: too FEW event-processing iterations (relayout_iterations) — the step did less work than the test requires, which is exactly what]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -57,5 +56,6 @@
       "max_relayouts": 2,
       "max_dom_regens": 1
     }
-  ]
+  ],
+  "expect": "fail"
 }

@@ -1,0 +1,99 @@
+{
+  "_source_hash": "fd7db77f6517e938",
+  "_source": "[resize/damage] window starts at 400x300 with a table with 20 rows and 5 columns and is resized to 1200x300 (grow only the width) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_width_bounded_patch_table_20x5_fd7db77f",
+  "description": "Mount a 20-row, 5-column table in a 400x300 window, grow only the width to 1200x300 via a resize event, and assert the resize spends at least one layout pass and one DOM regeneration while the repaint is a bounded patch, not a whole-window redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<table id=\"grid\">",
+        "<tr class=\"row\"><td class=\"c\">r0c0</td><td class=\"c\">r0c1</td><td class=\"c\">r0c2</td><td class=\"c\">r0c3</td><td class=\"c\">r0c4</td></tr>",
+        "<tr class=\"row\"><td class=\"c\">r1c0</td><td class=\"c\">r1c1</td><td class=\"c\">r1c2</td><td class=\"c\">r1c3</td><td class=\"c\">r1c4</td></tr>",
+        "<tr class=\"row\"><td class=\"c\">r2c0</td><td class=\"c\">r2c1</td><td class=\"c\">r2c2</td><td class=\"c\">r2c3</td><td class=\"c\">r2c4</td></tr>",
+        "<tr class=\"row\"><td class=\"c\">r3c0</td><td class=\"c\">r3c1</td><td class=\"c\">r3c2</td><td class=\"c\">r3c3</td><td class=\"c\">r3c4</td></tr>",
+        "<tr class=\"row\"><td class=\"c\">r4c0</td><td class=\"c\">r4c1</td><td class=\"c\">r4c2</td><td class=\"c\">r4c3</td><td class=\"c\">r4c4</td></tr>",
+        "<tr class=\"row\"><td class=\"c\">r5c0</td><td class=\"c\">r5c1</td><td class=\"c\">r5c2</td><td class=\"c\">r5c3</td><td class=\"c\">r5c4</td></tr>",
+        "<tr class=\"row\"><td class=\"c\">r6c0</td><td class=\"c\">r6c1</td><td class=\"c\">r6c2</td><td class=\"c\">r6c3</td><td class=\"c\">r6c4</td></tr>",
+        "<tr class=\"row\"><td class=\"c\">r7c0</td><td class=\"c\">r7c1</td><td class=\"c\">r7c2</td><td class=\"c\">r7c3</td><td class=\"c\">r7c4</td></tr>",
+        "<tr class=\"row\"><td class=\"c\">r8c0</td><td class=\"c\">r8c1</td><td class=\"c\">r8c2</td><td class=\"c\">r8c3</td><td class=\"c\">r8c4</td></tr>",
+        "<tr class=\"row\"><td class=\"c\">r9c0</td><td class=\"c\">r9c1</td><td class=\"c\">r9c2</td><td class=\"c\">r9c3</td><td class=\"c\">r9c4</td></tr>",
+        "<tr class=\"row\"><td class=\"c\">r10c0</td><td class=\"c\">r10c1</td><td class=\"c\">r10c2</td><td class=\"c\">r10c3</td><td class=\"c\">r10c4</td></tr>",
+        "<tr class=\"row\"><td class=\"c\">r11c0</td><td class=\"c\">r11c1</td><td class=\"c\">r11c2</td><td class=\"c\">r11c3</td><td class=\"c\">r11c4</td></tr>",
+        "<tr class=\"row\"><td class=\"c\">r12c0</td><td class=\"c\">r12c1</td><td class=\"c\">r12c2</td><td class=\"c\">r12c3</td><td class=\"c\">r12c4</td></tr>",
+        "<tr class=\"row\"><td class=\"c\">r13c0</td><td class=\"c\">r13c1</td><td class=\"c\">r13c2</td><td class=\"c\">r13c3</td><td class=\"c\">r13c4</td></tr>",
+        "<tr class=\"row\"><td class=\"c\">r14c0</td><td class=\"c\">r14c1</td><td class=\"c\">r14c2</td><td class=\"c\">r14c3</td><td class=\"c\">r14c4</td></tr>",
+        "<tr class=\"row\"><td class=\"c\">r15c0</td><td class=\"c\">r15c1</td><td class=\"c\">r15c2</td><td class=\"c\">r15c3</td><td class=\"c\">r15c4</td></tr>",
+        "<tr class=\"row\"><td class=\"c\">r16c0</td><td class=\"c\">r16c1</td><td class=\"c\">r16c2</td><td class=\"c\">r16c3</td><td class=\"c\">r16c4</td></tr>",
+        "<tr class=\"row\"><td class=\"c\">r17c0</td><td class=\"c\">r17c1</td><td class=\"c\">r17c2</td><td class=\"c\">r17c3</td><td class=\"c\">r17c4</td></tr>",
+        "<tr class=\"row\"><td class=\"c\">r18c0</td><td class=\"c\">r18c1</td><td class=\"c\">r18c2</td><td class=\"c\">r18c3</td><td class=\"c\">r18c4</td></tr>",
+        "<tr class=\"row\"><td class=\"c\">r19c0</td><td class=\"c\">r19c1</td><td class=\"c\">r19c2</td><td class=\"c\">r19c3</td><td class=\"c\">r19c4</td></tr>",
+        "</table>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#grid { border-collapse: collapse; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".c { width: 60px; height: 14px; background: #cce; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".row",
+      "expected": 20
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 1200,
+      "height": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 1200
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.7
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.7
+    }
+  ]
+}

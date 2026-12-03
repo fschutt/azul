@@ -2,7 +2,7 @@
   "_source_hash": "5740a9ae4079dcbd",
   "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then pinch-zoom the content, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "caret_blink_then_pinch_incremental_damage_contenteditable_5740a9ae",
-  "description": "Focus a contenteditable node and blink the caret, then pinch-zoom the content, and assert every repaint along the way is an incremental patch and never a full redraw. [known failure 2026-12-03: unsupported_callback_change: e2e runner: CallbackChange::InjectNativeGesture is not supported by the headless runner (no platform gesture source) — this scenari]",
+  "description": "Focus a contenteditable node and blink the caret, then pinch-zoom the content, and assert every repaint along the way is an incremental patch and never a full redraw. [pending 2026-12-03: the headless runner cannot execute this scenario faithfully: it has no host for the change it makes (ledger E92): CallbackChange::InjectNativeGesture is not supported by ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -119,5 +119,5 @@
       "fixpoint": false
     }
   ],
-  "expect": "fail"
+  "pending": "the headless runner cannot execute this scenario faithfully: it has no host for the change it makes (ledger E92): CallbackChange::InjectNativeGesture is not supported by the headless runner"
 }

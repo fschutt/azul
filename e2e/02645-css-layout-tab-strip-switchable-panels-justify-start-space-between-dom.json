@@ -1,0 +1,61 @@
+{
+  "_source_hash": "e9861fe8a7a6ce61",
+  "_source": "[css/layout] mount a tab strip with three switchable panels and change its justify-content from flex-start to space-between via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "css_override_justify_content_one_layout_pass_tab_strip_e9861fe8",
+  "description": "Mount a tab strip with three switchable panels, override justify-content from flex-start to space-between, and assert exactly one layout pass, zero DOM regenerations and zero event-processing passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab1\">One</div>",
+        "    <div class=\"tab\" id=\"tab2\">Two</div>",
+        "    <div class=\"tab\" id=\"tab3\">Three</div>",
+        "  </div>",
+        "  <div class=\"panel\" id=\"panel1\">Panel one</div>",
+        "  <div class=\"panel hidden\" id=\"panel2\">Panel two</div>",
+        "  <div class=\"panel hidden\" id=\"panel3\">Panel three</div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; justify-content: flex-start; width: 400px; height: 40px; background: #dddddd; }",
+        ".tab { width: 80px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }",
+        ".panel { width: 400px; height: 100px; background: green; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".hidden { display: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tabs",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

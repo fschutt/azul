@@ -1,0 +1,134 @@
+{
+  "_source_hash": "2c24fd519e0160f2",
+  "_source": "[input/liveness] mount a vertically scrollable list of 40 rows and deliver a touch_start / touch_move / touch_end sequence to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "touch_drag_repaints_rects_patch_scroll_list_40_rows_2c24fd51",
+  "description": "Mount a vertically scrollable list of 40 rows, deliver a touch_start/touch_move/touch_end drag to it, and assert the damage is non-empty, the pixels changed, and the repaint is a rects patch that does not cover the whole window. [known failure 2026-12-03, E97: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row a\" id=\"r0\"></div>",
+        "<div class=\"row b\" id=\"r1\"></div>",
+        "<div class=\"row a\" id=\"r2\"></div>",
+        "<div class=\"row b\" id=\"r3\"></div>",
+        "<div class=\"row a\" id=\"r4\"></div>",
+        "<div class=\"row b\" id=\"r5\"></div>",
+        "<div class=\"row a\" id=\"r6\"></div>",
+        "<div class=\"row b\" id=\"r7\"></div>",
+        "<div class=\"row a\" id=\"r8\"></div>",
+        "<div class=\"row b\" id=\"r9\"></div>",
+        "<div class=\"row a\" id=\"r10\"></div>",
+        "<div class=\"row b\" id=\"r11\"></div>",
+        "<div class=\"row a\" id=\"r12\"></div>",
+        "<div class=\"row b\" id=\"r13\"></div>",
+        "<div class=\"row a\" id=\"r14\"></div>",
+        "<div class=\"row b\" id=\"r15\"></div>",
+        "<div class=\"row a\" id=\"r16\"></div>",
+        "<div class=\"row b\" id=\"r17\"></div>",
+        "<div class=\"row a\" id=\"r18\"></div>",
+        "<div class=\"row b\" id=\"r19\"></div>",
+        "<div class=\"row a\" id=\"r20\"></div>",
+        "<div class=\"row b\" id=\"r21\"></div>",
+        "<div class=\"row a\" id=\"r22\"></div>",
+        "<div class=\"row b\" id=\"r23\"></div>",
+        "<div class=\"row a\" id=\"r24\"></div>",
+        "<div class=\"row b\" id=\"r25\"></div>",
+        "<div class=\"row a\" id=\"r26\"></div>",
+        "<div class=\"row b\" id=\"r27\"></div>",
+        "<div class=\"row a\" id=\"r28\"></div>",
+        "<div class=\"row b\" id=\"r29\"></div>",
+        "<div class=\"row a\" id=\"r30\"></div>",
+        "<div class=\"row b\" id=\"r31\"></div>",
+        "<div class=\"row a\" id=\"r32\"></div>",
+        "<div class=\"row b\" id=\"r33\"></div>",
+        "<div class=\"row a\" id=\"r34\"></div>",
+        "<div class=\"row b\" id=\"r35\"></div>",
+        "<div class=\"row a\" id=\"r36\"></div>",
+        "<div class=\"row b\" id=\"r37\"></div>",
+        "<div class=\"row a\" id=\"r38\"></div>",
+        "<div class=\"row b\" id=\"r39\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 200px; overflow-y: auto; overflow-x: hidden; background: white; }",
+        ".row { width: 180px; height: 30px; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 100,
+      "y": 150
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 100,
+      "y": 140
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 100,
+      "y": 120
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 100,
+      "y": 105
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

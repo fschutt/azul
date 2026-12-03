@@ -1,0 +1,92 @@
+{
+  "_source_hash": "cb65c84486c8af8a",
+  "_source": "[contract/select-all] mount a contenteditable div#ed, width 120px, font-size 16px, holding \"alpha beta gamma delta epsilon\" so it wraps onto at least two visual lines, focus_node #ed, call inspect_select_all_changeset on #ed and keep its range, press primary+a (key_down {\"key\": \"a\", \"modifiers\": {\"primary\": true}} then the matching key_up), wait_frame, and assert get_node_selection_ranges on #ed is that same single range covering bytes 0..28, then call inspect_cut_changeset on #ed and assert the text it would cut is the whole original text",
+  "name": "select_all_changeset_matches_primary_a_range_wrapped_editable_cb65c844",
+  "description": "Mount a wrapping contenteditable #ed, focus it, preview select-all, press primary+a, assert the selection range is the whole text (one range), then assert the cut changeset holds the whole original text. [known failure 2026-12-03, E97: assert_response: assert_response: 'result' has the wrong length: expected len 1, got Some(0) ([])]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">alpha beta gamma delta epsilon</div>"
+      ],
+      "css": [
+        "#ed { width: 120px; font-size: 16px; font-family: \"Azul Mock Mono\"; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "inspect_select_all_changeset",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.range.start.offset",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.range.end.offset",
+      "equals": 30
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_selection_ranges",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 1
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].start.offset",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].end.offset",
+      "equals": 30
+    },
+    {
+      "op": "inspect_cut_changeset",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "contains": "alpha beta gamma delta epsilon"
+    }
+  ],
+  "expect": "fail"
+}

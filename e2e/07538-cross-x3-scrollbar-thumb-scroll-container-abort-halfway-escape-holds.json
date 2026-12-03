@@ -1,0 +1,80 @@
+{
+  "_source_hash": "8852105b4696bfaf",
+  "_source": "[cross/X3] run a scrollbar-thumb drag on the node's scroll container and abort it halfway with an Escape keypress, then assert invariant X3 still holds: the active drag's source node still exists and the hover manager resolves it against the same DOM",
+  "name": "scrollbar_thumb_drag_escape_x3_holds_scroll_container_8852105b",
+  "description": "Drag a scrollbar thumb on a scroll container, abort halfway with Escape, then assert cross-manager invariant X3 (drag source node exists and hover resolves it against the same DOM) still holds. [known failure 2026-12-03, E97: assert_manager_invariants: assert_manager_invariants: inspected only 0 key(s)/invariant(s) but the scenario requires at least 1. The managers it means to exercise are not]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div id=\"content\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#scroller { width: 200px; height: 150px; overflow-y: scroll; background: white; }",
+        "#content { width: 150px; height: 600px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_scrollbar_info",
+      "selector": "#scroller"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 20
+    },
+    {
+      "op": "mouse_down",
+      "x": 195,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "Escape"
+    },
+    {
+      "op": "key_up",
+      "key": "Escape"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#scroller"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X3"
+      ],
+      "min_checked": 1
+    }
+  ],
+  "expect": "fail"
+}

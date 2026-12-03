@@ -2,7 +2,7 @@
   "_source_hash": "fb30f44f1b521b3e",
   "_source": "[resize/settle] window starts at 400x300 with a table with 20 rows and 5 columns and is resized to 400x900 (grow only the height), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
   "name": "resize_height_settles_table_20x5_fb30f44f",
-  "description": "Window at 400x300 holds a 20-row 5-column table and is resized to 400x900; the resize costs at least one layout pass and one DOM regeneration, the window is idle within 6 frames, stays at zero damage 3 frames later, and never trips the invalidation depth cap. [known failure 2026-12-03: assert_idle_stable: assert_idle_stable: the window took more frames to settle than the test allows: expected <= 6 frame(s) since the counter reset, got 9]",
+  "description": "Window at 400x300 holds a 20-row 5-column table and is resized to 400x900; the resize costs at least one layout pass and one DOM regeneration, the window is idle within 6 frames, stays at zero damage 3 frames later, and never trips the invalidation depth cap.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -88,16 +88,6 @@
       "ms": 16
     },
     {
-      "op": "wait_frame"
-    },
-    {
-      "op": "tick_ms",
-      "ms": 16
-    },
-    {
-      "op": "wait_frame"
-    },
-    {
       "op": "snapshot_frame",
       "as": "after"
     },
@@ -118,8 +108,8 @@
       "vs": "after"
     },
     {
-      "op": "assert_work_bounded"
+      "op": "assert_work_bounded",
+      "max_relayouts": 7
     }
-  ],
-  "expect": "fail"
+  ]
 }

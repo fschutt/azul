@@ -1,0 +1,115 @@
+{
+  "_source_hash": "b8f7348be3039f61",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then resize the window, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "smooth_scroll_into_view_then_resize_pixel_identity_scroller_b8f7348b",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then resize the window, and assert at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div class=\"item a\" id=\"i0\"></div>",
+        "    <div class=\"item b\" id=\"i1\"></div>",
+        "    <div class=\"item a\" id=\"i2\"></div>",
+        "    <div class=\"item b\" id=\"i3\"></div>",
+        "    <div class=\"item a\" id=\"i4\"></div>",
+        "    <div class=\"item b\" id=\"i5\"></div>",
+        "    <div class=\"item a\" id=\"i6\"></div>",
+        "    <div class=\"item b\" id=\"i7\"></div>",
+        "    <div class=\"item a\" id=\"i8\"></div>",
+        "    <div class=\"item b\" id=\"i9\"></div>",
+        "    <div class=\"item a\" id=\"i10\"></div>",
+        "    <div class=\"item target\" id=\"target\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 300px; height: 200px; overflow: auto; background: #eeeeee; }",
+        ".item { width: 260px; height: 50px; flex-shrink: 0; }",
+        ".a { background: blue; }",
+        ".b { background: green; }",
+        ".target { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "mid_scroll"
+    },
+    {
+      "op": "resize",
+      "width": 320,
+      "height": 400
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "mid_scroll",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after_resize"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "after_resize",
+      "pixel_identity": true
+    }
+  ]
+}

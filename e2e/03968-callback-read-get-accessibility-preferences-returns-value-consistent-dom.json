@@ -2,7 +2,7 @@
   "_source_hash": "3fe0e05286d74e4b",
   "_source": "[callback/read] call CallbackInfo::get_accessibility_preferences from inside a callback fired by a click and assert it returns a value consistent with the current DOM and that merely calling it produces NO damage and spends ZERO layout passes, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
   "name": "get_accessibility_preferences_no_damage_then_bg_control_box_3fe0e052",
-  "description": "Call CallbackInfo::get_accessibility_preferences from a click callback, assert a consistent value with no damage and zero layout passes, then recolour the node via set_node_css_override as a positive control that does produce damage and change pixels. [known failure 2026-12-03: assert_response: assert_response: 'result' has the wrong JSON type: expected \"object\", got string: \"AccessibilityPreferences { text_scale: None, text_size_categ]",
+  "description": "Call CallbackInfo::get_accessibility_preferences from a click callback, assert a consistent value with no damage and zero layout passes, then recolour the node via set_node_css_override as a positive control that does produce damage and change pixels. [known failure 2026-12-03, E97: assert_response: assert_response: 'result' has the wrong JSON type: expected \"object\", got string: \"AccessibilityPreferences { text_scale: None, text_size_category: Unkno]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

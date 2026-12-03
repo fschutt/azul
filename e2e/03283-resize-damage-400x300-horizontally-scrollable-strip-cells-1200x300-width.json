@@ -2,7 +2,7 @@
   "_source_hash": "965233b7cb99e9a8",
   "_source": "[resize/damage] window starts at 400x300 with a horizontally scrollable strip of 40 cells and is resized to 1200x300 (grow only the width) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
   "name": "resize_width_grow_bounded_patch_scroll_strip_965233b7",
-  "description": "Grow a 400x300 window with a horizontally scrollable 40-cell strip to 1200x300 and assert the resize spends a layout pass and a DOM regeneration, and that the repaint is a bounded patch rather than a whole-window redraw. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: too FEW DOM regenerations — the step did less work than the test requires, which is exactly what an engine that droppe]",
+  "description": "Grow a 400x300 window with a horizontally scrollable 40-cell strip to 1200x300 and assert the resize spends a layout pass and a DOM regeneration, and that the repaint is a bounded patch rather than a whole-window redraw. [known failure 2026-12-03, E93: assert_damage_incremental: assert_damage_incremental: paint repaint is not incremental enough: expected area <= 0.6700 of the window, got 0.7467]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -78,8 +78,8 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_layout_passes": 0,
-      "min_dom_regens": 0
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
     },
     {
       "op": "assert_damage",

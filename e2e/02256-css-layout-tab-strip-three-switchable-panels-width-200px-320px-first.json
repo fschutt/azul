@@ -1,0 +1,104 @@
+{
+  "_source_hash": "f1cbbdbefaed25a7",
+  "_source": "[css/layout] mount a tab strip with three switchable panels and change its width from 200px to 320px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "css_width_override_damages_then_settles_tab_strip_f1cbbdbe",
+  "description": "Mount a tab strip with three switchable panels, change its width from 200px to 320px via set_node_css_override, assert the change first produces non-empty damage and the window then settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"tab t1\" id=\"tab1\"></div>",
+        "    <div class=\"tab t2\" id=\"tab2\"></div>",
+        "    <div class=\"tab t3\" id=\"tab3\"></div>",
+        "  </div>",
+        "  <div id=\"panels\">",
+        "    <div class=\"panel p1\" id=\"panel1\"></div>",
+        "    <div class=\"panel p2\" id=\"panel2\"></div>",
+        "    <div class=\"panel p3\" id=\"panel3\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 200px; height: 40px; background: gray; }",
+        "#strip .tab { flex-grow: 1; height: 40px; }",
+        ".t1 { background: red; }",
+        ".t2 { background: green; }",
+        ".t3 { background: blue; }",
+        "#panels { width: 400px; height: 100px; }",
+        ".panel { width: 100px; height: 100px; }",
+        ".p1 { background: orange; }",
+        ".p2 { background: purple; display: none; }",
+        ".p3 { background: teal; display: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "width",
+      "value": "320px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

@@ -1,0 +1,87 @@
+{
+  "_source_hash": "d9609dec46ccd5ec",
+  "_source": "[callback/settle] call CallbackInfo::focus_first from a click callback and assert the call FIRST produces a non-empty damage set, then the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later rather than re-invalidating forever",
+  "name": "focus_first_callback_damage_settles_focusable_divs_d9609dec",
+  "description": "Call CallbackInfo::focus_first after a click, assert it produces non-empty damage, the window reaches zero paint damage within 5 frames, and it stays idle for 3 more frames. [known failure 2026-12-03, E97: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"btn\" class=\"btn\">go</div>",
+        "  <div id=\"a\" class=\"f\" tabindex=\"0\">first</div>",
+        "  <div id=\"b\" class=\"f\" tabindex=\"0\">second</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#root { display: flex; flex-direction: column; }",
+        ".btn { width: 100px; height: 40px; background: gray; }",
+        ".f { width: 120px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }",
+        ".f:focus { background: red; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#btn"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "focus_first"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ],
+  "expect": "fail"
+}

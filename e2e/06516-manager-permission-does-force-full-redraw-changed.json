@@ -2,7 +2,7 @@
   "_source_hash": "329a604348afabe2",
   "_source": "[manager/permission] exercise the permission manager by requesting a permission from a callback, then assert it does not force a full redraw when only it changed",
   "name": "permission_request_no_full_redraw_static_box_329a6043",
-  "description": "Request a permission through the permission manager and assert that only the permission manager changed and that nothing was fully redrawn, with a background change as a positive control. [known failure 2026-12-03: assert_only_managers_changed: assert_only_managers_changed: 1 manager(s) disagree with 'changed': expected exactly [permission] moved, got 'permission' was list]",
+  "description": "Request a permission through the permission manager and assert that only the permission manager changed and that nothing was fully redrawn, with a background change as a positive control. [known failure 2026-12-03, E97: assert_only_managers_changed: assert_only_managers_changed: 1 manager(s) disagree with 'changed': expected exactly [permission] moved, got 'permission' was listed in 'cha]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

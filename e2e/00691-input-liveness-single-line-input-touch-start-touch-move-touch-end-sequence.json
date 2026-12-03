@@ -1,0 +1,80 @@
+{
+  "_source_hash": "9ba71b364e13f674",
+  "_source": "[input/liveness] mount a contenteditable single-line input and deliver a touch_start / touch_move / touch_end sequence to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "touch_sequence_repaints_patch_contenteditable_input_9ba71b36",
+  "description": "Mount a contenteditable single-line input, deliver a touch_start/touch_move/touch_end sequence to it, and assert the damage is non-empty, the pixels changed, and the repaint is a rects patch that does not cover the whole window. [known failure 2026-12-03, E97: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"field\" contenteditable=\"true\">hello world</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#field { width: 200px; height: 30px; margin: 20px; padding: 4px; background: #dddddd; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; white-space: nowrap; }",
+        "#field:focus { background: #aaccff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 60,
+      "y": 40
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 80,
+      "y": 40
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "min_rects": 1,
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

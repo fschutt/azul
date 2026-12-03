@@ -2,7 +2,7 @@
   "_source_hash": "2395383aace915c7",
   "_source": "[scroll/smooth] perform a smooth animated scroll on a 40-row vertical list, assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops generating frames",
   "name": "smooth_scroll_scrollbar_fade_completes_list_40_rows_2395383a",
-  "description": "Perform a smooth animated scroll on a 40-row vertical list, then assert the scrollbar fade completes and the scrollbar_fade_active flag returns to false so the window stops generating frames. [known failure 2026-12-03: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
+  "description": "Perform a smooth animated scroll on a 40-row vertical list, then assert the scrollbar fade completes and the scrollbar_fade_active flag returns to false so the window stops generating frames. [known failure 2026-12-03, E97: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

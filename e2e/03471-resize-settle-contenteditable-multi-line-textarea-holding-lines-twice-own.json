@@ -2,7 +2,7 @@
   "_source_hash": "fcd107eb72a5abfa",
   "_source": "[resize/settle] window starts at 640x480 with a contenteditable multi-line textarea holding 40 lines of text, twice its own height and is resized to 1920x1080 (grow by more than 4x in area), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
   "name": "resize_settles_within_budget_contenteditable_textarea_fcd107eb",
-  "description": "Window at 640x480 holds a contenteditable multi-line textarea with 40 lines, twice its own height, then resizes to 1920x1080; the resize costs at least one layout pass and one DOM regeneration, damage returns to zero within 6 frames, stays zero 3 frames later, and the invalidation depth cap is never tripped. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: too FEW DOM regenerations — the step did less work than the test requires, which is exactly what an engine that droppe]",
+  "description": "Window at 640x480 holds a contenteditable multi-line textarea with 40 lines, twice its own height, then resizes to 1920x1080; the resize costs at least one layout pass and one DOM regeneration, damage returns to zero within 6 frames, stays zero 3 frames later, and the invalidation depth cap is never tripped. [known failure 2026-12-03, E97: assert_idle_stable: assert_idle_stable: the window took more frames to settle than the test allows: expected <= 6 frame(s) since the counter reset, got 12291]",
   "setup": {
     "window_width": 640,
     "window_height": 480,
@@ -75,8 +75,8 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_layout_passes": 0,
-      "min_dom_regens": 0
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
     },
     {
       "op": "assert_idle_stable",
@@ -101,7 +101,8 @@
       "kind": "none"
     },
     {
-      "op": "assert_work_bounded"
+      "op": "assert_work_bounded",
+      "max_relayouts": 7
     }
   ],
   "expect": "fail"

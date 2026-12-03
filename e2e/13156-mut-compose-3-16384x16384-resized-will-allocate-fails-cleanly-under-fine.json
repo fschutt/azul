@@ -2,7 +2,7 @@
   "_source_hash": "9e274acb85a104bb",
   "_source": "[mut/compose/3] in one timeline, press and drag to start a text selection, then resize the window to 16384x16384, then copy the selection to the clipboard; HOSTILE VALUE: the size the window is resized to, which the original line left at an ordinary value, is 16384x16384; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic; the engine may refuse a size it will not allocate (the step fails cleanly under may_refuse) or honour it; either is fine, a hang or a panic is not. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
   "name": "resize_hostile_after_text_selection_copy_9e274acb",
-  "description": "Press and drag to start a text selection, resize the window to 16384x16384 (may be refused), copy the selection, then assert the window still renders, settles, keeps manager invariants and answers a follow-up mouse_move. [known failure 2026-12-03: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X6: text_edit_manager.multi_cursor is So]",
+  "description": "Press and drag to start a text selection, resize the window to 16384x16384 (may be refused), copy the selection, then assert the window still renders, settles, keeps manager invariants and answers a follow-up mouse_move. [known failure 2026-12-03, E97: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X6: text_edit_manager.multi_cursor is Some but foc]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -115,14 +115,7 @@
       "op": "assert_idle_stable"
     },
     {
-      "op": "assert_manager_invariants",
-      "cross": [
-        "X2",
-        "X3",
-        "X5",
-        "X9",
-        "X10"
-      ]
+      "op": "assert_manager_invariants"
     },
     {
       "op": "mouse_move",

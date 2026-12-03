@@ -2,7 +2,7 @@
   "_source_hash": "780e66d5ba543e29",
   "_source": "[cross/X4] run a node drag on the node to completion and assert invariant X4: GestureAndDragManager.active_drag and the legacy DragDropManager.active_drag never disagree about whether a drag is live",
   "name": "drag_x4_active_drag_agreement_draggable_box_780e66d5",
-  "description": "Run a node drag on a draggable box from mouse_down through mouse_move to mouse_up, and assert cross-manager invariant X4: the gesture manager's active_drag and the legacy DragDropManager's active_drag never disagree about whether a drag is live, both mid-drag and after it ends. [known failure 2026-12-03: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X4 was requested but NO drag is active. ]",
+  "description": "Run a node drag on a draggable box from mouse_down through mouse_move to mouse_up, and assert cross-manager invariant X4: the gesture manager's active_drag and the legacy DragDropManager's active_drag never disagree about whether a drag is live, both mid-drag and after it ends. [known failure 2026-12-03, E97: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X4 was requested but NO drag is active. The invari]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

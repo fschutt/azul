@@ -2,7 +2,7 @@
   "_source_hash": "6a0fdc9080364fbf",
   "_source": "[cross/X3] run a text-selection drag across the node to completion and assert invariant X3: the active drag's source node still exists and the hover manager resolves it against the same DOM",
   "name": "text_selection_drag_x3_source_exists_paragraph_6a0fdc90",
-  "description": "Run a text-selection drag across a paragraph to completion and assert cross-manager invariant X3: the active drag's source node still exists and the hover manager resolves it against the same DOM. [known failure 2026-12-03: assert_manager_invariants: assert_manager_invariants: inspected only 0 key(s)/invariant(s) but the scenario requires at least 1. The managers it means to exerci]",
+  "description": "Run a text-selection drag across a paragraph to completion and assert cross-manager invariant X3: the active drag's source node still exists and the hover manager resolves it against the same DOM. [known failure 2026-12-03, E97: assert_manager_invariants: assert_manager_invariants: inspected only 0 key(s)/invariant(s) but the scenario requires at least 1. The managers it means to exercise are not]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

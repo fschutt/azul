@@ -1,0 +1,154 @@
+{
+  "_source_hash": "993a678994c98269",
+  "_source": "[mut/resize/roundtrip] window starts at 1x100000 with a table with 20 rows and 5 columns, snapshot the frame, resize to 500x600 (shrink both axes), let it settle, then resize back to 800x900; HOSTILE VALUE: the window size `800x900` is replaced by 1x100000; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic; the engine may refuse a size it will not allocate (the step fails cleanly under may_refuse) or honour it; either is fine, a hang or a panic is not. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "resize_hostile_size_roundtrip_table_20x5_993a6789",
+  "description": "Mount a 20x5 table, snapshot, shrink to 500x600, settle, then resize to the hostile 1x100000 (may be refused or clamped) and assert the window still renders, answers body rect numbers, settles, keeps manager invariants and takes a mouse_move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<table id=\"grid\">",
+        "<tr><td>r0c0</td><td>r0c1</td><td>r0c2</td><td>r0c3</td><td>r0c4</td></tr>",
+        "<tr><td>r1c0</td><td>r1c1</td><td>r1c2</td><td>r1c3</td><td>r1c4</td></tr>",
+        "<tr><td>r2c0</td><td>r2c1</td><td>r2c2</td><td>r2c3</td><td>r2c4</td></tr>",
+        "<tr><td>r3c0</td><td>r3c1</td><td>r3c2</td><td>r3c3</td><td>r3c4</td></tr>",
+        "<tr><td>r4c0</td><td>r4c1</td><td>r4c2</td><td>r4c3</td><td>r4c4</td></tr>",
+        "<tr><td>r5c0</td><td>r5c1</td><td>r5c2</td><td>r5c3</td><td>r5c4</td></tr>",
+        "<tr><td>r6c0</td><td>r6c1</td><td>r6c2</td><td>r6c3</td><td>r6c4</td></tr>",
+        "<tr><td>r7c0</td><td>r7c1</td><td>r7c2</td><td>r7c3</td><td>r7c4</td></tr>",
+        "<tr><td>r8c0</td><td>r8c1</td><td>r8c2</td><td>r8c3</td><td>r8c4</td></tr>",
+        "<tr><td>r9c0</td><td>r9c1</td><td>r9c2</td><td>r9c3</td><td>r9c4</td></tr>",
+        "<tr><td>r10c0</td><td>r10c1</td><td>r10c2</td><td>r10c3</td><td>r10c4</td></tr>",
+        "<tr><td>r11c0</td><td>r11c1</td><td>r11c2</td><td>r11c3</td><td>r11c4</td></tr>",
+        "<tr><td>r12c0</td><td>r12c1</td><td>r12c2</td><td>r12c3</td><td>r12c4</td></tr>",
+        "<tr><td>r13c0</td><td>r13c1</td><td>r13c2</td><td>r13c3</td><td>r13c4</td></tr>",
+        "<tr><td>r14c0</td><td>r14c1</td><td>r14c2</td><td>r14c3</td><td>r14c4</td></tr>",
+        "<tr><td>r15c0</td><td>r15c1</td><td>r15c2</td><td>r15c3</td><td>r15c4</td></tr>",
+        "<tr><td>r16c0</td><td>r16c1</td><td>r16c2</td><td>r16c3</td><td>r16c4</td></tr>",
+        "<tr><td>r17c0</td><td>r17c1</td><td>r17c2</td><td>r17c3</td><td>r17c4</td></tr>",
+        "<tr><td>r18c0</td><td>r18c1</td><td>r18c2</td><td>r18c3</td><td>r18c4</td></tr>",
+        "<tr><td>r19c0</td><td>r19c1</td><td>r19c2</td><td>r19c3</td><td>r19c4</td></tr>",
+        "</table>"
+      ],
+      "css": [
+        "#grid { font-family: \"Azul Mock Mono\"; font-size: 12px; background: white; }",
+        "td { padding: 2px; background: #cde; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "resize",
+      "width": 1,
+      "height": 100000,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

@@ -1,0 +1,92 @@
+{
+  "_source_hash": "7eaa68d7ec063599",
+  "_source": "[contract/select-all] mount a contenteditable div#ed holding \"a\\U0001F468\\u200D\\U0001F469\\u200D\\U0001F467b\" (one family emoji ZWJ sequence, 18 bytes, between two ASCII letters), focus_node #ed, call inspect_select_all_changeset on #ed and keep its range, press primary+a (key_down {\"key\": \"a\", \"modifiers\": {\"primary\": true}} then the matching key_up), wait_frame, and assert get_node_selection_ranges on #ed is that same single range covering bytes 0..20, then call inspect_cut_changeset on #ed and assert the text it would cut is the whole original text",
+  "name": "select_all_shortcut_matches_preview_zwj_emoji_contenteditable_7eaa68d7",
+  "description": "Mount a contenteditable with a ZWJ family emoji between two letters, preview select-all, press primary+a, and assert the selection is the same single 0..20 range and that cut would take the whole text. [known failure 2026-12-03, E97: assert_response: assert_response: 'result' has the wrong length: expected len 1, got Some(0) ([])]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">a👨‍👩‍👧b</div>"
+      ],
+      "css": [
+        "#ed { width: 300px; height: 60px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "inspect_select_all_changeset",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.range.start.offset",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.range.end.offset",
+      "equals": 20
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_selection_ranges",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 1
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].start.offset",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].end.offset",
+      "equals": 20
+    },
+    {
+      "op": "inspect_cut_changeset",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "contains": "a👨‍👩‍👧b"
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,89 @@
+{
+  "_source_hash": "943d09667597c52b",
+  "_source": "[cross/X7] run keyboard focus plus a blinking caret on the node and abort it halfway with an Escape keypress, then assert invariant X7 still holds: no scroll adjustment stays pending for a caret whose focus was cleared",
+  "name": "escape_clears_focus_no_pending_caret_scroll_contenteditable_943d0966",
+  "description": "Focus a contenteditable node so its caret blinks, abort the interaction halfway with an Escape keypress, then assert cross-manager invariant X7 holds: no cursor scroll stays pending once focus is cleared.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">Hello caret</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 200px; height: 40px; overflow: auto; font-family: \"Azul Mock Mono\"; font-size: 16px; background: #eeeeee; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "text_input",
+      "text": "abc"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "Escape"
+    },
+    {
+      "op": "key_up",
+      "key": "Escape"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X7"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,108 @@
+{
+  "_source_hash": "613ec87a4497bdf5",
+  "_source": "[compose/3] in one timeline, change the DPI, then press and drag to start a text selection, then hover a sibling node while the drag is live, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_dpi_drag_select_hover_sibling_fixpoint_613ec87a",
+  "description": "In one timeline change the DPI, press and drag to start a text selection, hover a sibling node while the drag is live, then assert the stages drag_active, selection_grew and hover_active were entered in that order and everything settles to a fixpoint. [known failure 2026-12-03, E97: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected drag_active -> selection_grew -> hover_active, got missing [drag_active]; ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"txt\">Select this text please</div>",
+        "  <div id=\"sib\">Sibling</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#txt { width: 300px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }",
+        "#sib { width: 200px; height: 40px; margin-top: 20px; background: lightgray; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#sib:hover { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 4,
+      "y": 10
+    },
+    {
+      "op": "mouse_down",
+      "x": 4,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 60,
+      "y": 10
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#sib"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_up",
+      "x": 100,
+      "y": 80,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "drag_active",
+        "selection_grew",
+        "hover_active"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

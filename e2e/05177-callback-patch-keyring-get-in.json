@@ -2,7 +2,7 @@
   "_source_hash": "69b756e48a5289fe",
   "_source": "[callback/patch] call CallbackInfo::keyring_get_in from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
   "name": "keyring_get_in_click_repaint_incremental_rects_69b756e4",
-  "description": "Call CallbackInfo::keyring_get_in from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel. [known failure 2026-12-03: keyring_get_in: keyring_get_in: this run's keyring is the system's, not the scripted stand-in (a debug build, or the cargo feature test-hooks in a headless run)]",
+  "description": "Call CallbackInfo::keyring_get_in from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -70,6 +70,5 @@
       "forbid_full": true,
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

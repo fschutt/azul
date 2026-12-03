@@ -1,0 +1,113 @@
+{
+  "_source_hash": "747567b09526d522",
+  "_source": "[edge/api] mount a div#root holding a contenteditable p#t with the text \"é漢🙂 hello\" (a 2-byte, a 3-byte and a 4-byte character first) and an empty div#s after it, then call `record_gauge` with `value` = 5e-324 (the smallest subnormal) and every other argument valid; put `may_refuse` on that call: the engine may refuse the value or clamp it, never panic. Then wait_frame, and assert the window still works: get_node_text_content on #t still answers its text, get_node_rect on #t answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "record_gauge_subnormal_value_keeps_window_alive_editable_p_747567b0",
+  "description": "Mount a div#root with a contenteditable p#t holding multibyte text and an empty div#s, call record_gauge with the smallest subnormal 5e-324 (may be refused), then assert the text, the rect, idle stability and manager invariants still hold.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"t\" contenteditable=\"true\">é漢🙂 hello</p>",
+        "  <div id=\"s\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#t { font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#s { width: 100px; height: 20px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "record_gauge",
+      "name": "e2e_subnormal_gauge",
+      "value": 5e-324,
+      "labels": {
+        "kind": "edge"
+      },
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#t"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "contains": "é漢🙂 hello"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#t"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

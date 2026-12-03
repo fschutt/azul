@@ -2,7 +2,7 @@
   "_source_hash": "b4aac24a1a7aae04",
   "_source": "[manager/sensors] exercise the sensors manager by reading a sensor value from a callback, then assert it does not grow across 200 idle frames",
   "name": "sensors_reading_no_growth_idle_frames_b4aac24a",
-  "description": "Read a sensor value through the CallbackInfo sensor API, then assert resource counters and resident memory do not grow across 200 idle frames. [known failure 2026-12-03: assert_idle_frames: assert_idle_frames: frames is 200, which is not a whole number from 1 to 120]",
+  "description": "Read a sensor value through the CallbackInfo sensor API, then assert resource counters and resident memory do not grow across 200 idle frames. [known failure 2026-12-03, E97: assert_idle_frames: assert_idle_frames: frames is 200, which is not a whole number from 1 to 120]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

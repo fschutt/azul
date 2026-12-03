@@ -1,0 +1,70 @@
+{
+  "_source_hash": "578692e6154c3d27",
+  "_source": "[css/layout] mount a clipped overflow:hidden box with content larger than itself and change its flex-direction from row to column via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_direction_override_repaints_sound_overflow_hidden_box_578692e6",
+  "description": "Mount an overflow:hidden flex box whose children are larger than it, switch flex-direction from row to column with set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and nothing stale is left on screen. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: OVER-PAINT — the rects damage is far larger than the region that actually changed: expected area <= 4.00 x the changed bbox, got]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\">",
+        "    <div id=\"k1\" class=\"kid\"></div>",
+        "    <div id=\"k2\" class=\"kid\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { display: flex; flex-direction: row; width: 200px; height: 100px; overflow: hidden; background: red; }",
+        ".kid { width: 100px; height: 150px; flex-shrink: 0; }",
+        "#k1 { background: blue; }",
+        "#k2 { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

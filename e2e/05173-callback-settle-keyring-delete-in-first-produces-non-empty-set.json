@@ -2,7 +2,7 @@
   "_source_hash": "340d11a42401593c",
   "_source": "[callback/settle] call CallbackInfo::keyring_delete_in from a click callback and assert the call FIRST produces a non-empty damage set, then the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later rather than re-invalidating forever",
   "name": "keyring_delete_in_damage_settles_to_idle_340d11a4",
-  "description": "Call CallbackInfo::keyring_delete_in, assert the call first produces non-empty damage, that paint damage is back to zero within 5 frames of the change, and that it stays at zero for 3 more frames. [known failure 2026-12-03: keyring_delete_in: keyring_delete_in: this run's keyring is the system's, not the scripted stand-in (a debug build, or the cargo feature test-hooks in a headles]",
+  "description": "Call CallbackInfo::keyring_delete_in, assert the call first produces non-empty damage, that paint damage is back to zero within 5 frames of the change, and that it stays at zero for 3 more frames.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -70,6 +70,5 @@
       "step_ms": 16,
       "vs": "after"
     }
-  ],
-  "expect": "fail"
+  ]
 }

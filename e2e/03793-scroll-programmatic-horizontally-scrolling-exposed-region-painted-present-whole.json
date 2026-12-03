@@ -1,0 +1,136 @@
+{
+  "_source_hash": "c15beadb84757a92",
+  "_source": "[scroll/programmatic] perform a programmatic scroll_node_to on a horizontally scrolling strip, assert the exposed strip is the only region PAINTED while the present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly",
+  "name": "scroll_node_to_damage_pixel_identity_horizontal_strip_c15beadb",
+  "description": "Programmatic scroll_node_to on a horizontally scrolling strip: only the exposed strip is painted, the present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"cell c1\"></div>",
+        "    <div class=\"cell c2\"></div>",
+        "    <div class=\"cell c3\"></div>",
+        "    <div class=\"cell c4\"></div>",
+        "    <div class=\"cell c5\"></div>",
+        "    <div class=\"cell c6\"></div>",
+        "    <div class=\"cell c7\"></div>",
+        "    <div class=\"cell c8\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 300px; height: 100px; overflow-x: scroll; overflow-y: hidden; background: #dddddd; }",
+        ".cell { width: 100px; height: 100px; flex-shrink: 0; flex-grow: 0; }",
+        ".c1 { background: red; }",
+        ".c2 { background: green; }",
+        ".c3 { background: blue; }",
+        ".c4 { background: orange; }",
+        ".c5 { background: purple; }",
+        ".c6 { background: teal; }",
+        ".c7 { background: maroon; }",
+        ".c8 { background: navy; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "scroll_node_to",
+      "selector": "#strip",
+      "x": 40,
+      "y": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#strip",
+      "x": 40,
+      "y": 0
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "which": "present",
+      "min_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

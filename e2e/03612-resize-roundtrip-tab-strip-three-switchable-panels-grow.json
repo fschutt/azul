@@ -1,0 +1,126 @@
+{
+  "_source_hash": "f9d1c985e1137866",
+  "_source": "[resize/roundtrip] window starts at 500x600 with a tab strip with three switchable panels, snapshot the frame, resize to 800x900 (grow both axes), let it settle, then resize back to 500x600 and assert the frame is pixel-identical to that first snapshot — a resize that loses, clips or corrupts content shows up as a diff at the ORIGINAL size, which is the only size at which a pixel comparison across a resize means anything",
+  "name": "resize_roundtrip_pixel_identical_tab_strip_f9d1c985",
+  "description": "Window starts at 500x600 with a tab strip with three switchable panels; snapshot, resize to 800x900, settle, resize back to 500x600 and assert the frame is pixel-identical to the first snapshot.",
+  "setup": {
+    "window_width": 500,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab active\" id=\"tab1\">One</div>",
+        "    <div class=\"tab\" id=\"tab2\">Two</div>",
+        "    <div class=\"tab\" id=\"tab3\">Three</div>",
+        "  </div>",
+        "  <div id=\"panels\">",
+        "    <div class=\"panel\" id=\"panel1\"><div class=\"card\" id=\"card1\">Panel one content</div></div>",
+        "    <div class=\"panel hidden\" id=\"panel2\"><div class=\"card\" id=\"card2\">Panel two content</div></div>",
+        "    <div class=\"panel hidden\" id=\"panel3\"><div class=\"card\" id=\"card3\">Panel three content</div></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#app { display: flex; flex-direction: column; width: 100%; height: 100%; background: #eeeeee; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; background: #333333; }",
+        ".tab { width: 100px; height: 40px; background: #555555; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tab1 { background: #3366cc; }",
+        "#panels { display: flex; flex-direction: column; flex-grow: 1; background: #ffffff; }",
+        "#panel1 { flex-grow: 1; background: #ffeecc; padding: 10px; }",
+        "#panel2 { flex-grow: 1; background: #ccffee; padding: 10px; }",
+        "#panel3 { flex-grow: 1; background: #eeccff; padding: 10px; }",
+        ".hidden { display: none; }",
+        ".card { width: 200px; height: 120px; background: #cc3333; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#tab2"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#tab1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "original"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 800
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 900
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 500
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 600
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "original",
+      "threshold": 0
+    }
+  ]
+}

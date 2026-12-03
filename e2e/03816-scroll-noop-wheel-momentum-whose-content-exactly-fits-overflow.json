@@ -2,7 +2,7 @@
   "_source_hash": "3c3f704bfb130ed9",
   "_source": "[scroll/noop] perform a wheel scroll with momentum on a scroll container whose content exactly fits (no overflow), assert the engine recognises there is nothing to scroll: the ScrollManager offset does not move, the accumulated paint damage stays kind \"none\", ZERO layout passes are spent and no scrollbar fade animation is armed; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
   "name": "wheel_noop_no_overflow_fit_content_scroller_3c3f704b",
-  "description": "Wheel-scroll with momentum a scroll container whose content exactly fits: offset stays, no damage, zero layout passes, no scrollbar fade armed; then a background-color override as a positive control produces damage and changes pixels. [known failure 2026-12-03: assert_scroll: assert_scroll: node '#scroller' is not scrollable or has no scroll state]",
+  "description": "Wheel-scroll with momentum a scroll container whose content exactly fits: offset stays, no damage, zero layout passes, no scrollbar fade armed; then a background-color override as a positive control produces damage and changes pixels. [known failure 2026-12-03, E97: assert_scroll: assert_scroll: node '#scroller' is not scrollable or has no scroll state]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

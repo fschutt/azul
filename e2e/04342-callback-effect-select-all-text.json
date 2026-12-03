@@ -1,0 +1,66 @@
+{
+  "_source_hash": "cf1e9d90aa6038b0",
+  "_source": "[callback/effect] call CallbackInfo::select_all_text from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "select_all_text_refreshes_frame_contenteditable_cf1e9d90",
+  "description": "Call CallbackInfo::select_all_text on a focused contenteditable host and assert the resulting frame has damage and different pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">Select all of this editable text</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 60px; margin: 20px; font-family: \"Azul Mock Mono\"; font-size: 20px; color: black; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "select_all_text",
+      "target": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

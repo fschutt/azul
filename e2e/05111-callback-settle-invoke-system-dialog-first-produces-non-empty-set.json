@@ -2,8 +2,7 @@
   "_source_hash": "326de4687bf5fdbe",
   "_source": "[callback/settle] call CallbackInfo::invoke_system_dialog from a click callback and assert the call FIRST produces a non-empty damage set, then the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later rather than re-invalidating forever",
   "name": "click_system_dialog_damage_then_idle_button_326de468",
-  "description": "Call CallbackInfo::invoke_system_dialog from a click callback; it first produces a non-empty damage set, the window returns to zero paint damage within 5 frames, and it stays at zero damage for 3 more frames.",
-  "pending": "no op calls CallbackInfo::invoke_system_dialog",
+  "description": "Call CallbackInfo::invoke_system_dialog from a click callback; it first produces a non-empty damage set, the window returns to zero paint damage within 5 frames, and it stays at zero damage for 3 more frames. [known failure 2026-12-03, E97: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -72,5 +71,6 @@
       "step_ms": 16,
       "vs": "after"
     }
-  ]
+  ],
+  "expect": "fail"
 }

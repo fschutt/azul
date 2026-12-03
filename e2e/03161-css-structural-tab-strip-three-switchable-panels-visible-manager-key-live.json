@@ -1,0 +1,101 @@
+{
+  "_source_hash": "6206a1f6af4ee10d",
+  "_source": "[css/structural] mount a tab strip with three switchable panels and change its overflow from visible to hidden via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "overflow_visible_to_hidden_manager_keys_live_tab_strip_6206a1f6",
+  "description": "Mount a tab strip with three switchable panels, change its overflow from visible to hidden via set_node_css_override, and assert every manager key still points at a live node.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"strip\">",
+        "    <div id=\"tabs\">",
+        "      <div class=\"tab\" id=\"tab1\" tabindex=\"0\">One</div>",
+        "      <div class=\"tab\" id=\"tab2\" tabindex=\"0\">Two</div>",
+        "      <div class=\"tab\" id=\"tab3\" tabindex=\"0\">Three</div>",
+        "    </div>",
+        "    <div class=\"panel on\" id=\"panel1\">Panel one</div>",
+        "    <div class=\"panel\" id=\"panel2\">Panel two</div>",
+        "    <div class=\"panel\" id=\"panel3\">Panel three</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { width: 300px; height: 120px; background: #ddd; overflow: visible; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        "#tabs .tab { width: 80px; height: 30px; background: steelblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tab2:hover { background: navy; }",
+        ".panel { display: none; width: 280px; height: 200px; background: orange; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".panel.on { display: block; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#tab2"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#tab2"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panel1",
+      "classes": [
+        "panel"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panel2",
+      "classes": [
+        "panel",
+        "on"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}
