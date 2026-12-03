@@ -30715,7 +30715,7 @@ impl LayoutWindow {
 
             for &n in &doomed {
                 let data = &mut styled_dom.node_data.as_container_mut()[n];
-                data.set_node_type(azul_core::dom::NodeType::Div);
+                data.set_node_type(NodeType::Div);
                 data.set_ids_and_classes(Vec::new().into());
                 data.set_callbacks(Vec::new().into());
             }
@@ -30757,7 +30757,7 @@ impl LayoutWindow {
             let _ = self.apply_content_change_for_host(crate::overlay::ContentChange::NodeCss {
                 dom_id,
                 node_id,
-                props: vec![azul_css::props::property::CssProperty::const_display(
+                props: vec![CssProperty::const_display(
                     azul_css::props::layout::display::LayoutDisplay::None,
                 )],
                 override_only: true,
