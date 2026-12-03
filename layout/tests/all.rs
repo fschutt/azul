@@ -1565,3 +1565,5 @@ mod a_caret_that_follows_typing_stays_above_the_keyboard;
 mod a_caret_in_a_view_stays_above_the_keyboard;
 #[path = "a_pill_the_scrolled_strip_shows_leaves_a_page_that_scrolls_sideways_alone.rs"]
 mod a_pill_the_scrolled_strip_shows_leaves_a_page_that_scrolls_sideways_alone;
+#[path = "the_ellipsis_does_not_lie_over_the_letter_it_follows.rs"]
+mod the_ellipsis_does_not_lie_over_the_letter_it_follows;
