@@ -85,8 +85,9 @@ fn ignored_tests_found() -> Vec<(String, usize)> {
     );
     let mut found = Vec::new();
     for file in &files {
-        let source = fs::read_to_string(root.join(file))
-            .unwrap_or_else(|e| panic!("cannot read {file}: {e}"));
+        // (bytes, read as lossy text: a source with a byte that is no UTF-8 is still read, not skipped)
+        let bytes = fs::read(root.join(file)).unwrap_or_else(|e| panic!("cannot read {file}: {e}"));
+        let source = String::from_utf8_lossy(&bytes);
         // (the search of the standard library is fast even in a debug build; the lines of a
         // hundred megabytes of sources are not)
         if !source.contains("ignore") {
