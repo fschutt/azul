@@ -174,66 +174,6 @@ fn test_long_word_overflow_no_hyphenation() {
 }
 
 #[test]
-#[ignore = "TRIAGED 2026-08-20 and still RED: `--test text3_suite -- --ignored` fails 12/12. \
-            Revived 2026-08-10 after years dormant; each of these encodes a hard-coded coordinate \
-            from the OLD text3 generation (line-item counts, glyph x/y, cursor offsets). They run \
-            fine headless — they are not hardware-gated — so this is a real old-vs-new behavioural \
-            delta someone must adjudicate per test (stale expectation vs. genuine regression). \
-            Kept ignored, not deleted, because the numbers are the only record of the old \
-            behaviour."]
-fn test_multi_column_layout() {
-    let manager = create_mock_font_manager();
-    let content = vec![InlineContent::Text(StyledRun {
-        text: Arc::from("a b c d e f g h"),
-        style: default_style(),
-        logical_start_byte: 0,
-        source_node_id: None,
-    })];
-    let constraints = UnifiedConstraints {
-        available_width: AvailableSpace::Definite(100.0),
-        available_height: Some(25.0), // Enough for 2 lines (12.0 each)
-        columns: 2,
-        column_gap: 10.0,
-        ..Default::default()
-    };
-
-    let logical_items = super::create_logical_items_compat(&content, &[]);
-    let bidi_runs =
-        super::split_into_bidi_runs_compat(&logical_items, BidiDirection::Ltr).unwrap();
-    let shaped_items = super::shape_bidi_runs_compat(&bidi_runs, &manager).unwrap();
-    let mut cursor = BreakCursor::new(&shaped_items);
-    let layout =
-        super::perform_fragment_layout_compat(&mut cursor, &logical_items, &constraints).unwrap();
-
-    // column_width = (100 - 10) / 2 = 45.0
-    // "a b c" -> a(8)+sp(5)+b(9)+sp(5)+c(8) = 35. Fits. (5 items)
-    // "d e" -> d(9)+sp(5)+e(8) = 22. Fits. (3 items)
-    // Col 1 has two lines, total 8 items.
-    // Col 2 starts with "f g h"
-    // "f g h" -> f(10)+sp(5)+g(9)+sp(5)+h(9) = 38. Fits. (5 items)
-
-    let mut col1_items = 0;
-    let mut col2_items = 0;
-    let col2_start_x = 45.0 + 10.0;
-
-    for item in &layout.items {
-        if item.position.x < col2_start_x {
-            col1_items += 1;
-            assert!(item.position.x < 45.0, "Item should be in column 1");
-        } else {
-            col2_items += 1;
-            assert!(
-                item.position.x >= col2_start_x,
-                "Item should be in column 2"
-            );
-        }
-    }
-
-    assert_eq!(col1_items, 12, "Column 1 should have 12 items");
-    assert_eq!(col2_items, 3, "Column 2 should have 3 items");
-}
-
-#[test]
 fn test_line_clamp() {
     let manager = create_mock_font_manager();
     let content = vec![InlineContent::Text(StyledRun {
@@ -464,13 +404,6 @@ fn test_layout_with_shape_exclusion() {
 }
 
 #[test]
-#[ignore = "TRIAGED 2026-08-20 and still RED: `--test text3_suite -- --ignored` fails 12/12. \
-            Revived 2026-08-10 after years dormant; each of these encodes a hard-coded coordinate \
-            from the OLD text3 generation (line-item counts, glyph x/y, cursor offsets). They run \
-            fine headless — they are not hardware-gated — so this is a real old-vs-new behavioural \
-            delta someone must adjudicate per test (stale expectation vs. genuine regression). \
-            Kept ignored, not deleted, because the numbers are the only record of the old \
-            behaviour."]
 fn test_get_glyph_positions() {
     let manager = create_mock_font_manager();
     let content = vec![InlineContent::Text(StyledRun {
@@ -497,12 +430,18 @@ fn test_get_glyph_positions() {
 
     // Font metrics: ascent=80, descent=-20, units_per_em=100. Style font_size=10.
     // Scale = 10.0 / 100.0 = 0.1
-    // Scaled ascent = 80.0 * 0.1 = 8.0
-    // Line 0 starts at y=0. Baseline y = 0 (line_top) + 8.0 (line_ascent) = 8.0
+    // Scaled ascent = 80.0 * 0.1 = 8.0, scaled descent = 2.0: the content area is 10.
+    // The style's line-height is 12px, so the line box is 12 tall and the content area is centred in
+    // it (CSS Inline 3, half-leading: (12 - 10) / 2 = 1 above and below).
+    // Line 0 starts at y=0. Baseline y = 0 (line_top) + 1.0 (half-leading) + 8.0 (ascent) = 9.0
 
     // Glyph 'w'
     assert_eq!(positioned_glyphs[0].position.x, 0.0);
-    assert!((positioned_glyphs[0].position.y - 8.0).abs() < 1e-5);
+    assert!(
+        (positioned_glyphs[0].position.y - 9.0).abs() < 1e-5,
+        "the baseline of the first line is at 9, half-leading and ascent below the line's top: {}",
+        positioned_glyphs[0].position.y
+    );
     // Glyph 'o'
     assert_eq!(positioned_glyphs[1].position.x, 10.0); // after 'w' advance
                                                        // Glyph 'r'
@@ -557,13 +496,6 @@ fn test_bidi_with_right_alignment() {
 }
 
 #[test]
-#[ignore = "TRIAGED 2026-08-20 and still RED: `--test text3_suite -- --ignored` fails 12/12. \
-            Revived 2026-08-10 after years dormant; each of these encodes a hard-coded coordinate \
-            from the OLD text3 generation (line-item counts, glyph x/y, cursor offsets). They run \
-            fine headless — they are not hardware-gated — so this is a real old-vs-new behavioural \
-            delta someone must adjudicate per test (stale expectation vs. genuine regression). \
-            Kept ignored, not deleted, because the numbers are the only record of the old \
-            behaviour."]
 fn test_bidi_with_start_alignment() {
     let manager = create_mock_font_manager();
     let text = "שלום"; // Shalom, 4 chars * 10px = 40px width
@@ -573,9 +505,12 @@ fn test_bidi_with_start_alignment() {
         logical_start_byte: 0,
         source_node_id: None,
     })];
+    // `text-align: start` is the side the paragraph's CSS `direction` starts on, not the side the
+    // script of its first letters starts on (CSS Text 3, 6.1): `direction: rtl` is what puts it right.
     let constraints = UnifiedConstraints {
         available_width: AvailableSpace::Definite(100.0),
-        text_align: TextAlign::Start, // Logical start for RTL text should align right
+        text_align: TextAlign::Start,
+        direction: Some(BidiDirection::Rtl),
         ..Default::default()
     };
 
@@ -591,18 +526,30 @@ fn test_bidi_with_start_alignment() {
     let expected_x = 100.0 - 40.0; // available_width - text_width
     assert!(
         (first_item_pos_x - expected_x).abs() < 1e-5,
-        "RTL text with text-align:start should be right-aligned"
+        "RTL text with text-align:start in a `direction: rtl` paragraph should be right-aligned: the first item is at {first_item_pos_x}, not at {expected_x}"
+    );
+
+    // The same text in a paragraph whose direction is left-to-right (the default) starts on the left.
+    let constraints = UnifiedConstraints {
+        available_width: AvailableSpace::Definite(100.0),
+        text_align: TextAlign::Start,
+        ..Default::default()
+    };
+    let mut cursor = BreakCursor::new(&shaped_items);
+    let layout =
+        super::perform_fragment_layout_compat(&mut cursor, &logical_items, &constraints).unwrap();
+    let leftmost = layout
+        .items
+        .iter()
+        .map(|item| item.position.x)
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        leftmost.abs() < 1e-5,
+        "text-align:start in a `direction: ltr` paragraph starts on the left, whatever the script: {leftmost}"
     );
 }
 
 #[test]
-#[ignore = "TRIAGED 2026-08-20 and still RED: `--test text3_suite -- --ignored` fails 12/12. \
-            Revived 2026-08-10 after years dormant; each of these encodes a hard-coded coordinate \
-            from the OLD text3 generation (line-item counts, glyph x/y, cursor offsets). They run \
-            fine headless — they are not hardware-gated — so this is a real old-vs-new behavioural \
-            delta someone must adjudicate per test (stale expectation vs. genuine regression). \
-            Kept ignored, not deleted, because the numbers are the only record of the old \
-            behaviour."]
 fn test_inline_object_baseline_alignment() {
     let manager = create_mock_font_manager();
     let text_style = default_style();
@@ -648,20 +595,28 @@ fn test_inline_object_baseline_alignment() {
     let image_item = &layout.items[5];
 
     // Text metrics: ascent=8, descent=2. (from 80/-20 UPM, 10px size)
-    // Image metrics: ascent=15 (20-5), descent=5.
-    // Line metrics: max_ascent=15, max_descent=5. Line box height=20.
-    // Line top_y = 0. Line baseline_y = top_y + max_ascent = 15.0.
-
-    let expected_text_y = 7.0; // baseline_y (15.0) - text_ascent (8.0)
+    // Image metrics: ascent=15 (20-5), descent=5: the image rests with its bottom edge 5px below
+    // the baseline (`baseline_offset`).
+    // The line's baseline is as far below its top as the highest box rises above it: 15, the image's.
+    // The text sits on that same baseline, whatever the half-leading of its own line-height puts
+    // above and below it.
+    let text_baseline = get_glyph_positions(&layout)[0].position.y;
+    let image_baseline = image_item.position.y + 20.0 - 5.0;
     assert!(
-        (text_item.position.y - expected_text_y).abs() < 1e-5,
-        "text should be at y={expected_text_y}"
+        (text_baseline - image_baseline).abs() < 1e-3,
+        "the text and the image share a baseline: the text's is at {text_baseline}, the image's at \
+         {image_baseline} (text item at y={}, image item at y={})",
+        text_item.position.y,
+        image_item.position.y
     );
-
-    let expected_image_y = 0.0; // baseline_y (15.0) - image_ascent (15.0)
     assert!(
-        (image_item.position.y - expected_image_y).abs() < 1e-5,
-        "image should be at y={expected_image_y}"
+        (text_baseline - 15.0).abs() < 1e-3,
+        "the baseline is the image's ascent (15) below the top of the line: {text_baseline}"
+    );
+    assert!(
+        image_item.position.y.abs() < 1e-3,
+        "the image, the highest box of the line, begins at the line's top: {}",
+        image_item.position.y
     );
 }
 
@@ -702,13 +657,6 @@ fn test_text_indent() {
 }
 
 #[test]
-#[ignore = "TRIAGED 2026-08-20 and still RED: `--test text3_suite -- --ignored` fails 12/12. \
-            Revived 2026-08-10 after years dormant; each of these encodes a hard-coded coordinate \
-            from the OLD text3 generation (line-item counts, glyph x/y, cursor offsets). They run \
-            fine headless — they are not hardware-gated — so this is a real old-vs-new behavioural \
-            delta someone must adjudicate per test (stale expectation vs. genuine regression). \
-            Kept ignored, not deleted, because the numbers are the only record of the old \
-            behaviour."]
 fn test_glyph_positions_rtl() {
     let manager = create_mock_font_manager();
     let text = "אבג"; // Aleph, Bet, Gimel. Each 10px wide.
@@ -720,8 +668,9 @@ fn test_glyph_positions_rtl() {
     })];
     let constraints = UnifiedConstraints {
         available_width: AvailableSpace::Definite(100.0),
-        // Logical start for RTL text means physical right alignment.
+        // `start` in a `direction: rtl` paragraph is the right side.
         text_align: TextAlign::Start,
+        direction: Some(BidiDirection::Rtl),
         ..Default::default()
     };
 

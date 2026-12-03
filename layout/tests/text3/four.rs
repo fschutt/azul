@@ -172,66 +172,6 @@ fn test_long_word_overflow_no_hyphenation() {
 }
 
 #[test]
-#[ignore = "TRIAGED 2026-08-20 and still RED: `--test text3_suite -- --ignored` fails 12/12. \
-            Revived 2026-08-10 after years dormant; each of these encodes a hard-coded coordinate \
-            from the OLD text3 generation (line-item counts, glyph x/y, cursor offsets). They run \
-            fine headless — they are not hardware-gated — so this is a real old-vs-new behavioural \
-            delta someone must adjudicate per test (stale expectation vs. genuine regression). \
-            Kept ignored, not deleted, because the numbers are the only record of the old \
-            behaviour."]
-fn test_multi_column_layout() {
-    let manager = create_mock_font_manager();
-    let content = vec![InlineContent::Text(StyledRun {
-        text: Arc::from("a b c d e f g h"),
-        style: default_style(),
-        logical_start_byte: 0,
-        source_node_id: None,
-    })];
-    let constraints = UnifiedConstraints {
-        available_width: AvailableSpace::Definite(100.0),
-        available_height: Some(25.0), // Enough for 2 lines (12.0 each)
-        columns: 2,
-        column_gap: 10.0,
-        ..Default::default()
-    };
-
-    let logical_items = super::create_logical_items_compat(&content, &[]);
-    let bidi_runs =
-        super::split_into_bidi_runs_compat(&logical_items, BidiDirection::Ltr).unwrap();
-    let shaped_items = super::shape_bidi_runs_compat(&bidi_runs, &manager).unwrap();
-    let mut cursor = BreakCursor::new(&shaped_items);
-    let layout =
-        super::perform_fragment_layout_compat(&mut cursor, &logical_items, &constraints).unwrap();
-
-    // column_width = (100 - 10) / 2 = 45.0
-    // "a b c" -> a(8)+sp(5)+b(9)+sp(5)+c(8) = 35. Fits. (5 items)
-    // "d e" -> d(9)+sp(5)+e(8) = 22. Fits. (3 items)
-    // Col 1 has two lines, total 8 items.
-    // Col 2 starts with "f g h"
-    // "f g h" -> f(10)+sp(5)+g(9)+sp(5)+h(9) = 38. Fits. (5 items)
-
-    let mut col1_items = 0;
-    let mut col2_items = 0;
-    let col2_start_x = 45.0 + 10.0;
-
-    for item in &layout.items {
-        if item.position.x < col2_start_x {
-            col1_items += 1;
-            assert!(item.position.x < 45.0, "Item should be in column 1");
-        } else {
-            col2_items += 1;
-            assert!(
-                item.position.x >= col2_start_x,
-                "Item should be in column 2"
-            );
-        }
-    }
-
-    assert_eq!(col1_items, 12, "Column 1 should have 12 items");
-    assert_eq!(col2_items, 3, "Column 2 should have 3 items");
-}
-
-#[test]
 fn test_line_clamp() {
     let manager = create_mock_font_manager();
     let content = vec![InlineContent::Text(StyledRun {
@@ -459,52 +399,4 @@ fn test_layout_with_shape_exclusion() {
         !is_line_split(&line3_items),
         "Line 3 (y=48) should not be split"
     );
-}
-
-#[test]
-#[ignore = "TRIAGED 2026-08-20 and still RED: `--test text3_suite -- --ignored` fails 12/12. \
-            Revived 2026-08-10 after years dormant; each of these encodes a hard-coded coordinate \
-            from the OLD text3 generation (line-item counts, glyph x/y, cursor offsets). They run \
-            fine headless — they are not hardware-gated — so this is a real old-vs-new behavioural \
-            delta someone must adjudicate per test (stale expectation vs. genuine regression). \
-            Kept ignored, not deleted, because the numbers are the only record of the old \
-            behaviour."]
-fn test_get_glyph_positions() {
-    let manager = create_mock_font_manager();
-    let content = vec![InlineContent::Text(StyledRun {
-        text: Arc::from("word"), // w(10) o(9) r(7) d(9)
-        style: default_style(),
-        logical_start_byte: 0,
-        source_node_id: None,
-    })];
-    let constraints = UnifiedConstraints {
-        available_width: AvailableSpace::Definite(200.0),
-        ..Default::default()
-    };
-    let logical_items = super::create_logical_items_compat(&content, &[]);
-    let bidi_runs =
-        super::split_into_bidi_runs_compat(&logical_items, BidiDirection::Ltr).unwrap();
-    let shaped_items = super::shape_bidi_runs_compat(&bidi_runs, &manager).unwrap();
-    let mut cursor = BreakCursor::new(&shaped_items);
-    let layout =
-        super::perform_fragment_layout_compat(&mut cursor, &logical_items, &constraints).unwrap();
-
-    let positioned_glyphs = get_glyph_positions(&layout);
-
-    assert_eq!(positioned_glyphs.len(), 4);
-
-    // Font metrics: ascent=80, descent=-20, units_per_em=100. Style font_size=10.
-    // Scale = 10.0 / 100.0 = 0.1
-    // Scaled ascent = 80.0 * 0.1 = 8.0
-    // Line 0 starts at y=0. Baseline y = 0 (line_top) + 8.0 (line_ascent) = 8.0
-
-    // Glyph 'w'
-    assert_eq!(positioned_glyphs[0].position.x, 0.0);
-    assert!((positioned_glyphs[0].position.y - 8.0).abs() < 1e-5);
-    // Glyph 'o'
-    assert_eq!(positioned_glyphs[1].position.x, 10.0); // after 'w' advance
-                                                       // Glyph 'r'
-    assert_eq!(positioned_glyphs[2].position.x, 19.0); // after 'o' advance
-                                                       // Glyph 'd'
-    assert_eq!(positioned_glyphs[3].position.x, 26.0); // after 'r' advance
 }

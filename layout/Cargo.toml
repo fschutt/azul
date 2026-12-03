@@ -617,15 +617,17 @@ required-features = ["cpurender", "text_layout", "font_loading", "a11y", "widget
 [[test]]
 name = "text3_suite"
 path = "tests/text3/mod.rs"
-# The 57 formerly-dormant text3 tests (SHAPED_TEXT_REFACTOR_PLAN task
+# The formerly-dormant text3 tests (SHAPED_TEXT_REFACTOR_PLAN task
 # T0), ported 2026-08-10 from the dead FontProviderTrait generation to
-# the LoadedFonts pipeline via the compat wrappers in tests/text3/mod.rs.
-# 45 live (incl. the only shape-outside + dictionary-hyphenation pins in
-# the repo); 12 #[ignore]d. Those 12 were TRIAGED 2026-08-20 by actually
-# running them (`--test text3_suite -- --ignored`): all 12 are RED, each
-# pinning a hard-coded coordinate from the old generation. They are not
-# hardware-gated and run in milliseconds, so this is a real behavioural
-# delta someone must adjudicate per test — see the reason strings.
+# the LoadedFonts pipeline via the compat wrappers in tests/text3/mod.rs
+# (incl. the only shape-outside + dictionary-hyphenation pins in the
+# repo). Twelve of them pinned a hard-coded coordinate of the old
+# generation and were ignored from 2026-08-20; 2026-12-03 each was
+# judged against CSS: the stale copies of a test that a live file
+# already holds were removed, and the others got the expectation the
+# engine now has by the standard (half-leading, `text-align: start`
+# following `direction`, the leading space of a wrapped line removed,
+# one caret stop per letter).
 required-features = ["text_layout"]
 
 [[test]]
