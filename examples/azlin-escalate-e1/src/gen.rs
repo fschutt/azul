@@ -63,7 +63,7 @@ pub enum NearMiss {
     ForgedSignature,
     CorruptCopy,
     StampBackwards,
-    EpochBelowChain,
+    EpochNotTheChains,
     WrongAccount,
     UnknownWireOp,
     EscrowOpenWithoutAssertion,
@@ -104,7 +104,7 @@ impl NearMiss {
         NearMiss::ForgedSignature,
         NearMiss::CorruptCopy,
         NearMiss::StampBackwards,
-        NearMiss::EpochBelowChain,
+        NearMiss::EpochNotTheChains,
         NearMiss::WrongAccount,
         NearMiss::UnknownWireOp,
         NearMiss::EscrowOpenWithoutAssertion,
@@ -147,7 +147,7 @@ impl NearMiss {
             NearMiss::ForgedSignature => "forged_signature",
             NearMiss::CorruptCopy => "corrupt_copy",
             NearMiss::StampBackwards => "stamp_backwards",
-            NearMiss::EpochBelowChain => "epoch_below_chain",
+            NearMiss::EpochNotTheChains => "epoch_not_the_chains",
             NearMiss::WrongAccount => "wrong_account",
             NearMiss::UnknownWireOp => "unknown_wire_op",
             NearMiss::EscrowOpenWithoutAssertion => "escrow_open_without_assertion",
@@ -181,7 +181,7 @@ impl NearMiss {
             | NearMiss::CosigOverAnotherEntryHash => Class::QuorumShort,
             NearMiss::WrongPrevOrSeq
             | NearMiss::StampBackwards
-            | NearMiss::EpochBelowChain
+            | NearMiss::EpochNotTheChains
             | NearMiss::WrongAccount => Class::Chain,
             NearMiss::DelegationExpiredByOneSecond => Class::DelegationExpired,
             NearMiss::DelegateOpOutsideTheNamedSet | NearMiss::DelegateNamesARoleOrWrapOp => {
@@ -1562,7 +1562,7 @@ impl G<'_> {
                 let e = self.entry(signer, MOp::DeviceAdd { member, device });
                 Some(self.finish(e))
             }
-            NearMiss::EpochBelowChain => {
+            NearMiss::EpochNotTheChains => {
                 let mut e = self.valid()?;
                 e.epoch = EpochSpec::Bump;
                 Some(e)
@@ -2097,12 +2097,16 @@ impl G<'_> {
                     now: Stamp::from_secs(last.as_secs() - 1),
                 })
             }
-            NearMiss::EpochBelowChain => {
-                if s.epoch == 0 {
-                    return None;
-                }
+            NearMiss::EpochNotTheChains => {
                 let mut e = self.valid()?;
-                e.epoch = EpochSpec::Below;
+                // Below the chain's epoch (a device that has not heard of the newest restore) when the chain
+                // stands above 0; else above it (a device that claims a restore nobody announced). Only an
+                // announced restore moves the chain's epoch, and this rig announces none: it stands in 0.
+                e.epoch = if s.epoch == 0 {
+                    EpochSpec::Bump
+                } else {
+                    EpochSpec::Below
+                };
                 Some(self.step(e))
             }
             NearMiss::WrongAccount => {
