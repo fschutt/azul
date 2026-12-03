@@ -51,6 +51,15 @@
 //! A name wraps to two lines and ends in an ellipsis where it goes on. The
 //! focused item's ring shows only while the grid has the focus.
 //!
+//! THE TEXT SIZE: the engine makes every font size as large as the user's text
+//! size says - a glyph's too - and never a box written in px. The grid's own
+//! boxes follow it where they hold text: a glyph's box is the glyph's em
+//! square (`icon_size` px at the default size, twice that at twice the text
+//! size), so the glyph never covers the name under it; a picture is not text
+//! and keeps its `icon_size` px. The cell is the app's (it is laid out in px
+//! by the app's numbers): the app grows `cell_width` and `cell_height` by what
+//! the glyph and the name add at the text size it is shown in.
+//!
 //! ACCESSIBILITY: the grid is a `List` that is `Multiselectable`, its value
 //! says how many items are selected; every item shown is a `ListItem` named
 //! by its label, `Selected` when it is.
@@ -626,7 +635,7 @@ pub struct IconGrid {
     pub cell_width: f32,
     /// A cell's height, px.
     pub cell_height: f32,
-    /// The icon's (and the thumbnail's box's) size, px.
+    /// The icon's size, px. A glyph's box is this size at the default text size and its own em square at another (the engine makes the glyph as large as the system's text size says); a picture's box stays this many px. The cell holds the box: the app sizes the cell for the text size it is shown in.
     pub icon_size: f32,
     /// Widget theme override pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
@@ -773,7 +782,7 @@ impl IconGrid {
         self
     }
 
-    /// A cell's size and the icon's, px.
+    /// A cell's size and the icon's, px (a glyph's box grows with the text size, so the cell the app asks for must have room for it).
     pub const fn set_cell_size(&mut self, width: f32, height: f32, icon_size: f32) {
         self.cell_width = width.max(1.0);
         self.cell_height = height.max(1.0);
@@ -1694,9 +1703,8 @@ fn item_base(x: f32, y: f32, w: f32, h: f32) -> Vec<CssPropertyWithConditions> {
     props
 }
 
-/// The thumbnail's box: `size` px square, the glyph or the picture centred
-/// in it, the badge's positioning context.
-fn thumb_base(size: f32) -> Vec<CssPropertyWithConditions> {
+/// What both thumbnail boxes have in common: the glyph or the picture centred in it, the badge's positioning context, never shrunk.
+fn thumb_frame() -> Vec<CssPropertyWithConditions> {
     use crate::widgets::themes::decl;
     alloc::vec![
         decl::position(LayoutPosition::Relative),
@@ -1706,9 +1714,36 @@ fn thumb_base(size: f32) -> Vec<CssPropertyWithConditions> {
             azul_css::props::layout::LayoutJustifyContent::Center
         )),
         decl::no_shrink(),
-        decl::px_width(size),
-        decl::px_height(size),
     ]
+}
+
+/// A picture's box: `size` px square, whatever the text size is (a picture is not text: the system's text size does not scale it).
+fn thumb_base(size: f32) -> Vec<CssPropertyWithConditions> {
+    use crate::widgets::themes::decl;
+    let mut props = thumb_frame();
+    props.extend([decl::px_width(size), decl::px_height(size)]);
+    props
+}
+
+/// A glyph's box: the glyph's own em square. The engine makes every font size as large as the user's text size says - a glyph's
+/// too - and no box written in px, so a box of `size` px was `size` px around a glyph twice as large at twice the text size and the
+/// glyph covered the name under it. The box takes the glyph's own `font-size` (`glyph_px`, the size the glyph is declared with) and is
+/// `1em` wide and high: it is as large as the glyph at every text size, and at every root font size (a `rem` box is the glyph's
+/// only where the root font is 16 px).
+fn glyph_thumb_base(glyph_px: isize) -> Vec<CssPropertyWithConditions> {
+    use azul_css::props::{
+        basic::pixel::PixelValue,
+        layout::{LayoutHeight, LayoutWidth},
+    };
+
+    use crate::widgets::themes::decl;
+    let mut props = thumb_frame();
+    props.extend([
+        decl::simple(CssProperty::const_font_size(StyleFontSize::const_px(glyph_px))),
+        decl::simple(CssProperty::const_width(LayoutWidth::Px(PixelValue::em(1.0)))),
+        decl::simple(CssProperty::const_height(LayoutHeight::Px(PixelValue::em(1.0)))),
+    ]);
+    props
 }
 
 /// An item's name: the cell's width, centred, wrapping to two lines at
@@ -1789,6 +1824,8 @@ pub(crate) fn build(grid: IconGrid, look: &IconGridLook, extras: &IconGridExtras
     let view = grid.view.clone();
     let focus = view.selection.focus.into_option();
     let icon_px = grid.icon_size.max(1.0);
+    // the glyph's font size: the one number of the glyph and of its box (`glyph_thumb_base`)
+    let glyph_px = icon_px.round() as isize;
     let shared = RefAny::new(GridShared {
         grid: grid.clone(),
         geo: geo.clone(),
@@ -1811,13 +1848,12 @@ pub(crate) fn build(grid: IconGrid, look: &IconGridLook, extras: &IconGridExtras
         } else {
             None
         };
+        let is_a_picture = item.image.is_some();
         let picture = if let Some(image) = item.image.into_option() { Dom::create_image(image).with_css_props(CssPropertyWithConditionsVec::from_vec(
             decl::fill_box().to_vec(),
         )) } else {
             let glyph = part(
-                &[decl::simple(CssProperty::const_font_size(StyleFontSize::const_px(
-                    icon_px.round() as isize,
-                )))],
+                &[decl::simple(CssProperty::const_font_size(StyleFontSize::const_px(glyph_px)))],
                 &look.icon,
             );
             let glyph = match tile {
@@ -1834,7 +1870,7 @@ pub(crate) fn build(grid: IconGrid, look: &IconGridLook, extras: &IconGridExtras
                     .with_css_props(part(
                         &[
                             decl::position(LayoutPosition::Absolute),
-                            decl::px_left((icon_px - 16.0).max(0.0)),
+                            decl::px_right(0.0),
                             decl::px_bottom(0.0),
                         ],
                         &look.badge,
@@ -1842,15 +1878,17 @@ pub(crate) fn build(grid: IconGrid, look: &IconGridLook, extras: &IconGridExtras
             );
         }
         let thumb = Dom::create_div().with_class(AzString::from_const_str(THUMB_CLASS));
+        // a glyph's box follows the text size with the glyph, a picture's is as many px as the app said
+        let base = if is_a_picture { thumb_base(icon_px) } else { glyph_thumb_base(glyph_px) };
         let thumb = match tile {
             Some(color) => {
-                let mut style = decl::on_base(&thumb_base(icon_px), &extras.placeholder);
+                let mut style = decl::on_base(&base, &extras.placeholder);
                 style.push(decl::simple(decl::fill(color)));
                 thumb
                     .with_class(AzString::from_const_str(PLACEHOLDER_CLASS))
                     .with_css_props(CssPropertyWithConditionsVec::from_vec(style))
             }
-            None => thumb.with_css_props(CssPropertyWithConditionsVec::from_vec(thumb_base(icon_px))),
+            None => thumb.with_css_props(CssPropertyWithConditionsVec::from_vec(base)),
         };
         let thumb = thumb.with_children(DomVec::from_vec(in_thumb));
         let label = if view.renaming.into_option() == Some(index) {
@@ -2934,7 +2972,7 @@ mod icon_grid_tests {
         for theme in checks::BOTH {
             let dom = fixtures::sample().with_theme(theme).dom();
             let look = look_for(OptionUiTheme::Some(theme));
-            let bare_thumb = Dom::create_div().with_css_props(CssPropertyWithConditionsVec::from_vec(thumb_base(48.0)));
+            let bare_thumb = Dom::create_div().with_css_props(CssPropertyWithConditionsVec::from_vec(glyph_thumb_base(48)));
             let glyph = Dom::create_icon(AzString::from("image")).with_css_props(part(
                 &[decl::simple(CssProperty::const_font_size(StyleFontSize::const_px(48)))],
                 &look.icon,
@@ -2968,6 +3006,108 @@ mod icon_grid_tests {
                     "{} item {index}: the label",
                     theme.name()
                 );
+            }
+        }
+    }
+
+    /// Item 1 has a picture, the others a glyph; all carry a badge.
+    extern "C" fn glyphs_and_a_picture(_: RefAny, index: usize) -> IconGridItem {
+        let item = IconGridItem::create(AzString::from(format!("Item {index}")), AzString::from("image"))
+            .with_badge(AzString::from("cloud_done"));
+        if index == 1 {
+            item.with_image(ImageRef::null_image(2, 2, azul_core::resources::RawImageFormat::RGBA8, Vec::new()))
+        } else {
+            item
+        }
+    }
+
+    /// The pixel value `pick` finds among `node`'s inline declarations (the last one, the one the cascade keeps).
+    fn declared(node: &Dom, pick: impl Fn(&CssProperty) -> Option<azul_css::props::basic::pixel::PixelValue>) -> Option<azul_css::props::basic::pixel::PixelValue> {
+        node.root.style.iter_inline_properties().filter_map(|(property, _)| pick(property)).last()
+    }
+
+    fn width_of(node: &Dom) -> Option<azul_css::props::basic::pixel::PixelValue> {
+        use azul_css::props::layout::LayoutWidth;
+        declared(node, |p| match p {
+            CssProperty::Width(v) => match v.get_property() {
+                Some(LayoutWidth::Px(px)) => Some(*px),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    fn height_of(node: &Dom) -> Option<azul_css::props::basic::pixel::PixelValue> {
+        use azul_css::props::layout::LayoutHeight;
+        declared(node, |p| match p {
+            CssProperty::Height(v) => match v.get_property() {
+                Some(LayoutHeight::Px(px)) => Some(*px),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    fn font_size_of(node: &Dom) -> Option<azul_css::props::basic::pixel::PixelValue> {
+        declared(node, |p| match p {
+            CssProperty::FontSize(v) => v.get_property().map(|size| size.inner),
+            _ => None,
+        })
+    }
+
+    fn right_of(node: &Dom) -> Option<azul_css::props::basic::pixel::PixelValue> {
+        declared(node, |p| match p {
+            CssProperty::Right(v) => v.get_property().map(|right| right.inner),
+            _ => None,
+        })
+    }
+
+    fn left_of(node: &Dom) -> Option<azul_css::props::basic::pixel::PixelValue> {
+        declared(node, |p| match p {
+            CssProperty::Left(v) => v.get_property().map(|left| left.inner),
+            _ => None,
+        })
+    }
+
+    /// E85 (`AzDrive`'s sizes picture at a text size of 2.0): the engine makes a glyph as large as the user's text size says and never a
+    /// box written in px, so a glyph's box of `icon_size` px was half the glyph at twice the size and the glyph covered the name under
+    /// it. A glyph's box is the glyph's own em square now (the box and the glyph are one declared font size, the box `1em` wide and
+    /// high), a picture's stays the app's px; the badge hugs the box's right edge in both (a `left` in px put it in the middle of a
+    /// larger box and beyond the edge of a picture's).
+    #[test]
+    fn a_glyphs_box_is_its_em_square_and_a_pictures_box_is_its_px_and_the_badge_hugs_the_right_edge() {
+        use azul_css::props::basic::SizeMetric;
+        for theme in checks::BOTH {
+            let dom = IconGrid::create(3, 400.0, 300.0)
+                .with_cell_size(120.0, 120.0, 40.0)
+                .with_data_source(RefAny::new(()), glyphs_and_a_picture as IconGridDataSourceCallbackType)
+                .with_theme(theme)
+                .dom();
+            let items = items_of(&dom);
+            assert_eq!(items.len(), 3, "{}", theme.name());
+            for (index, item) in items.iter().enumerate() {
+                let thumb = &item.children.as_ref()[0];
+                assert!(theme_checks::has_class(thumb, THUMB_CLASS), "{} item {index}", theme.name());
+                let (width, height) = (width_of(thumb).expect("a width"), height_of(thumb).expect("a height"));
+                if index == 1 {
+                    // a picture: 40 px by 40 px, no font of its own
+                    assert_eq!((width.metric, width.number.get()), (SizeMetric::Px, 40.0), "{}: a picture's width", theme.name());
+                    assert_eq!((height.metric, height.number.get()), (SizeMetric::Px, 40.0), "{}: a picture's height", theme.name());
+                    assert_eq!(font_size_of(thumb), None, "{}: a picture's box has no font", theme.name());
+                } else {
+                    // a glyph: the box is 1em of the glyph's own font size, which the glyph is declared with as well
+                    assert_eq!((width.metric, width.number.get()), (SizeMetric::Em, 1.0), "{}: a glyph's width", theme.name());
+                    assert_eq!((height.metric, height.number.get()), (SizeMetric::Em, 1.0), "{}: a glyph's height", theme.name());
+                    let own = font_size_of(thumb).expect("the box declares the glyph's font size");
+                    assert_eq!((own.metric, own.number.get()), (SizeMetric::Px, 40.0), "{}: the box's font", theme.name());
+                    let glyph = &thumb.children.as_ref()[0];
+                    assert_eq!(font_size_of(glyph), Some(own), "{} item {index}: the glyph is the size the box is the square of", theme.name());
+                }
+                // the badge: at the box's right edge, at its foot - never placed by a left offset in px
+                let badge = &thumb.children.as_ref()[1];
+                let right = right_of(badge).expect("the badge declares its right edge");
+                assert_eq!((right.metric, right.number.get()), (SizeMetric::Px, 0.0), "{} item {index}", theme.name());
+                assert_eq!(left_of(badge), None, "{} item {index}: no left offset in px", theme.name());
             }
         }
     }

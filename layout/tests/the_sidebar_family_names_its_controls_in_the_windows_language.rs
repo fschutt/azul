@@ -43,21 +43,29 @@ fn lay_out(lw: &mut LayoutWindow, mut dom: Dom) -> accesskit::TreeUpdate {
     lw.a11y_manager.full_tree()
 }
 
-/// Every name and description of the tree.
+/// Every name and description of the tree. The visible text (the labels and paragraphs of the page) is the DOM pass's: a build with
+/// the `fluent` feature translates it (see [`tree_in`]), one without it has no localisation of text at all, so there it is left out.
 fn said(update: &accesskit::TreeUpdate) -> Vec<String> {
+    let visible_text_is_translated = cfg!(feature = "fluent");
     update
         .nodes
         .iter()
+        .filter(|(_, n)| visible_text_is_translated || !matches!(n.role(), accesskit::Role::Label | accesskit::Role::Paragraph))
         .flat_map(|(_, n)| [n.label().map(str::to_string), n.description().map(str::to_string)])
         .flatten()
         .collect()
 }
 
-/// What the window says of `dom`, in `language`.
+/// What the window says of `dom`, in `language`: the layout pass's translation of the text nodes first (a window whose app registered no
+/// resources runs it with a localizer that has no message, so that only the engine's words answer), then the accessibility tree.
 fn tree_in(language: &str, dom: Dom) -> Vec<String> {
     let mut lw = LayoutWindow::new(FcFontCache::build()).unwrap();
     let _ = lw.set_locale(language);
-    said(&lay_out(&mut lw, Dom::create_body().with_child(dom)))
+    #[allow(unused_mut)]
+    let mut page = Dom::create_body().with_child(dom);
+    #[cfg(feature = "fluent")]
+    azul_layout::fluent::translate_texts_in_dom(&mut page, &azul_layout::fluent::FluentLocalizerHandle::default(), language);
+    said(&lay_out(&mut lw, page))
 }
 
 fn documents() -> Sidebar {

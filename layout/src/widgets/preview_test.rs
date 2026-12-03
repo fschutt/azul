@@ -477,9 +477,33 @@ fn a_collapsed_bottom_bar_still_shows_that_there_is_a_banner() {
     assert_eq!(icons(&with), icons(&without) + 1, "the tone's icon stands before the title");
 }
 
+/// Whether `dom` holds a text node that is a translation key (the window's DOM pass says it in its language).
+fn has_a_localizable_text(dom: &Dom) -> bool {
+    matches!(dom.root.get_node_type(), azul_core::dom::NodeType::Text(t) if t.as_ref().is_localizable())
+        || dom.children.as_ref().iter().any(has_a_localizable_text)
+}
+
 #[test]
-fn the_default_title_is_preview() {
-    assert_eq!(Preview::default().title.as_str(), "Preview");
+fn a_pane_without_a_title_says_the_engines_word_for_preview() {
+    // no title is no title: the build asks the engine's table (`azul-preview-title`: Preview, Vorschau), so the word follows the
+    // window's language
+    assert_eq!(Preview::default().title.as_str(), "");
+    let dom = Preview::create(Dom::create_div(), Dom::create_div()).with_form(FormFactor::Desktop).dom();
+    let header = first(&dom, PREVIEW_HEADER_CLASS).expect("the header");
+    assert_eq!(text_of(header), "azul-preview-title", "the visible title is the key");
+    assert!(has_a_localizable_text(header), "a key the DOM pass translates, not a text that happens to look like one");
+    let pane = first(&dom, PREVIEW_PANE_CLASS).expect("the pane");
+    let name = pane.root.get_accessibility_info().and_then(|a| a.accessibility_name.as_ref().cloned()).expect("a name");
+    assert_eq!(name.as_str(), "azul-preview-title");
+    assert!(name.is_localizable(), "the name is a key the tree says in the window's language");
+    // a title the app gave is the app's, as written
+    let titled = Preview::create(Dom::create_div(), Dom::create_div())
+        .with_form(FormFactor::Desktop)
+        .with_title(AzString::from("report.pdf"))
+        .dom();
+    let header = first(&titled, PREVIEW_HEADER_CLASS).expect("the header");
+    assert_eq!(text_of(header), "report.pdf");
+    assert!(!has_a_localizable_text(header));
 }
 
 // ---- the DOM id of the root ----

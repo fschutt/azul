@@ -148008,7 +148008,7 @@
                                 "icon_size": {
                                     "type": "f32",
                                     "doc": [
-                                        "The icon's (and the thumbnail's box's) size, px."
+                                        "The icon's size, px. A glyph's box is this size at the default text size and its own em square at another (the engine makes the glyph as large as the system's text size says); a picture's box stays this many px. The cell holds the box: the app sizes the cell for the text size it is shown in."
                                     ]
                                 },
                                 "theme": {
@@ -148096,7 +148096,7 @@
                             },
                             "set_cell_size": {
                                 "doc": [
-                                    "A cell's size and the icon's, px."
+                                    "A cell's size and the icon's, px (a glyph's box grows with the text size, so the cell the app asks for must have room for it)."
                                 ],
                                 "fn_args": [
                                     {

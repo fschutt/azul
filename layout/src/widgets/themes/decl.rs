@@ -747,8 +747,8 @@ use azul_css::props::{
     basic::length::FloatValue,
     layout::{
         LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow, LayoutFlexShrink, LayoutHeight,
-        LayoutInsetBottom, LayoutLeft, LayoutMinWidth, LayoutOverflow, LayoutPosition, LayoutTop,
-        LayoutWidth,
+        LayoutInsetBottom, LayoutLeft, LayoutMinWidth, LayoutOverflow, LayoutPosition, LayoutRight,
+        LayoutTop, LayoutWidth,
     },
     basic::StyleFontStyle,
     property::{StyleTextTransformValue, StyleWhiteSpaceValue},
@@ -860,6 +860,12 @@ pub(crate) fn px_min_width(px: f32) -> CssPropertyWithConditions {
 #[must_use]
 pub(crate) fn px_left(px: f32) -> CssPropertyWithConditions {
     simple(CssProperty::const_left(LayoutLeft::px(px)))
+}
+
+/// `right: <px>px`, fractional.
+#[must_use]
+pub(crate) fn px_right(px: f32) -> CssPropertyWithConditions {
+    simple(CssProperty::const_right(LayoutRight::px(px)))
 }
 
 /// `top: <px>px`, fractional.

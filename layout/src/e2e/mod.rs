@@ -238,6 +238,10 @@ mod wait_settled_tests;
 // pill and its row growing with their text.
 #[cfg(test)]
 mod text_scale_chrome_tests;
+// The icon grid at the user's text size: a glyph's box grows with the glyph and the name stays under it, a picture's box keeps its
+// px.
+#[cfg(test)]
+mod icon_grid_text_scale_tests;
 // The hint chip of a flipping tab panel through the real dispatcher: a finger that pulls shows it as one row (the arrow, then
 // the name) at the edge the pull comes from.
 #[cfg(test)]
