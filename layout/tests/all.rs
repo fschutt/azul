@@ -1551,6 +1551,8 @@ mod the_system_gesture_regions_and_the_rects_an_app_excludes;
 mod the_thread_that_asked_for_a_layout_pass_is_named;
 #[path = "a_step_of_text_editing_builds_the_list_of_the_page_once.rs"]
 mod a_step_of_text_editing_builds_the_list_of_the_page_once;
+#[path = "every_css_string_of_the_widget_family_keeps_all_its_declarations.rs"]
+mod every_css_string_of_the_widget_family_keeps_all_its_declarations;
 #[path = "an_edit_of_text_paints_only_the_boxes_it_changed.rs"]
 mod an_edit_of_text_paints_only_the_boxes_it_changed;
 #[path = "the_keyboard_never_covers_the_focused_field_of_a_scrolling_page.rs"]

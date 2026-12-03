@@ -5,9 +5,11 @@
 //! (`AzString::tr(key)` as an accessible name, a description, a tooltip title, a placeholder, an `aria-label`: the strings a node
 //! DECLARES), and the window says it with the app's own message when the app's resources have one for the id (an app that wants
 //! other words, or a language this table does not speak, defines the same id: its message wins), and with the word of this table
-//! otherwise - English, or German for a `de` language ([`engine_word`]). The accessibility tree and the element list of the phones
-//! read every declared string through it ([`crate::window::LayoutWindow::update_a11y_tree`]); the text nodes of a DOM are
-//! translated by the DOM pass with the window's own messages only.
+//! otherwise - English, or German for a `de` language ([`engine_word`]). Three readers say a key through the table, in this order:
+//! the app's message of the id, the engine's row, the key: the accessibility tree and the element list of the phones (every
+//! declared string: [`crate::window::LayoutWindow::update_a11y_tree`]), the DOM pass (a text node made with `AzString::tr`, in the
+//! layout pass and again in place when the language changes, also in a window whose app registered no resources:
+//! [`crate::fluent::translate_or_engine_word`]), and `CallbackInfo::translate` (the text a callback shows: a tooltip).
 //!
 //! # Adding a word
 //!

@@ -21,9 +21,14 @@ use crate::{captioned, section, strs, Showcase};
 
 /// The status line.
 const NOTE_CSS: &str = "font-size: 12px; color: system:secondary-text; margin: 0px;";
-/// A box of fixed height for a page or a dialog body.
-const BOX_CSS: &str = "display: flex; flex-direction: column; height: 300px; border: 1px solid \
-                       system:separator;";
+/// A box of fixed height for a page or a dialog body; in a window of a phone's width it is at least that high and grows with its
+/// dialog (the buttons of the Find / Replace dialog stand on two lines there: in a box of a fixed height the body was squeezed under
+/// its button row).
+const BOX_CSS: &str = "display: flex; flex-direction: column; height: 300px; border: 1px solid system:separator; \
+                       @media (max-width: 480px) { height: auto; min-height: 300px; }";
+/// The settings dialog's box: 380 px high, at least that on a phone (its panes stand over each other there).
+const SETTINGS_BOX_CSS: &str = "display: flex; flex-direction: column; height: 380px; border: 1px solid system:separator; \
+                                @media (max-width: 480px) { height: auto; min-height: 380px; }";
 /// Two boxes side by side where there is room for both (each wants 320 px), one under the other where there is not (a phone).
 const ROW_CSS: &str = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 12px; align-items: stretch;";
 /// One of the two boxes of a row.
@@ -330,7 +335,7 @@ pub(crate) fn dialogs_section(data: &RefAny, d: &DialogsDemo, theme: UiTheme) ->
             captioned(
                 "ShellSettingsDialog",
                 Dom::create_div()
-                    .with_css("display: flex; flex-direction: column; height: 380px; border: 1px solid system:separator;")
+                    .with_css(SETTINGS_BOX_CSS)
                     .with_child(settings),
             ),
             captioned("MessageBox, AboutDialog", side_by_side(boxed(message), boxed(about))),
