@@ -40,6 +40,10 @@ mod export;
 // path confined to that folder.
 mod file_assert;
 
+// `assert_layout`'s arithmetic: a property of a node's box against a number, the window, the parent or the node's own font size, and the
+// node's place against another node's.
+mod layout_assert;
+
 // The renderer a host without one does not have, as bookkeeping: the fonts and
 // images the display lists draw, for the renderer-side counters of
 // `assert_resource_counts` (E2E-R8).
@@ -289,6 +293,11 @@ mod shot_dir_tests;
 // and the step through the real dispatcher on a headless window.
 #[cfg(test)]
 mod file_assert_tests;
+
+// `assert_layout` against the window, the parent, the font size and other nodes: the values it reads, the constraints it
+// refuses, and the step through the real dispatcher on a laid-out page.
+#[cfg(test)]
+mod layout_assert_tests;
 
 pub mod hooks {
     //! Dependency-injection seam for the three host-coupled call sites in
