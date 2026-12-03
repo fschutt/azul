@@ -1,0 +1,127 @@
+{
+  "_source_hash": "4d31bd3aa5115d82",
+  "_source": "[compose/2] in one timeline, click into a text node to give it focus and select the whole paragraph with ctrl+a, then resize the window, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "focus_select_all_resize_incremental_damage_paragraph_4d31bd3a",
+  "description": "Click into a paragraph to focus it, select all with ctrl+a, then resize the window, and assert every repaint along the way is an incremental patch and never a full redraw. [known failure 2026-12-03, E?: assert_damage: assert_damage: wrong paint damage kind: expected rects, got none]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <p id=\"para\" contenteditable=\"true\">The quick brown fox jumps over the lazy dog and keeps running across the field.</p>",
+        "  <div id=\"side\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#para { width: 200px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; background: #eeeeee; }",
+        "#side { width: 40px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_click"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_select"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_resize"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 350
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

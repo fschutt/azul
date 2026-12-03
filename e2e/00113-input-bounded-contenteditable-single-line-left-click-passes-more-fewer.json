@@ -2,7 +2,7 @@
   "_source_hash": "a3738add90bb59be",
   "_source": "[input/bounded] mount a contenteditable single-line input and deliver a single left click to it, assert the work is EXACTLY what the event requires — exactly two event-processing passes, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
   "name": "click_work_bounded_contenteditable_input_a3738add",
-  "description": "Mount a contenteditable single-line input, deliver one left click to it, and assert exactly two event passes, zero DOM regenerations, at least one layout pass, and the recursion depth cap never tripped.",
+  "description": "Mount a contenteditable single-line input, deliver one left click to it, and assert exactly two event passes, zero DOM regenerations, at least one layout pass, and the recursion depth cap never tripped. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW layout passes (the counter `max_relayouts` cannot see — a callback-API mutation relayouts without ever running an event ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -48,7 +48,8 @@
       "op": "assert_work_bounded",
       "exact_relayouts": 2,
       "exact_dom_regens": 0,
-      "min_layout_passes": 0
+      "min_layout_passes": 1
     }
-  ]
+  ],
+  "expect": "fail"
 }

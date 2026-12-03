@@ -1,0 +1,127 @@
+{
+  "_source_hash": "6b66aa01f664f78c",
+  "_source": "[dpi/damage] mount a deeply nested 12-level div chain with one leaf and change the DPI scale from 2.0 to 1.0 via dpi_changed, assert the engine treats it as the geometry change it is: at least one layout pass and at least one DOM regeneration are spent, the reported damage kind is FULL rather than a stale patch of the old scale, and the window then settles to zero damage",
+  "name": "dpi_change_full_damage_nested_div_chain_6b66aa01",
+  "description": "Mount a 12-level nested div chain with one leaf at DPI 2.0, change DPI to 1.0 via dpi_changed, and assert at least one layout pass and DOM regeneration, FULL damage, then settling to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 192
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"d1\" class=\"n\">",
+        "<div id=\"d2\" class=\"n\">",
+        "<div id=\"d3\" class=\"n\">",
+        "<div id=\"d4\" class=\"n\">",
+        "<div id=\"d5\" class=\"n\">",
+        "<div id=\"d6\" class=\"n\">",
+        "<div id=\"d7\" class=\"n\">",
+        "<div id=\"d8\" class=\"n\">",
+        "<div id=\"d9\" class=\"n\">",
+        "<div id=\"d10\" class=\"n\">",
+        "<div id=\"d11\" class=\"n\">",
+        "<div id=\"d12\" class=\"n\">",
+        "<div id=\"leaf\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        ".n { padding: 4px; background: #dde; }",
+        "#leaf { width: 40px; height: 20px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#leaf"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 96
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "dpi",
+      "expected": 96
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "full"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 5,
+      "step_ms": 16,
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

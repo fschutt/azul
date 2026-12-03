@@ -1,0 +1,75 @@
+{
+  "_source_hash": "ff0696873f15baf3",
+  "_source": "[callback/idle] call CallbackInfo::get_first_child_node on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows",
+  "name": "get_first_child_node_idle_stays_none_20_frames_ff069687",
+  "description": "Call CallbackInfo::get_first_child_node on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"a\" class=\"box\">A</div>",
+        "<div id=\"b\" class=\"box\">B</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; }",
+        ".box { width: 100px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "get_first_child_node",
+      "node_id": "#root",
+      "repeat": 20,
+      "frame_each": true
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 20,
+      "step_ms": 16,
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "images": "eq",
+      "parsed_fonts": "eq",
+      "font_chain_cache": "eq",
+      "font_hash_to_families": "eq"
+    }
+  ]
+}

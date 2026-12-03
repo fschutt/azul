@@ -1,0 +1,119 @@
+{
+  "_source_hash": "1d4e6fc0f1762c86",
+  "_source": "[mut/css/paint-only] mount an image node inside a flex row and change its border-color from red to hsl(1e30deg, 1e10%, -50%) on the node's existing 2px border via set_node_css_override; HOSTILE VALUE: the border-color value set by set_node_css_override `blue` is replaced by hsl(1e30deg, 1e10%, -50%); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "hostile_border_color_override_survives_image_flex_row_1d4e6fc0",
+  "description": "Mount an img with a 2px red border in a flex row, override its border-color with hsl(1e30deg, 1e10%, -50%) (may be refused or clamped, never a panic), then assert the window still renders, body rect is finite, it settles, manager invariants hold and a mouse_move renders a frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"row\">",
+        "  <img id=\"pic\" class=\"pic\" />",
+        "  <div id=\"sib\" class=\"sib\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#row { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".pic { width: 80px; height: 80px; background-color: green; border: 2px solid red; }",
+        ".sib { width: 60px; height: 60px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#pic",
+      "property": "border-color",
+      "value": "hsl(1e30deg, 1e10%, -50%)",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

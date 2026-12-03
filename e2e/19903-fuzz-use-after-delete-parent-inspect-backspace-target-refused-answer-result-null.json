@@ -1,0 +1,192 @@
+{
+  "_source_hash": "1d3344147cd6cc03",
+  "_source": "[fuzz/use-after-delete] mount (collapse_whitespace true) a div#root (400 x 300) holding a div#p and, after it, a div#u with the text \"other\"; #p holds a contenteditable p#t with the text \"hello world\", a scrollable div#s (overflow: auto, 200 x 60) holding 30 p elements of one line of text each, the last one p#last, an img#i (40 x 40), a video#v and a webview#w (100 x 60), wait_frame, read #t's node index with get_node_hierarchy, delete_node #p (its parent), wait_frame, then call `inspect_backspace` with `target` = that saved index; put `may_refuse` on that call: the engine may refuse it, never panic, then assert_node_count on \"#p #t\" and on \"#t\" are both 0; unless it was refused, assert_response on its answer: `result` is null (`type` null). Then wait_frame, and assert the window still works: get_node_text_content on #u answers \"other\", get_node_rect on #u answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "delete_parent_then_inspect_backspace_stale_index_1d334414",
+  "description": "Mount a tree with a contenteditable under #p, save #t's node index, delete #p, call inspect_backspace on the stale index (may be refused, never panics), then check the window still works. [known failure 2026-12-03, E?: assert_node_count: assert_node_count: selector '#t' count mismatch: expected 0, got 1]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"p\">",
+        "    <p id=\"t\" contenteditable=\"true\">hello world</p>",
+        "    <div id=\"s\">",
+        "      <p>line 1</p>",
+        "      <p>line 2</p>",
+        "      <p>line 3</p>",
+        "      <p>line 4</p>",
+        "      <p>line 5</p>",
+        "      <p>line 6</p>",
+        "      <p>line 7</p>",
+        "      <p>line 8</p>",
+        "      <p>line 9</p>",
+        "      <p>line 10</p>",
+        "      <p>line 11</p>",
+        "      <p>line 12</p>",
+        "      <p>line 13</p>",
+        "      <p>line 14</p>",
+        "      <p>line 15</p>",
+        "      <p>line 16</p>",
+        "      <p>line 17</p>",
+        "      <p>line 18</p>",
+        "      <p>line 19</p>",
+        "      <p>line 20</p>",
+        "      <p>line 21</p>",
+        "      <p>line 22</p>",
+        "      <p>line 23</p>",
+        "      <p>line 24</p>",
+        "      <p>line 25</p>",
+        "      <p>line 26</p>",
+        "      <p>line 27</p>",
+        "      <p>line 28</p>",
+        "      <p>line 29</p>",
+        "      <p id=\"last\">line 30</p>",
+        "    </div>",
+        "    <img id=\"i\" />",
+        "    <video id=\"v\"></video>",
+        "    <webview id=\"w\"></webview>",
+        "  </div>",
+        "  <div id=\"u\">other</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; }",
+        "#s { overflow: auto; width: 200px; height: 60px; }",
+        "#s p { margin: 0; font-size: 14px; }",
+        "#i { width: 40px; height: 40px; }",
+        "#w { width: 100px; height: 60px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_hierarchy"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#p"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_backspace",
+      "target": 4,
+      "may_refuse": true
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "null"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#p #t",
+      "expected": 0
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#t",
+      "expected": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#u"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "other"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#u"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ],
+  "expect": "fail"
+}

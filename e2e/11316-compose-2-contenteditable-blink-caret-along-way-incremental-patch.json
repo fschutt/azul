@@ -2,7 +2,7 @@
   "_source_hash": "a4e4c049c8c080f2",
   "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then click into a text node to give it focus and select the whole paragraph with ctrl+a, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "focus_blink_click_select_all_incremental_damage_editor_para_a4e4c049",
-  "description": "Focus a contenteditable node and blink the caret, then click a paragraph to focus it and select all with ctrl+a, asserting every repaint is an incremental patch and never a full redraw. [known failure 2026-12-03: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected focus_set -> editing_active -> selection_grew, got missing [sele]",
+  "description": "Focus a contenteditable node and blink the caret, then click a paragraph to focus it and select all with ctrl+a, asserting every repaint is an incremental patch and never a full redraw. [known failure 2026-12-03, E?: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected focus_set -> editing_active -> selection_grew, got missing [selection_grew]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -1,0 +1,81 @@
+{
+  "_source_hash": "cc89f636944d9e9e",
+  "_source": "[op/smoke] drive the focus_node debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "focus_node_accepted_alive_focusable_inputs_cc89f636",
+  "description": "Drive the focus_node debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive. [known failure 2026-12-03, E?: assert_response: assert_response: the response has no 'result': expected result, got {\"has_focus\":true,\"focused_node\":{\"dom_id\":0,\"node_id\":3,\"selector\":\"div#a.field\",\"is]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"a\" class=\"field\" tabindex=\"0\">Alpha</div>",
+        "  <div id=\"b\" class=\"field\" tabindex=\"0\">Beta</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".field { width: 100px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "object"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "object"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".field",
+      "expected": 2
+    },
+    {
+      "op": "get_dom"
+    },
+    {
+      "op": "assert_response",
+      "type": "dom"
+    }
+  ],
+  "expect": "fail"
+}

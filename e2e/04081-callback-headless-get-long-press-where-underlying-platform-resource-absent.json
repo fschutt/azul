@@ -1,0 +1,57 @@
+{
+  "_source_hash": "6d30f7bd0f7c44e2",
+  "_source": "[callback/headless] call CallbackInfo::get_long_press under AZ_BACKEND=headless where the underlying platform resource is absent, and assert it degrades cleanly (None/default, no panic, no abort)",
+  "name": "get_long_press_degrades_cleanly_headless_idle_box_6d30f7bd",
+  "description": "Call CallbackInfo::get_long_press under the headless backend with no long-press active and assert it answers with a null/absent result without panicking or aborting, and the window stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#box { width: 100px; height: 100px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_long_press"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_long_press"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#box",
+      "expected": 1
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+{
+  "_source_hash": "d5d54f7835e70949",
+  "_source": "[callback/effect] call CallbackInfo::insert_text from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "insert_text_from_click_refreshes_frame_contenteditable_d5d54f78",
+  "description": "Call CallbackInfo::insert_text after a click on a contenteditable node and assert the resulting frame has non-empty damage and different pixels. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"editor\" contenteditable=\"true\">ab</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 60px; background: #dde; font-family: \"Azul Mock Mono\"; font-size: 24px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "click",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "insert_text",
+      "node_id": "#editor",
+      "text": "WWWW"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

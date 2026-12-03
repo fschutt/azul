@@ -1,0 +1,76 @@
+{
+  "_source_hash": "12af46c36ae8bad4",
+  "_source": "[callback/patch] call CallbackInfo::begin_interactive_move from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
+  "name": "begin_interactive_move_repaint_is_rects_patch_oracle_exact_hover_button_12af46c3",
+  "description": "Click a button, call CallbackInfo::begin_interactive_move, and assert the resulting repaint is an incremental Rects patch (never full) that matches the full-repaint oracle pixel for pixel. [known failure 2026-12-03, E?: unsupported_callback_change: e2e runner: CallbackChange::BeginInteractiveMove is not supported by the headless runner (no window manager) — this scenario cannot be execut]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"btn\" class=\"btn\"></div>",
+        "  <div id=\"other\" class=\"other\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: row; }",
+        ".btn { width: 100px; height: 40px; background: blue; flex-shrink: 0; }",
+        ".btn:hover { background: red; }",
+        ".other { width: 60px; height: 40px; background: green; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#btn"
+    },
+    {
+      "op": "begin_interactive_move"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

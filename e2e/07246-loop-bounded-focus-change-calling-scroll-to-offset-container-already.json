@@ -2,7 +2,7 @@
   "_source_hash": "d00e5596db1325be",
   "_source": "[loop/bounded] trigger a focus change that responds by calling scroll_to with the offset the container is already at, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "focus_scroll_to_same_offset_reaches_fixpoint_scroller_d00e5596",
-  "description": "Trigger a focus change that responds with scroll_to at the offset the container already has; the engine must reach a fixpoint (bounded relayouts, no depth cap) and settle to no damage, not redraw forever.",
+  "description": "Trigger a focus change that responds with scroll_to at the offset the container already has; the engine must reach a fixpoint (bounded relayouts, no depth cap) and settle to no damage, not redraw forever. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW event-processing iterations (relayout_iterations) — the step did less work than the test requires, which is exactly what]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -69,7 +69,7 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_relayouts": 0,
+      "min_relayouts": 1,
       "max_relayouts": 3
     },
     {
@@ -130,5 +130,6 @@
       "vs": "ctl_before",
       "min_damage_rects": 1
     }
-  ]
+  ],
+  "expect": "fail"
 }

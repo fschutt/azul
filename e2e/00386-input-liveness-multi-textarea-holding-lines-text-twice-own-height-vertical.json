@@ -1,0 +1,115 @@
+{
+  "_source_hash": "0a03481afdbdef2b",
+  "_source": "[input/liveness] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a vertical wheel scroll to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "wheel_scroll_repaints_rects_patch_contenteditable_textarea_0a03481a",
+  "description": "Mount a contenteditable multi-line textarea of 40 lines (twice its own height), deliver a vertical wheel scroll, and assert non-empty damage, changed pixels and a rects patch that is not a full-window repaint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"ta\" contenteditable=\"true\">",
+        "<div class=\"l a\">Line 01 alpha</div>",
+        "<div class=\"l b\">Line 02 bravo</div>",
+        "<div class=\"l a\">Line 03 charlie</div>",
+        "<div class=\"l b\">Line 04 delta</div>",
+        "<div class=\"l a\">Line 05 echo</div>",
+        "<div class=\"l b\">Line 06 foxtrot</div>",
+        "<div class=\"l a\">Line 07 golf</div>",
+        "<div class=\"l b\">Line 08 hotel</div>",
+        "<div class=\"l a\">Line 09 india</div>",
+        "<div class=\"l b\">Line 10 juliet</div>",
+        "<div class=\"l a\">Line 11 kilo</div>",
+        "<div class=\"l b\">Line 12 lima</div>",
+        "<div class=\"l a\">Line 13 mike</div>",
+        "<div class=\"l b\">Line 14 november</div>",
+        "<div class=\"l a\">Line 15 oscar</div>",
+        "<div class=\"l b\">Line 16 papa</div>",
+        "<div class=\"l a\">Line 17 quebec</div>",
+        "<div class=\"l b\">Line 18 romeo</div>",
+        "<div class=\"l a\">Line 19 sierra</div>",
+        "<div class=\"l b\">Line 20 tango</div>",
+        "<div class=\"l a\">Line 21 uniform</div>",
+        "<div class=\"l b\">Line 22 victor</div>",
+        "<div class=\"l a\">Line 23 whiskey</div>",
+        "<div class=\"l b\">Line 24 xray</div>",
+        "<div class=\"l a\">Line 25 yankee</div>",
+        "<div class=\"l b\">Line 26 zulu</div>",
+        "<div class=\"l a\">Line 27 one</div>",
+        "<div class=\"l b\">Line 28 two</div>",
+        "<div class=\"l a\">Line 29 three</div>",
+        "<div class=\"l b\">Line 30 four</div>",
+        "<div class=\"l a\">Line 31 five</div>",
+        "<div class=\"l b\">Line 32 six</div>",
+        "<div class=\"l a\">Line 33 seven</div>",
+        "<div class=\"l b\">Line 34 eight</div>",
+        "<div class=\"l a\">Line 35 nine</div>",
+        "<div class=\"l b\">Line 36 ten</div>",
+        "<div class=\"l a\">Line 37 eleven</div>",
+        "<div class=\"l b\">Line 38 twelve</div>",
+        "<div class=\"l a\">Line 39 thirteen</div>",
+        "<div class=\"l b\">Line 40 fourteen</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#ta { width: 200px; height: 200px; overflow-y: auto; overflow-x: hidden; background: white; font-family: \"Azul Mock Mono\"; font-size: 8px; }",
+        ".l { height: 10px; line-height: 10px; font-size: 8px; font-family: \"Azul Mock Mono\"; color: black; }",
+        ".a { background: #cce0ff; }",
+        ".b { background: #ffd9a0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -50
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "_source_hash": "e673061d24f86575",
   "_source": "[callback/settle] call CallbackInfo::keyring_store_protected_in from a click callback and assert the call FIRST produces a non-empty damage set, then the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later rather than re-invalidating forever",
   "name": "keyring_store_protected_in_settles_to_idle_box_e673061d",
-  "description": "Call keyring_store_protected_in from a callback, assert it produces non-empty damage, the window reaches zero paint damage within 5 frames, and stays at zero damage for 3 more frames. [known failure 2026-12-03: keyring_store_protected_in: keyring_store_protected_in: this run's keyring is the system's, not the scripted stand-in (a debug build, or the cargo feature test-]",
+  "description": "Call keyring_store_protected_in from a callback, assert it produces non-empty damage, the window reaches zero paint damage within 5 frames, and stays at zero damage for 3 more frames.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -64,6 +64,5 @@
       "frames": 3,
       "step_ms": 16
     }
-  ],
-  "expect": "fail"
+  ]
 }

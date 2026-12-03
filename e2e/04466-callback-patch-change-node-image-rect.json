@@ -1,0 +1,91 @@
+{
+  "_source_hash": "538a8aac40d1b36c",
+  "_source": "[callback/patch] call CallbackInfo::change_node_image_rect from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
+  "name": "change_node_image_rect_patch_matches_oracle_img_538a8aac",
+  "description": "Call CallbackInfo::change_node_image_rect on an image with a sub-rect dirty region and assert the repaint is an incremental Rects patch, never full, and pixel-identical to a full repaint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <img id=\"pic\" />",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#pic { width: 100px; height: 100px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 100,
+      "height": 100,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "change_node_image_rect",
+      "node_id": "#pic",
+      "image": {
+        "width": 100,
+        "height": 100,
+        "color": "blue"
+      },
+      "dirty_rect": {
+        "x": 10,
+        "y": 10,
+        "width": 30,
+        "height": 30
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

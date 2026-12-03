@@ -1,0 +1,70 @@
+{
+  "_source_hash": "32ca7a376c169f1b",
+  "_source": "[callback/patch] call CallbackInfo::change_node_css_properties from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
+  "name": "change_css_properties_patch_is_rects_not_full_repaint_flex_row_32ca7a37",
+  "description": "Change a node's CSS properties the way a click callback does (CallbackInfo::change_node_css_properties) and assert the repaint is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel.",
+  "pending": "no op calls CallbackInfo::change_node_css_properties; set_node_css_override is the closest, and no click callback is installed on the mounted DOM",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"row\">",
+        "    <div class=\"box\" id=\"a\"></div>",
+        "    <div class=\"box\" id=\"b\"></div>",
+        "    <div class=\"box\" id=\"c\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#row { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#a",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

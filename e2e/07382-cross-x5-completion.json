@@ -2,7 +2,7 @@
   "_source_hash": "64eab5d1fb79b743",
   "_source": "[cross/X5] run a text-selection drag across the node to completion and assert invariant X5: the selection anchor's node exists for the whole drag, or the selection is cleared outright",
   "name": "selection_drag_anchor_exists_x5_text_block_64eab5d1",
-  "description": "Run a text-selection drag across the text node to completion and assert cross-manager invariant X5: the selection anchor's node exists for the whole drag, or the selection is cleared outright. [known failure 2026-12-03: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected drag_active -> selection_grew, got missing [drag_active]; observ]",
+  "description": "Run a text-selection drag across the text node to completion and assert cross-manager invariant X5: the selection anchor's node exists for the whole drag, or the selection is cleared outright. [known failure 2026-12-03, E?: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected drag_active -> selection_grew, got missing [drag_active]; observed [damage]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

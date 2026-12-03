@@ -1,0 +1,127 @@
+{
+  "_source_hash": "9741ef4c001685d0",
+  "_source": "[input/damage] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and focus its contenteditable node with focus_node, then deliver a text_input of a 200 character paragraph to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "text_input_damage_sound_tight_contenteditable_40_lines_9741ef4c",
+  "description": "Mount a contenteditable multi-line box holding 40 lines (twice its height), focus it, deliver a 200 character text_input, and assert the repaint is sound (all changed pixels inside damage, matches full-repaint oracle) and tight (a bounded patch, not a full redraw). [known failure 2026-12-03, E?: assert_damage_sound: assert_damage_sound: the repaint was FULL, but this case is declared incremental: expected rects, got full]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"editor\" contenteditable=\"true\">",
+        "<div class=\"l\">Line 01 of the text area</div>",
+        "<div class=\"l\">Line 02 of the text area</div>",
+        "<div class=\"l\">Line 03 of the text area</div>",
+        "<div class=\"l\">Line 04 of the text area</div>",
+        "<div class=\"l\">Line 05 of the text area</div>",
+        "<div class=\"l\">Line 06 of the text area</div>",
+        "<div class=\"l\">Line 07 of the text area</div>",
+        "<div class=\"l\">Line 08 of the text area</div>",
+        "<div class=\"l\">Line 09 of the text area</div>",
+        "<div class=\"l\">Line 10 of the text area</div>",
+        "<div class=\"l\">Line 11 of the text area</div>",
+        "<div class=\"l\">Line 12 of the text area</div>",
+        "<div class=\"l\">Line 13 of the text area</div>",
+        "<div class=\"l\">Line 14 of the text area</div>",
+        "<div class=\"l\">Line 15 of the text area</div>",
+        "<div class=\"l\">Line 16 of the text area</div>",
+        "<div class=\"l\">Line 17 of the text area</div>",
+        "<div class=\"l\">Line 18 of the text area</div>",
+        "<div class=\"l\">Line 19 of the text area</div>",
+        "<div class=\"l\">Line 20 of the text area</div>",
+        "<div class=\"l\">Line 21 of the text area</div>",
+        "<div class=\"l\">Line 22 of the text area</div>",
+        "<div class=\"l\">Line 23 of the text area</div>",
+        "<div class=\"l\">Line 24 of the text area</div>",
+        "<div class=\"l\">Line 25 of the text area</div>",
+        "<div class=\"l\">Line 26 of the text area</div>",
+        "<div class=\"l\">Line 27 of the text area</div>",
+        "<div class=\"l\">Line 28 of the text area</div>",
+        "<div class=\"l\">Line 29 of the text area</div>",
+        "<div class=\"l\">Line 30 of the text area</div>",
+        "<div class=\"l\">Line 31 of the text area</div>",
+        "<div class=\"l\">Line 32 of the text area</div>",
+        "<div class=\"l\">Line 33 of the text area</div>",
+        "<div class=\"l\">Line 34 of the text area</div>",
+        "<div class=\"l\">Line 35 of the text area</div>",
+        "<div class=\"l\">Line 36 of the text area</div>",
+        "<div class=\"l\">Line 37 of the text area</div>",
+        "<div class=\"l\">Line 38 of the text area</div>",
+        "<div class=\"l\">Line 39 of the text area</div>",
+        "<div class=\"l\">Line 40 of the text area</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#editor { width: 200px; height: 200px; overflow: auto; background: #eeeeff; font-family: \"Azul Mock Mono\"; font-size: 8px; color: black; }",
+        ".l { height: 10px; line-height: 10px; font-size: 8px; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "text_input",
+      "text": "The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox."
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

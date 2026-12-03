@@ -1,0 +1,75 @@
+{
+  "_source_hash": "8ccdb4f621221dea",
+  "_source": "[callback/effect] call CallbackInfo::request_hit_test_update from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "request_hit_test_update_refreshes_frame_two_boxes_8ccdb4f6",
+  "description": "Call CallbackInfo::request_hit_test_update after a click and assert the next frame repaints: damage is non-empty and the pixels differ. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"row\">",
+        "  <div id=\"a\"></div>",
+        "  <div id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#row { display: flex; flex-direction: row; width: 400px; height: 300px; }",
+        "#a { width: 200px; height: 300px; background: #dddddd; }",
+        "#b { width: 200px; height: 300px; background: blue; }",
+        "#b:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "request_hit_test_update",
+      "position": {
+        "x": 300,
+        "y": 150
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

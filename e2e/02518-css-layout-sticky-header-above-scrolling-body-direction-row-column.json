@@ -1,0 +1,80 @@
+{
+  "_source_hash": "220c92641f983db6",
+  "_source": "[css/layout] mount a sticky header above a scrolling body and change its flex-direction from row to column via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_direction_row_to_column_repaints_sticky_header_220c9264",
+  "description": "Mount a sticky header above a scrolling body, switch the header's flex-direction from row to column with set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"header\">",
+        "    <div class=\"item\" id=\"a\"></div>",
+        "    <div class=\"item\" id=\"b\"></div>",
+        "  </div>",
+        "  <div id=\"content\">",
+        "    <div class=\"row\" id=\"r1\"></div>",
+        "    <div class=\"row\" id=\"r2\"></div>",
+        "    <div class=\"row\" id=\"r3\"></div>",
+        "    <div class=\"row\" id=\"r4\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#header { position: sticky; top: 0px; display: flex; flex-direction: row; width: 400px; height: 90px; background: lightgray; }",
+        ".item { width: 80px; height: 35px; flex-shrink: 0; }",
+        "#a { background: red; }",
+        "#b { background: blue; }",
+        "#content { width: 400px; height: 800px; background: white; }",
+        ".row { width: 300px; height: 150px; background: green; margin-bottom: 20px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#header",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

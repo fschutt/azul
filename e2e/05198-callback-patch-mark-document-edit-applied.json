@@ -2,7 +2,7 @@
   "_source_hash": "5fc2aebe2af78a88",
   "_source": "[callback/patch] call CallbackInfo::mark_document_edit_applied from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
   "name": "mark_document_edit_applied_patches_incrementally_click_boxes_5fc2aebe",
-  "description": "Call CallbackInfo::mark_document_edit_applied after a click and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel. [known failure 2026-12-03: assert_damage: assert_damage: wrong paint damage kind: expected rects, got none]",
+  "description": "Call CallbackInfo::mark_document_edit_applied after a click and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel. [known failure 2026-12-03, E?: assert_damage: assert_damage: wrong paint damage kind: expected rects, got none]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

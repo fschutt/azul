@@ -1,0 +1,89 @@
+{
+  "_source_hash": "774ad0fe393bf0c0",
+  "_source": "[css/layout] mount a 10x10 grid of coloured boxes and change its flex-direction from row to column via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_direction_row_to_column_repaints_soundly_box_grid_10x10_774ad0fe",
+  "description": "Mount a 10x10 grid of coloured boxes, switch its flex-direction from row to column via set_node_css_override, and assert the change is repainted, damage covers every differing pixel, and no stale region is left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"grid\">",
+        "<div class=\"b a\"></div><div class=\"b a\"></div><div class=\"b a\"></div><div class=\"b a\"></div><div class=\"b a\"></div><div class=\"b a\"></div><div class=\"b a\"></div><div class=\"b a\"></div><div class=\"b a\"></div><div class=\"b a\"></div>",
+        "<div class=\"b c\"></div><div class=\"b c\"></div><div class=\"b c\"></div><div class=\"b c\"></div><div class=\"b c\"></div><div class=\"b c\"></div><div class=\"b c\"></div><div class=\"b c\"></div><div class=\"b c\"></div><div class=\"b c\"></div>",
+        "<div class=\"b d\"></div><div class=\"b d\"></div><div class=\"b d\"></div><div class=\"b d\"></div><div class=\"b d\"></div><div class=\"b d\"></div><div class=\"b d\"></div><div class=\"b d\"></div><div class=\"b d\"></div><div class=\"b d\"></div>",
+        "<div class=\"b e\"></div><div class=\"b e\"></div><div class=\"b e\"></div><div class=\"b e\"></div><div class=\"b e\"></div><div class=\"b e\"></div><div class=\"b e\"></div><div class=\"b e\"></div><div class=\"b e\"></div><div class=\"b e\"></div>",
+        "<div class=\"b f\"></div><div class=\"b f\"></div><div class=\"b f\"></div><div class=\"b f\"></div><div class=\"b f\"></div><div class=\"b f\"></div><div class=\"b f\"></div><div class=\"b f\"></div><div class=\"b f\"></div><div class=\"b f\"></div>",
+        "<div class=\"b g\"></div><div class=\"b g\"></div><div class=\"b g\"></div><div class=\"b g\"></div><div class=\"b g\"></div><div class=\"b g\"></div><div class=\"b g\"></div><div class=\"b g\"></div><div class=\"b g\"></div><div class=\"b g\"></div>",
+        "<div class=\"b h\"></div><div class=\"b h\"></div><div class=\"b h\"></div><div class=\"b h\"></div><div class=\"b h\"></div><div class=\"b h\"></div><div class=\"b h\"></div><div class=\"b h\"></div><div class=\"b h\"></div><div class=\"b h\"></div>",
+        "<div class=\"b i\"></div><div class=\"b i\"></div><div class=\"b i\"></div><div class=\"b i\"></div><div class=\"b i\"></div><div class=\"b i\"></div><div class=\"b i\"></div><div class=\"b i\"></div><div class=\"b i\"></div><div class=\"b i\"></div>",
+        "<div class=\"b j\"></div><div class=\"b j\"></div><div class=\"b j\"></div><div class=\"b j\"></div><div class=\"b j\"></div><div class=\"b j\"></div><div class=\"b j\"></div><div class=\"b j\"></div><div class=\"b j\"></div><div class=\"b j\"></div>",
+        "<div class=\"b k\"></div><div class=\"b k\"></div><div class=\"b k\"></div><div class=\"b k\"></div><div class=\"b k\"></div><div class=\"b k\"></div><div class=\"b k\"></div><div class=\"b k\"></div><div class=\"b k\"></div><div class=\"b k\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#grid { display: flex; flex-direction: row; flex-wrap: wrap; width: 200px; height: 200px; }",
+        ".b { width: 20px; height: 20px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".c { background: green; }",
+        ".d { background: blue; }",
+        ".e { background: yellow; }",
+        ".f { background: orange; }",
+        ".g { background: purple; }",
+        ".h { background: cyan; }",
+        ".i { background: magenta; }",
+        ".j { background: black; }",
+        ".k { background: gray; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "_source_hash": "23978b650294a679",
+  "_source": "[callback/idle] call CallbackInfo::get_computed_width on every one of 20 idle frames and assert the window still reaches FrameDamage::None and ZERO layout passes are spent by the read",
+  "name": "get_computed_width_read_idle_no_layout_fixed_box_23978b65",
+  "description": "Call CallbackInfo::get_computed_width on every one of 20 idle frames and assert the window still reaches FrameDamage::None and zero layout passes are spent by the read. [known failure 2026-12-03, E?: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-all in proc]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 120px; height: 80px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "get_computed_width",
+      "node_id": "#box",
+      "repeat": 20,
+      "frame_each": true
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "finite"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 20,
+      "step_ms": 16,
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ],
+  "expect": "fail"
+}

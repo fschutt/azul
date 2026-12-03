@@ -2,7 +2,7 @@
   "_source_hash": "74baaba9db4e8056",
   "_source": "[cross/X3] run a scrollbar-thumb drag on the node's scroll container to completion and assert invariant X3: the active drag's source node still exists and the hover manager resolves it against the same DOM",
   "name": "scrollbar_thumb_drag_x3_invariant_scroll_container_74baaba9",
-  "description": "Run a scrollbar-thumb drag on a scroll container to completion and assert cross-manager invariant X3: the drag's source node still exists and the hover manager resolves it against the same DOM. [known failure 2026-12-03: assert_manager_invariants: assert_manager_invariants: inspected only 0 key(s)/invariant(s) but the scenario requires at least 1. The managers it means to exerci]",
+  "description": "Run a scrollbar-thumb drag on a scroll container to completion and assert cross-manager invariant X3: the drag's source node still exists and the hover manager resolves it against the same DOM. [known failure 2026-12-03, E?: assert_manager_invariants: assert_manager_invariants: inspected only 0 key(s)/invariant(s) but the scenario requires at least 1. The managers it means to exercise are not]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

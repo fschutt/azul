@@ -1,0 +1,115 @@
+{
+  "_source_hash": "4d57f7a1f32762c6",
+  "_source": "[fuzz/branch-delete] take this manager/selection scenario: «exercise the selection manager by selecting a run of text, then assert it returns to an empty/idle state once the interaction ends». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "selection_run_cleared_after_delete_text_para_4d57f7a1",
+  "description": "Select a run of text by dragging, delete the paragraph just before the final mouse_up, then check the window still works: the node is gone, get_node_rect on the root answers finite numbers, the window settles and the manager invariants hold. [known failure 2026-12-03, E?: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X6: text_edit_manager.multi_cursor is Some but foc]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"para\">Select this run of text please</p>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#para { margin: 0; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_down",
+      "x": 2,
+      "y": 8,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 8
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#para",
+      "may_refuse": true
+    },
+    {
+      "op": "mouse_up",
+      "x": 120,
+      "y": 8,
+      "button": "left"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#para",
+      "expected": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ],
+  "expect": "fail"
+}

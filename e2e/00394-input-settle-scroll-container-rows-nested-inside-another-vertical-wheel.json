@@ -1,0 +1,133 @@
+{
+  "_source_hash": "70a944cf6729d721",
+  "_source": "[input/settle] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and deliver a vertical wheel scroll to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "wheel_nested_scroll_settles_to_idle_nested_scrollers_70a944cf",
+  "description": "Mount a 40-row scroll container nested inside another 40-row scroll container, wheel-scroll the inner one, assert the event produces non-empty damage, then that paint damage returns to zero within 5 frames and stays zero for 3 more frames. [known failure 2026-12-03, E?: assert_scroll: assert_scroll: '#inner' scroll-y mismatch: expected 120.0 (± 1.0), got 117.6]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"row a\">I1</div><div class=\"row b\">I2</div><div class=\"row a\">I3</div><div class=\"row b\">I4</div><div class=\"row a\">I5</div><div class=\"row b\">I6</div><div class=\"row a\">I7</div><div class=\"row b\">I8</div><div class=\"row a\">I9</div><div class=\"row b\">I10</div>",
+        "<div class=\"row a\">I11</div><div class=\"row b\">I12</div><div class=\"row a\">I13</div><div class=\"row b\">I14</div><div class=\"row a\">I15</div><div class=\"row b\">I16</div><div class=\"row a\">I17</div><div class=\"row b\">I18</div><div class=\"row a\">I19</div><div class=\"row b\">I20</div>",
+        "<div class=\"row a\">I21</div><div class=\"row b\">I22</div><div class=\"row a\">I23</div><div class=\"row b\">I24</div><div class=\"row a\">I25</div><div class=\"row b\">I26</div><div class=\"row a\">I27</div><div class=\"row b\">I28</div><div class=\"row a\">I29</div><div class=\"row b\">I30</div>",
+        "<div class=\"row a\">I31</div><div class=\"row b\">I32</div><div class=\"row a\">I33</div><div class=\"row b\">I34</div><div class=\"row a\">I35</div><div class=\"row b\">I36</div><div class=\"row a\">I37</div><div class=\"row b\">I38</div><div class=\"row a\">I39</div><div class=\"row b\">I40</div>",
+        "</div>",
+        "<div class=\"row c\">O1</div><div class=\"row d\">O2</div><div class=\"row c\">O3</div><div class=\"row d\">O4</div><div class=\"row c\">O5</div><div class=\"row d\">O6</div><div class=\"row c\">O7</div><div class=\"row d\">O8</div><div class=\"row c\">O9</div><div class=\"row d\">O10</div>",
+        "<div class=\"row c\">O11</div><div class=\"row d\">O12</div><div class=\"row c\">O13</div><div class=\"row d\">O14</div><div class=\"row c\">O15</div><div class=\"row d\">O16</div><div class=\"row c\">O17</div><div class=\"row d\">O18</div><div class=\"row c\">O19</div><div class=\"row d\">O20</div>",
+        "<div class=\"row c\">O21</div><div class=\"row d\">O22</div><div class=\"row c\">O23</div><div class=\"row d\">O24</div><div class=\"row c\">O25</div><div class=\"row d\">O26</div><div class=\"row c\">O27</div><div class=\"row d\">O28</div><div class=\"row c\">O29</div><div class=\"row d\">O30</div>",
+        "<div class=\"row c\">O31</div><div class=\"row d\">O32</div><div class=\"row c\">O33</div><div class=\"row d\">O34</div><div class=\"row c\">O35</div><div class=\"row d\">O36</div><div class=\"row c\">O37</div><div class=\"row d\">O38</div><div class=\"row c\">O39</div><div class=\"row d\">O40</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#outer { width: 380px; height: 280px; overflow: auto; background: #eeeeee; }",
+        "#inner { width: 300px; height: 100px; overflow: auto; background: #dddddd; }",
+        ".row { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".a { background: #3366cc; }",
+        ".b { background: #99bbee; }",
+        ".c { background: #cc6633; }",
+        ".d { background: #eebb99; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 50,
+      "y": 50,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#inner",
+      "y": 120
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ],
+  "expect": "fail"
+}

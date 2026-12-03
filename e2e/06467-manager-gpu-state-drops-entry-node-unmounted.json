@@ -2,7 +2,7 @@
   "_source_hash": "4f7f766f779c9f4f",
   "_source": "[manager/gpu_state] exercise the gpu_state manager by scrolling so the scrollbar fades in and out, then assert it drops its entry when the node is unmounted",
   "name": "gpu_state_scrollbar_fade_entry_dropped_on_unmount_4f7f766f",
-  "description": "Scroll a scrollable box so its scrollbar fades in and out, then unmount the node and assert the gpu_state manager drops its entry (manager invariants hold and gpu_state changed). [known failure 2026-12-03: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 120.0 (± 1.0), got 117.6]",
+  "description": "Scroll a scrollable box so its scrollbar fades in and out, then unmount the node and assert the gpu_state manager drops its entry (manager invariants hold and gpu_state changed). [known failure 2026-12-03, E?: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 120.0 (± 1.0), got 117.6]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

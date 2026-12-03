@@ -1,0 +1,123 @@
+{
+  "_source_hash": "0acaa2de2dc9b194",
+  "_source": "[resize/roundtrip] window starts at 500x600 with a deeply nested 12-level div chain with one leaf, snapshot the frame, resize to 800x900 (grow both axes), let it settle, then resize back to 500x600 and assert the frame is pixel-identical to that first snapshot — a resize that loses, clips or corrupts content shows up as a diff at the ORIGINAL size, which is the only size at which a pixel comparison across a resize means anything",
+  "name": "resize_roundtrip_pixel_identical_nested_div_chain_0acaa2de",
+  "description": "Window starts at 500x600 with a 12-level nested div chain and one leaf; snapshot, resize to 800x900, settle, resize back to 500x600 and assert the frame is pixel-identical to the first snapshot.",
+  "setup": {
+    "window_width": 500,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"l1\" class=\"lv a\">",
+        "<div id=\"l2\" class=\"lv b\">",
+        "<div id=\"l3\" class=\"lv a\">",
+        "<div id=\"l4\" class=\"lv b\">",
+        "<div id=\"l5\" class=\"lv a\">",
+        "<div id=\"l6\" class=\"lv b\">",
+        "<div id=\"l7\" class=\"lv a\">",
+        "<div id=\"l8\" class=\"lv b\">",
+        "<div id=\"l9\" class=\"lv a\">",
+        "<div id=\"l10\" class=\"lv b\">",
+        "<div id=\"l11\" class=\"lv a\">",
+        "<div id=\"l12\" class=\"lv b\">",
+        "<div id=\"leaf\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#l1 { background: white; padding: 4px; }",
+        "#l1.lv { width: 100%; }",
+        ".lv { padding: 6px; }",
+        ".a { background: #3366cc; }",
+        ".b { background: #cc9933; }",
+        "#leaf { width: 40px; height: 40px; background: red; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#leaf"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "original"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 500
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 600
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#leaf"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "original",
+      "pixel_identity": true,
+      "threshold": 0
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "original",
+      "threshold": 0
+    }
+  ]
+}

@@ -1,0 +1,133 @@
+{
+  "_source_hash": "6d11640788abdee0",
+  "_source": "[compose/3] in one timeline, resize the window, then click into a text node to give it focus and select the whole paragraph with ctrl+a, then type a character into the focused node, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "damage_pixel_identity_resize_click_selectall_type_paragraph_6d116407",
+  "description": "Resize the window, click into a contenteditable paragraph to focus it, select all with ctrl+a, type a character, and at each checkpoint assert the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure 2026-12-03, E?: assert_damage_sound: assert_damage_sound: OVER-PAINT — the rects damage is far larger than the region that actually changed: expected area <= 4.00 x the changed bbox, got]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"para\" contenteditable=\"true\">Hello azul world, this is a paragraph of editable text.</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 360px; height: 260px; background: white; }",
+        "#para { width: 300px; height: 80px; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; background: #dde; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 480,
+      "height": 340
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after_resize"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "after_resize",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "after_resize",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after_click"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "after_click",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after_select_all"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "text_input",
+      "text": "X"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "after_select_all",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

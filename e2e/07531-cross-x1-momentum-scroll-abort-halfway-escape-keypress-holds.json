@@ -1,0 +1,127 @@
+{
+  "_source_hash": "58af526cbe250aea",
+  "_source": "[cross/X1] run a momentum scroll of the node's container and abort it halfway with an Escape keypress, then assert invariant X1 still holds: scroll_into_view and ScrollManager agree on which container scrolled and by how much",
+  "name": "scroll_into_view_agrees_after_escape_aborted_momentum_x1_58af526c",
+  "description": "Run a momentum wheel scroll on a container, abort it halfway with Escape, scroll a target into view, and assert cross-invariant X1 (scroll_into_view and ScrollManager agree on the container and offset). [known failure 2026-12-03, E?: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X1: after scroll_into_view, target (0, 34) spans y]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"row\" id=\"r0\">Row 0</div>",
+        "    <div class=\"row\" id=\"r1\">Row 1</div>",
+        "    <div class=\"row\" id=\"r2\">Row 2</div>",
+        "    <div class=\"row\" id=\"r3\">Row 3</div>",
+        "    <div class=\"row\" id=\"r4\">Row 4</div>",
+        "    <div class=\"row\" id=\"r5\">Row 5</div>",
+        "    <div class=\"row\" id=\"r6\">Row 6</div>",
+        "    <div class=\"row\" id=\"r7\">Row 7</div>",
+        "    <div class=\"row\" id=\"r8\">Row 8</div>",
+        "    <div class=\"row\" id=\"r9\">Row 9</div>",
+        "    <div class=\"row\" id=\"r10\">Row 10</div>",
+        "    <div class=\"row\" id=\"r11\">Row 11</div>",
+        "    <div class=\"row\" id=\"r12\">Row 12</div>",
+        "    <div class=\"row\" id=\"r13\">Row 13</div>",
+        "    <div class=\"row\" id=\"r14\">Row 14</div>",
+        "    <div class=\"row\" id=\"target\">Target</div>",
+        "    <div class=\"row\" id=\"r16\">Row 16</div>",
+        "    <div class=\"row\" id=\"r17\">Row 17</div>",
+        "    <div class=\"row\" id=\"r18\">Row 18</div>",
+        "    <div class=\"row\" id=\"r19\">Row 19</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 150px; overflow: auto; background: #dddddd; }",
+        ".row { width: 180px; height: 30px; flex-shrink: 0; background: #99ccff; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#target { background: #ff6666; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 75,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "Escape"
+    },
+    {
+      "op": "key_up",
+      "key": "Escape"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll"
+      ],
+      "cross": [
+        "X1"
+      ],
+      "min_checked": 1
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,173 @@
+{
+  "_source_hash": "b543ff424e40a9c0",
+  "_source": "[fuzz/branch-delete] take this mutate/midanim scenario: «start a smooth scroll, then rebuild the DOM mid-animation, assert either the animation is cancelled or it re-targets a live node, and in both cases the window reaches zero damage». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "fuzz_branch_delete_rebuild_midscroll_nested_scroller_b543ff42",
+  "description": "Start a smooth wheel scroll, delete the innermost element, rebuild the DOM mid-animation with a mutation, then check the window still answers a finite rect, settles to idle, and its managers stay consistent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "  <div id=\"list\">",
+        "    <div id=\"content\">",
+        "      <div id=\"leaf\"></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; background: white; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: #dddddd; }",
+        "#content { width: 280px; height: 1000px; background: blue; }",
+        "#leaf { width: 100px; height: 100px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_node_hierarchy"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#leaf",
+      "may_refuse": true
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#content",
+      "node_type": "div",
+      "classes": [
+        "extra"
+      ],
+      "id": "extra"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#leaf",
+      "expected": 0
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#outer"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#outer"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#outer"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#outer"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

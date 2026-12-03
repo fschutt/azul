@@ -2,7 +2,7 @@
   "_source_hash": "48ee4d92033c4402",
   "_source": "[callback/effect] call CallbackInfo::clear_focus_for_seat from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
   "name": "clear_focus_for_seat_refreshes_frame_focus_style_box_48ee4d92",
-  "description": "Call CallbackInfo::clear_focus_for_seat from a callback after focusing a box with a :focus style, and assert the resulting frame has non-empty damage and differing pixels. [known failure 2026-12-03: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did c]",
+  "description": "Call CallbackInfo::clear_focus_for_seat from a callback after focusing a box with a :focus style, and assert the resulting frame has non-empty damage and differing pixels. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

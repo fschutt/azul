@@ -1,0 +1,60 @@
+{
+  "_source_hash": "aaf33cd92f3b6594",
+  "_source": "[input/bounded] mount a single grey button with a :hover rule and deliver a touch_start / touch_move / touch_end sequence to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "touch_sequence_bounded_work_hover_button_aaf33cd9",
+  "description": "Mount a single grey button with a :hover rule, deliver touch_start/touch_move/touch_end to it, and assert exactly one event pass, zero DOM regens, at least one layout pass and the recursion cap never tripped. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW layout passes (the counter `max_relayouts` cannot see — a callback-API mutation relayouts without ever running an event ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<button id=\"btn\">Tap</button>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#btn { display: block; width: 200px; height: 100px; background: grey; border: none; }",
+        "#btn:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "touch_start",
+      "id": 0,
+      "x": 50,
+      "y": 50
+    },
+    {
+      "op": "touch_move",
+      "id": 0,
+      "x": 60,
+      "y": 55
+    },
+    {
+      "op": "touch_end",
+      "id": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 1,
+      "exact_dom_regens": 0,
+      "min_layout_passes": 1
+    }
+  ],
+  "expect": "fail"
+}

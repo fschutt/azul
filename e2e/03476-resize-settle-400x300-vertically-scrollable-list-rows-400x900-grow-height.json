@@ -2,7 +2,7 @@
   "_source_hash": "1a494d05fca1fd84",
   "_source": "[resize/settle] window starts at 400x300 with a vertically scrollable list of 40 rows and is resized to 400x900 (grow only the height), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
   "name": "resize_grow_height_settles_scroll_list_1a494d05",
-  "description": "Resize a 400x300 window holding a 40-row scrollable list to 400x900 and assert the resize cost a layout pass and a DOM regeneration, damage settles to none within 6 frames and stays at none 3 frames later, and the invalidation depth cap is never tripped. [known failure 2026-12-03: assert_idle_stable: assert_idle_stable: frame N+1 differs from frame N with no input: expected identical pixels, got 0 px differ]",
+  "description": "Resize a 400x300 window holding a 40-row scrollable list to 400x900 and assert the resize cost a layout pass and a DOM regeneration, damage settles to none within 6 frames and stays at none 3 frames later, and the invalidation depth cap is never tripped. [known failure 2026-12-03, E?: assert_idle_stable: assert_idle_stable: frame N+1 differs from frame N with no input: expected identical pixels, got 0 px differ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

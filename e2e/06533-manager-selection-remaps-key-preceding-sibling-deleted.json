@@ -2,7 +2,7 @@
   "_source_hash": "09859cc5ef2a14fe",
   "_source": "[manager/selection] exercise the selection manager by selecting a run of text, then assert it remaps its key when a preceding sibling is deleted",
   "name": "selection_key_remaps_after_preceding_sibling_delete_text_blocks_09859cc5",
-  "description": "Select a word in the third text block, delete the preceding first block, and assert the selection manager still holds the selection and stays consistent (its key remapped to the shifted node). [known failure 2026-12-03: assert_response: assert_response: 'result' differs: expected true, got false]",
+  "description": "Select a word in the third text block, delete the preceding first block, and assert the selection manager still holds the selection and stays consistent (its key remapped to the shifted node). [known failure 2026-12-03, E?: assert_response: assert_response: 'result' differs: expected true, got false]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

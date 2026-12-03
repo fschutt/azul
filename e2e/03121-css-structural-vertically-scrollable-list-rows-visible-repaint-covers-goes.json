@@ -1,0 +1,123 @@
+{
+  "_source_hash": "6912c27e34332dda",
+  "_source": "[css/structural] mount a vertically scrollable list of 40 rows and change its overflow from visible to hidden via set_node_css_override, assert the repaint covers every changed pixel, is declared structural if it goes Full, and the window settles afterwards",
+  "name": "overflow_visible_to_hidden_repaint_sound_list_40_rows_6912c27e",
+  "description": "Mount a vertically overflowing list of 40 rows, switch its overflow from visible to hidden via set_node_css_override, assert the repaint covers every changed pixel (a Full repaint is allowed as the structural case), and the window settles afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row a\" id=\"r0\"></div>",
+        "<div class=\"row b\" id=\"r1\"></div>",
+        "<div class=\"row a\" id=\"r2\"></div>",
+        "<div class=\"row b\" id=\"r3\"></div>",
+        "<div class=\"row a\" id=\"r4\"></div>",
+        "<div class=\"row b\" id=\"r5\"></div>",
+        "<div class=\"row a\" id=\"r6\"></div>",
+        "<div class=\"row b\" id=\"r7\"></div>",
+        "<div class=\"row a\" id=\"r8\"></div>",
+        "<div class=\"row b\" id=\"r9\"></div>",
+        "<div class=\"row a\" id=\"r10\"></div>",
+        "<div class=\"row b\" id=\"r11\"></div>",
+        "<div class=\"row a\" id=\"r12\"></div>",
+        "<div class=\"row b\" id=\"r13\"></div>",
+        "<div class=\"row a\" id=\"r14\"></div>",
+        "<div class=\"row b\" id=\"r15\"></div>",
+        "<div class=\"row a\" id=\"r16\"></div>",
+        "<div class=\"row b\" id=\"r17\"></div>",
+        "<div class=\"row a\" id=\"r18\"></div>",
+        "<div class=\"row b\" id=\"r19\"></div>",
+        "<div class=\"row a\" id=\"r20\"></div>",
+        "<div class=\"row b\" id=\"r21\"></div>",
+        "<div class=\"row a\" id=\"r22\"></div>",
+        "<div class=\"row b\" id=\"r23\"></div>",
+        "<div class=\"row a\" id=\"r24\"></div>",
+        "<div class=\"row b\" id=\"r25\"></div>",
+        "<div class=\"row a\" id=\"r26\"></div>",
+        "<div class=\"row b\" id=\"r27\"></div>",
+        "<div class=\"row a\" id=\"r28\"></div>",
+        "<div class=\"row b\" id=\"r29\"></div>",
+        "<div class=\"row a\" id=\"r30\"></div>",
+        "<div class=\"row b\" id=\"r31\"></div>",
+        "<div class=\"row a\" id=\"r32\"></div>",
+        "<div class=\"row b\" id=\"r33\"></div>",
+        "<div class=\"row a\" id=\"r34\"></div>",
+        "<div class=\"row b\" id=\"r35\"></div>",
+        "<div class=\"row a\" id=\"r36\"></div>",
+        "<div class=\"row b\" id=\"r37\"></div>",
+        "<div class=\"row a\" id=\"r38\"></div>",
+        "<div class=\"row b\" id=\"r39\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 100px; background: red; overflow: visible; }",
+        ".row { width: 150px; height: 30px; }",
+        ".a { background: blue; }",
+        ".b { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".row",
+      "expected": 40
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

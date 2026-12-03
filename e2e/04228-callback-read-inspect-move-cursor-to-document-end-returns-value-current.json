@@ -1,0 +1,102 @@
+{
+  "_source_hash": "a61a67ca744ebb80",
+  "_source": "[callback/read] call CallbackInfo::inspect_move_cursor_to_document_end from inside a callback fired by a click and assert it returns a value consistent with the current DOM and that merely calling it produces NO damage and spends ZERO layout passes, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "inspect_move_cursor_to_document_end_no_damage_editable_text_a61a67ca",
+  "description": "Call CallbackInfo::inspect_move_cursor_to_document_end after a click and check it returns the end of the text with no damage and zero layout passes, then recolour the node with set_node_css_override as a positive control that does damage and change pixels. [known failure 2026-12-03, E?: assert_response: assert_response: the response has no 'result.offset': expected result.offset, got {\"method\":\"inspect_move_cursor_to_document_end\",\"result\":null}]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"btn\"></div>",
+        "<div id=\"target\" contenteditable=\"true\">hello world</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#btn { width: 80px; height: 40px; background: gray; }",
+        "#target { width: 200px; height: 60px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#btn"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "inspect_move_cursor_to_document_end",
+      "target": "#target"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 11
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#target",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

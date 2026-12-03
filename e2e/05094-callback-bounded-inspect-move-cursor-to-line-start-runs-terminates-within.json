@@ -2,7 +2,7 @@
   "_source_hash": "0d758acc2b67bf56",
   "_source": "[callback/bounded] call CallbackInfo::inspect_move_cursor_to_line_start from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
   "name": "inspect_move_cursor_to_line_start_bounded_relayout_editor_0d758acc",
-  "description": "Call CallbackInfo::inspect_move_cursor_to_line_start from a callback on a focused contenteditable and assert the event terminates within the relayout budget without tripping the recursion depth cap. [known failure 2026-12-03: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-a]",
+  "description": "Call CallbackInfo::inspect_move_cursor_to_line_start from a callback on a focused contenteditable and assert the event terminates within the relayout budget without tripping the recursion depth cap.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -45,6 +45,11 @@
       "target": "#editor"
     },
     {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "inspect_move_cursor_to_line_start"
+    },
+    {
       "op": "wait_frame"
     },
     {
@@ -52,15 +57,9 @@
       "ms": 100
     },
     {
-      "op": "assert_response",
-      "path": "method",
-      "equals": "inspect_move_cursor_to_line_start"
-    },
-    {
       "op": "assert_work_bounded",
       "max_relayouts": 2,
       "max_layout_passes": 2
     }
-  ],
-  "expect": "fail"
+  ]
 }

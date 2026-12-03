@@ -1,0 +1,55 @@
+{
+  "_source_hash": "8635431e66671327",
+  "_source": "[op/smoke] drive the get_theme debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "get_theme_op_accepted_simple_div_8635431e",
+  "description": "Drive the get_theme debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive. [known failure 2026-12-03, E?: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-all in proc]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#box { width: 100px; height: 50px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_theme"
+    },
+    {
+      "op": "assert_response",
+      "path": "theme",
+      "type": "string"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "object"
+    }
+  ],
+  "expect": "fail"
+}

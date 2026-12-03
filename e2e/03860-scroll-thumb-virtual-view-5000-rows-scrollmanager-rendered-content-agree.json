@@ -2,7 +2,7 @@
   "_source_hash": "a51037a0ef704b9a",
   "_source": "[scroll/thumb] perform a scrollbar-thumb drag on a virtual-view list of 5000 rows, assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset",
   "name": "scrollbar_thumb_drag_offset_matches_content_virtual_view_5000_a51037a0",
-  "description": "Drag the scrollbar thumb of a 5000-row virtual-view list and assert the scroll manager state and the rendered content agree, with no stale row left at the old offset. [known failure 2026-12-03: assert_damage_sound: assert_damage_sound: OVER-PAINT — the rects damage is far larger than the region that actually changed: expected area <= 4.00 x the changed]",
+  "description": "Drag the scrollbar thumb of a 5000-row virtual-view list and assert the scroll manager state and the rendered content agree, with no stale row left at the old offset. [known failure 2026-12-03, E?: assert_damage_sound: assert_damage_sound: OVER-PAINT — the rects damage is far larger than the region that actually changed: expected area <= 4.00 x the changed bbox, got]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

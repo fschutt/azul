@@ -1,0 +1,195 @@
+{
+  "_source_hash": "778b14cff035ef30",
+  "_source": "[compose/3] in one timeline, change the DPI, then press and drag to start a text selection, then drag past the container edge so it autoscrolls, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "selection_drag_autoscroll_incremental_after_dpi_change_text_container_778b14cf",
+  "description": "Change the DPI, press and drag to start a text selection, drag past the container edge so it autoscrolls, and assert every repaint is an incremental patch and never a full redraw. [known failure 2026-12-03, E?: assert_composition: assert_composition: 2 of the expected stage(s) were never entered: expected selection_grew -> scroll_started, got missing [selection_grew, scroll_star]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\">",
+        "    <div class=\"line\">Line 01 selectable text here</div>",
+        "    <div class=\"line\">Line 02 selectable text here</div>",
+        "    <div class=\"line\">Line 03 selectable text here</div>",
+        "    <div class=\"line\">Line 04 selectable text here</div>",
+        "    <div class=\"line\">Line 05 selectable text here</div>",
+        "    <div class=\"line\">Line 06 selectable text here</div>",
+        "    <div class=\"line\">Line 07 selectable text here</div>",
+        "    <div class=\"line\">Line 08 selectable text here</div>",
+        "    <div class=\"line\">Line 09 selectable text here</div>",
+        "    <div class=\"line\">Line 10 selectable text here</div>",
+        "    <div class=\"line\">Line 11 selectable text here</div>",
+        "    <div class=\"line\">Line 12 selectable text here</div>",
+        "    <div class=\"line\">Line 13 selectable text here</div>",
+        "    <div class=\"line\">Line 14 selectable text here</div>",
+        "    <div class=\"line\">Line 15 selectable text here</div>",
+        "    <div class=\"line\">Line 16 selectable text here</div>",
+        "    <div class=\"line\">Line 17 selectable text here</div>",
+        "    <div class=\"line\">Line 18 selectable text here</div>",
+        "    <div class=\"line\">Line 19 selectable text here</div>",
+        "    <div class=\"line\">Line 20 selectable text here</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 300px; height: 120px; overflow: auto; background: #eeeeee; }",
+        ".line { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; user-select: text; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "x": 20,
+      "y": 10
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 200,
+      "y": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 200,
+      "y": 200
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "selection_grew",
+        "scroll_started"
+      ],
+      "fixpoint": false
+    },
+    {
+      "op": "mouse_up",
+      "x": 200,
+      "y": 200
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true
+    }
+  ],
+  "expect": "fail"
+}

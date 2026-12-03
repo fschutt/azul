@@ -2,7 +2,7 @@
   "_source_hash": "53b1bd4949977ed4",
   "_source": "[manager/gpu_state] exercise the gpu_state manager by scrolling so the scrollbar fades in and out, then assert it acquires state on the first relevant event",
   "name": "scrollbar_fade_acquires_gpu_state_scroll_container_53b1bd49",
-  "description": "Wheel-scroll a container so its overlay scrollbar fades in and then out, and assert the gpu_state manager holds state after the first scroll event and stays consistent after the fade. [known failure 2026-12-03: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 120.0 (± 1.0), got 102.7]",
+  "description": "Wheel-scroll a container so its overlay scrollbar fades in and then out, and assert the gpu_state manager holds state after the first scroll event and stays consistent after the fade. [known failure 2026-12-03, E?: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 120.0 (± 1.0), got 102.7]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

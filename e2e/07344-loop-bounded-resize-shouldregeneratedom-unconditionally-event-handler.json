@@ -2,7 +2,7 @@
   "_source_hash": "e641d03db1af632e",
   "_source": "[loop/bounded] trigger a window resize that responds by returning ShouldRegenerateDom unconditionally from an event handler, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "resize_regen_loop_reaches_fixpoint_flex_row_e641d03d",
-  "description": "Trigger a window resize on a mounted DOM, assert relayout iterations stay under the cap, the depth cap is never hit, and the window settles to no damage instead of redrawing forever.",
+  "description": "Trigger a window resize on a mounted DOM, assert relayout iterations stay under the cap, the depth cap is never hit, and the window settles to no damage instead of redrawing forever. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW DOM regenerations — the step did less work than the test requires, which is exactly what an engine that dropped the inte]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -52,9 +52,9 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_relayouts": 0,
+      "min_relayouts": 1,
       "max_relayouts": 4,
-      "min_dom_regens": 0,
+      "min_dom_regens": 1,
       "max_dom_regens": 3
     },
     {
@@ -79,5 +79,6 @@
       "kind": "none",
       "frame": "last"
     }
-  ]
+  ],
+  "expect": "fail"
 }

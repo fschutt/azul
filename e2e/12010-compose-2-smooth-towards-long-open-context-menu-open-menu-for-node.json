@@ -1,0 +1,121 @@
+{
+  "_source_hash": "222608deecce92cf",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then long-press a node and open a context menu for it with open_menu_for_node, and assert every resource counter returns to the pre-composition baseline",
+  "name": "compose_smooth_scroll_longpress_menu_resources_return_baseline_222608de",
+  "description": "Start a smooth scroll_into_view to an off-screen node, long-press a node and open a context menu for it with open_menu_for_node, then assert every resource counter returns to the pre-composition baseline. [known failure 2026-12-03, E?: wait_settled: wait_settled: the window was still moving after 5000 ms of engine time: a scroll easing]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"list\">",
+        "    <div class=\"item\" id=\"i0\">Item 0</div>",
+        "    <div class=\"item\" id=\"i1\">Item 1</div>",
+        "    <div class=\"item\" id=\"i2\">Item 2</div>",
+        "    <div class=\"item\" id=\"i3\">Item 3</div>",
+        "    <div class=\"item\" id=\"i4\">Item 4</div>",
+        "    <div class=\"item\" id=\"i5\">Item 5</div>",
+        "    <div class=\"item\" id=\"i6\">Item 6</div>",
+        "    <div class=\"item\" id=\"i7\">Item 7</div>",
+        "    <div class=\"item\" id=\"i8\">Item 8</div>",
+        "    <div class=\"item\" id=\"far\">Far item</div>",
+        "  </div>",
+        "  <div id=\"side\">Press</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 150px; overflow: auto; background: #dddddd; }",
+        ".item { width: 180px; height: 40px; flex-shrink: 0; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#side { width: 100px; height: 100px; background: orange; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#far",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "long_press",
+      "x": 250,
+      "y": 50,
+      "duration_ms": 600
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste",
+        "Delete"
+      ],
+      "node_id": "#side"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "Escape"
+    },
+    {
+      "op": "key_up",
+      "key": "Escape"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ],
+  "expect": "fail"
+}

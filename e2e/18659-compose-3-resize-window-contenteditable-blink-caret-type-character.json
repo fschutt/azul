@@ -1,0 +1,119 @@
+{
+  "_source_hash": "8ba36fc3d0dba410",
+  "_source": "[compose/3] in one timeline, resize the window, then focus a contenteditable node and blink the caret, then type a character into the focused node, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "damage_buffer_matches_full_repaint_resize_focus_type_contenteditable_8ba36fc3",
+  "description": "In one timeline: resize the window, focus a contenteditable node and blink the caret, type a character into it, and assert at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure 2026-12-03, E?: assert_damage_sound: assert_damage_sound: OVER-PAINT — the rects damage is far larger than the region that actually changed: expected area <= 4.00 x the changed bbox, got]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "  <div id=\"side\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 300px; height: 200px; background: white; }",
+        "#editor { width: 200px; height: 40px; background: lightyellow; border: 2px solid black; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }",
+        "#side { width: 100px; height: 30px; background: blue; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c0"
+    },
+    {
+      "op": "resize",
+      "width": 320,
+      "height": 240
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c1"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 500
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 500
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c1",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c2"
+    },
+    {
+      "op": "text_input",
+      "text": "x"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c2",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

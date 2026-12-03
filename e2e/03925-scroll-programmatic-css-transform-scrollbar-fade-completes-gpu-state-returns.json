@@ -2,7 +2,7 @@
   "_source_hash": "862ce870a381e6ce",
   "_source": "[scroll/programmatic] perform a programmatic scroll_node_to on a scroll container inside a CSS transform, assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops generating frames",
   "name": "scroll_node_to_scrollbar_fade_completes_in_transform_862ce870",
-  "description": "Programmatic scroll_node_to on a scroll container inside a CSS transform: the scrollbar fade completes, gpu_state.scrollbar_fade_active returns to false and the window stops generating frames. [known failure 2026-12-03: assert_state_machines_idle: assert_state_machines_idle: NO FRAME was rendered since the last reset — every state machine is vacuously settled when nothing ever ]",
+  "description": "Programmatic scroll_node_to on a scroll container inside a CSS transform: the scrollbar fade completes, gpu_state.scrollbar_fade_active returns to false and the window stops generating frames. [known failure 2026-12-03, E?: assert_state_machines_idle: assert_state_machines_idle: NO FRAME was rendered since the last reset — every state machine is vacuously settled when nothing ever drove one.]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

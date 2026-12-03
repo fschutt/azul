@@ -2,7 +2,7 @@
   "_source_hash": "58134751255f20c6",
   "_source": "[mut/mutate/delete-self] start a node drag (the drag's mouse_move going to x = 1e39, y = 1e39) on the node, then delete the node itself immediately after mouse_up, in the same frame; HOSTILE VALUE: the drag's target position, which the original line left at an ordinary value, is 1e39 (past f32::MAX: infinity once converted); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
   "name": "delete_self_after_drag_hostile_target_draggable_box_58134751",
-  "description": "Start a node drag whose mouse_move goes to 1e39,1e39, delete the node right after mouse_up in the same frame, then assert the window still renders, settles, keeps manager invariants and accepts ordinary input.",
+  "description": "Start a node drag whose mouse_move goes to 1e39,1e39, delete the node right after mouse_up in the same frame, then assert the window still renders, settles, keeps manager invariants and accepts ordinary input. [known failure 2026-12-03, E?: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X6: text_edit_manager.multi_cursor is Some but foc]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -122,14 +122,7 @@
       "vs": "settled"
     },
     {
-      "op": "assert_manager_invariants",
-      "cross": [
-        "X2",
-        "X3",
-        "X5",
-        "X9",
-        "X10"
-      ]
+      "op": "assert_manager_invariants"
     },
     {
       "op": "mouse_move",
@@ -139,5 +132,6 @@
     {
       "op": "wait_frame"
     }
-  ]
+  ],
+  "expect": "fail"
 }

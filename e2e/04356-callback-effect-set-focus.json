@@ -1,0 +1,63 @@
+{
+  "_source_hash": "d9133c9ef74f883f",
+  "_source": "[callback/effect] call CallbackInfo::set_focus from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "set_focus_to_node_refreshes_frame_after_click_d9133c9e",
+  "description": "Call CallbackInfo::set_focus (closest op: set_focus_to_node) from a click callback and assert the resulting frame is refreshed: damage is non-empty and the pixels differ. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"btn\"></div>",
+        "  <div id=\"field\" tabindex=\"0\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#btn { width: 100px; height: 50px; background: green; }",
+        "#field { width: 200px; height: 80px; background: blue; }",
+        "#field:focus { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#btn"
+    },
+    {
+      "op": "set_focus_to_node",
+      "node_id": "#field"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

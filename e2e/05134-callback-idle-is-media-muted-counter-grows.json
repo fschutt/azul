@@ -2,7 +2,7 @@
   "_source_hash": "471aa0e519a07a6d",
   "_source": "[callback/idle] call CallbackInfo::is_media_muted on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows",
   "name": "is_media_muted_idle_frames_no_damage_no_growth_471aa0e5",
-  "description": "Call CallbackInfo::is_media_muted on each of 20 idle frames and assert the window still reaches no damage and no work or resource counter grows, with a recolour as positive control. [known failure 2026-12-03: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-a]",
+  "description": "Call CallbackInfo::is_media_muted on each of 20 idle frames and assert the window still reaches no damage and no work or resource counter grows, with a recolour as positive control.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -46,12 +46,16 @@
       "frame_each": true
     },
     {
-      "op": "wait_frame"
+      "op": "is_media_muted",
+      "node": "#player"
     },
     {
       "op": "assert_response",
       "path": "result",
       "type": "bool"
+    },
+    {
+      "op": "wait_frame"
     },
     {
       "op": "assert_damage",
@@ -103,6 +107,5 @@
       "vs": "ctl_before",
       "min_damage_rects": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

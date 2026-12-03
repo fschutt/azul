@@ -1,0 +1,54 @@
+{
+  "_source_hash": "e95a12ac89fa2180",
+  "_source": "[op/bounded] drive the click debug op against a mounted DOM, assert the op costs a bounded number of relayout iterations and never trips the MAX_EVENT_RECURSION_DEPTH cap",
+  "name": "click_op_bounded_relayouts_flex_row_e95a12ac",
+  "description": "Drive the click debug op against a mounted DOM, assert the op costs a bounded number of relayout iterations and never trips the MAX_EVENT_RECURSION_DEPTH cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <div class=\"box\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }",
+        ".box:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "click",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 2
+    }
+  ]
+}

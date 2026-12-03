@@ -1,0 +1,87 @@
+{
+  "_source_hash": "0ed676642c4e2765",
+  "_source": "[callback/patch] call CallbackInfo::focus_first from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
+  "name": "focus_first_incremental_patch_pixel_identity_focus_row_0ed67664",
+  "description": "Call CallbackInfo::focus_first from a click callback and assert the resulting repaint is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel. [known failure 2026-12-03, E?: assert_damage: assert_damage: wrong paint damage kind: expected rects, got none]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"a\" class=\"f\" tabindex=\"0\"></div>",
+        "  <div id=\"b\" class=\"f\" tabindex=\"0\"></div>",
+        "  <div id=\"c\" class=\"f\" tabindex=\"0\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: row; }",
+        ".f { width: 60px; height: 40px; background: blue; margin: 10px; }",
+        ".f:focus { background: red; border: 4px solid black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#c"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "focus_first"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "ctl_before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,153 @@
+{
+  "_source_hash": "e44b132d97bdbb0c",
+  "_source": "[css/layout] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its padding from 0px to 16px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "padding_override_repaints_nested_scroll_containers_e44b132d",
+  "description": "Mount a scroll container of 40 rows nested in another scroll container of 40 rows, change the inner container's padding from 0px to 16px via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel and nothing stale is left on screen. [known failure 2026-12-03, E?: assert_damage_sound: assert_damage_sound: OVER-PAINT — the rects damage is far larger than the region that actually changed: expected area <= 4.00 x the changed bbox, got]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"outer\">",
+        "    <div class=\"orow\" id=\"o0\"></div>",
+        "    <div class=\"orow\" id=\"o1\"></div>",
+        "    <div class=\"orow\" id=\"o2\"></div>",
+        "    <div class=\"orow\" id=\"o3\"></div>",
+        "    <div class=\"orow\" id=\"o4\"></div>",
+        "    <div class=\"orow\" id=\"o5\"></div>",
+        "    <div class=\"orow\" id=\"o6\"></div>",
+        "    <div class=\"orow\" id=\"o7\"></div>",
+        "    <div class=\"orow\" id=\"o8\"></div>",
+        "    <div class=\"orow\" id=\"o9\"></div>",
+        "    <div class=\"orow\" id=\"o10\"></div>",
+        "    <div class=\"orow\" id=\"o11\"></div>",
+        "    <div class=\"orow\" id=\"o12\"></div>",
+        "    <div class=\"orow\" id=\"o13\"></div>",
+        "    <div class=\"orow\" id=\"o14\"></div>",
+        "    <div class=\"orow\" id=\"o15\"></div>",
+        "    <div class=\"orow\" id=\"o16\"></div>",
+        "    <div class=\"orow\" id=\"o17\"></div>",
+        "    <div class=\"orow\" id=\"o18\"></div>",
+        "    <div class=\"orow\" id=\"o19\"></div>",
+        "    <div id=\"inner\">",
+        "      <div class=\"irow\" id=\"i0\"></div>",
+        "      <div class=\"irow\" id=\"i1\"></div>",
+        "      <div class=\"irow\" id=\"i2\"></div>",
+        "      <div class=\"irow\" id=\"i3\"></div>",
+        "      <div class=\"irow\" id=\"i4\"></div>",
+        "      <div class=\"irow\" id=\"i5\"></div>",
+        "      <div class=\"irow\" id=\"i6\"></div>",
+        "      <div class=\"irow\" id=\"i7\"></div>",
+        "      <div class=\"irow\" id=\"i8\"></div>",
+        "      <div class=\"irow\" id=\"i9\"></div>",
+        "      <div class=\"irow\" id=\"i10\"></div>",
+        "      <div class=\"irow\" id=\"i11\"></div>",
+        "      <div class=\"irow\" id=\"i12\"></div>",
+        "      <div class=\"irow\" id=\"i13\"></div>",
+        "      <div class=\"irow\" id=\"i14\"></div>",
+        "      <div class=\"irow\" id=\"i15\"></div>",
+        "      <div class=\"irow\" id=\"i16\"></div>",
+        "      <div class=\"irow\" id=\"i17\"></div>",
+        "      <div class=\"irow\" id=\"i18\"></div>",
+        "      <div class=\"irow\" id=\"i19\"></div>",
+        "      <div class=\"irow\" id=\"i20\"></div>",
+        "      <div class=\"irow\" id=\"i21\"></div>",
+        "      <div class=\"irow\" id=\"i22\"></div>",
+        "      <div class=\"irow\" id=\"i23\"></div>",
+        "      <div class=\"irow\" id=\"i24\"></div>",
+        "      <div class=\"irow\" id=\"i25\"></div>",
+        "      <div class=\"irow\" id=\"i26\"></div>",
+        "      <div class=\"irow\" id=\"i27\"></div>",
+        "      <div class=\"irow\" id=\"i28\"></div>",
+        "      <div class=\"irow\" id=\"i29\"></div>",
+        "      <div class=\"irow\" id=\"i30\"></div>",
+        "      <div class=\"irow\" id=\"i31\"></div>",
+        "      <div class=\"irow\" id=\"i32\"></div>",
+        "      <div class=\"irow\" id=\"i33\"></div>",
+        "      <div class=\"irow\" id=\"i34\"></div>",
+        "      <div class=\"irow\" id=\"i35\"></div>",
+        "      <div class=\"irow\" id=\"i36\"></div>",
+        "      <div class=\"irow\" id=\"i37\"></div>",
+        "      <div class=\"irow\" id=\"i38\"></div>",
+        "      <div class=\"irow\" id=\"i39\"></div>",
+        "    </div>",
+        "    <div class=\"orow\" id=\"o20\"></div>",
+        "    <div class=\"orow\" id=\"o21\"></div>",
+        "    <div class=\"orow\" id=\"o22\"></div>",
+        "    <div class=\"orow\" id=\"o23\"></div>",
+        "    <div class=\"orow\" id=\"o24\"></div>",
+        "    <div class=\"orow\" id=\"o25\"></div>",
+        "    <div class=\"orow\" id=\"o26\"></div>",
+        "    <div class=\"orow\" id=\"o27\"></div>",
+        "    <div class=\"orow\" id=\"o28\"></div>",
+        "    <div class=\"orow\" id=\"o29\"></div>",
+        "    <div class=\"orow\" id=\"o30\"></div>",
+        "    <div class=\"orow\" id=\"o31\"></div>",
+        "    <div class=\"orow\" id=\"o32\"></div>",
+        "    <div class=\"orow\" id=\"o33\"></div>",
+        "    <div class=\"orow\" id=\"o34\"></div>",
+        "    <div class=\"orow\" id=\"o35\"></div>",
+        "    <div class=\"orow\" id=\"o36\"></div>",
+        "    <div class=\"orow\" id=\"o37\"></div>",
+        "    <div class=\"orow\" id=\"o38\"></div>",
+        "    <div class=\"orow\" id=\"o39\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#outer { width: 300px; height: 280px; overflow: auto; background: #dddddd; }",
+        "#inner { width: 200px; height: 150px; overflow: auto; padding: 0px; background: #88aaff; }",
+        "#inner { box-sizing: content-box; }",
+        ".orow { width: 250px; height: 20px; flex-shrink: 0; background: #cc4444; border-bottom: 2px solid white; }",
+        ".irow { width: 120px; height: 20px; flex-shrink: 0; background: #22aa44; border-bottom: 2px solid white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "padding",
+      "value": "16px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

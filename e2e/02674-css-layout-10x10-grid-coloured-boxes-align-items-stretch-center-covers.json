@@ -1,0 +1,82 @@
+{
+  "_source_hash": "df3ffc5ad76486bf",
+  "_source": "[css/layout] mount a 10x10 grid of coloured boxes and change its align-items from stretch to center via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "align_items_stretch_to_center_damage_sound_grid_10x10_df3ffc5a",
+  "description": "Mount a 10x10 grid of coloured boxes, change align-items from stretch to center via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left on screen. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div>",
+        "<div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div>",
+        "<div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div>",
+        "<div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div>",
+        "<div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div>",
+        "<div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div>",
+        "<div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div>",
+        "<div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div>",
+        "<div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div>",
+        "<div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#grid { display: grid; grid-template-columns: repeat(10, 30px); grid-auto-rows: 28px; align-items: stretch; width: 300px; height: 280px; background: white; }",
+        "#grid div { width: 24px; }",
+        ".a { background: red; }",
+        ".b { background: blue; }",
+        ".c { background: green; }",
+        ".d { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

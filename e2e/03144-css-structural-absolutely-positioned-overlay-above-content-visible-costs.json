@@ -1,0 +1,62 @@
+{
+  "_source_hash": "4c2504647c71abc0",
+  "_source": "[css/structural] mount an absolutely positioned overlay above the content and change its overflow from visible to hidden via set_node_css_override, assert the change costs exactly one layout pass and ZERO DOM regenerations — a CSS override re-lays-out, it does not re-run the layout callback",
+  "name": "css_override_overflow_costs_one_layout_pass_no_regen_absolute_overlay_4c250464",
+  "description": "Mount an absolutely positioned overlay above the content, change its overflow from visible to hidden via set_node_css_override, and assert exactly one layout pass and zero DOM regenerations.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"content\"></div>",
+        "  <div id=\"overlay\">",
+        "    <div id=\"kid\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        "#content { width: 400px; height: 300px; background: green; }",
+        "#overlay { position: absolute; top: 20px; left: 20px; width: 200px; height: 100px; background: red; overflow: visible; }",
+        "#kid { width: 100px; height: 200px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#overlay",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0
+    }
+  ]
+}

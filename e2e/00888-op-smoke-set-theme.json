@@ -1,0 +1,90 @@
+{
+  "_source_hash": "ce74fc95f7f43a7b",
+  "_source": "[op/smoke] drive the set_theme debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "set_theme_accepted_no_panic_simple_dom_ce74fc95",
+  "description": "Drive the set_theme debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive. [known failure 2026-12-03, E?: assert_response: assert_response: the response has no 'result': expected result, got {\"theme\":\"flat\"}]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">Hello</div>",
+        "  <div class=\"box\" id=\"b\">World</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 100px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_theme"
+    },
+    {
+      "op": "set_theme",
+      "theme": "flat"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_theme"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "contains": "flat"
+    },
+    {
+      "op": "set_theme",
+      "theme": "flora"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_theme"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "contains": "flora"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ],
+  "expect": "fail"
+}

@@ -2,7 +2,7 @@
   "_source_hash": "b06d981038b7d033",
   "_source": "[scroll/thumb] perform a scrollbar-thumb drag on a virtual-view list of 5000 rows, assert the scroll costs zero DOM regenerations, no event-processing pass at all, and at most one layout pass — moving an offset is not a reason to re-lay-out the tree",
   "name": "scrollbar_thumb_drag_no_regen_virtual_view_5000_b06d9810",
-  "description": "Drag the scrollbar thumb of a 5000-row virtual-view list and assert zero DOM regenerations, no event-processing pass, and at most one layout pass. [known failure 2026-12-03: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did c]",
+  "description": "Drag the scrollbar thumb of a 5000-row virtual-view list and assert zero DOM regenerations, no event-processing pass, and at most one layout pass. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

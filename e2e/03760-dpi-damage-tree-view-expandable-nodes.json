@@ -1,0 +1,109 @@
+{
+  "_source_hash": "b18d097829b9455e",
+  "_source": "[dpi/damage] mount a tree view with expandable nodes and change the DPI scale from 2.0 to 1.0 via dpi_changed, assert the engine treats it as the geometry change it is: at least one layout pass and at least one DOM regeneration are spent, the reported damage kind is FULL rather than a stale patch of the old scale, and the window then settles to zero damage",
+  "name": "dpi_change_full_damage_tree_view_b18d0978",
+  "description": "Mount a tree view with expandable nodes at dpi 2.0, switch to dpi 1.0 via dpi_changed, and assert at least one layout pass and DOM regeneration, FULL damage, and a settle to zero damage. [known failure 2026-12-03, E?: assert_changed: assert_changed: frame size changed between snapshot 'before' and now, so the pixel comparison is undefined — it is NOT evidence that anything was drawn. E]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 192
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node open\" id=\"n1\">",
+        "    <div class=\"label\" id=\"l1\">Root</div>",
+        "    <div class=\"children\" id=\"c1\">",
+        "      <div class=\"node open\" id=\"n2\">",
+        "        <div class=\"label\" id=\"l2\">Folder A</div>",
+        "        <div class=\"children\" id=\"c2\">",
+        "          <div class=\"node\" id=\"n3\"><div class=\"label\" id=\"l3\">Leaf 1</div></div>",
+        "          <div class=\"node\" id=\"n4\"><div class=\"label\" id=\"l4\">Leaf 2</div></div>",
+        "        </div>",
+        "      </div>",
+        "      <div class=\"node\" id=\"n5\">",
+        "        <div class=\"label\" id=\"l5\">Folder B</div>",
+        "      </div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#tree { width: 300px; background: white; padding: 8px; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".node { display: flex; flex-direction: column; }",
+        ".label { height: 20px; background: lightblue; margin-bottom: 2px; color: black; }",
+        ".children { margin-left: 16px; display: flex; flex-direction: column; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 96
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "dpi",
+      "expected": 96
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "full"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,121 @@
+{
+  "_source_hash": "0f2dd23b779aaa26",
+  "_source": "[compose/3] in one timeline, change the DPI, then focus a contenteditable node and blink the caret, then type a character into the focused node, and assert no manager key points at a dead node at any checkpoint",
+  "name": "compose_dpi_focus_blink_type_manager_invariants_0f2dd23b",
+  "description": "In one timeline change the DPI, then focus a contenteditable node and blink the caret, then type a character into the focused node, asserting manager invariants (no manager key points at a dead node) at every checkpoint. [known failure 2026-12-03, E?: assert_response: assert_response: the response has no 'result.focused_node': expected result.focused_node, got {\"has_focus\":true,\"focused_node\":{\"dom_id\":0,\"node_id\":3,\"s]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" contenteditable=\"true\">abc</div>",
+        "  <div id=\"other\">other</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 200px; height: 40px; background: lightgray; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#other { width: 100px; height: 30px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 0
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "dpi",
+      "expected": 192
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.focused_node",
+      "not_equals": null
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "text_input",
+      "text": "x"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_text",
+      "selector": "#editor",
+      "expected": "xabc"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ],
+  "expect": "fail"
+}

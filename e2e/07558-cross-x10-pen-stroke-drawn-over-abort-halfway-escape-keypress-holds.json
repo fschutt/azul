@@ -1,0 +1,92 @@
+{
+  "_source_hash": "522747aac59b0b64",
+  "_source": "[cross/X10] run a pen stroke drawn over the node and abort it halfway with an Escape keypress, then assert invariant X10 still holds: no manager key refers to a node that no longer exists",
+  "name": "pen_stroke_escape_abort_x10_invariant_box_522747aa",
+  "description": "Run a pen stroke over a node, abort it halfway with an Escape keypress, then assert cross-manager invariant X10 (no manager key refers to a node that no longer exists) still holds.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\" tabindex=\"0\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 200px; height: 150px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#box"
+    },
+    {
+      "op": "pen_down",
+      "x": 20,
+      "y": 20,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_move",
+      "x": 60,
+      "y": 50,
+      "pressure": 0.6
+    },
+    {
+      "op": "pen_move",
+      "x": 100,
+      "y": 80,
+      "pressure": 0.6
+    },
+    {
+      "op": "key_down",
+      "key": "Escape"
+    },
+    {
+      "op": "key_up",
+      "key": "Escape"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "pen_up",
+      "x": 100,
+      "y": 80
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X10"
+      ]
+    }
+  ]
+}

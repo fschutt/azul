@@ -2,7 +2,7 @@
   "_source_hash": "031d1519d664f998",
   "_source": "[callback/idle] call CallbackInfo::inspect_delete on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows",
   "name": "inspect_delete_idle_frames_reaches_none_editable_div_031d1519",
-  "description": "Call CallbackInfo::inspect_delete on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows. [known failure 2026-12-03: assert_damage: assert_damage: wrong paint damage kind: expected none, got rects]",
+  "description": "Call CallbackInfo::inspect_delete on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows. [known failure 2026-12-03, E?: assert_damage: assert_damage: wrong paint damage kind: expected none, got rects]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -1,0 +1,108 @@
+{
+  "_source_hash": "ce432a59b4f3c7c6",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then pinch-zoom the content, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "smooth_scroll_into_view_then_pinch_patches_only_scroll_container_ce432a59",
+  "description": "Start a smooth scroll_into_view toward an off-screen node, then pinch-zoom the content, and assert every repaint along the way is an incremental patch and never a full redraw. [known failure 2026-12-03, E?: unsupported_callback_change: e2e runner: CallbackChange::InjectNativeGesture is not supported by the headless runner (no platform gesture source) — this scenario cannot b]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div class=\"row a\" id=\"r0\"></div>",
+        "    <div class=\"row b\" id=\"r1\"></div>",
+        "    <div class=\"row a\" id=\"r2\"></div>",
+        "    <div class=\"row b\" id=\"r3\"></div>",
+        "    <div class=\"row a\" id=\"r4\"></div>",
+        "    <div class=\"row b\" id=\"r5\"></div>",
+        "    <div class=\"row a\" id=\"r6\"></div>",
+        "    <div class=\"row b\" id=\"r7\"></div>",
+        "    <div class=\"row a\" id=\"r8\"></div>",
+        "    <div class=\"row b\" id=\"r9\"></div>",
+        "    <div class=\"row target\" id=\"target\"></div>",
+        "    <div class=\"row b\" id=\"r11\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 200px; height: 100px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 180px; height: 40px; flex-shrink: 0; }",
+        ".a { background: blue; }",
+        ".b { background: green; }",
+        ".target { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 100,
+      "center_y": 50,
+      "initial_distance": 100,
+      "current_distance": 150
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100,
+      "repeat": 8,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

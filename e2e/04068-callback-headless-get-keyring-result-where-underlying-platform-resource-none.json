@@ -1,0 +1,60 @@
+{
+  "_source_hash": "7d8a370cc3037f87",
+  "_source": "[callback/headless] call CallbackInfo::get_keyring_result under AZ_BACKEND=headless where the underlying platform resource is absent, and assert it degrades cleanly (None/default, no panic, no abort)",
+  "name": "get_keyring_result_degrades_cleanly_headless_7d8a370c",
+  "description": "Call CallbackInfo::get_keyring_result under the headless backend where no platform keyring exists, and assert it returns None without panicking and the window stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#box { width: 100px; height: 50px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_keyring_result"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_keyring_result"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_keyring_result"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "null"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    }
+  ]
+}

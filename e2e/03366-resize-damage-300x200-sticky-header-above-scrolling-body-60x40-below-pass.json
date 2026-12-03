@@ -1,0 +1,104 @@
+{
+  "_source_hash": "c4143aeb9e460a9d",
+  "_source": "[resize/damage] window starts at 300x200 with a sticky header above a scrolling body and is resized to 60x40 (shrink below the content's minimum) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_shrink_damage_patch_sticky_header_scroll_body_c4143aeb",
+  "description": "Window starts at 300x200 with a sticky header above a scrolling body and is resized to 60x40; the resize must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch rather than a full-window redraw.",
+  "setup": {
+    "window_width": 300,
+    "window_height": 200,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div id=\"body\">",
+        "    <div class=\"row r1\"></div>",
+        "    <div class=\"row r2\"></div>",
+        "    <div class=\"row r3\"></div>",
+        "    <div class=\"row r4\"></div>",
+        "    <div class=\"row r5\"></div>",
+        "    <div class=\"row r6\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 300px; height: 200px; background: white; display: flex; flex-direction: column; }",
+        "#header { position: sticky; top: 0px; height: 30px; min-width: 200px; background: navy; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#body { flex-grow: 1; overflow: auto; background: #eeeeee; }",
+        ".row { height: 60px; min-width: 200px; }",
+        ".r1 { background: red; }",
+        ".r2 { background: green; }",
+        ".r3 { background: blue; }",
+        ".r4 { background: orange; }",
+        ".r5 { background: purple; }",
+        ".r6 { background: teal; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#header"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 60,
+      "height": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 60
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 40
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

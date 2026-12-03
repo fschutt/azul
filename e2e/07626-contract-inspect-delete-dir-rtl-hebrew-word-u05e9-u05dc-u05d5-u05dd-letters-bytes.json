@@ -1,0 +1,137 @@
+{
+  "_source_hash": "b57a89e97f1fddb4",
+  "_source": "[contract/inspect-delete] mount a contenteditable div#ed with dir=\"rtl\" holding the Hebrew word \"\\u05e9\\u05dc\\u05d5\\u05dd\" (4 letters, 8 bytes), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 0}, wait_frame, call inspect_delete on #ed and keep the range and text it predicts, then call delete_forward {\"target\": \"#ed\"}, wait_frame, and assert get_node_text_content on #ed is the original text with EXACTLY that range removed (byte-exact, a whole grapheme cluster or nothing), get_node_text_length dropped by the predicted length, and at the edge where nothing can be deleted the prediction is null AND the text is unchanged",
+  "name": "inspect_delete_matches_delete_forward_rtl_hebrew_b57a89e9",
+  "description": "In a contenteditable RTL div holding Hebrew \"שלום\", inspect_delete at caret 0 predicts the range and text delete_forward removes (byte-exact, one whole grapheme), the length drops by that much, and at the end of the text the prediction is null and delete_forward changes nothing. [known failure 2026-12-03, E?: assert_response: assert_response: the response has no 'result.text': expected result.text, got {\"method\":\"inspect_delete\",\"result\":{\"range\":{\"start\":{\"run\":0,\"byte\":0,\"af]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\" dir=\"rtl\">שלום</div>"
+      ],
+      "css": [
+        "#ed { width: 200px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 8
+    },
+    {
+      "op": "inspect_delete",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.text",
+      "equals": "ש"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.range.start.offset",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.range.end.offset",
+      "equals": 2
+    },
+    {
+      "op": "delete_forward",
+      "target": "#ed"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "לום"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 6
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 6
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_delete",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "delete_forward",
+      "target": "#ed"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "לום"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 6
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,135 @@
+{
+  "_source_hash": "b3cef96a48bbc3c7",
+  "_source": "[input/settle] mount a container of 40 rows with a custom scrollbar that fades out and deliver a touch_start / touch_move / touch_end sequence to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "touch_scroll_fading_scrollbar_settles_rows_container_b3cef96a",
+  "description": "Mount a 40-row container with a fading custom scrollbar, deliver touch_start/touch_move/touch_end to it, assert the input produces damage, then zero paint damage within 5 frames, and still zero 3 frames later. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"r a\">Row 1</div>",
+        "<div class=\"r b\">Row 2</div>",
+        "<div class=\"r a\">Row 3</div>",
+        "<div class=\"r b\">Row 4</div>",
+        "<div class=\"r a\">Row 5</div>",
+        "<div class=\"r b\">Row 6</div>",
+        "<div class=\"r a\">Row 7</div>",
+        "<div class=\"r b\">Row 8</div>",
+        "<div class=\"r a\">Row 9</div>",
+        "<div class=\"r b\">Row 10</div>",
+        "<div class=\"r a\">Row 11</div>",
+        "<div class=\"r b\">Row 12</div>",
+        "<div class=\"r a\">Row 13</div>",
+        "<div class=\"r b\">Row 14</div>",
+        "<div class=\"r a\">Row 15</div>",
+        "<div class=\"r b\">Row 16</div>",
+        "<div class=\"r a\">Row 17</div>",
+        "<div class=\"r b\">Row 18</div>",
+        "<div class=\"r a\">Row 19</div>",
+        "<div class=\"r b\">Row 20</div>",
+        "<div class=\"r a\">Row 21</div>",
+        "<div class=\"r b\">Row 22</div>",
+        "<div class=\"r a\">Row 23</div>",
+        "<div class=\"r b\">Row 24</div>",
+        "<div class=\"r a\">Row 25</div>",
+        "<div class=\"r b\">Row 26</div>",
+        "<div class=\"r a\">Row 27</div>",
+        "<div class=\"r b\">Row 28</div>",
+        "<div class=\"r a\">Row 29</div>",
+        "<div class=\"r b\">Row 30</div>",
+        "<div class=\"r a\">Row 31</div>",
+        "<div class=\"r b\">Row 32</div>",
+        "<div class=\"r a\">Row 33</div>",
+        "<div class=\"r b\">Row 34</div>",
+        "<div class=\"r a\">Row 35</div>",
+        "<div class=\"r b\">Row 36</div>",
+        "<div class=\"r a\">Row 37</div>",
+        "<div class=\"r b\">Row 38</div>",
+        "<div class=\"r a\">Row 39</div>",
+        "<div class=\"r b\">Row 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: white; -azul-scrollbar-fade-delay: 100ms; -azul-scrollbar-fade-duration: 100ms; }",
+        ".r { width: 300px; height: 30px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".a { background: lightblue; }",
+        ".b { background: lightgreen; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 100,
+      "y": 150
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 100,
+      "y": 100
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 100,
+      "y": 50
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16
+    }
+  ],
+  "expect": "fail"
+}

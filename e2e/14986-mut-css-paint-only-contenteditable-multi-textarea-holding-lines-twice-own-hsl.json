@@ -1,0 +1,153 @@
+{
+  "_source_hash": "039a1df3721afb54",
+  "_source": "[mut/css/paint-only] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and change its background-color from hsl(1e30deg, 1e10%, -50%) to #0000ff via set_node_css_override; HOSTILE VALUE: the color `#ff0000` is replaced by hsl(1e30deg, 1e10%, -50%); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "css_override_hostile_hsl_background_contenteditable_textarea_039a1df3",
+  "description": "Mount a 40-line contenteditable textarea twice its own height, override its background-color with the hostile hsl(1e30deg, 1e10%, -50%) via set_node_css_override (may be refused or clamped, never panic), then check the window still renders, answers sane rects, settles, keeps manager invariants and takes a mouse move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"ta\" class=\"ta\" contenteditable=\"true\">",
+        "<div class=\"l\">Line 1</div>",
+        "<div class=\"l\">Line 2</div>",
+        "<div class=\"l\">Line 3</div>",
+        "<div class=\"l\">Line 4</div>",
+        "<div class=\"l\">Line 5</div>",
+        "<div class=\"l\">Line 6</div>",
+        "<div class=\"l\">Line 7</div>",
+        "<div class=\"l\">Line 8</div>",
+        "<div class=\"l\">Line 9</div>",
+        "<div class=\"l\">Line 10</div>",
+        "<div class=\"l\">Line 11</div>",
+        "<div class=\"l\">Line 12</div>",
+        "<div class=\"l\">Line 13</div>",
+        "<div class=\"l\">Line 14</div>",
+        "<div class=\"l\">Line 15</div>",
+        "<div class=\"l\">Line 16</div>",
+        "<div class=\"l\">Line 17</div>",
+        "<div class=\"l\">Line 18</div>",
+        "<div class=\"l\">Line 19</div>",
+        "<div class=\"l\">Line 20</div>",
+        "<div class=\"l\">Line 21</div>",
+        "<div class=\"l\">Line 22</div>",
+        "<div class=\"l\">Line 23</div>",
+        "<div class=\"l\">Line 24</div>",
+        "<div class=\"l\">Line 25</div>",
+        "<div class=\"l\">Line 26</div>",
+        "<div class=\"l\">Line 27</div>",
+        "<div class=\"l\">Line 28</div>",
+        "<div class=\"l\">Line 29</div>",
+        "<div class=\"l\">Line 30</div>",
+        "<div class=\"l\">Line 31</div>",
+        "<div class=\"l\">Line 32</div>",
+        "<div class=\"l\">Line 33</div>",
+        "<div class=\"l\">Line 34</div>",
+        "<div class=\"l\">Line 35</div>",
+        "<div class=\"l\">Line 36</div>",
+        "<div class=\"l\">Line 37</div>",
+        "<div class=\"l\">Line 38</div>",
+        "<div class=\"l\">Line 39</div>",
+        "<div class=\"l\">Line 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        ".ta { width: 300px; height: 200px; overflow: auto; background: #ff0000; font-family: \"Azul Mock Mono\"; font-size: 10px; }",
+        ".l { height: 10px; width: 280px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#ta",
+      "property": "background-color",
+      "value": "hsl(1e30deg, 1e10%, -50%)",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

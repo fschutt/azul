@@ -1,0 +1,104 @@
+{
+  "_source_hash": "2d25b156456a6907",
+  "_source": "[input/over-invalidation] mount a tab strip with three switchable panels and deliver a swipe gesture to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "swipe_no_overinvalidate_tab_strip_2d25b156",
+  "description": "Deliver a swipe to a tab strip with three panels, assert no paint damage, identical pixels, at most one event pass, zero DOM regens and zero layout passes; then recolour a tab via set_node_css_override as a positive control that produces damage and changes pixels. [known failure 2026-12-03, E?: unsupported_callback_change: e2e runner: CallbackChange::InjectNativeGesture is not supported by the headless runner (no platform gesture source) — this scenario cannot b]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"tab\" id=\"tab1\">One</div>",
+        "    <div class=\"tab\" id=\"tab2\">Two</div>",
+        "    <div class=\"tab\" id=\"tab3\">Three</div>",
+        "  </div>",
+        "  <div id=\"panels\">",
+        "    <div class=\"panel\" id=\"p1\">Panel one</div>",
+        "    <div class=\"panel hidden\" id=\"p2\">Panel two</div>",
+        "    <div class=\"panel hidden\" id=\"p3\">Panel three</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; }",
+        "#strip { display: flex; flex-direction: row; width: 400px; height: 40px; background: #dddddd; }",
+        ".tab { width: 100px; height: 40px; background: #3366cc; color: white; font-size: 14px; }",
+        "#panels { width: 400px; height: 200px; background: #eeeeee; }",
+        ".panel { width: 400px; height: 200px; background: #99cc99; font-size: 14px; }",
+        ".hidden { display: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "swipe",
+      "dir": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tab1",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

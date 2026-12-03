@@ -1,0 +1,101 @@
+{
+  "_source_hash": "5f5d45c9e0dc93d4",
+  "_source": "[input/bounded] mount a table with 20 rows and 5 columns and deliver a diagonal wheel scroll to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "wheel_diagonal_bounded_work_table_20x5_5f5d45c9",
+  "description": "Mount a 20-row, 5-column table in a scroll container and deliver a diagonal wheel scroll; assert exactly one event pass, zero DOM regenerations, at least one layout pass, and the recursion depth cap never tripped. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW layout passes (the counter `max_relayouts` cannot see — a callback-API mutation relayouts without ever running an event ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div id=\"table\">",
+        "    <div class=\"row\"><div class=\"cell\">r0c0</div><div class=\"cell\">r0c1</div><div class=\"cell\">r0c2</div><div class=\"cell\">r0c3</div><div class=\"cell\">r0c4</div></div>",
+        "    <div class=\"row\"><div class=\"cell\">r1c0</div><div class=\"cell\">r1c1</div><div class=\"cell\">r1c2</div><div class=\"cell\">r1c3</div><div class=\"cell\">r1c4</div></div>",
+        "    <div class=\"row\"><div class=\"cell\">r2c0</div><div class=\"cell\">r2c1</div><div class=\"cell\">r2c2</div><div class=\"cell\">r2c3</div><div class=\"cell\">r2c4</div></div>",
+        "    <div class=\"row\"><div class=\"cell\">r3c0</div><div class=\"cell\">r3c1</div><div class=\"cell\">r3c2</div><div class=\"cell\">r3c3</div><div class=\"cell\">r3c4</div></div>",
+        "    <div class=\"row\"><div class=\"cell\">r4c0</div><div class=\"cell\">r4c1</div><div class=\"cell\">r4c2</div><div class=\"cell\">r4c3</div><div class=\"cell\">r4c4</div></div>",
+        "    <div class=\"row\"><div class=\"cell\">r5c0</div><div class=\"cell\">r5c1</div><div class=\"cell\">r5c2</div><div class=\"cell\">r5c3</div><div class=\"cell\">r5c4</div></div>",
+        "    <div class=\"row\"><div class=\"cell\">r6c0</div><div class=\"cell\">r6c1</div><div class=\"cell\">r6c2</div><div class=\"cell\">r6c3</div><div class=\"cell\">r6c4</div></div>",
+        "    <div class=\"row\"><div class=\"cell\">r7c0</div><div class=\"cell\">r7c1</div><div class=\"cell\">r7c2</div><div class=\"cell\">r7c3</div><div class=\"cell\">r7c4</div></div>",
+        "    <div class=\"row\"><div class=\"cell\">r8c0</div><div class=\"cell\">r8c1</div><div class=\"cell\">r8c2</div><div class=\"cell\">r8c3</div><div class=\"cell\">r8c4</div></div>",
+        "    <div class=\"row\"><div class=\"cell\">r9c0</div><div class=\"cell\">r9c1</div><div class=\"cell\">r9c2</div><div class=\"cell\">r9c3</div><div class=\"cell\">r9c4</div></div>",
+        "    <div class=\"row\"><div class=\"cell\">r10c0</div><div class=\"cell\">r10c1</div><div class=\"cell\">r10c2</div><div class=\"cell\">r10c3</div><div class=\"cell\">r10c4</div></div>",
+        "    <div class=\"row\"><div class=\"cell\">r11c0</div><div class=\"cell\">r11c1</div><div class=\"cell\">r11c2</div><div class=\"cell\">r11c3</div><div class=\"cell\">r11c4</div></div>",
+        "    <div class=\"row\"><div class=\"cell\">r12c0</div><div class=\"cell\">r12c1</div><div class=\"cell\">r12c2</div><div class=\"cell\">r12c3</div><div class=\"cell\">r12c4</div></div>",
+        "    <div class=\"row\"><div class=\"cell\">r13c0</div><div class=\"cell\">r13c1</div><div class=\"cell\">r13c2</div><div class=\"cell\">r13c3</div><div class=\"cell\">r13c4</div></div>",
+        "    <div class=\"row\"><div class=\"cell\">r14c0</div><div class=\"cell\">r14c1</div><div class=\"cell\">r14c2</div><div class=\"cell\">r14c3</div><div class=\"cell\">r14c4</div></div>",
+        "    <div class=\"row\"><div class=\"cell\">r15c0</div><div class=\"cell\">r15c1</div><div class=\"cell\">r15c2</div><div class=\"cell\">r15c3</div><div class=\"cell\">r15c4</div></div>",
+        "    <div class=\"row\"><div class=\"cell\">r16c0</div><div class=\"cell\">r16c1</div><div class=\"cell\">r16c2</div><div class=\"cell\">r16c3</div><div class=\"cell\">r16c4</div></div>",
+        "    <div class=\"row\"><div class=\"cell\">r17c0</div><div class=\"cell\">r17c1</div><div class=\"cell\">r17c2</div><div class=\"cell\">r17c3</div><div class=\"cell\">r17c4</div></div>",
+        "    <div class=\"row\"><div class=\"cell\">r18c0</div><div class=\"cell\">r18c1</div><div class=\"cell\">r18c2</div><div class=\"cell\">r18c3</div><div class=\"cell\">r18c4</div></div>",
+        "    <div class=\"row\"><div class=\"cell\">r19c0</div><div class=\"cell\">r19c1</div><div class=\"cell\">r19c2</div><div class=\"cell\">r19c3</div><div class=\"cell\">r19c4</div></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#scroller { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#table { width: 800px; }",
+        ".row { display: flex; flex-direction: row; height: 40px; }",
+        ".cell { width: 160px; height: 40px; flex-shrink: 0; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wheel",
+      "x": 200,
+      "y": 150,
+      "delta_x": -60,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 1,
+      "exact_dom_regens": 0,
+      "min_layout_passes": 1
+    }
+  ],
+  "expect": "fail"
+}

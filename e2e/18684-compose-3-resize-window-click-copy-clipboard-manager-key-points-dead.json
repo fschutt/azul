@@ -1,0 +1,130 @@
+{
+  "_source_hash": "340ec5b0fb5fb315",
+  "_source": "[compose/3] in one timeline, resize the window, then click into a text node to give it focus and select the whole paragraph with ctrl+a, then copy the selection to the clipboard, and assert no manager key points at a dead node at any checkpoint",
+  "name": "compose_resize_click_select_all_copy_manager_invariants_paragraph_340ec5b0",
+  "description": "Resize the window, click into a paragraph to focus it, select all with ctrl+a, copy with ctrl+c, and assert no manager key points at a dead node at every checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"para\" contenteditable=\"true\">Hello azul world, this is a paragraph of selectable text.</p>",
+        "  <p id=\"other\">Another paragraph below.</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 380px; padding: 10px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#para { background: #eef; padding: 4px; }",
+        "#other { background: #efe; padding: 4px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "resize",
+      "width": 320,
+      "height": 240
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 320
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "key_down",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#para"
+    }
+  ]
+}

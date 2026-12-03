@@ -1,0 +1,155 @@
+{
+  "_source_hash": "416a114f13334daf",
+  "_source": "[mut/css/paint-only] mount a table with 10000 rows and 5 columns and change its background-color from #ff0000 to #0000ff via set_node_css_override; HOSTILE VALUE: the rows count `20` is replaced by 10000; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "css_override_background_hostile_rows_virtual_table_416a114f",
+  "description": "Mount a 10000-row, 5-column table and change its background-color from #ff0000 to #0000ff via set_node_css_override. The hostile row count may be refused or clamped, never panic, and the window must still work afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "may_refuse": true,
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tbl\"></div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#tbl { width: 300px; height: 200px; overflow: auto; background-color: #ff0000; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#tbl",
+          "rows": 10000,
+          "row_height": 20,
+          "row_html": [
+            "<div class=\"cell\">A{n}</div><div class=\"cell\">B{n}</div><div class=\"cell\">C{n}</div><div class=\"cell\">D{n}</div><div class=\"cell\">E{n}</div>"
+          ],
+          "row_css": [
+            ".e2e-row { display: flex; flex-direction: row; }",
+            ".cell { width: 60px; height: 20px; font-family: \"Azul Mock Mono\"; font-size: 12px; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_css_override",
+      "may_refuse": true,
+      "selector": "#tbl",
+      "property": "background-color",
+      "value": "#0000ff"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

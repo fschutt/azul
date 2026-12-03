@@ -1,0 +1,135 @@
+{
+  "_source_hash": "c421ce30b75084dc",
+  "_source": "[fuzz/branch-delete] take this manager/webview scenario: «exercise the webview manager by navigating a webview node with webview_navigate and simulate_webview_load_finished, then assert it remaps its key when a preceding sibling is deleted». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "webview_navigate_survives_double_sibling_delete_flex_row_c421ce30",
+  "description": "Navigate a webview and finish its load, delete the preceding sibling twice (the second being the scenario's own delete), then check the node is gone, the outer box still has a sane rect, the window settles and the manager invariants hold. [known failure 2026-12-03, E?: assert_node_count: assert_node_count: selector '#sib' count mismatch: expected 0, got 1]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "  <div id=\"sib\"></div>",
+        "  <webview id=\"wv\" src=\"about:blank\"></webview>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#sib { width: 80px; height: 60px; background: blue; }",
+        "#wv { width: 200px; height: 150px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "webview_navigate",
+      "node": "#wv",
+      "url": "about:blank#next"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "simulate_webview_load_finished"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#sib",
+      "may_refuse": true
+    },
+    {
+      "op": "delete_node",
+      "selector": "#sib",
+      "may_refuse": true
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#sib",
+      "expected": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#outer"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ],
+  "expect": "fail"
+}

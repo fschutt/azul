@@ -1,0 +1,63 @@
+{
+  "_source_hash": "f040f8a86575ac6b",
+  "_source": "[op/smoke] drive the get_dom_tree debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "get_dom_tree_accepted_nested_flex_row_f040f8a8",
+  "description": "Drive the get_dom_tree debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive. [known failure 2026-12-03, E?: assert_response: assert_response: response does not contain the expected substring: expected root, got {\"type\":\"dom_tree\",\"value\":{\"dom_id\":0,\"node_count\":14,\"dpi\":96,\"hi]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"><span id=\"label\">Hello</span></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <div class=\"box\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_dom_tree"
+    },
+    {
+      "op": "assert_response",
+      "type": "dom_tree"
+    },
+    {
+      "op": "assert_response",
+      "contains": "root"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 3
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#label"
+    }
+  ],
+  "expect": "fail"
+}

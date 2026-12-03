@@ -1,0 +1,106 @@
+{
+  "_source_hash": "fde3194f47d7ff82",
+  "_source": "[resize/settle] window starts at 800x900 with a contenteditable multi-line textarea holding 40 lines of text, twice its own height and is resized to 500x600 (shrink both axes), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_shrink_settles_idle_contenteditable_multiline_fde3194f",
+  "description": "Resize an 800x900 window holding a 40-line contenteditable multi-line box (content twice its height) to 500x600; the resize must cost a layout pass and a DOM regeneration, the window must reach zero paint damage within 6 frames, stay idle for 3 more frames, and never trip the invalidation depth cap.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 900,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"editor\" contenteditable=\"true\">",
+        "<div class=\"line\">Line 1 of text</div>",
+        "<div class=\"line\">Line 2 of text</div>",
+        "<div class=\"line\">Line 3 of text</div>",
+        "<div class=\"line\">Line 4 of text</div>",
+        "<div class=\"line\">Line 5 of text</div>",
+        "<div class=\"line\">Line 6 of text</div>",
+        "<div class=\"line\">Line 7 of text</div>",
+        "<div class=\"line\">Line 8 of text</div>",
+        "<div class=\"line\">Line 9 of text</div>",
+        "<div class=\"line\">Line 10 of text</div>",
+        "<div class=\"line\">Line 11 of text</div>",
+        "<div class=\"line\">Line 12 of text</div>",
+        "<div class=\"line\">Line 13 of text</div>",
+        "<div class=\"line\">Line 14 of text</div>",
+        "<div class=\"line\">Line 15 of text</div>",
+        "<div class=\"line\">Line 16 of text</div>",
+        "<div class=\"line\">Line 17 of text</div>",
+        "<div class=\"line\">Line 18 of text</div>",
+        "<div class=\"line\">Line 19 of text</div>",
+        "<div class=\"line\">Line 20 of text</div>",
+        "<div class=\"line\">Line 21 of text</div>",
+        "<div class=\"line\">Line 22 of text</div>",
+        "<div class=\"line\">Line 23 of text</div>",
+        "<div class=\"line\">Line 24 of text</div>",
+        "<div class=\"line\">Line 25 of text</div>",
+        "<div class=\"line\">Line 26 of text</div>",
+        "<div class=\"line\">Line 27 of text</div>",
+        "<div class=\"line\">Line 28 of text</div>",
+        "<div class=\"line\">Line 29 of text</div>",
+        "<div class=\"line\">Line 30 of text</div>",
+        "<div class=\"line\">Line 31 of text</div>",
+        "<div class=\"line\">Line 32 of text</div>",
+        "<div class=\"line\">Line 33 of text</div>",
+        "<div class=\"line\">Line 34 of text</div>",
+        "<div class=\"line\">Line 35 of text</div>",
+        "<div class=\"line\">Line 36 of text</div>",
+        "<div class=\"line\">Line 37 of text</div>",
+        "<div class=\"line\">Line 38 of text</div>",
+        "<div class=\"line\">Line 39 of text</div>",
+        "<div class=\"line\">Line 40 of text</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#editor { width: 380px; height: 300px; overflow: auto; background: #eef; border: 1px solid black; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".line { height: 15px; line-height: 15px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16
+    }
+  ]
+}

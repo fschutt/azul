@@ -2,7 +2,7 @@
   "_source_hash": "2504bdf367ac062e",
   "_source": "[manager/gesture] exercise the gesture manager by starting a drag with mouse_down + mouse_move, then assert it does not force a full redraw when only it changed",
   "name": "gesture_drag_no_full_redraw_static_box_2504bdf3",
-  "description": "Start a drag with mouse_down + mouse_move on a static box and assert the gesture manager's change does not force a full redraw. [known failure 2026-12-03: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected drag_active, got missing [drag_active]; observed [damage_full@4,]",
+  "description": "Start a drag with mouse_down + mouse_move on a static box and assert the gesture manager's change does not force a full redraw. [known failure 2026-12-03, E?: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected drag_active, got missing [drag_active]; observed [damage_full@4, hover_act]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

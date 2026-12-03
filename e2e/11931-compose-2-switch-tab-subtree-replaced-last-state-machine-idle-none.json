@@ -1,0 +1,126 @@
+{
+  "_source_hash": "bab29ed902a1e648",
+  "_source": "[compose/2] in one timeline, click into a text node to give it focus and select the whole paragraph with ctrl+a, then switch a tab so a whole subtree is replaced, and assert after the last step every state machine is idle and the window reaches FrameDamage::None",
+  "name": "compose_focus_selectall_tab_switch_idle_text_tabs_bab29ed9",
+  "description": "Click into a contenteditable paragraph to focus it, select all with the primary modifier plus a, then replace a whole tab subtree and assert every state machine is idle and the last frame has no damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab1\">One</div>",
+        "    <div class=\"tab\" id=\"tab2\">Two</div>",
+        "  </div>",
+        "  <div id=\"content\">",
+        "    <p id=\"para\" contenteditable=\"true\">Hello brave new world</p>",
+        "    <div id=\"panel1\">tab one panel</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; }",
+        ".tab { width: 80px; height: 30px; background: #cccccc; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#para { width: 300px; height: 40px; background: #eeeeff; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#panel1 { width: 200px; height: 60px; background: #ffdddd; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "click",
+      "selector": "#tab2"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab1\">One</div>",
+        "    <div class=\"tab active\" id=\"tab2\">Two</div>",
+        "  </div>",
+        "  <div id=\"content\">",
+        "    <div id=\"panel2\">",
+        "      <div class=\"item\" id=\"item1\">second tab item</div>",
+        "      <div class=\"item\" id=\"item2\">another item</div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; }",
+        ".tab { width: 80px; height: 30px; background: #cccccc; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".active { background: #8888ff; }",
+        "#panel2 { width: 250px; height: 120px; background: #ddffdd; }",
+        ".item { width: 200px; height: 30px; background: #ffffaa; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

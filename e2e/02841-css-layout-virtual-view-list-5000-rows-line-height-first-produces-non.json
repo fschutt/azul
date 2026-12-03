@@ -2,7 +2,7 @@
   "_source_hash": "b5cdb5c85ec12d5f",
   "_source": "[css/layout] mount a virtual-view list with 5000 virtual rows and change its line-height from 1.0 to 2.0 via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
   "name": "line_height_override_damages_then_settles_virtual_view_5000_b5cdb5c8",
-  "description": "Mount a virtual-view list of 5000 rows, override its line-height from 1.0 to 2.0 with set_node_css_override, assert the change produces non-empty damage and pixel changes first, then that the window settles to zero damage. [known failure 2026-12-03: assert_changed: assert_changed: damage was reported but NO pixel changed (the engine repainted to the same value — the stale-content signature): expected diff_c]",
+  "description": "Mount a virtual-view list of 5000 rows, override its line-height from 1.0 to 2.0 with set_node_css_override, assert the change produces non-empty damage and pixel changes first, then that the window settles to zero damage. [known failure 2026-12-03, E?: assert_changed: assert_changed: damage was reported but NO pixel changed (the engine repainted to the same value — the stale-content signature): expected diff_count > 0, ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

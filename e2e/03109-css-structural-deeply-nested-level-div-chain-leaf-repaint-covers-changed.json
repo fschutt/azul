@@ -1,0 +1,113 @@
+{
+  "_source_hash": "58072b891e648499",
+  "_source": "[css/structural] mount a deeply nested 12-level div chain with one leaf and change its display from block to none via set_node_css_override, assert the repaint covers every changed pixel, is declared structural if it goes Full, and the window settles afterwards",
+  "name": "display_none_nested_chain_damage_sound_settles_58072b89",
+  "description": "Mount a 12-level nested div chain with one painted leaf, set the leaf's display from block to none via set_node_css_override, assert the repaint covers every changed pixel (a structural change may go Full) and the window settles to idle afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"l1\" class=\"lv\">",
+        "<div id=\"l2\" class=\"lv\">",
+        "<div id=\"l3\" class=\"lv\">",
+        "<div id=\"l4\" class=\"lv\">",
+        "<div id=\"l5\" class=\"lv\">",
+        "<div id=\"l6\" class=\"lv\">",
+        "<div id=\"l7\" class=\"lv\">",
+        "<div id=\"l8\" class=\"lv\">",
+        "<div id=\"l9\" class=\"lv\">",
+        "<div id=\"l10\" class=\"lv\">",
+        "<div id=\"l11\" class=\"lv\">",
+        "<div id=\"l12\" class=\"lv\">",
+        "<div id=\"leaf\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        ".lv { display: block; padding: 4px; background: #dddddd; }",
+        "#leaf { display: block; width: 100px; height: 80px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#leaf"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#leaf",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

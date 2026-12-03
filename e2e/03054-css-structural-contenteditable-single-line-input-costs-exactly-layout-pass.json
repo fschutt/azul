@@ -1,0 +1,64 @@
+{
+  "_source_hash": "0e18a600e00e9444",
+  "_source": "[css/structural] mount a contenteditable single-line input and change its display from block to none via set_node_css_override, assert the change costs exactly one layout pass and ZERO DOM regenerations — a CSS override re-lays-out, it does not re-run the layout callback",
+  "name": "css_override_display_none_costs_one_layout_pass_contenteditable_input_0e18a600",
+  "description": "Mount a contenteditable single-line input, change its display from block to none via set_node_css_override, and assert exactly one layout pass and zero DOM regenerations.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"input\" contenteditable=\"true\" class=\"field\">hello</div>",
+        "  <div id=\"after\" class=\"below\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".field { display: block; width: 200px; height: 30px; background: red; font-family: \"Azul Mock Mono\"; font-size: 14px; white-space: nowrap; overflow: hidden; }",
+        ".below { width: 200px; height: 30px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#input"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#input",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0
+    }
+  ]
+}

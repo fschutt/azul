@@ -1,0 +1,77 @@
+{
+  "_source_hash": "eb86f11d1ec2c48b",
+  "_source": "[css/structural] mount two z-index stacked translucent boxes and change its overflow from visible to hidden via set_node_css_override, assert the repaint covers every changed pixel, is declared structural if it goes Full, and the window settles afterwards",
+  "name": "overflow_hidden_repaint_covers_changes_zindex_translucent_eb86f11d",
+  "description": "Mount two z-index stacked translucent boxes inside a container, change the container's overflow from visible to hidden via set_node_css_override, assert the repaint covers every changed pixel (a Full repaint is acceptable if structural) and the window settles afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\">",
+        "    <div id=\"a\"></div>",
+        "    <div id=\"b\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; position: relative; }",
+        "#box { position: relative; width: 200px; height: 100px; background: red; overflow: visible; }",
+        "#a { position: absolute; left: 0px; top: 0px; width: 100px; height: 200px; z-index: 1; background: rgba(0,0,255,0.5); }",
+        "#b { position: absolute; left: 50px; top: 20px; width: 250px; height: 150px; z-index: 2; background: rgba(0,255,0,0.5); }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

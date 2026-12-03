@@ -2,7 +2,7 @@
   "_source_hash": "03b690fe29068fa5",
   "_source": "[manager/selection] exercise the selection manager by selecting a run of text, then assert it does not latch a permanently-dirty flag",
   "name": "selection_run_no_latched_dirty_text_block_03b690fe",
-  "description": "Select a run of text with a mouse drag, then assert the selection manager does not latch a permanently-dirty flag: all state machines settle to idle with no damage. [known failure 2026-12-03: assert_only_managers_changed: assert_only_managers_changed: manager 'selection' is NOT recorded by snapshot_managers and will not be silently passed — there is ]",
+  "description": "Select a run of text with a mouse drag, then assert the selection manager does not latch a permanently-dirty flag: all state machines settle to idle with no damage. [known failure 2026-12-03, E?: assert_only_managers_changed: assert_only_managers_changed: manager 'selection' is NOT recorded by snapshot_managers and will not be silently passed — there is no Selecti]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

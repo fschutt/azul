@@ -1,0 +1,104 @@
+{
+  "_source_hash": "eff0e75b7233b658",
+  "_source": "[input/over-invalidation] mount a tree view with expandable nodes and deliver a key_down of the F12 key followed by the matching key_up to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "key_f12_no_invalidation_tree_view_eff0e75b",
+  "description": "Mount a tree view with expandable nodes, deliver F12 key_down and key_up, assert no paint damage, identical pixels, at most one event pass, zero DOM regens and zero layout passes; then recolour a node via set_node_css_override as a positive control that does produce damage and changes pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node\" id=\"n1\"><span class=\"label\">Root</span>",
+        "    <div class=\"node child\" id=\"n2\"><span class=\"label\">Child A</span></div>",
+        "    <div class=\"node child\" id=\"n3\"><span class=\"label\">Child B</span>",
+        "      <div class=\"node grand\" id=\"n4\"><span class=\"label\">Grandchild</span></div>",
+        "    </div>",
+        "  </div>",
+        "  <div class=\"node\" id=\"n5\"><span class=\"label\">Second root</span></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#tree { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".node { background: #dddddd; padding: 4px; margin: 2px; color: black; }",
+        ".child { margin-left: 16px; background: #bbddbb; }",
+        ".grand { margin-left: 32px; background: #bbbbdd; }",
+        ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "key_down",
+      "key": "F12"
+    },
+    {
+      "op": "key_up",
+      "key": "F12"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "max_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#n5",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "_source_hash": "60bfb6094b6b31de",
+  "_source": "[css/structural] mount a deeply nested 12-level div chain with one leaf and change its display from block to none via set_node_css_override, assert the change costs exactly one layout pass and ZERO DOM regenerations — a CSS override re-lays-out, it does not re-run the layout callback",
+  "name": "display_none_override_one_layout_pass_nested_chain_60bfb609",
+  "description": "Mount a 12-level nested div chain with one leaf, change the leaf's display from block to none via set_node_css_override, and assert it costs exactly one layout pass and zero DOM regenerations.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"l1\" class=\"n\">",
+        "<div id=\"l2\" class=\"n\">",
+        "<div id=\"l3\" class=\"n\">",
+        "<div id=\"l4\" class=\"n\">",
+        "<div id=\"l5\" class=\"n\">",
+        "<div id=\"l6\" class=\"n\">",
+        "<div id=\"l7\" class=\"n\">",
+        "<div id=\"l8\" class=\"n\">",
+        "<div id=\"l9\" class=\"n\">",
+        "<div id=\"l10\" class=\"n\">",
+        "<div id=\"l11\" class=\"n\">",
+        "<div id=\"l12\" class=\"n\">",
+        "<div id=\"leaf\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        ".n { display: block; padding: 2px; background: white; }",
+        "#l1 { width: 400px; height: 300px; background: white; }",
+        "#leaf { display: block; width: 100px; height: 50px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#leaf"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#leaf",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0
+    }
+  ]
+}

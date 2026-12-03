@@ -1,0 +1,110 @@
+{
+  "_source_hash": "5843bac78aec2c29",
+  "_source": "[compose/3] in one timeline, resize the window, then wheel-scroll the container hard enough that momentum keeps it moving, then let the scroll animation run to a stop, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "resize_then_wheel_momentum_patch_only_scroll_container_5843bac7",
+  "description": "Resize the window, wheel-scroll the container with momentum, let the scroll animation run to a stop, and assert every repaint along the way was an incremental patch and never a full redraw. [known failure 2026-12-03, E?: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected scroll_started -> scroll_animating, got missing [scroll_animating]; observ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div class=\"row r1\"></div>",
+        "  <div class=\"row r2\"></div>",
+        "  <div class=\"row r3\"></div>",
+        "  <div class=\"row r1\"></div>",
+        "  <div class=\"row r2\"></div>",
+        "  <div class=\"row r3\"></div>",
+        "  <div class=\"row r1\"></div>",
+        "  <div class=\"row r2\"></div>",
+        "  <div class=\"row r3\"></div>",
+        "  <div class=\"row r1\"></div>",
+        "  <div class=\"row r2\"></div>",
+        "  <div class=\"row r3\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#scroller { width: 200px; height: 150px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 180px; height: 100px; flex-shrink: 0; }",
+        ".r1 { background: red; }",
+        ".r2 { background: green; }",
+        ".r3 { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 400
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 75,
+      "delta_x": 0,
+      "delta_y": -600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50,
+      "repeat": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "scroll_started",
+        "scroll_animating"
+      ]
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ],
+  "expect": "fail"
+}

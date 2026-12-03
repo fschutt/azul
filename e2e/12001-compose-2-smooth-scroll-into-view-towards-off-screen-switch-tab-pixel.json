@@ -1,0 +1,164 @@
+{
+  "_source_hash": "62d2ef0227dd997c",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then switch a tab so a whole subtree is replaced, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "smooth_scroll_into_view_then_tab_switch_damage_pixel_identical_scroller_tabs_62d2ef02",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then switch a tab so a whole subtree is replaced, and assert at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"scroller\">",
+        "    <div class=\"item c1\"></div>",
+        "    <div class=\"item c2\"></div>",
+        "    <div class=\"item c1\"></div>",
+        "    <div class=\"item c2\"></div>",
+        "    <div class=\"item c1\"></div>",
+        "    <div class=\"item c2\"></div>",
+        "    <div class=\"item c1\"></div>",
+        "    <div class=\"item c2\"></div>",
+        "    <div class=\"item c1\"></div>",
+        "    <div class=\"item c2\"></div>",
+        "    <div class=\"item c1\"></div>",
+        "    <div class=\"item c2\"></div>",
+        "    <div id=\"far\" class=\"item far\"></div>",
+        "  </div>",
+        "  <div id=\"tabs\">",
+        "    <div id=\"panelA\" class=\"panel\">",
+        "      <div class=\"cell a1\"></div>",
+        "      <div class=\"cell a2\"></div>",
+        "      <div class=\"cell a1\"></div>",
+        "    </div>",
+        "    <div id=\"panelB\" class=\"panel hidden\">",
+        "      <div class=\"cell b1\"></div>",
+        "      <div class=\"cell b2\"></div>",
+        "      <div class=\"cell b1\"></div>",
+        "      <div class=\"cell b2\"></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 200px; height: 300px; overflow: auto; background: #eeeeee; }",
+        ".item { width: 180px; height: 100px; flex-shrink: 0; }",
+        ".c1 { background: blue; }",
+        ".c2 { background: purple; }",
+        ".far { background: red; }",
+        "#tabs { width: 200px; height: 300px; background: white; }",
+        ".panel { width: 160px; height: 300px; }",
+        "#panelA { background: green; }",
+        "#panelB { background: orange; }",
+        ".hidden { display: none; }",
+        ".cell { width: 100px; height: 50px; margin: 10px; }",
+        ".a1 { background: darkgreen; }",
+        ".a2 { background: lime; }",
+        ".b1 { background: brown; }",
+        ".b2 { background: yellow; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#far",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelA",
+      "classes": [
+        "panel",
+        "hidden"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelB",
+      "classes": [
+        "panel"
+      ]
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s1",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s2",
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s0"
+    }
+  ]
+}

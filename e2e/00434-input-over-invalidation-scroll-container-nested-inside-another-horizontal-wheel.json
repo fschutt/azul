@@ -1,0 +1,176 @@
+{
+  "_source_hash": "317ef30d26328174",
+  "_source": "[input/over-invalidation] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and deliver a horizontal wheel scroll to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "horizontal_wheel_no_overinvalidate_nested_scrollers_317ef30d",
+  "description": "Deliver a horizontal wheel to a 40-row scroll container nested in another 40-row scroll container (nothing can scroll horizontally), assert no damage, identical pixels and no layout or DOM regeneration, then recolour the inner container as a positive control.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"ri\">In 1</div>",
+        "<div class=\"ri\">In 2</div>",
+        "<div class=\"ri\">In 3</div>",
+        "<div class=\"ri\">In 4</div>",
+        "<div class=\"ri\">In 5</div>",
+        "<div class=\"ri\">In 6</div>",
+        "<div class=\"ri\">In 7</div>",
+        "<div class=\"ri\">In 8</div>",
+        "<div class=\"ri\">In 9</div>",
+        "<div class=\"ri\">In 10</div>",
+        "<div class=\"ri\">In 11</div>",
+        "<div class=\"ri\">In 12</div>",
+        "<div class=\"ri\">In 13</div>",
+        "<div class=\"ri\">In 14</div>",
+        "<div class=\"ri\">In 15</div>",
+        "<div class=\"ri\">In 16</div>",
+        "<div class=\"ri\">In 17</div>",
+        "<div class=\"ri\">In 18</div>",
+        "<div class=\"ri\">In 19</div>",
+        "<div class=\"ri\">In 20</div>",
+        "<div class=\"ri\">In 21</div>",
+        "<div class=\"ri\">In 22</div>",
+        "<div class=\"ri\">In 23</div>",
+        "<div class=\"ri\">In 24</div>",
+        "<div class=\"ri\">In 25</div>",
+        "<div class=\"ri\">In 26</div>",
+        "<div class=\"ri\">In 27</div>",
+        "<div class=\"ri\">In 28</div>",
+        "<div class=\"ri\">In 29</div>",
+        "<div class=\"ri\">In 30</div>",
+        "<div class=\"ri\">In 31</div>",
+        "<div class=\"ri\">In 32</div>",
+        "<div class=\"ri\">In 33</div>",
+        "<div class=\"ri\">In 34</div>",
+        "<div class=\"ri\">In 35</div>",
+        "<div class=\"ri\">In 36</div>",
+        "<div class=\"ri\">In 37</div>",
+        "<div class=\"ri\">In 38</div>",
+        "<div class=\"ri\">In 39</div>",
+        "<div class=\"ri\">In 40</div>",
+        "</div>",
+        "<div class=\"ro\">Out 1</div>",
+        "<div class=\"ro\">Out 2</div>",
+        "<div class=\"ro\">Out 3</div>",
+        "<div class=\"ro\">Out 4</div>",
+        "<div class=\"ro\">Out 5</div>",
+        "<div class=\"ro\">Out 6</div>",
+        "<div class=\"ro\">Out 7</div>",
+        "<div class=\"ro\">Out 8</div>",
+        "<div class=\"ro\">Out 9</div>",
+        "<div class=\"ro\">Out 10</div>",
+        "<div class=\"ro\">Out 11</div>",
+        "<div class=\"ro\">Out 12</div>",
+        "<div class=\"ro\">Out 13</div>",
+        "<div class=\"ro\">Out 14</div>",
+        "<div class=\"ro\">Out 15</div>",
+        "<div class=\"ro\">Out 16</div>",
+        "<div class=\"ro\">Out 17</div>",
+        "<div class=\"ro\">Out 18</div>",
+        "<div class=\"ro\">Out 19</div>",
+        "<div class=\"ro\">Out 20</div>",
+        "<div class=\"ro\">Out 21</div>",
+        "<div class=\"ro\">Out 22</div>",
+        "<div class=\"ro\">Out 23</div>",
+        "<div class=\"ro\">Out 24</div>",
+        "<div class=\"ro\">Out 25</div>",
+        "<div class=\"ro\">Out 26</div>",
+        "<div class=\"ro\">Out 27</div>",
+        "<div class=\"ro\">Out 28</div>",
+        "<div class=\"ro\">Out 29</div>",
+        "<div class=\"ro\">Out 30</div>",
+        "<div class=\"ro\">Out 31</div>",
+        "<div class=\"ro\">Out 32</div>",
+        "<div class=\"ro\">Out 33</div>",
+        "<div class=\"ro\">Out 34</div>",
+        "<div class=\"ro\">Out 35</div>",
+        "<div class=\"ro\">Out 36</div>",
+        "<div class=\"ro\">Out 37</div>",
+        "<div class=\"ro\">Out 38</div>",
+        "<div class=\"ro\">Out 39</div>",
+        "<div class=\"ro\">Out 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#inner { width: 200px; height: 120px; overflow: auto; background: blue; }",
+        ".ri { height: 20px; font-size: 14px; font-family: \"Azul Mock Mono\"; color: black; }",
+        ".ro { height: 20px; font-size: 14px; font-family: \"Azul Mock Mono\"; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 60,
+      "delta_x": -120,
+      "delta_y": 0
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "max_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

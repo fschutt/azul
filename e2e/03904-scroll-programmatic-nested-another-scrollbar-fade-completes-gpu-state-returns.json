@@ -2,7 +2,7 @@
   "_source_hash": "51f360c46c382852",
   "_source": "[scroll/programmatic] perform a programmatic scroll_node_to on a scroll container nested inside another scroll container, assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops generating frames",
   "name": "scroll_node_to_nested_fade_completes_idle_nested_scrollers_51f360c4",
-  "description": "Programmatically scroll_node_to a scroll container nested in another scroll container, then assert the scrollbar fade completes, scrollbar_fade_active returns to false and the window stops generating frames. [known failure 2026-12-03: assert_state_machines_idle: assert_state_machines_idle: NO FRAME was rendered since the last reset — every state machine is vacuously settled when nothing ever ]",
+  "description": "Programmatically scroll_node_to a scroll container nested in another scroll container, then assert the scrollbar fade completes, scrollbar_fade_active returns to false and the window stops generating frames. [known failure 2026-12-03, E?: assert_state_machines_idle: assert_state_machines_idle: NO FRAME was rendered since the last reset — every state machine is vacuously settled when nothing ever drove one.]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

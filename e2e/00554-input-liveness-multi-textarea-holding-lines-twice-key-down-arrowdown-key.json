@@ -1,0 +1,113 @@
+{
+  "_source_hash": "6131bc2dbe978f39",
+  "_source": "[input/liveness] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a key_down of the ArrowDown key to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "key_arrow_down_repaints_patch_contenteditable_40_lines_6131bc2d",
+  "description": "Mount a contenteditable multi-line editor with 40 lines (content twice its height), focus it, deliver ArrowDown, and assert non-empty damage, changed pixels, and a rects patch that is not a full-window repaint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"editor\" contenteditable=\"true\">",
+        "<div class=\"line\">Line 01 text</div>",
+        "<div class=\"line\">Line 02 text</div>",
+        "<div class=\"line\">Line 03 text</div>",
+        "<div class=\"line\">Line 04 text</div>",
+        "<div class=\"line\">Line 05 text</div>",
+        "<div class=\"line\">Line 06 text</div>",
+        "<div class=\"line\">Line 07 text</div>",
+        "<div class=\"line\">Line 08 text</div>",
+        "<div class=\"line\">Line 09 text</div>",
+        "<div class=\"line\">Line 10 text</div>",
+        "<div class=\"line\">Line 11 text</div>",
+        "<div class=\"line\">Line 12 text</div>",
+        "<div class=\"line\">Line 13 text</div>",
+        "<div class=\"line\">Line 14 text</div>",
+        "<div class=\"line\">Line 15 text</div>",
+        "<div class=\"line\">Line 16 text</div>",
+        "<div class=\"line\">Line 17 text</div>",
+        "<div class=\"line\">Line 18 text</div>",
+        "<div class=\"line\">Line 19 text</div>",
+        "<div class=\"line\">Line 20 text</div>",
+        "<div class=\"line\">Line 21 text</div>",
+        "<div class=\"line\">Line 22 text</div>",
+        "<div class=\"line\">Line 23 text</div>",
+        "<div class=\"line\">Line 24 text</div>",
+        "<div class=\"line\">Line 25 text</div>",
+        "<div class=\"line\">Line 26 text</div>",
+        "<div class=\"line\">Line 27 text</div>",
+        "<div class=\"line\">Line 28 text</div>",
+        "<div class=\"line\">Line 29 text</div>",
+        "<div class=\"line\">Line 30 text</div>",
+        "<div class=\"line\">Line 31 text</div>",
+        "<div class=\"line\">Line 32 text</div>",
+        "<div class=\"line\">Line 33 text</div>",
+        "<div class=\"line\">Line 34 text</div>",
+        "<div class=\"line\">Line 35 text</div>",
+        "<div class=\"line\">Line 36 text</div>",
+        "<div class=\"line\">Line 37 text</div>",
+        "<div class=\"line\">Line 38 text</div>",
+        "<div class=\"line\">Line 39 text</div>",
+        "<div class=\"line\">Line 40 text</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: #dddddd; }",
+        "#editor { width: 300px; height: 200px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 10px; color: black; }",
+        ".line { height: 10px; line-height: 10px; font-family: \"Azul Mock Mono\"; font-size: 10px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "key_down",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    }
+  ]
+}

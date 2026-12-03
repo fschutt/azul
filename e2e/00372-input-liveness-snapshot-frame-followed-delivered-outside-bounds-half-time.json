@@ -1,0 +1,94 @@
+{
+  "_source_hash": "1921e0b2bca54e1b",
+  "_source": "[input/liveness] mount a form with three focusable fields and a submit button, snapshot the frame, deliver a mouse_down on the node followed by a mouse_up delivered outside the window bounds to it one half at a time — asserting the pixels change after the FIRST half — and assert that after the SECOND half the frame is pixel-identical to the first snapshot again: the style must be both applied and undone, and comparing only the end state to the start state proves neither",
+  "name": "mouse_press_release_outside_restores_pixels_form_button_1921e0b2",
+  "description": "Mount a form with three focusable fields and a submit button, snapshot it, press the mouse on the button (pixels must change), release outside the window and assert the frame is pixel-identical to the first snapshot again. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<form id=\"form\">",
+        "  <input type=\"text\" id=\"f1\" class=\"field\" />",
+        "  <input type=\"text\" id=\"f2\" class=\"field\" />",
+        "  <input type=\"text\" id=\"f3\" class=\"field\" />",
+        "  <button type=\"submit\" id=\"submit\">Send</button>",
+        "</form>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#form { position: absolute; left: 0px; top: 0px; width: 400px; height: 300px; }",
+        ".field { position: absolute; left: 20px; width: 200px; height: 30px; background: #eeeeee; }",
+        "#f1 { top: 20px; }",
+        "#f2 { top: 60px; }",
+        "#f3 { top: 100px; }",
+        "#submit { position: absolute; left: 20px; top: 140px; width: 120px; height: 40px; background: blue; color: white; }",
+        "#submit:active { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_down",
+      "x": 80,
+      "y": 160,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "mouse_up",
+      "x": 1000,
+      "y": 1000,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "before"
+    }
+  ],
+  "expect": "fail"
+}

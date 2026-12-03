@@ -2,7 +2,7 @@
   "_source_hash": "f190002afaea77d0",
   "_source": "[callback/patch] call CallbackInfo::mark_text_revision_synced from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
   "name": "mark_text_revision_synced_patch_is_incremental_rects_editor_f190002a",
-  "description": "Call CallbackInfo::mark_text_revision_synced from a callback step and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel. [known failure 2026-12-03: assert_damage: assert_damage: wrong paint damage kind: expected rects, got none]",
+  "description": "Call CallbackInfo::mark_text_revision_synced from a callback step and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel. [known failure 2026-12-03, E?: assert_damage: assert_damage: wrong paint damage kind: expected rects, got none]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

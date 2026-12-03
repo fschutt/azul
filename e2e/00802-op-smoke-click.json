@@ -1,0 +1,70 @@
+{
+  "_source_hash": "70dfbd13aeaf4775",
+  "_source": "[op/smoke] drive the click debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "click_accepted_no_panic_button_row_70dfbd13",
+  "description": "Drive the click debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive. [known failure 2026-12-03, E?: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-all in proc]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"btn\" id=\"a\">A</div>",
+        "  <div class=\"btn\" id=\"b\">B</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; background: white; }",
+        ".btn { width: 80px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "click",
+      "selector": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "status",
+      "equals": "ok"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#a"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".btn",
+      "expected": 2
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 4,
+      "max_dom_regens": 3
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,72 @@
+{
+  "_source_hash": "cc57b097e641a1c9",
+  "_source": "[css/layout] mount a form with three focusable fields and a submit button and change its flex-grow from 0 to 1 via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_grow_override_damage_sound_form_row_cc57b097",
+  "description": "Mount a form row with three focusable fields and a submit button, change one field's flex-grow from 0 to 1 via set_node_css_override, and assert it is repainted with damage that covers every changed pixel and leaves no stale region. [known failure 2026-12-03, E?: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"form\">",
+        "  <div class=\"field\" id=\"f1\" tabindex=\"0\"></div>",
+        "  <div class=\"field\" id=\"f2\" tabindex=\"0\"></div>",
+        "  <div class=\"field\" id=\"f3\" tabindex=\"0\"></div>",
+        "  <div id=\"submit\" tabindex=\"0\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#form { display: flex; flex-direction: row; width: 400px; height: 40px; background: #dddddd; }",
+        ".field { width: 60px; height: 40px; flex-grow: 0; background: blue; }",
+        "#f2 { background: green; }",
+        "#f3 { background: purple; }",
+        "#submit { width: 60px; height: 40px; flex-grow: 0; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#f1",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

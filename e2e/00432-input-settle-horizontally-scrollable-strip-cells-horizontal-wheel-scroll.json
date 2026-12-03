@@ -1,0 +1,120 @@
+{
+  "_source_hash": "40aed7ee89aa5735",
+  "_source": "[input/settle] mount a horizontally scrollable strip of 40 cells and deliver a horizontal wheel scroll to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "wheel_horizontal_damage_then_idle_strip_40_cells_40aed7ee",
+  "description": "Mount a horizontally scrollable strip of 40 cells, deliver a horizontal wheel scroll, assert it first produces non-empty damage, that paint damage returns to none within 5 frames of the change, and that it stays at zero damage for 3 more frames. [known failure 2026-12-03, E?: assert_idle_stable: assert_idle_stable: NO FRAME was rendered since the last reset — 'no damage' is vacuously true when nothing rendered. Drive a frame (tick_ms / wait_fr]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"strip\">",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 400px; height: 100px; overflow-x: scroll; overflow-y: hidden; -azul-scrollbar-fade-delay: 0; }",
+        ".cell { width: 80px; height: 100px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wheel",
+      "x": 200,
+      "y": 50,
+      "delta_x": -120,
+      "delta_y": 0
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ],
+  "expect": "fail"
+}

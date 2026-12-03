@@ -2,7 +2,7 @@
   "_source_hash": "b5d2ee2c63fa5f23",
   "_source": "[manager/selection] exercise the selection manager by selecting a run of text, then assert it does not force a full redraw when only it changed",
   "name": "selection_run_no_full_redraw_text_block_b5d2ee2c",
-  "description": "Select a run of text by double-clicking a paragraph so only the selection manager changes, then assert the repaint is damage rects and not a full-window redraw. [known failure 2026-12-03: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did c]",
+  "description": "Select a run of text by double-clicking a paragraph so only the selection manager changes, then assert the repaint is damage rects and not a full-window redraw. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

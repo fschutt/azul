@@ -1,0 +1,131 @@
+{
+  "_source_hash": "af7862183c821613",
+  "_source": "[input/damage] mount a table with 20 rows and 5 columns and deliver a diagonal wheel scroll to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "wheel_diagonal_damage_sound_tight_table_20x5_af786218",
+  "description": "Mount a 20-row, 5-column table in a scrollable box, deliver a diagonal wheel scroll, and assert the repaint is sound (every changed pixel is damaged, damage-driven buffer equals the full-repaint oracle) and tight (a bounded patch, not a whole-window redraw). [known failure 2026-12-03, E?: assert_scroll: assert_scroll: '#table' scroll-x mismatch: expected 60.0 (± 1.0), got 0.0]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"table\">",
+        "<div class=\"row even\"><div class=\"cell c1\">R0C1</div><div class=\"cell c2\">R0C2</div><div class=\"cell c3\">R0C3</div><div class=\"cell c4\">R0C4</div><div class=\"cell c5\">R0C5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell c1\">R1C1</div><div class=\"cell c2\">R1C2</div><div class=\"cell c3\">R1C3</div><div class=\"cell c4\">R1C4</div><div class=\"cell c5\">R1C5</div></div>",
+        "<div class=\"row even\"><div class=\"cell c1\">R2C1</div><div class=\"cell c2\">R2C2</div><div class=\"cell c3\">R2C3</div><div class=\"cell c4\">R2C4</div><div class=\"cell c5\">R2C5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell c1\">R3C1</div><div class=\"cell c2\">R3C2</div><div class=\"cell c3\">R3C3</div><div class=\"cell c4\">R3C4</div><div class=\"cell c5\">R3C5</div></div>",
+        "<div class=\"row even\"><div class=\"cell c1\">R4C1</div><div class=\"cell c2\">R4C2</div><div class=\"cell c3\">R4C3</div><div class=\"cell c4\">R4C4</div><div class=\"cell c5\">R4C5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell c1\">R5C1</div><div class=\"cell c2\">R5C2</div><div class=\"cell c3\">R5C3</div><div class=\"cell c4\">R5C4</div><div class=\"cell c5\">R5C5</div></div>",
+        "<div class=\"row even\"><div class=\"cell c1\">R6C1</div><div class=\"cell c2\">R6C2</div><div class=\"cell c3\">R6C3</div><div class=\"cell c4\">R6C4</div><div class=\"cell c5\">R6C5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell c1\">R7C1</div><div class=\"cell c2\">R7C2</div><div class=\"cell c3\">R7C3</div><div class=\"cell c4\">R7C4</div><div class=\"cell c5\">R7C5</div></div>",
+        "<div class=\"row even\"><div class=\"cell c1\">R8C1</div><div class=\"cell c2\">R8C2</div><div class=\"cell c3\">R8C3</div><div class=\"cell c4\">R8C4</div><div class=\"cell c5\">R8C5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell c1\">R9C1</div><div class=\"cell c2\">R9C2</div><div class=\"cell c3\">R9C3</div><div class=\"cell c4\">R9C4</div><div class=\"cell c5\">R9C5</div></div>",
+        "<div class=\"row even\"><div class=\"cell c1\">R10C1</div><div class=\"cell c2\">R10C2</div><div class=\"cell c3\">R10C3</div><div class=\"cell c4\">R10C4</div><div class=\"cell c5\">R10C5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell c1\">R11C1</div><div class=\"cell c2\">R11C2</div><div class=\"cell c3\">R11C3</div><div class=\"cell c4\">R11C4</div><div class=\"cell c5\">R11C5</div></div>",
+        "<div class=\"row even\"><div class=\"cell c1\">R12C1</div><div class=\"cell c2\">R12C2</div><div class=\"cell c3\">R12C3</div><div class=\"cell c4\">R12C4</div><div class=\"cell c5\">R12C5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell c1\">R13C1</div><div class=\"cell c2\">R13C2</div><div class=\"cell c3\">R13C3</div><div class=\"cell c4\">R13C4</div><div class=\"cell c5\">R13C5</div></div>",
+        "<div class=\"row even\"><div class=\"cell c1\">R14C1</div><div class=\"cell c2\">R14C2</div><div class=\"cell c3\">R14C3</div><div class=\"cell c4\">R14C4</div><div class=\"cell c5\">R14C5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell c1\">R15C1</div><div class=\"cell c2\">R15C2</div><div class=\"cell c3\">R15C3</div><div class=\"cell c4\">R15C4</div><div class=\"cell c5\">R15C5</div></div>",
+        "<div class=\"row even\"><div class=\"cell c1\">R16C1</div><div class=\"cell c2\">R16C2</div><div class=\"cell c3\">R16C3</div><div class=\"cell c4\">R16C4</div><div class=\"cell c5\">R16C5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell c1\">R17C1</div><div class=\"cell c2\">R17C2</div><div class=\"cell c3\">R17C3</div><div class=\"cell c4\">R17C4</div><div class=\"cell c5\">R17C5</div></div>",
+        "<div class=\"row even\"><div class=\"cell c1\">R18C1</div><div class=\"cell c2\">R18C2</div><div class=\"cell c3\">R18C3</div><div class=\"cell c4\">R18C4</div><div class=\"cell c5\">R18C5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell c1\">R19C1</div><div class=\"cell c2\">R19C2</div><div class=\"cell c3\">R19C3</div><div class=\"cell c4\">R19C4</div><div class=\"cell c5\">R19C5</div></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#table { width: 240px; height: 160px; overflow: auto; background: #dddddd; }",
+        "#table .row { display: flex; flex-direction: row; height: 30px; }",
+        "#table .cell { width: 100px; height: 30px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }",
+        ".even .c1 { background: #ff8080; }",
+        ".even .c2 { background: #80ff80; }",
+        ".even .c3 { background: #8080ff; }",
+        ".even .c4 { background: #ffff80; }",
+        ".even .c5 { background: #80ffff; }",
+        ".odd .c1 { background: #c04040; }",
+        ".odd .c2 { background: #40c040; }",
+        ".odd .c3 { background: #4040c0; }",
+        ".odd .c4 { background: #c0c040; }",
+        ".odd .c5 { background: #40c0c0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 80,
+      "delta_x": -60,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#table",
+      "x": 60,
+      "y": 120
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

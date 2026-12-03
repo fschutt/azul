@@ -1,0 +1,59 @@
+{
+  "_source_hash": "c26143def37b2443",
+  "_source": "[callback/bounded] call CallbackInfo::get_dom_subtree from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
+  "name": "callback_get_dom_subtree_bounded_relayouts_flex_row_c26143de",
+  "description": "Call CallbackInfo::get_dom_subtree from a callback and assert the event it runs in terminates within the relayout iteration budget and never trips the recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div class=\"box\" id=\"a\"><div class=\"kid\" id=\"k\"></div></div>",
+        "<div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 80px; height: 60px; background: blue; }",
+        ".kid { width: 20px; height: 20px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "get_dom_subtree",
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_dom_subtree"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 4,
+      "max_dom_regens": 3
+    }
+  ]
+}

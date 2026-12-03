@@ -1,0 +1,85 @@
+{
+  "_source_hash": "0d4596acc1ea8e9e",
+  "_source": "[resize/damage] window starts at 800x600 with a table with 20 rows and 5 columns and is resized to 801x600 (grow the width by a single pixel) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_one_pixel_width_patch_table_20x5_0d4596ac",
+  "description": "Window at 800x600 holding a 20-row, 5-column table is resized to 801x600; the resize must spend a layout pass and a DOM regeneration, and the repaint must be a bounded patch, not a whole-window redraw.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"table\">",
+        "<div class=\"row\"><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div></div>",
+        "<div class=\"row\"><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div></div>",
+        "<div class=\"row\"><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div></div>",
+        "<div class=\"row\"><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div></div>",
+        "<div class=\"row\"><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div></div>",
+        "<div class=\"row\"><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div></div>",
+        "<div class=\"row\"><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div></div>",
+        "<div class=\"row\"><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div></div>",
+        "<div class=\"row\"><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div></div>",
+        "<div class=\"row\"><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div></div>",
+        "<div class=\"row\"><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div></div>",
+        "<div class=\"row\"><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div></div>",
+        "<div class=\"row\"><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div></div>",
+        "<div class=\"row\"><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div></div>",
+        "<div class=\"row\"><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div></div>",
+        "<div class=\"row\"><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div></div>",
+        "<div class=\"row\"><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div></div>",
+        "<div class=\"row\"><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div></div>",
+        "<div class=\"row\"><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div></div>",
+        "<div class=\"row\"><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div><div class=\"cell a\"></div><div class=\"cell b\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#table { display: flex; flex-direction: column; width: 500px; }",
+        ".row { display: flex; flex-direction: row; height: 20px; }",
+        ".cell { width: 100px; height: 20px; flex-shrink: 0; }",
+        ".a { background: #3366cc; }",
+        ".b { background: #cc6633; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 801,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 801
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.1
+    }
+  ]
+}

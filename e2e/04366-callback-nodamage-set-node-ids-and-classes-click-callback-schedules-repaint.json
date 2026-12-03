@@ -1,0 +1,88 @@
+{
+  "_source_hash": "abbc851d0dc0d311",
+  "_source": "[callback/nodamage] call CallbackInfo::set_node_ids_and_classes from a click callback and assert it schedules NO repaint of its own: the accumulated damage stays kind \"none\" and ZERO layout passes are spent, because nothing it changes is on screen, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "set_node_ids_and_classes_no_damage_with_bg_control_abbc851d",
+  "description": "Rewriting a node's ids and classes to what it already has schedules no repaint and no layout pass (accumulated damage none, zero layout passes); a background-color override afterwards is the positive control and does damage and change pixels.",
+  "pending": "no op calls CallbackInfo::set_node_ids_and_classes",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\" class=\"a\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 100px; height: 100px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#box",
+      "classes": [
+        "a"
+      ],
+      "id": "box"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "background-color",
+      "value": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

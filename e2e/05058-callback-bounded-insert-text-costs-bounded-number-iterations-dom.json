@@ -2,7 +2,7 @@
   "_source_hash": "a0d385cadedf1420",
   "_source": "[callback/bounded] call CallbackInfo::insert_text from a callback and assert the event costs a bounded number of relayout iterations, DOM regenerations, and never trips the recursion depth cap",
   "name": "insert_text_callback_bounded_work_contenteditable_a0d385ca",
-  "description": "Call CallbackInfo::insert_text on a focused contenteditable node and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap. [known failure 2026-12-03: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did c]",
+  "description": "Call CallbackInfo::insert_text on a focused contenteditable node and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

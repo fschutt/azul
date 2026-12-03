@@ -2,7 +2,7 @@
   "_source_hash": "388c1a2007aeb74e",
   "_source": "[loop/bounded] trigger a hover that responds by calling set_focus_to_node on the node that is already focused, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "hover_refocus_focused_node_reaches_fixpoint_two_boxes_388c1a20",
-  "description": "Hover a node, then call set_focus_to_node on the node that is already focused; assert relayouts stay under the cap, the depth cap is not hit, and the window settles to no damage. [known failure 2026-12-03: assert_idle_stable: assert_idle_stable: the window took more frames to settle than the test allows: expected <= 8 frame(s) since the counter reset, got 8196]",
+  "description": "Hover a node, then call set_focus_to_node on the node that is already focused; assert relayouts stay under the cap, the depth cap is not hit, and the window settles to no damage. [known failure 2026-12-03, E?: assert_idle_stable: assert_idle_stable: the window took more frames to settle than the test allows: expected <= 8 frame(s) since the counter reset, got 8196]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

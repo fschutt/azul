@@ -1,0 +1,77 @@
+{
+  "_source_hash": "fd1cd2500855f5f2",
+  "_source": "[css/layout] mount a 10x10 grid of coloured boxes and change its justify-content from flex-start to space-between via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "css_justify_content_override_one_layout_pass_flex_grid_fd1cd250",
+  "description": "Mount a 10x10 grid of coloured boxes in a wrapping flex container, change justify-content from flex-start to space-between with set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div>",
+        "<div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div>",
+        "<div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div>",
+        "<div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div>",
+        "<div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div>",
+        "<div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div>",
+        "<div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div>",
+        "<div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div>",
+        "<div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div>",
+        "<div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#grid { display: flex; flex-direction: row; flex-wrap: wrap; justify-content: flex-start; width: 400px; }",
+        ".box { width: 37px; height: 20px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

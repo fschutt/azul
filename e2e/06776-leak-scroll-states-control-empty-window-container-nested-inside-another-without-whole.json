@@ -2,8 +2,7 @@
   "_source_hash": "1cb67dd394d16f6a",
   "_source": "[leak/scroll_states-control] snapshot the resource counters on an empty window, then scroll to a non-zero offset in a scroll container of 40 rows nested inside another scroll container of 40 rows and, WITHOUT unmounting it, assert the count of scroll manager states is STRICTLY GREATER than that snapshot — the positive control for the whole scroll_states family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
   "name": "scroll_states_grow_nested_scrollers_1cb67dd3",
-  "description": "Snapshot on an empty window, scroll two nested 40-row scroll containers to non-zero offsets without unmounting, and assert the scroll manager's state moved from the empty baseline.",
-  "pending": "assert_resource_counts has no scroll_states counter, so the strict 'count > snapshot' cannot be expressed. Closest honest proxy: snapshot_managers on the empty window, then assert the scroll manager changed and now holds state.",
+  "description": "Snapshot on an empty window, scroll two nested 40-row scroll containers to non-zero offsets without unmounting, and assert the scroll manager's state moved from the empty baseline. [known failure 2026-12-03, E?: assert_only_managers_changed: assert_only_managers_changed: 1 manager(s) disagree with 'changed': expected exactly [scroll] moved, got 'gpu_state' moved but was not liste]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -175,5 +174,6 @@
       ],
       "min_populated": 1
     }
-  ]
+  ],
+  "expect": "fail"
 }

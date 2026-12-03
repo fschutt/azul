@@ -1,0 +1,102 @@
+{
+  "_source_hash": "58bbd3ac23e66729",
+  "_source": "[op/smoke] drive the set_mode debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "set_mode_accepted_no_panic_basic_box_58bbd3ac",
+  "description": "Drive the set_mode debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive. [known failure 2026-12-03, E?: assert_response: assert_response: the response has no 'result.resolved': expected result.resolved, got {\"mode\":\"system\",\"resolved\":\"light\"}]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\">hello</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#box { width: 100px; height: 50px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_mode"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.resolved",
+      "type": "string"
+    },
+    {
+      "op": "set_mode",
+      "mode": "dark"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_mode"
+    },
+    {
+      "op": "assert_response",
+      "contains": "dark"
+    },
+    {
+      "op": "set_mode",
+      "mode": "light"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_mode"
+    },
+    {
+      "op": "assert_response",
+      "contains": "light"
+    },
+    {
+      "op": "set_mode",
+      "mode": "system"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_mode"
+    },
+    {
+      "op": "assert_response",
+      "contains": "system"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    },
+    {
+      "op": "get_state"
+    }
+  ],
+  "expect": "fail"
+}

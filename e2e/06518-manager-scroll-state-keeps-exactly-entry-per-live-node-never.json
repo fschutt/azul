@@ -2,7 +2,7 @@
   "_source_hash": "f0bae2bb77c7e0d0",
   "_source": "[manager/scroll_state] exercise the scroll_state manager by scrolling a container, then assert it keeps exactly one entry per live node, never two",
   "name": "scroll_state_one_entry_per_live_node_scroll_container_f0bae2bb",
-  "description": "Scroll a container through several scroll ops and assert the scroll manager keeps exactly one scroll state entry per live scrollable node, never two, with consistent manager invariants. [known failure 2026-12-03: assert_response: assert_response: the response has no 'result': expected result, got {\"scroll_node_count\":2,\"scroll_states\":[{\"node_id\":0,\"scroll_x\":0.0,\"scroll]",
+  "description": "Scroll a container through several scroll ops and assert the scroll manager keeps exactly one scroll state entry per live scrollable node, never two, with consistent manager invariants. [known failure 2026-12-03, E?: assert_response: assert_response: the response has no 'result': expected result, got {\"scroll_node_count\":2,\"scroll_states\":[{\"node_id\":0,\"scroll_x\":0.0,\"scroll_y\":0.0,\"c]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

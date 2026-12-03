@@ -2,7 +2,7 @@
   "_source_hash": "38f9cf175d4fc8d9",
   "_source": "[scroll/thumb] perform a scrollbar-thumb drag on a scroll container inside a CSS transform, assert the scroll costs zero DOM regenerations, no event-processing pass at all, and at most one layout pass — moving an offset is not a reason to re-lay-out the tree",
   "name": "scrollbar_thumb_drag_in_transform_costs_no_regen_or_event_pass_38f9cf17",
-  "description": "Drag the scrollbar thumb of a scroll container inside a CSS transform and assert zero DOM regenerations, no event-processing pass and at most one layout pass, with a control that the content really scrolled. [known failure 2026-12-03: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did c]",
+  "description": "Drag the scrollbar thumb of a scroll container inside a CSS transform and assert zero DOM regenerations, no event-processing pass and at most one layout pass, with a control that the content really scrolled. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

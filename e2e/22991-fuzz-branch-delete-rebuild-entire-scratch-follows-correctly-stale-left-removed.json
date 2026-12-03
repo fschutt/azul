@@ -1,0 +1,130 @@
+{
+  "_source_hash": "ff72dde81c8499bd",
+  "_source": "[fuzz/branch-delete] take this mutate/full-rebuild scenario: «start a scrollbar-thumb drag on the node's scroll container, then rebuild the entire DOM from scratch via set_app_state immediately after mouse_down, before any movement, assert the frame that follows the mutation is repainted correctly with no stale pixels left from the removed content». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "scrollbar_drag_rebuild_with_deleted_inner_scroll_container_ff72dde8",
+  "description": "Press the scrollbar thumb of a scroll container, delete the innermost element, rebuild the whole DOM via set_app_state before any movement, then check the window still works: the node count is 0, the rect answers finite numbers, it settles to idle and the manager invariants hold. [known failure 2026-12-03, E?: assert_node_count: assert_node_count: selector '#inner' count mismatch: expected 0, got 1]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div id=\"content\">",
+        "    <div id=\"inner\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#scroller { width: 200px; height: 150px; overflow: auto; background: #eeeeee; }",
+        "#content { width: 180px; height: 600px; background: green; }",
+        "#inner { width: 100px; height: 300px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_dom_tree"
+    },
+    {
+      "op": "mouse_move",
+      "x": 194,
+      "y": 10
+    },
+    {
+      "op": "mouse_down",
+      "x": 194,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#inner",
+      "may_refuse": true
+    },
+    {
+      "op": "set_app_state",
+      "state": {
+        "rebuilt": true
+      }
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#inner",
+      "expected": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#scroller"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#scroller"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#scroller"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#scroller"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,70 @@
+{
+  "_source_hash": "c971776adbd02d51",
+  "_source": "[callback/effect] call CallbackInfo::process_text_selection_click from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "text_selection_click_callback_refreshes_frame_text_block_c971776a",
+  "description": "Call CallbackInfo::process_text_selection_click from a click callback and assert the resulting frame refreshes: damage is non-empty and the pixels differ. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"txt\">Hello world selectable</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#txt { font-family: \"Azul Mock Mono\"; font-size: 24px; color: black; margin: 0; padding: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "process_text_selection_click",
+      "position": {
+        "x": 20,
+        "y": 12
+      },
+      "time_ms": 1000
+    },
+    {
+      "op": "process_text_selection_click",
+      "position": {
+        "x": 20,
+        "y": 12
+      },
+      "time_ms": 1100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

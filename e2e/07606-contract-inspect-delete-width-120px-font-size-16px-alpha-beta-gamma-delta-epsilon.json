@@ -1,0 +1,127 @@
+{
+  "_source_hash": "d4cd3d6858cbe9d5",
+  "_source": "[contract/inspect-delete] mount a contenteditable div#ed, width 120px, font-size 16px, holding \"alpha beta gamma delta epsilon\" so it wraps onto at least two visual lines, focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 14}, wait_frame, call inspect_backspace on #ed and keep the range and text it predicts, then call delete_backward {\"target\": \"#ed\"}, wait_frame, and assert get_node_text_content on #ed is the original text with EXACTLY that range removed (byte-exact, a whole grapheme cluster or nothing), get_node_text_length dropped by the predicted length, and at the edge where nothing can be deleted the prediction is null AND the text is unchanged",
+  "name": "inspect_backspace_matches_delete_backward_wrapped_contenteditable_d4cd3d68",
+  "description": "In a wrapped 120px contenteditable, inspect_backspace at caret 14 predicts the range delete_backward then removes exactly, and at caret 0 the prediction is null and the text is unchanged. [known failure 2026-12-03, E?: assert_response: assert_response: the response has no 'result.text': expected result.text, got {\"method\":\"inspect_backspace\",\"result\":{\"range\":{\"start\":{\"run\":0,\"byte\":13]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">alpha beta gamma delta epsilon</div>"
+      ],
+      "css": [
+        "#ed { width: 120px; font-size: 16px; font-family: \"Azul Mock Mono\"; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 14
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 30
+    },
+    {
+      "op": "inspect_backspace",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.text",
+      "equals": "m"
+    },
+    {
+      "op": "delete_backward",
+      "target": "#ed"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "alpha beta gama delta epsilon"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 29
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_backspace",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "delete_backward",
+      "target": "#ed"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "alpha beta gama delta epsilon"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 29
+    }
+  ],
+  "expect": "fail"
+}

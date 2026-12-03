@@ -1,0 +1,75 @@
+{
+  "_source_hash": "3e567e5f5b0c0d56",
+  "_source": "[resize/damage] window starts at 400x300 with a deeply nested 12-level div chain with one leaf and is resized to 400x900 (grow only the height) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_height_bounded_patch_nested_div_chain_3e567e5f",
+  "description": "Mount a 12-level nested div chain with one leaf at 400x300, resize to 400x900 (height only), assert at least one layout pass and DOM regeneration ran and the repaint is a bounded patch, not a whole-window redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"l1\"><div id=\"l2\"><div id=\"l3\"><div id=\"l4\"><div id=\"l5\"><div id=\"l6\"><div id=\"l7\"><div id=\"l8\"><div id=\"l9\"><div id=\"l10\"><div id=\"l11\"><div id=\"l12\"><div id=\"leaf\"></div></div></div></div></div></div></div></div></div></div></div></div></div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#l1, #l2, #l3, #l4, #l5, #l6, #l7, #l8, #l9, #l10, #l11, #l12 { padding: 2px; }",
+        "#l1 { background: #ddd; width: 300px; height: 200px; }",
+        "#leaf { width: 40px; height: 40px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#leaf"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 400,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 900
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.9
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.9
+    }
+  ]
+}

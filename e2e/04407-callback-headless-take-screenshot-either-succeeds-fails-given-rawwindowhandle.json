@@ -1,0 +1,48 @@
+{
+  "_source_hash": "acca8af155777b95",
+  "_source": "[callback/headless] call CallbackInfo::take_screenshot under AZ_BACKEND=headless and assert it either succeeds or fails cleanly (no panic, no abort) given the headless RawWindowHandle is Unsupported",
+  "name": "callback_take_screenshot_headless_no_panic_box_acca8af1",
+  "description": "Call the screenshot callback API under the headless backend (Unsupported raw window handle) and assert it either succeeds or is refused cleanly, with no panic or abort.",
+  "pending": "no op calls CallbackInfo::take_screenshot; take_screenshot_base64 is the closest callback op",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"box\"></div>"
+      ],
+      "css": [
+        "#box { width: 100px; height: 100px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "take_screenshot_base64",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    },
+    {
+      "op": "get_state"
+    }
+  ]
+}

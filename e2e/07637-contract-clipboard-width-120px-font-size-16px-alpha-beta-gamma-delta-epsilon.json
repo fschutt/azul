@@ -1,0 +1,116 @@
+{
+  "_source_hash": "03a19e6219542fd0",
+  "_source": "[contract/clipboard] mount a contenteditable div#ed, width 120px, font-size 16px, holding \"alpha beta gamma delta epsilon\" so it wraps onto at least two visual lines, focus_node #ed, select bytes 0..14 with set_selection {\"node_id\": \"#ed\", \"selection\": {\"start\": 0, \"end\": 14}}, wait_frame, press primary+c (key_down {\"key\": \"c\", \"modifiers\": {\"primary\": true}} then key_up), wait_frame, and assert get_clipboard_content's plain_text is exactly the selected text; then call set_clipboard_content {\"content\": \"XY\"}, move the caret to the end with move_cursor_to_document_end, call paste_from_clipboard, wait_frame, and assert get_node_text_content ends with \"XY\" and get_node_text_length grew by exactly 2",
+  "name": "clipboard_copy_paste_roundtrip_contenteditable_wrapped_03a19e62",
+  "description": "In a wrapped 120px contenteditable div, copy bytes 0..14 with primary+c and check the clipboard plain_text, then set the clipboard to XY, move the caret to the document end, paste, and check the text ends with XY and grew by exactly 2. [known failure 2026-12-03, E?: assert_response: assert_response: the response has no 'result.plain_text': expected result.plain_text, got {\"method\":\"get_clipboard_content\",\"result\":null}]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">alpha beta gamma delta epsilon</div>"
+      ],
+      "css": [
+        "#ed { width: 120px; font-size: 16px; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "set_selection",
+      "node_id": "#ed",
+      "selection": {
+        "start": 0,
+        "end": 14
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_clipboard_content"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.plain_text",
+      "equals": "alpha beta gam"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 30
+    },
+    {
+      "op": "set_clipboard_content",
+      "content": "XY"
+    },
+    {
+      "op": "move_cursor_to_document_end",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "paste_from_clipboard"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "alpha beta gamma delta epsilonXY"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 32
+    }
+  ],
+  "expect": "fail"
+}

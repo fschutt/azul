@@ -1,0 +1,188 @@
+{
+  "_source_hash": "07f5fc2f28905348",
+  "_source": "[contract/dom-walk] mount a div#root with exactly one child p#a, wait_frame, and assert the DOM walk ops agree with each other and with the markup: get_children_count on #root is 1, get_first_child is #a, get_last_child is #a, get_parent of every child is #root, get_next_sibling of each child is the next one (null after the last), get_previous_sibling mirrors it (null before the first), and the NodeId variants (get_parent_node, get_first_child_node, get_last_child_node, get_next_sibling_node, get_previous_sibling_node, get_all_children_nodes) return the same node indices",
+  "name": "dom_walk_ops_agree_single_child_07f5fc2f",
+  "description": "Mount div#root with exactly one child p#a and assert that the DOM walk ops (get_children_count, first/last child, parent, next/previous sibling) and their NodeId variants agree with each other and with the markup.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\"><p id=\"a\"></p></div>"
+      ],
+      "css": [
+        "#root { width: 200px; height: 100px; background: white; }",
+        "#a { width: 50px; height: 20px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#root > p",
+      "expected": 1
+    },
+    {
+      "op": "get_children_count",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 1
+    },
+    {
+      "op": "get_first_child",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.node",
+      "equals": 3
+    },
+    {
+      "op": "get_last_child",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.node",
+      "equals": 3
+    },
+    {
+      "op": "get_parent",
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.node",
+      "equals": 2
+    },
+    {
+      "op": "get_next_sibling",
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "get_previous_sibling",
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "get_first_child_node",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.node",
+      "equals": 3
+    },
+    {
+      "op": "get_last_child_node",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.node",
+      "equals": 3
+    },
+    {
+      "op": "get_parent_node",
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.node",
+      "equals": 2
+    },
+    {
+      "op": "get_next_sibling_node",
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "get_previous_sibling_node",
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "get_all_children_nodes",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 1
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].selector",
+      "contains": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].node",
+      "equals": 3
+    }
+  ]
+}

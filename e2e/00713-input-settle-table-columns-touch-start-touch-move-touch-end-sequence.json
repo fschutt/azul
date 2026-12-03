@@ -1,0 +1,96 @@
+{
+  "_source_hash": "c02a7604b9b1972a",
+  "_source": "[input/settle] mount a table with 20 rows and 5 columns and deliver a touch_start / touch_move / touch_end sequence to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "touch_sequence_settles_to_idle_table_grid_c02a7604",
+  "description": "Mount a 20-row, 5-column grid, deliver touch_start/touch_move/touch_end to it, assert the input first produces non-empty damage, that paint damage is zero within 5 frames of the change, and that it stays at zero for 3 more frames. [known failure 2026-12-03, E?: assert_damage: assert_damage: too few paint damage rects: expected >= 1, got 0]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"table\">",
+        "  <div class=\"row\" id=\"r0\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "  <div class=\"row\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "  <div class=\"row\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "  <div class=\"row\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "  <div class=\"row\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "  <div class=\"row\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "  <div class=\"row\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "  <div class=\"row\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "  <div class=\"row\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "  <div class=\"row\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "  <div class=\"row\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "  <div class=\"row\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "  <div class=\"row\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "  <div class=\"row\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "  <div class=\"row\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "  <div class=\"row\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "  <div class=\"row\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "  <div class=\"row\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "  <div class=\"row\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "  <div class=\"row\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#table { width: 400px; }",
+        ".row { display: flex; flex-direction: row; height: 14px; }",
+        ".cell { width: 80px; height: 14px; font-family: \"Azul Mock Mono\"; font-size: 10px; background: #dddddd; }",
+        ".cell:hover { background: #3366cc; }",
+        ".cell:active { background: #cc3333; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 30,
+      "y": 7
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 150,
+      "y": 50
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage",
+      "min_rects": 1
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16
+    }
+  ],
+  "expect": "fail"
+}

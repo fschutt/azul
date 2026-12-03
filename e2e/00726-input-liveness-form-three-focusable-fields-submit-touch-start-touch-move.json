@@ -1,0 +1,85 @@
+{
+  "_source_hash": "88135512965585cf",
+  "_source": "[input/liveness] mount a form with three focusable fields and a submit button and deliver a touch_start / touch_move / touch_end sequence to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "touch_sequence_repaints_rects_patch_form_88135512",
+  "description": "Mount a form with three focusable fields and a submit button, deliver touch_start / touch_move / touch_end to it, and assert the damage is non-empty, the pixels changed, and the repaint is a rects patch smaller than the whole window. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <input type=\"text\" id=\"f1\" class=\"field\" tabindex=\"0\" />",
+        "  <input type=\"text\" id=\"f2\" class=\"field\" tabindex=\"0\" />",
+        "  <input type=\"text\" id=\"f3\" class=\"field\" tabindex=\"0\" />",
+        "  <button type=\"submit\" id=\"submit\" tabindex=\"0\">Go</button>",
+        "</form>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#form { display: flex; flex-direction: column; margin: 0; padding: 0; width: 200px; }",
+        ".field { width: 200px; height: 40px; margin: 0; padding: 0; border: none; background: #dddddd; }",
+        ".field:hover { background: #ff0000; }",
+        ".field:active { background: #ff0000; }",
+        ".field:focus { background: #ff0000; }",
+        "#submit { width: 200px; height: 40px; margin: 0; padding: 0; border: none; background: #0000ff; }",
+        "#submit:hover { background: #00aa00; }",
+        "#submit:active { background: #00aa00; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 100,
+      "y": 60
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 105,
+      "y": 62
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "min_rects": 1,
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

@@ -2,7 +2,7 @@
   "_source_hash": "296ba87387359593",
   "_source": "[loop/bounded] trigger a wheel scroll that responds by calling commit_undo_snapshot on every keystroke callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "wheel_scroll_commit_undo_reaches_fixpoint_scroller_296ba873",
-  "description": "Wheel-scroll a scroller while committing an undo snapshot on each keystroke callback, then assert the engine reaches a fixpoint: bounded relayouts, no depth cap, and no damage once idle. [known failure 2026-12-03: commit_undo_snapshot: 'commit_undo_snapshot' did nothing (no JSON serializer, or empty history)]",
+  "description": "Wheel-scroll a scroller while committing an undo snapshot on each keystroke callback, then assert the engine reaches a fixpoint: bounded relayouts, no depth cap, and no damage once idle. [known failure 2026-12-03, E?: commit_undo_snapshot: 'commit_undo_snapshot' did nothing (no JSON serializer, or empty history)]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

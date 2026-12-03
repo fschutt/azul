@@ -2,7 +2,7 @@
   "_source_hash": "8b456f0647e51731",
   "_source": "[leak/parsed_fonts-control] Mount a sticky header above a scrolling body, snapshot the resource counters while it is still live, then unmount it and force 3 GC frames, and assert the count of parsed font bytes in the FontManager is STRICTLY LESS than that snapshot — proving the RELEASE path runs at all, which \"returned to baseline\" cannot show",
   "name": "unmount_releases_parsed_fonts_sticky_header_scroll_body_8b456f06",
-  "description": "Mount a sticky header above a scrolling body, snapshot resource counters while live, unmount and run 3 GC frames, and assert parsed_fonts is strictly less than the live snapshot. [known failure 2026-12-03: assert_resource_counts: assert_resource_counts: 'parsed_fonts' leaked / drifted from the baseline: expected lt 5, got 5]",
+  "description": "Mount a sticky header above a scrolling body, snapshot resource counters while live, unmount and run 3 GC frames, and assert parsed_fonts is strictly less than the live snapshot. [known failure 2026-12-03, E?: assert_resource_counts: assert_resource_counts: 'parsed_fonts' leaked / drifted from the baseline: expected lt 5, got 5]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

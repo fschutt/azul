@@ -1,0 +1,78 @@
+{
+  "_source_hash": "3e8f00377068fd63",
+  "_source": "[op/smoke] drive the gamepad_button debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "gamepad_button_op_accepted_simple_dom_3e8f0037",
+  "description": "Drive the gamepad_button debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">pad</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".box { width: 100px; height: 50px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "gamepad_connect",
+      "id": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_button",
+      "id": 0,
+      "button": "south",
+      "pressed": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_button",
+      "id": 0,
+      "button": "south",
+      "pressed": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_gamepad_state",
+      "id": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.connected",
+      "equals": true
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 1
+    }
+  ]
+}

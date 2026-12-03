@@ -1,0 +1,82 @@
+{
+  "_source_hash": "420eeaa8c11ca915",
+  "_source": "[css/layout] mount a form with three focusable fields and a submit button and change its white-space from normal to nowrap via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "white_space_nowrap_damage_then_idle_form_420eeaa8",
+  "description": "Mount a form with three focusable fields and a submit button, switch its white-space from normal to nowrap via set_node_css_override, assert the change produces damage and changed pixels first, then that the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<form id=\"form\">",
+        "  <label id=\"l1\">Full name of the person submitting this form</label>",
+        "  <input id=\"f1\" type=\"text\" tabindex=\"0\" />",
+        "  <label id=\"l2\">Email address used for the confirmation message</label>",
+        "  <input id=\"f2\" type=\"text\" tabindex=\"0\" />",
+        "  <label id=\"l3\">Postal address where the parcel should be sent</label>",
+        "  <input id=\"f3\" type=\"text\" tabindex=\"0\" />",
+        "  <button id=\"submit\" type=\"submit\" tabindex=\"0\">Submit the whole form now</button>",
+        "</form>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#form { display: flex; flex-direction: column; width: 120px; background: #dde6ff; white-space: normal; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "label { display: block; color: black; background: #ffd9a0; }",
+        "input { display: block; width: 100px; height: 20px; background: #ffffff; }",
+        "#submit { display: block; width: 100px; height: 24px; background: #2a7f2a; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "white-space",
+      "value": "nowrap"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

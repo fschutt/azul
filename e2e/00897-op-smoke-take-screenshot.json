@@ -1,0 +1,57 @@
+{
+  "_source_hash": "b375045b582acb91",
+  "_source": "[op/smoke] drive the take_screenshot debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "take_screenshot_accepted_no_panic_basic_boxes_b375045b",
+  "description": "Mount a small DOM, drive the take_screenshot op, assert it is accepted without panic and the process stays alive and responsive afterward.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 80px; height: 60px; background: blue; }",
+        "#b { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "take_screenshot"
+    },
+    {
+      "op": "assert_response",
+      "type": "screenshot"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    },
+    {
+      "op": "get_state"
+    }
+  ]
+}

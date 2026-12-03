@@ -2,7 +2,7 @@
   "_source_hash": "68856573a87772ad",
   "_source": "[callback/settle] call CallbackInfo::log from a click callback and assert the call FIRST produces a non-empty damage set, then the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later rather than re-invalidating forever",
   "name": "log_callback_damage_then_settles_idle_68856573",
-  "description": "Call CallbackInfo::log from a callback, assert it produces non-empty damage, the window returns to zero paint damage within 5 frames, and stays idle for 3 more frames. [known failure 2026-12-03: assert_damage: assert_damage: too few paint damage rects: expected >= 1, got 0]",
+  "description": "Call CallbackInfo::log from a callback, assert it produces non-empty damage, the window returns to zero paint damage within 5 frames, and stays idle for 3 more frames. [known failure 2026-12-03, E?: assert_damage: assert_damage: too few paint damage rects: expected >= 1, got 0]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

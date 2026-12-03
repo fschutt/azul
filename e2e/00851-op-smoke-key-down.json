@@ -1,0 +1,79 @@
+{
+  "_source_hash": "304c1d09b15bfb2b",
+  "_source": "[op/smoke] drive the key_down debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "key_down_smoke_accepts_no_panic_input_field_304c1d09",
+  "description": "Drive the key_down debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive. [known failure 2026-12-03, E?: focus_node: focus_node: '#box' resolves to node 3 but neither it nor any node inside it can hold focus (not a/button/input/select/textarea, not contenteditable, no tabind]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\" class=\"box\">Hello</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 100px; height: 40px; background: blue; color: white; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#box"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "key_down",
+      "key": "a"
+    },
+    {
+      "op": "key_up",
+      "key": "a"
+    },
+    {
+      "op": "key_down",
+      "key": "Enter"
+    },
+    {
+      "op": "key_up",
+      "key": "Enter"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "object"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 4
+    }
+  ],
+  "expect": "fail"
+}

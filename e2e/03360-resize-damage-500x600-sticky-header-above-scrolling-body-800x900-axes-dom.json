@@ -1,0 +1,78 @@
+{
+  "_source_hash": "81c85d72fc0b72c9",
+  "_source": "[resize/damage] window starts at 500x600 with a sticky header above a scrolling body and is resized to 800x900 (grow both axes) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_bounded_patch_sticky_header_scroll_body_81c85d72",
+  "description": "Window starts at 500x600 with a sticky header above a scrolling body, is resized to 800x900 (grow both axes); the resize spends at least one layout pass and one DOM regeneration, and the repaint is a bounded patch rather than a whole-window redraw. [known failure 2026-12-03, E?: assert_damage_incremental: assert_damage_incremental: paint repaint is not incremental enough: expected area <= 0.5000 of the window, got 0.5833]",
+  "setup": {
+    "window_width": 500,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div id=\"body\">",
+        "    <div class=\"row\" id=\"r1\">Row one</div>",
+        "    <div class=\"row\" id=\"r2\">Row two</div>",
+        "    <div class=\"row\" id=\"r3\">Row three</div>",
+        "    <div class=\"row\" id=\"r4\">Row four</div>",
+        "    <div class=\"row\" id=\"r5\">Row five</div>",
+        "    <div class=\"row\" id=\"r6\">Row six</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#page { width: 400px; height: 500px; background: white; }",
+        "#header { position: sticky; top: 0px; height: 40px; width: 400px; background: navy; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#body { height: 400px; width: 400px; overflow: auto; background: lightgray; }",
+        ".row { height: 120px; width: 380px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

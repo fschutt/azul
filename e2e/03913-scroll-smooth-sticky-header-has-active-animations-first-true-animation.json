@@ -2,7 +2,7 @@
   "_source_hash": "e85ffaaa69bf056d",
   "_source": "[scroll/smooth] perform a smooth animated scroll on a scroll container with a sticky header, assert has_active_animations() is FIRST true while the animation runs — so an engine that never started one fails too — and that the animation then terminates: has_active_animations() goes false and the window reaches zero damage",
   "name": "smooth_scroll_animation_terminates_sticky_header_e85ffaaa",
-  "description": "Perform a smooth animated scroll on a scroll container with a sticky header, assert has_active_animations is first true while it runs, then false once it ends, and that the window reaches zero damage. [known failure 2026-12-03: assert_response: assert_response: the response has no 'has_active_animations': expected has_active_animations, got {\"active\":0,\"zombies\":0,\"transitions\":0,\"zomb]",
+  "description": "Perform a smooth animated scroll on a scroll container with a sticky header, assert has_active_animations is first true while it runs, then false once it ends, and that the window reaches zero damage. [known failure 2026-12-03, E?: assert_response: assert_response: the response has no 'has_active_animations': expected has_active_animations, got {\"active\":0,\"zombies\":0,\"transitions\":0,\"zombie_relayou]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -1,0 +1,103 @@
+{
+  "_source_hash": "f4c38171ac7deab1",
+  "_source": "[callback/read] call CallbackInfo::get_last_child from inside a callback fired by a click and assert it returns a value consistent with the current DOM and that merely calling it produces NO damage and spends ZERO layout passes, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "get_last_child_read_no_damage_then_bg_control_flex_row_f4c38171",
+  "description": "Call get_last_child on a parent after a click and assert it returns the last child with zero damage and zero layout passes, then recolour that child via set_node_css_override as a positive control that does damage and change pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"parent\">",
+        "  <div class=\"kid\" id=\"c1\"></div>",
+        "  <div class=\"kid\" id=\"c2\"></div>",
+        "  <div class=\"kid\" id=\"c3\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#parent { display: flex; flex-direction: row; width: 300px; height: 60px; background: white; }",
+        ".kid { width: 60px; height: 40px; background: blue; flex-shrink: 0; }",
+        "#c3 { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#c1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "get_last_child",
+      "node_id": "#parent"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "c3"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#c3",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

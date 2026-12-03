@@ -2,7 +2,7 @@
   "_source_hash": "6f8784e6da5722fa",
   "_source": "[loop/bounded] trigger a hover that responds by mutating the DOM from a timer that fires every frame, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "hover_timer_mutation_reaches_fixpoint_text_box_6f8784e6",
-  "description": "Hover a box while a per-frame timer rewrites its text node; the engine must stay under the relayout cap, never hit the depth cap, and settle to zero damage instead of redrawing forever. [known failure 2026-12-03: add_timer: add_timer: timer_id 1 is inside the RESERVED system-timer block (< 256); registering there would overwrite an engine timer (caret blink / scroll mome]",
+  "description": "Hover a box while a per-frame timer rewrites its text node; the engine must stay under the relayout cap, never hit the depth cap, and settle to zero damage instead of redrawing forever. [known failure 2026-12-03, E?: assert_idle_frames: assert_idle_frames: the window repainted by frame 1 of 20 (+16 ms) with no input: expected paint damage = none, present damage = none, got paint rects]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

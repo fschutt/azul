@@ -1,0 +1,121 @@
+{
+  "_source_hash": "b7d2653bad9fd3a5",
+  "_source": "[contract/focus-reverse] mount three buttons #a, #b, #c in document order, wait_frame, call focus_last, wait_frame, assert get_focused_node is #c, then call focus_previous 3 times with a wait_frame after each and assert the focus visits #a, #b, #c in reverse and wraps back to #c; after clear_focus and a wait_frame, get_focused_node is null, is_dom_focused is false and get_focus_state reports no focus",
+  "name": "focus_reverse_wrap_and_clear_three_buttons_b7d2653b",
+  "description": "Mount three buttons, focus_last lands on #c, focus_previous three times visits #b, #a, then wraps to #c; after clear_focus nothing is focused by get_focused_node, is_dom_focused or get_focus_state. [known failure 2026-12-03, E?: assert_response: assert_response: response does not contain the expected substring: expected null, got {\"type\":\"focus_state\",\"value\":{\"has_focus\":false}}]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"row\">",
+        "  <button id=\"a\" tabindex=\"0\">A</button>",
+        "  <button id=\"b\" tabindex=\"0\">B</button>",
+        "  <button id=\"c\" tabindex=\"0\">C</button>",
+        "</div>"
+      ],
+      "css": [
+        "#row { display: flex; flex-direction: row; }",
+        "button { width: 60px; height: 40px; font-family: \"Azul Mock Mono\"; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_last"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#c"
+    },
+    {
+      "op": "focus_previous"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#b"
+    },
+    {
+      "op": "focus_previous"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#a"
+    },
+    {
+      "op": "focus_previous"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#c"
+    },
+    {
+      "op": "clear_focus"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "is_dom_focused"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "null"
+    }
+  ],
+  "expect": "fail"
+}

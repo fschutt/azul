@@ -2,7 +2,7 @@
   "_source_hash": "0904e5cace645585",
   "_source": "[scroll/noop] perform a programmatic scroll_node_to on a scroll container already pinned at its bottom edge, scrolled further down, assert the engine recognises there is nothing to scroll: the ScrollManager offset does not move, the accumulated paint damage stays kind \"none\", ZERO layout passes are spent and no scrollbar fade animation is armed; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
   "name": "scroll_to_noop_at_bottom_no_damage_then_recolor_control_0904e5ca",
-  "description": "A scroll_node_to on a container already pinned at its bottom edge moves nothing: same offset, no paint damage, zero layout passes, no scrollbar fade armed. A background-color override on the same node is the positive control and must damage and change pixels. [known failure 2026-12-03: assert_damage: assert_damage: wrong paint damage kind: expected none, got rects]",
+  "description": "A scroll_node_to on a container already pinned at its bottom edge moves nothing: same offset, no paint damage, zero layout passes, no scrollbar fade armed. A background-color override on the same node is the positive control and must damage and change pixels. [known failure 2026-12-03, E?: assert_damage: assert_damage: wrong paint damage kind: expected none, got rects]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

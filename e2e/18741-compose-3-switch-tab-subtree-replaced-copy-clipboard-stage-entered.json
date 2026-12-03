@@ -1,0 +1,146 @@
+{
+  "_source_hash": "4ee7c00fbb581a5e",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then press and drag to start a text selection, then copy the selection to the clipboard, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_tab_switch_drag_select_copy_fixpoint_4ee7c00f",
+  "description": "In one timeline, switch a tab so a whole subtree is replaced, press and drag to start a text selection, copy it to the clipboard, and assert every stage is entered in order and everything reaches a fixpoint. [known failure 2026-12-03, E?: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected damage_patch -> drag_active -> selection_grew, got missing [drag_active]; ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><span id=\"tab-a\" class=\"tab\">A</span><span id=\"tab-b\" class=\"tab\">B</span></div>",
+        "  <div id=\"panel-a\" class=\"shown\"><p id=\"text-a\" class=\"txt\">Alpha panel selectable text content here</p></div>",
+        "  <div id=\"panel-b\" class=\"hidden\"><p id=\"text-b\" class=\"txt\">Bravo panel selectable text content here</p></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { height: 30px; background: #ddd; }",
+        "#panel-a, #panel-b { height: 60px; background: #eef; }",
+        ".txt { margin: 0; font-family: \"Azul Mock Mono\"; font-size: 20px; color: black; }",
+        ".hidden { display: none; }",
+        ".shown { display: block; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panel-a",
+      "classes": [
+        "hidden"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panel-b",
+      "classes": [
+        "shown"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 2,
+      "y": 40
+    },
+    {
+      "op": "mouse_down",
+      "x": 2,
+      "y": 40,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 60,
+      "y": 40
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 40
+    },
+    {
+      "op": "mouse_move",
+      "x": 200,
+      "y": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 200,
+      "y": 40,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "damage_patch",
+        "drag_active",
+        "selection_grew"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

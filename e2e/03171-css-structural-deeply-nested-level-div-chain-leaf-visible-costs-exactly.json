@@ -1,0 +1,78 @@
+{
+  "_source_hash": "487e8a4f0e41cc17",
+  "_source": "[css/structural] mount a deeply nested 12-level div chain with one leaf and change its overflow from visible to hidden via set_node_css_override, assert the change costs exactly one layout pass and ZERO DOM regenerations — a CSS override re-lays-out, it does not re-run the layout callback",
+  "name": "css_overflow_override_one_layout_pass_nested_chain_487e8a4f",
+  "description": "Mount a 12-level nested div chain with one leaf, override overflow from visible to hidden on a middle div, and assert exactly one layout pass and zero DOM regenerations.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"lvl\" id=\"d1\">",
+        "<div class=\"lvl\" id=\"d2\">",
+        "<div class=\"lvl\" id=\"d3\">",
+        "<div class=\"lvl\" id=\"d4\">",
+        "<div class=\"lvl\" id=\"d5\">",
+        "<div class=\"lvl\" id=\"d6\">",
+        "<div class=\"lvl\" id=\"d7\">",
+        "<div class=\"lvl\" id=\"d8\">",
+        "<div class=\"lvl\" id=\"d9\">",
+        "<div class=\"lvl\" id=\"d10\">",
+        "<div class=\"lvl\" id=\"d11\">",
+        "<div class=\"lvl\" id=\"d12\">",
+        "<div id=\"leaf\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#d1 { width: 300px; height: 250px; background: white; }",
+        ".lvl { overflow: visible; padding: 1px; }",
+        "#d6 { height: 20px; background: red; }",
+        "#leaf { width: 50px; height: 100px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#d6",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0
+    }
+  ]
+}

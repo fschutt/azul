@@ -1,0 +1,189 @@
+{
+  "_source_hash": "fbd163c0c46969c1",
+  "_source": "[compose/3] in one timeline, resize the window, then drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "damage_pixel_identity_resize_thumb_autoscroll_scroller_fbd163c0",
+  "description": "Resize the window, drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure 2026-12-03, E?: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "<div class=\"line\">Line 01 some selectable text</div>",
+        "<div class=\"line\">Line 02 some selectable text</div>",
+        "<div class=\"line\">Line 03 some selectable text</div>",
+        "<div class=\"line\">Line 04 some selectable text</div>",
+        "<div class=\"line\">Line 05 some selectable text</div>",
+        "<div class=\"line\">Line 06 some selectable text</div>",
+        "<div class=\"line\">Line 07 some selectable text</div>",
+        "<div class=\"line\">Line 08 some selectable text</div>",
+        "<div class=\"line\">Line 09 some selectable text</div>",
+        "<div class=\"line\">Line 10 some selectable text</div>",
+        "<div class=\"line\">Line 11 some selectable text</div>",
+        "<div class=\"line\">Line 12 some selectable text</div>",
+        "<div class=\"line\">Line 13 some selectable text</div>",
+        "<div class=\"line\">Line 14 some selectable text</div>",
+        "<div class=\"line\">Line 15 some selectable text</div>",
+        "<div class=\"line\">Line 16 some selectable text</div>",
+        "<div class=\"line\">Line 17 some selectable text</div>",
+        "<div class=\"line\">Line 18 some selectable text</div>",
+        "<div class=\"line\">Line 19 some selectable text</div>",
+        "<div class=\"line\">Line 20 some selectable text</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#scroller { width: 300px; height: 200px; overflow: auto; background: #eeeeff; }",
+        ".line { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp_resize"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 350
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp_resize",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp_thumb"
+    },
+    {
+      "op": "mouse_move",
+      "x": 294,
+      "y": 20
+    },
+    {
+      "op": "mouse_down",
+      "x": 294,
+      "y": 20
+    },
+    {
+      "op": "mouse_move",
+      "x": 294,
+      "y": 60
+    },
+    {
+      "op": "mouse_move",
+      "x": 294,
+      "y": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp_thumb",
+      "pixel_identity": true
+    },
+    {
+      "op": "mouse_up",
+      "x": 294,
+      "y": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp_autoscroll"
+    },
+    {
+      "op": "mouse_down",
+      "x": 50,
+      "y": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 60,
+      "y": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 60,
+      "y": 260
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp_autoscroll",
+      "pixel_identity": true
+    },
+    {
+      "op": "mouse_up",
+      "x": 60,
+      "y": 260
+    },
+    {
+      "op": "wait_frame"
+    }
+  ],
+  "expect": "fail"
+}

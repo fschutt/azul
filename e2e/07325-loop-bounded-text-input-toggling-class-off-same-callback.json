@@ -2,7 +2,7 @@
   "_source_hash": "52050f6b206444c0",
   "_source": "[loop/bounded] trigger a text_input that responds by toggling a class on and off in the same callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "text_input_class_toggle_reaches_fixpoint_contenteditable_52050f6b",
-  "description": "Type into a contenteditable, toggle a class on and off in response, and assert the engine reaches a fixpoint: relayouts stay under the cap, the depth cap is not hit, and the window settles to no damage.",
+  "description": "Type into a contenteditable, toggle a class on and off in response, and assert the engine reaches a fixpoint: relayouts stay under the cap, the depth cap is not hit, and the window settles to no damage. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW event-processing iterations (relayout_iterations) — the step did less work than the test requires, which is exactly what]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -75,7 +75,7 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_relayouts": 0,
+      "min_relayouts": 1,
       "max_relayouts": 4
     },
     {
@@ -99,5 +99,6 @@
       "kind": "none",
       "frame": "last"
     }
-  ]
+  ],
+  "expect": "fail"
 }

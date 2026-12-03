@@ -1,0 +1,95 @@
+{
+  "_source_hash": "9fda0e37271434a6",
+  "_source": "[css/layout] mount a 10x10 grid of coloured boxes and change its flex-direction from row to column via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "flex_direction_override_damage_then_idle_flex_grid_9fda0e37",
+  "description": "Mount a 10x10 grid of coloured boxes in a wrapping flex row, switch flex-direction to column via set_node_css_override, assert the change first produces damage and changed pixels, then that the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"b r0\"></div><div class=\"b r0\"></div><div class=\"b r0\"></div><div class=\"b r0\"></div><div class=\"b r0\"></div><div class=\"b r0\"></div><div class=\"b r0\"></div><div class=\"b r0\"></div><div class=\"b r0\"></div><div class=\"b r0\"></div>",
+        "<div class=\"b r1\"></div><div class=\"b r1\"></div><div class=\"b r1\"></div><div class=\"b r1\"></div><div class=\"b r1\"></div><div class=\"b r1\"></div><div class=\"b r1\"></div><div class=\"b r1\"></div><div class=\"b r1\"></div><div class=\"b r1\"></div>",
+        "<div class=\"b r2\"></div><div class=\"b r2\"></div><div class=\"b r2\"></div><div class=\"b r2\"></div><div class=\"b r2\"></div><div class=\"b r2\"></div><div class=\"b r2\"></div><div class=\"b r2\"></div><div class=\"b r2\"></div><div class=\"b r2\"></div>",
+        "<div class=\"b r3\"></div><div class=\"b r3\"></div><div class=\"b r3\"></div><div class=\"b r3\"></div><div class=\"b r3\"></div><div class=\"b r3\"></div><div class=\"b r3\"></div><div class=\"b r3\"></div><div class=\"b r3\"></div><div class=\"b r3\"></div>",
+        "<div class=\"b r4\"></div><div class=\"b r4\"></div><div class=\"b r4\"></div><div class=\"b r4\"></div><div class=\"b r4\"></div><div class=\"b r4\"></div><div class=\"b r4\"></div><div class=\"b r4\"></div><div class=\"b r4\"></div><div class=\"b r4\"></div>",
+        "<div class=\"b r5\"></div><div class=\"b r5\"></div><div class=\"b r5\"></div><div class=\"b r5\"></div><div class=\"b r5\"></div><div class=\"b r5\"></div><div class=\"b r5\"></div><div class=\"b r5\"></div><div class=\"b r5\"></div><div class=\"b r5\"></div>",
+        "<div class=\"b r6\"></div><div class=\"b r6\"></div><div class=\"b r6\"></div><div class=\"b r6\"></div><div class=\"b r6\"></div><div class=\"b r6\"></div><div class=\"b r6\"></div><div class=\"b r6\"></div><div class=\"b r6\"></div><div class=\"b r6\"></div>",
+        "<div class=\"b r7\"></div><div class=\"b r7\"></div><div class=\"b r7\"></div><div class=\"b r7\"></div><div class=\"b r7\"></div><div class=\"b r7\"></div><div class=\"b r7\"></div><div class=\"b r7\"></div><div class=\"b r7\"></div><div class=\"b r7\"></div>",
+        "<div class=\"b r8\"></div><div class=\"b r8\"></div><div class=\"b r8\"></div><div class=\"b r8\"></div><div class=\"b r8\"></div><div class=\"b r8\"></div><div class=\"b r8\"></div><div class=\"b r8\"></div><div class=\"b r8\"></div><div class=\"b r8\"></div>",
+        "<div class=\"b r9\"></div><div class=\"b r9\"></div><div class=\"b r9\"></div><div class=\"b r9\"></div><div class=\"b r9\"></div><div class=\"b r9\"></div><div class=\"b r9\"></div><div class=\"b r9\"></div><div class=\"b r9\"></div><div class=\"b r9\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#grid { display: flex; flex-direction: row; flex-wrap: wrap; align-content: flex-start; width: 200px; height: 200px; background: white; }",
+        ".b { width: 20px; height: 20px; flex-shrink: 0; }",
+        ".r0 { background: #e6194b; }",
+        ".r1 { background: #3cb44b; }",
+        ".r2 { background: #4363d8; }",
+        ".r3 { background: #f58231; }",
+        ".r4 { background: #911eb4; }",
+        ".r5 { background: #46f0f0; }",
+        ".r6 { background: #f032e6; }",
+        ".r7 { background: #808000; }",
+        ".r8 { background: #000000; }",
+        ".r9 { background: #ffe119; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "_source_hash": "1a09aec460768e5a",
   "_source": "[loop/bounded] trigger a wheel scroll that responds by calling scroll_to with the offset the container is already at, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "scroll_to_same_offset_reaches_fixpoint_scroll_container_1a09aec4",
-  "description": "Wheel-scroll a container, answer by scroll_to to the offset it is already at, and assert the engine reaches a fixpoint: relayouts bounded, no depth cap hit, and the window returns to no damage. [known failure 2026-12-03: assert_idle_stable: assert_idle_stable: frame N+1 differs from frame N with no input: expected identical pixels, got 1200 px differ]",
+  "description": "Wheel-scroll a container, answer by scroll_to to the offset it is already at, and assert the engine reaches a fixpoint: relayouts bounded, no depth cap hit, and the window returns to no damage. [known failure 2026-12-03, E?: assert_idle_stable: assert_idle_stable: frame N+1 differs from frame N with no input: expected identical pixels, got 1200 px differ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

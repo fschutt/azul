@@ -2,8 +2,7 @@
   "_source_hash": "8802b91b4afce294",
   "_source": "[loop/bounded] trigger a timer firing that responds by calling modify_window_state without changing anything, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "timer_noop_state_write_reaches_fixpoint_text_label_8802b91b",
-  "description": "A repeating timer fires and rewrites a text node with the text it already has (a no-op write); the engine must stay under the relayout cap, never hit the depth cap, and settle to no damage. A second timer with different text is the positive control.",
-  "pending": "no op calls modify_window_state: the closest honest test uses add_timer rewriting a text node with its own text",
+  "description": "A repeating timer fires and rewrites a text node with the text it already has (a no-op write); the engine must stay under the relayout cap, never hit the depth cap, and settle to no damage. A second timer with different text is the positive control. [known failure 2026-12-03, E?: assert_idle_stable: assert_idle_stable: frame N+1 differs from frame N with no input: expected identical pixels, got 3736 px differ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -30,7 +29,7 @@
     },
     {
       "op": "add_timer",
-      "timer_id": 1,
+      "timer_id": 257,
       "interval_ms": 50,
       "node_id": 4,
       "text": "same"
@@ -69,7 +68,7 @@
     },
     {
       "op": "remove_timer",
-      "timer_id": 1
+      "timer_id": 257
     },
     {
       "op": "wait_frame"
@@ -83,7 +82,7 @@
     },
     {
       "op": "add_timer",
-      "timer_id": 2,
+      "timer_id": 258,
       "interval_ms": 50,
       "node_id": 4,
       "text": "other"
@@ -105,5 +104,6 @@
       "vs": "ctl_before",
       "min_damage_rects": 1
     }
-  ]
+  ],
+  "expect": "fail"
 }

@@ -1,0 +1,120 @@
+{
+  "_source_hash": "3e726a4dfdcd6ad4",
+  "_source": "[input/bounded] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a touch_start / touch_move / touch_end sequence to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "touch_drag_work_exact_contenteditable_textarea_3e726a4d",
+  "description": "Mount a 40-line contenteditable textarea twice its own height, deliver touch_start/touch_move/touch_end to it, and assert exactly one event pass, zero DOM regenerations, at least one layout pass and no depth cap. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW layout passes (the counter `max_relayouts` cannot see — a callback-API mutation relayouts without ever running an event ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"editor\" contenteditable=\"true\">",
+        "<div class=\"l\">line 1</div>",
+        "<div class=\"l\">line 2</div>",
+        "<div class=\"l\">line 3</div>",
+        "<div class=\"l\">line 4</div>",
+        "<div class=\"l\">line 5</div>",
+        "<div class=\"l\">line 6</div>",
+        "<div class=\"l\">line 7</div>",
+        "<div class=\"l\">line 8</div>",
+        "<div class=\"l\">line 9</div>",
+        "<div class=\"l\">line 10</div>",
+        "<div class=\"l\">line 11</div>",
+        "<div class=\"l\">line 12</div>",
+        "<div class=\"l\">line 13</div>",
+        "<div class=\"l\">line 14</div>",
+        "<div class=\"l\">line 15</div>",
+        "<div class=\"l\">line 16</div>",
+        "<div class=\"l\">line 17</div>",
+        "<div class=\"l\">line 18</div>",
+        "<div class=\"l\">line 19</div>",
+        "<div class=\"l\">line 20</div>",
+        "<div class=\"l\">line 21</div>",
+        "<div class=\"l\">line 22</div>",
+        "<div class=\"l\">line 23</div>",
+        "<div class=\"l\">line 24</div>",
+        "<div class=\"l\">line 25</div>",
+        "<div class=\"l\">line 26</div>",
+        "<div class=\"l\">line 27</div>",
+        "<div class=\"l\">line 28</div>",
+        "<div class=\"l\">line 29</div>",
+        "<div class=\"l\">line 30</div>",
+        "<div class=\"l\">line 31</div>",
+        "<div class=\"l\">line 32</div>",
+        "<div class=\"l\">line 33</div>",
+        "<div class=\"l\">line 34</div>",
+        "<div class=\"l\">line 35</div>",
+        "<div class=\"l\">line 36</div>",
+        "<div class=\"l\">line 37</div>",
+        "<div class=\"l\">line 38</div>",
+        "<div class=\"l\">line 39</div>",
+        "<div class=\"l\">line 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#editor { width: 300px; height: 200px; overflow: auto; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 10px; }",
+        ".l { height: 10px; line-height: 10px; font-family: \"Azul Mock Mono\"; font-size: 10px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 100,
+      "y": 150
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 100,
+      "y": 50
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 1,
+      "exact_dom_regens": 0,
+      "min_layout_passes": 1
+    }
+  ],
+  "expect": "fail"
+}

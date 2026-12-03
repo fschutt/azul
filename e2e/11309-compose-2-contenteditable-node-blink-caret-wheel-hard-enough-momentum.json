@@ -2,7 +2,7 @@
   "_source_hash": "74a3d148c31e460a",
   "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then wheel-scroll the container hard enough that momentum keeps it moving, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
   "name": "compose_focus_blink_then_wheel_momentum_fixpoint_editable_scroller_74a3d148",
-  "description": "In one timeline, focus a contenteditable node and blink the caret, then wheel-scroll the container hard enough that momentum keeps it moving, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint. [known failure 2026-12-03: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected focus_set -> editing_active -> scroll_started -> scroll_animatin]",
+  "description": "In one timeline, focus a contenteditable node and blink the caret, then wheel-scroll the container hard enough that momentum keeps it moving, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint. [known failure 2026-12-03, E?: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected focus_set -> editing_active -> scroll_started -> scroll_animating, got mis]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -1,0 +1,78 @@
+{
+  "_source_hash": "7f4262cc834e288b",
+  "_source": "[css/layout] mount a deeply nested 12-level div chain with one leaf and change its justify-content from flex-start to space-between via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "css_override_justify_content_one_layout_pass_nested_chain_7f4262cc",
+  "description": "Mount a 12-level nested div chain with one leaf, change justify-content from flex-start to space-between via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"lvl\" id=\"d1\">",
+        "<div class=\"lvl\" id=\"d2\">",
+        "<div class=\"lvl\" id=\"d3\">",
+        "<div class=\"lvl\" id=\"d4\">",
+        "<div class=\"lvl\" id=\"d5\">",
+        "<div class=\"lvl\" id=\"d6\">",
+        "<div class=\"lvl\" id=\"d7\">",
+        "<div class=\"lvl\" id=\"d8\">",
+        "<div class=\"lvl\" id=\"d9\">",
+        "<div class=\"lvl\" id=\"d10\">",
+        "<div class=\"lvl\" id=\"d11\">",
+        "<div class=\"lvl\" id=\"d12\">",
+        "<div id=\"leaf\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        ".lvl { display: flex; flex-direction: row; justify-content: flex-start; width: 300px; height: 200px; background: white; }",
+        "#leaf { width: 40px; height: 40px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#d12",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

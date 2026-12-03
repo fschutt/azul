@@ -2,7 +2,7 @@
   "_source_hash": "4af5de1b76beb9f7",
   "_source": "[callback/idle] call CallbackInfo::is_dom_focused on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows",
   "name": "is_dom_focused_idle_20_frames_no_damage_no_work_4af5de1b",
-  "description": "Call CallbackInfo::is_dom_focused on each of 20 idle frames and assert the window still reaches no damage and no work counter grows. [known failure 2026-12-03: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-a]",
+  "description": "Call CallbackInfo::is_dom_focused on each of 20 idle frames and assert the window still reaches no damage and no work counter grows. [known failure 2026-12-03, E?: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-all in proc]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -2,7 +2,7 @@
   "_source_hash": "9ebc5b309012df9c",
   "_source": "[css/layout] mount a tree view with expandable nodes and change its text-align from left to right via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
   "name": "text_align_override_repaints_soundly_tree_view_9ebc5b30",
-  "description": "Mount a tree view with expandable nodes, change its text-align from left to right via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left. [known failure 2026-12-03: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did c]",
+  "description": "Mount a tree view with expandable nodes, change its text-align from left to right via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -2,7 +2,7 @@
   "_source_hash": "1362c3142c4edc6e",
   "_source": "[scroll/noop] perform a scrollbar-thumb drag on a scroll container already pinned at its bottom edge, scrolled further down, assert the engine recognises there is nothing to scroll: the ScrollManager offset does not move, the accumulated paint damage stays kind \"none\", ZERO layout passes are spent and no scrollbar fade animation is armed; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
   "name": "scrollbar_thumb_drag_at_bottom_noop_scroller_1362c314",
-  "description": "Drag the scrollbar thumb of a scroller already pinned at its bottom edge further down: offset, damage, layout passes and fade stay untouched; a background-color override afterwards is the positive control. [known failure 2026-12-03: assert_damage: assert_damage: wrong paint damage kind: expected none, got rects]",
+  "description": "Drag the scrollbar thumb of a scroller already pinned at its bottom edge further down: offset, damage, layout passes and fade stay untouched; a background-color override afterwards is the positive control. [known failure 2026-12-03, E?: assert_damage: assert_damage: wrong paint damage kind: expected none, got rects]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

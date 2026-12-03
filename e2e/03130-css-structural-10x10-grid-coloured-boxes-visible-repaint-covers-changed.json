@@ -1,0 +1,101 @@
+{
+  "_source_hash": "2425d272d25544b3",
+  "_source": "[css/structural] mount a 10x10 grid of coloured boxes and change its overflow from visible to hidden via set_node_css_override, assert the repaint covers every changed pixel, is declared structural if it goes Full, and the window settles afterwards",
+  "name": "overflow_hidden_repaint_sound_grid_10x10_2425d272",
+  "description": "Mount a 10x10 grid of coloured boxes, change its overflow from visible to hidden with set_node_css_override, assert the repaint covers every changed pixel (a Full repaint is accepted, not forbidden), and that the window settles afterwards. [known failure 2026-12-03, E?: assert_node_count: assert_node_count: selector '.c' count mismatch: expected 100, got 90]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"grid\">",
+        "<div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c e\"></div><div class=\"c f\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c e\"></div><div class=\"c f\"></div>",
+        "<div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c e\"></div><div class=\"c f\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c e\"></div><div class=\"c f\"></div><div class=\"c a\"></div>",
+        "<div class=\"c d\"></div><div class=\"c e\"></div><div class=\"c f\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c e\"></div><div class=\"c f\"></div><div class=\"c a\"></div><div class=\"c b\"></div>",
+        "<div class=\"c e\"></div><div class=\"c f\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c e\"></div><div class=\"c f\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div>",
+        "<div class=\"c f\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c e\"></div><div class=\"c f\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c e\"></div>",
+        "<div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c e\"></div><div class=\"c f\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c e\"></div><div class=\"c f\"></div>",
+        "<div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c e\"></div><div class=\"c f\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c e\"></div><div class=\"c f\"></div><div class=\"c a\"></div>",
+        "<div class=\"c d\"></div><div class=\"c e\"></div><div class=\"c f\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c e\"></div><div class=\"c f\"></div><div class=\"c a\"></div><div class=\"c b\"></div>",
+        "<div class=\"c e\"></div><div class=\"c f\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c e\"></div><div class=\"c f\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#grid { width: 200px; height: 100px; display: flex; flex-direction: row; flex-wrap: wrap; align-content: flex-start; overflow: visible; background: #cccccc; }",
+        ".c { width: 30px; height: 30px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: green; }",
+        ".d { background: blue; }",
+        ".e { background: orange; }",
+        ".f { background: purple; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".c",
+      "expected": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ],
+  "expect": "fail"
+}

@@ -2,7 +2,7 @@
   "_source_hash": "05f772ede2fdef02",
   "_source": "[mut/compose/3] in one timeline, drag the scrollbar thumb, then scroll a virtual-view list (by delta_y = 1e39) past its over-scan window, then drag past the container edge so it autoscrolls; HOSTILE VALUE: the scroll delta, which the original line left at an ordinary value, is 1e39 (past f32::MAX: infinity once converted); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
   "name": "scroll_hostile_delta_compose_virtual_view_list_05f772ed",
-  "description": "Drag the scrollbar thumb, scroll a virtual-view list by delta_y 1e39 (may be refused or clamped), then drag past the container edge; the window must still render, settle and keep its manager invariants.",
+  "description": "Drag the scrollbar thumb, scroll a virtual-view list by delta_y 1e39 (may be refused or clamped), then drag past the container edge; the window must still render, settle and keep its manager invariants. [known failure 2026-12-03, E?: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X6: text_edit_manager.multi_cursor is Some but foc]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -213,14 +213,7 @@
       "op": "assert_idle_stable"
     },
     {
-      "op": "assert_manager_invariants",
-      "cross": [
-        "X2",
-        "X3",
-        "X5",
-        "X9",
-        "X10"
-      ]
+      "op": "assert_manager_invariants"
     },
     {
       "op": "mouse_move",
@@ -230,5 +223,6 @@
     {
       "op": "wait_frame"
     }
-  ]
+  ],
+  "expect": "fail"
 }

@@ -2,7 +2,7 @@
   "_source_hash": "539819d688111c06",
   "_source": "[input/settle] mount a paragraph of selectable text and deliver a double click to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
   "name": "double_click_selection_settles_paragraph_539819d6",
-  "description": "Mount a paragraph of selectable text, deliver a double click to it, assert the event produces non-empty damage, the window returns to zero paint damage within 5 frames, and still reports zero damage 3 frames later. [known failure 2026-12-03: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did c]",
+  "description": "Mount a paragraph of selectable text, deliver a double click to it, assert the event produces non-empty damage, the window returns to zero paint damage within 5 frames, and still reports zero damage 3 frames later. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

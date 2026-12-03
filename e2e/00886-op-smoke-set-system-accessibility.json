@@ -1,0 +1,84 @@
+{
+  "_source_hash": "5137829326f46630",
+  "_source": "[op/smoke] drive the set_system_accessibility debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "set_system_accessibility_accepted_smoke_div_51378293",
+  "description": "Drive the set_system_accessibility debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive. [known failure 2026-12-03, E?: set_system_accessibility: set_system_accessibility: \"options\": {\"text_scale\":1.5,\"bold_text\":true,\"contrast\":\"more\",\"reduced_motion\":\"on\"} is not a bool, a number or a wo]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"label\">Hello</div>",
+        "<div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_system_accessibility",
+      "options": {
+        "text_scale": 1.5,
+        "bold_text": true,
+        "contrast": "more",
+        "reduced_motion": "on"
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_system_accessibility"
+    },
+    {
+      "op": "assert_response",
+      "path": "text_scale",
+      "equals": 1.5
+    },
+    {
+      "op": "set_system_accessibility",
+      "reset": true,
+      "options": {}
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "Hello"
+    },
+    {
+      "op": "get_state"
+    }
+  ],
+  "expect": "fail"
+}

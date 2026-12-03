@@ -2,7 +2,7 @@
   "_source_hash": "624d4dd87769bbbc",
   "_source": "[scroll/instant] perform an instant scroll on a 40-row vertical list, assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops generating frames",
   "name": "instant_scroll_scrollbar_fade_completes_vertical_list_624d4dd8",
-  "description": "Perform an instant scroll on a 40-row vertical list, assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops generating frames. [known failure 2026-12-03: ]",
+  "description": "Perform an instant scroll on a 40-row vertical list, assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops generating frames.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -132,6 +132,5 @@
       "frames": 10,
       "step_ms": 16
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -1,0 +1,104 @@
+{
+  "_source_hash": "e4828eb5d78e2101",
+  "_source": "[dpi/damage] mount a form with three focusable fields and a submit button and change the DPI scale from 1.0 to 2.0 via dpi_changed, assert the engine treats it as the geometry change it is: at least one layout pass and at least one DOM regeneration are spent, the reported damage kind is FULL rather than a stale patch of the old scale, and the window then settles to zero damage",
+  "name": "dpi_change_forces_full_damage_form_e4828eb5",
+  "description": "Mount a form with three fields and a submit button, change DPI from 1.0 to 2.0 via dpi_changed, and assert at least one layout pass and DOM regeneration, FULL damage, and then settling to zero damage. [known failure 2026-12-03, E?: assert_changed: assert_changed: frame size changed between snapshot 'before' and now, so the pixel comparison is undefined — it is NOT evidence that anything was drawn. E]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" class=\"field\" type=\"text\" tabindex=\"1\" />",
+        "  <input id=\"f2\" class=\"field\" type=\"text\" tabindex=\"2\" />",
+        "  <input id=\"f3\" class=\"field\" type=\"text\" tabindex=\"3\" />",
+        "  <button id=\"submit\" type=\"submit\" tabindex=\"4\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "#form { display: flex; flex-direction: column; width: 300px; padding: 10px; background: white; }",
+        ".field { width: 200px; height: 24px; margin-bottom: 8px; background: lightgray; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#submit { width: 100px; height: 30px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".field",
+      "expected": 3
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#submit"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "dpi",
+      "expected": 192
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "full"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ],
+  "expect": "fail"
+}

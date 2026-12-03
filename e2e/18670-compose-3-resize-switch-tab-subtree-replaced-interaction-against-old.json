@@ -1,0 +1,173 @@
+{
+  "_source_hash": "73e2c5c93a1eb34a",
+  "_source": "[compose/3] in one timeline, resize the window, then switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "incremental_patches_resize_tab_switch_hover_tabs_73e2c5c9",
+  "description": "Resize the window, replace a tab's subtree, then repeat the hover interaction on the replacing subtree, asserting each repaint is an incremental patch and never a full redraw. [known failure 2026-12-03, E?: insert_node: insert_node: no node matches '#pane_b' (parent_selector; the document has 9 node(s). A node that comes from a `mount` exists only after the next frame: put a]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab_a\"></div><div class=\"tab\" id=\"tab_b\"></div></div>",
+        "<div id=\"panel\"><div class=\"pane pane_a\" id=\"pane_a\"><div class=\"item\" id=\"item_a\"></div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; }",
+        ".tab { width: 80px; height: 30px; background: navy; }",
+        "#panel { width: 300px; height: 200px; background: #eeeeee; }",
+        ".pane { width: 300px; height: 200px; }",
+        ".pane_a { background: lightblue; }",
+        ".pane_b { background: lightgreen; }",
+        ".item { width: 100px; height: 60px; background: gray; }",
+        ".item:hover { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 350
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "hover_a_before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#item_a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "hover_a_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "hover_a_before",
+      "forbid_full": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "switch_before"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#pane_a"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel",
+      "node_type": "div",
+      "classes": [
+        "pane",
+        "pane_b"
+      ],
+      "id": "pane_b"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#pane_b",
+      "node_type": "div",
+      "classes": [
+        "item"
+      ],
+      "id": "item_b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#pane_a"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#item_b"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "switch_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "switch_before",
+      "forbid_full": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "hover_b_before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#item_b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "hover_b_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "hover_b_before",
+      "forbid_full": true
+    }
+  ],
+  "expect": "fail"
+}

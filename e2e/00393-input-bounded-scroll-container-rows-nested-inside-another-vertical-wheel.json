@@ -1,0 +1,76 @@
+{
+  "_source_hash": "efe9e21fd2b74c75",
+  "_source": "[input/bounded] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and deliver a vertical wheel scroll to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "wheel_nested_scroll_one_event_pass_nested_scrollers_efe9e21f",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, deliver one vertical wheel scroll, and assert exactly one event pass, zero DOM regenerations, at least one layout pass and the recursion depth cap never tripped. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW layout passes (the counter `max_relayouts` cannot see — a callback-API mutation relayouts without ever running an event ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div>",
+        "<div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div>",
+        "<div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div>",
+        "<div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div>",
+        "<div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div>",
+        "<div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div>",
+        "<div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div>",
+        "<div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div><div class=\"ir\"></div>",
+        "</div>",
+        "<div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div>",
+        "<div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div>",
+        "<div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div>",
+        "<div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div>",
+        "<div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div>",
+        "<div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div>",
+        "<div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div>",
+        "<div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div><div class=\"or\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#inner { width: 300px; height: 200px; overflow: auto; background: #eeeeee; }",
+        ".ir { width: 280px; height: 20px; background: blue; margin-bottom: 2px; flex-shrink: 0; }",
+        ".or { width: 360px; height: 30px; background: green; margin-bottom: 2px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 50,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 1,
+      "exact_dom_regens": 0,
+      "min_layout_passes": 1
+    }
+  ],
+  "expect": "fail"
+}

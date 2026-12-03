@@ -2,7 +2,7 @@
   "_source_hash": "e20060d7fcee6cd2",
   "_source": "[input/bounded] mount a paragraph of selectable text and deliver a double click to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
   "name": "double_click_bounded_work_selectable_paragraph_e20060d7",
-  "description": "Mount a paragraph of selectable text and double click it: exactly one event-processing pass, zero DOM regenerations, at least one layout pass, and the recursion depth cap never tripped.",
+  "description": "Mount a paragraph of selectable text and double click it: exactly one event-processing pass, zero DOM regenerations, at least one layout pass, and the recursion depth cap never tripped. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW layout passes (the counter `max_relayouts` cannot see — a callback-API mutation relayouts without ever running an event ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -46,7 +46,8 @@
       "op": "assert_work_bounded",
       "exact_relayouts": 1,
       "exact_dom_regens": 0,
-      "min_layout_passes": 0
+      "min_layout_passes": 1
     }
-  ]
+  ],
+  "expect": "fail"
 }

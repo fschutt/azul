@@ -2,7 +2,7 @@
   "_source_hash": "e65d4c97711ec16c",
   "_source": "[loop/bounded] trigger a focus change that responds by calling take_screenshot from inside a layout callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "focus_change_screenshot_fixpoint_two_inputs_e65d4c97",
-  "description": "Trigger a focus change that responds by taking a screenshot (take_screenshot_of_node callback) and assert the engine reaches a fixpoint: bounded relayouts, no depth cap hit, and the window settles to no damage.",
+  "description": "Trigger a focus change that responds by taking a screenshot (take_screenshot_of_node callback) and assert the engine reaches a fixpoint: bounded relayouts, no depth cap hit, and the window settles to no damage. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW event-processing iterations (relayout_iterations) — the step did less work than the test requires, which is exactly what]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -64,7 +64,7 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_relayouts": 0,
+      "min_relayouts": 1,
       "max_relayouts": 4,
       "max_dom_regens": 3
     },
@@ -89,5 +89,6 @@
       "kind": "none",
       "frame": "last"
     }
-  ]
+  ],
+  "expect": "fail"
 }

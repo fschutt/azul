@@ -1,0 +1,172 @@
+{
+  "_source_hash": "0bb411f17597ca59",
+  "_source": "[input/settle] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a vertical wheel scroll to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "wheel_scroll_settles_to_zero_damage_contenteditable_textarea_0bb411f1",
+  "description": "Mount a contenteditable multi-line textarea of 40 lines at twice its own height, wheel-scroll it vertically, assert the wheel first produces damage, that paint damage is zero within 5 frames of the change, and still zero 3 frames later. [known failure 2026-12-03, E?: assert_scroll: assert_scroll: '#ta' scroll-y mismatch: expected 120.0 (± 1.0), got 117.6]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"ta\" contenteditable=\"true\">",
+        "<div class=\"line\">Line 01</div>",
+        "<div class=\"line\">Line 02</div>",
+        "<div class=\"line\">Line 03</div>",
+        "<div class=\"line\">Line 04</div>",
+        "<div class=\"line\">Line 05</div>",
+        "<div class=\"line\">Line 06</div>",
+        "<div class=\"line\">Line 07</div>",
+        "<div class=\"line\">Line 08</div>",
+        "<div class=\"line\">Line 09</div>",
+        "<div class=\"line\">Line 10</div>",
+        "<div class=\"line\">Line 11</div>",
+        "<div class=\"line\">Line 12</div>",
+        "<div class=\"line\">Line 13</div>",
+        "<div class=\"line\">Line 14</div>",
+        "<div class=\"line\">Line 15</div>",
+        "<div class=\"line\">Line 16</div>",
+        "<div class=\"line\">Line 17</div>",
+        "<div class=\"line\">Line 18</div>",
+        "<div class=\"line\">Line 19</div>",
+        "<div class=\"line\">Line 20</div>",
+        "<div class=\"line\">Line 21</div>",
+        "<div class=\"line\">Line 22</div>",
+        "<div class=\"line\">Line 23</div>",
+        "<div class=\"line\">Line 24</div>",
+        "<div class=\"line\">Line 25</div>",
+        "<div class=\"line\">Line 26</div>",
+        "<div class=\"line\">Line 27</div>",
+        "<div class=\"line\">Line 28</div>",
+        "<div class=\"line\">Line 29</div>",
+        "<div class=\"line\">Line 30</div>",
+        "<div class=\"line\">Line 31</div>",
+        "<div class=\"line\">Line 32</div>",
+        "<div class=\"line\">Line 33</div>",
+        "<div class=\"line\">Line 34</div>",
+        "<div class=\"line\">Line 35</div>",
+        "<div class=\"line\">Line 36</div>",
+        "<div class=\"line\">Line 37</div>",
+        "<div class=\"line\">Line 38</div>",
+        "<div class=\"line\">Line 39</div>",
+        "<div class=\"line\">Line 40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#ta { width: 300px; height: 160px; overflow: auto; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 8px; line-height: 8px; }",
+        ".line { height: 8px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 80,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#ta",
+      "y": 120
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ],
+  "expect": "fail"
+}

@@ -2,7 +2,7 @@
   "_source_hash": "48b05c34d36911eb",
   "_source": "[scroll/smooth] perform a smooth animated scroll on a scroll container with a sticky header, assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops generating frames",
   "name": "smooth_scroll_scrollbar_fade_settles_sticky_header_48b05c34",
-  "description": "Perform a smooth animated scroll on a scroll container with a sticky header, then assert the scrollbar fade completes, scrollbar_fade_active returns to false and the window stops generating frames. [known failure 2026-12-03: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
+  "description": "Perform a smooth animated scroll on a scroll container with a sticky header, then assert the scrollbar fade completes, scrollbar_fade_active returns to false and the window stops generating frames. [known failure 2026-12-03, E?: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
