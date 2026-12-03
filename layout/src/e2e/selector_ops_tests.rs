@@ -325,6 +325,29 @@ fn what_hung_below_a_deleted_node_is_no_longer_in_the_document() {
 }
 
 #[test]
+fn the_counting_assertions_ignore_what_hung_below_a_deleted_node() {
+    // `assert_node_count`, `assert_exists` and `assert_not_exists` name the nodes of the DOCUMENT, as
+    // every op with a selector does: the children `delete_node` leaves pointing at the tombstone keep
+    // their ids and classes in the flat node list, but they are not on screen and not in the tree.
+    // (The corpus' `use_after_delete_*` family counted a deleted video as still there.)
+    let steps = vec![
+        serde_json::json!({ "op": "mount", "html": [
+            "<body><div id=\"list\"><p class=\"row\" id=\"first\">one</p><p class=\"row\">two</p></div>\
+             <p class=\"row\" id=\"keep\">three</p></body>"
+        ] }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "assert_node_count", "selector": ".row", "expected": 3 }),
+        serde_json::json!({ "op": "delete_node", "selector": "#list" }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "assert_node_count", "selector": ".row", "expected": 1 }),
+        serde_json::json!({ "op": "assert_node_count", "selector": "#first", "expected": 0 }),
+        serde_json::json!({ "op": "assert_not_exists", "selector": "#first" }),
+        serde_json::json!({ "op": "assert_exists", "selector": "#keep" }),
+    ];
+    assert_passes(&run("counts_ignore_deleted_subtrees", false, steps));
+}
+
+#[test]
 fn insert_node_by_parent_selector_appends_under_that_parent() {
     let mut steps = mounted();
     steps.extend([
