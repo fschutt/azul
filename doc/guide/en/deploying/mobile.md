@@ -534,7 +534,12 @@ after the first frame and move on a rotation; the engine lays the root out again
 that never changes by itself (a map, a canvas). An app that wants to draw under the bars (a full-bleed map, a
 video) sets `WindowFlags::extend_into_safe_area` (the browser's `viewport-fit=cover`) and puts its own controls
 inside `info.get_safe_area_insets()`. The soft keyboard is a separate inset (`SafeAreaInsets::keyboard`): it
-does not shrink the root, the engine scrolls the focused text field into view above it.
+does not shrink the root, the engine scrolls the focused text field into view above it when the keyboard comes up
+or grows (every scroll container, the page's own included, aims at the part of itself above the keyboard; the caret
+that follows typing too; the page glides to its place where the system reports the keyboard once, iOS, and follows the keyboard's frames where it reports every one, Android; Android 10 and older report no keyboard height, so the engine does not hear of the keyboard there). A page that does not scroll (a chat with its input at the bottom) sets
+`WindowFlags::resize_by_keyboard` (Android's `adjustResize`): the root then ends above the keyboard and the bottom
+bar sits on it, so such an app does not lift the bar by the keyboard itself. The e2e ops `set_keyboard_inset` and
+`assert_above_keyboard` put a keyboard up in a scenario and check that a node is above it, on a desktop as on a phone.
 
 **Touch targets.** Material asks for 48 dp, Apple for 44 pt. On a phone the engine's `Button`, `TextInput` and
 `DropDown`, the tools of a `Toolbar`, the choices of a `Segmented`, the arrows and the AM/PM toggle of a `TimePicker` and the rows of a `Backstage`'s navigation and of a popup menu (a drop-down's choices, a context menu) are at least that big in each direction (a link keeps the
@@ -641,6 +646,19 @@ it draw none. The e2e ops `toggle_tab_content` (flip, or `{"hidden": true}` to s
 from a scenario. A rail beside the content, under the tab row (the sidebar's 18 px rail on a phone), is
 `TabContent::with_content_inset(px)` / `Ribbon::with_content_inset(px)`: the content starts that far in while the row stays
 the whole width.
+
+**A phone held sideways folds the band by itself.** A landscape phone (865 x 411 dp, an iPhone at 852 x 393) is wider than
+tall, so it keeps the desktop forms (a preview on the right), but their vertical chrome takes most of its height. A window
+of COMPACT HEIGHT, Material's name for a window under 480 dp high on a touch platform (or one that simulates a phone,
+`display_preset`), therefore starts with its tab content folded: the engine sets `WindowFlags::tab_content_hidden` before the
+first layout, a `Ribbon` draws the chevron there whether the app asked for one or not, and the chevron unfolds the band. The
+engine writes the flag only while nobody else has: a value the app started the window with (a writing app that starts folded
+on a phone) and a choice of the person's with the chevron hold for the session, through every rotation; a fold the engine made
+is taken back when the phone is upright again. A desktop window of any height and a phone held upright keep the band. A widget
+of the layout crate that wants a form of its own for the short window (a location bar's crumbs row without the big directory
+name) asks the compact-height rule while the DOM is built, the way its phone rule asks the width, and an app's `layout()` asks
+`info.window_height_less_than(480.0)`: both go through the recorded size queries, so a rotation across the height builds the
+DOM again.
 
 **The strip in the status bar's band.** An app that does not need the clock and the battery while the user works (a
 word processor) gives that row to its tabs: the window draws under the bars (`extend_into_safe_area`), hides the status

@@ -1638,12 +1638,21 @@ class LayersKeyVerdictTests(unittest.TestCase):
     TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
     WINDOW = (411.4, 914.3)
 
-    def test_a_popup_that_stays_open_in_the_engine_is_candidate_c(self):
+    def test_an_open_popup_whose_menu_has_a_box_is_ok(self):
         import mobile_e2e as e
-        now = {"popup_count": 1, "popups": [{"rect": {"x": 300.0, "y": 120.0, "width": 100.0, "height": 160.0}}], "menu_box": {"x": 300.0, "y": 120.0, "width": 100.0, "height": 160.0}}
+        # run 46978704115 (WP-P's ff44dcee30): the overlay's box and the menu node's box, both inside the 411 x 914 dp window
+        now = {"popup_count": 1, "popups": [{"rect": {"x": 213.4, "y": 412.3, "width": 198.0, "height": 222.0}}], "menu_box": {"x": 222.4, "y": 421.3, "width": 180.0, "height": 204.0}}
+        code, sentence = e.layers_key_verdict(now, dict(now), self.WINDOW)
+        self.assertEqual(code, "ok")
+        self.assertIn("laid out", sentence)
+
+    def test_an_open_popup_whose_menu_has_no_box_is_candidate_c_the_unlaid_content(self):
+        import mobile_e2e as e
+        # run 46970788738 (before the fix): popup_count 1, the overlay's box computed, every node of the menu without a rect
+        now = {"popup_count": 1, "popups": [{"rect": {"x": 213.4, "y": 412.3, "width": 198.0, "height": 222.0}}], "menu_box": None}
         code, sentence = e.layers_key_verdict(now, dict(now), self.WINDOW)
         self.assertEqual(code, "C")
-        self.assertIn("does not paint it", sentence)
+        self.assertIn("no layout rect", sentence)
 
     def test_an_open_popup_whose_box_is_outside_the_window_is_a_placement_problem(self):
         import mobile_e2e as e

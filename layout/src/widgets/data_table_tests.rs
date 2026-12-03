@@ -63,6 +63,53 @@ fn nodes_with(styled: &StyledDom, class: &str) -> Vec<NodeId> {
         .collect()
 }
 
+/// What the table's VirtualView renders for `t` (the header, the filter row, the rows in view, the
+/// overlays): the rows' DOM, at the hint viewport.
+fn rows_of(t: DataTable) -> Dom {
+    content_dom(resolve(t))
+}
+
+/// The shared data of the table node of `t`, as its handlers and its VirtualView hold it.
+fn shared_of_table(t: DataTable) -> RefAny {
+    let geo = geometry(&t);
+    RefAny::new(TableShared {
+        table: t,
+        geo,
+        theme: azul_core::app_theme::current_theme(),
+    })
+}
+
+/// Runs the table's VirtualView (`render_rows`) over `shared` in a box of `w` x `h` px, as the layout
+/// does when the room around the table is that large.
+fn render_ret(shared: &RefAny, w: f32, h: f32) -> azul_core::callbacks::VirtualViewReturn {
+    let fonts = rust_fontconfig::FcFontCache::default();
+    let images = azul_core::resources::ImageCache::default();
+    let size = azul_core::geom::LogicalSize::new(w, h);
+    let info = azul_core::callbacks::VirtualViewCallbackInfo::new(
+        azul_core::callbacks::VirtualViewCallbackReason::InitialRender,
+        &fonts,
+        &images,
+        azul_core::window::DarkLightMode::Light,
+        azul_core::window::WindowFrame::Normal,
+        azul_core::callbacks::HidpiAdjustedBounds {
+            logical_size: size,
+            hidpi_factor: azul_core::resources::DpiScaleFactor::new(1.0),
+        },
+        azul_core::geom::LogicalRect::new(azul_core::geom::LogicalPosition::zero(), size),
+        azul_core::geom::LogicalRect::new(azul_core::geom::LogicalPosition::zero(), size),
+        azul_core::geom::LogicalPosition::zero(),
+    );
+    render_rows(shared.clone(), info)
+}
+
+/// The rows' DOM `render_ret` returned.
+fn render_in(shared: &RefAny, w: f32, h: f32) -> Dom {
+    match render_ret(shared, w, h).dom {
+        azul_core::dom::OptionDom::Some(dom) => dom,
+        azul_core::dom::OptionDom::None => panic!("a table renders its rows"),
+    }
+}
+
 fn texts(node: &Dom, out: &mut Vec<String>) {
     if let NodeType::Text(s) = node.root.get_node_type() {
         if !s.as_ref().as_str().is_empty() {
@@ -387,14 +434,14 @@ fn only_the_rows_and_columns_in_view_are_built() {
     assert_eq!(geo.max_left, 1, "from Amount on, the rest fits");
     assert!(geo.vbar.is_some() && geo.hbar.is_some());
 
-    let styled = StyledDom::create_from_dom(small().with_theme(UiTheme::Flat).dom());
+    let styled = StyledDom::create_from_dom(rows_of(small().with_theme(UiTheme::Flat)));
     assert_eq!(nodes_with(&styled, CELL_CLASS_NAME).len(), 9 * 4, "only the window is in the DOM");
     assert_eq!(nodes_with(&styled, HEADER_CLASS_NAME).len(), 4);
     assert_eq!(nodes_with(&styled, FILTER_CLASS_NAME).len(), 4);
 
     // Half a million rows build the same window.
     let big = small().with_row_count(500_000);
-    let styled = StyledDom::create_from_dom(big.with_theme(UiTheme::Flat).dom());
+    let styled = StyledDom::create_from_dom(rows_of(big.with_theme(UiTheme::Flat)));
     assert_eq!(nodes_with(&styled, CELL_CLASS_NAME).len(), 9 * 4);
 }
 
@@ -402,7 +449,7 @@ fn only_the_rows_and_columns_in_view_are_built() {
 fn a_scrolled_table_shows_its_rows_from_top_and_never_past_the_last_page() {
     let mut v = DataTableView::create();
     v.top = 500;
-    let dom = small().with_view(v.clone()).with_theme(UiTheme::Flat).dom();
+    let dom = rows_of(small().with_view(v.clone()).with_theme(UiTheme::Flat));
     // Child 0 the header row, 1 the filter row, 2 the first row in view.
     let first = &dom.children.as_ref()[2];
     let info = first.root.get_accessibility_info().expect("a row role");
@@ -415,13 +462,192 @@ fn a_scrolled_table_shows_its_rows_from_top_and_never_past_the_last_page() {
     assert_eq!(geo.rows.first().map(|b| b.index), Some(992));
 }
 
+// ---- the system's text size ----
+
+/// The window of a user who chose `scale` as the text size: what the engine lays the table's text out under.
+fn under_text_scale(styled: &mut StyledDom, scale: f32) {
+    let mut preferences = azul_css::accessibility::AccessibilityPreferences::default();
+    preferences.set_text_scale(scale);
+    styled.set_dynamic_selector_context(azul_css::dynamic_selector::DynamicSelectorContext {
+        preferences,
+        ..azul_css::dynamic_selector::DynamicSelectorContext::default()
+    });
+}
+
+/// The engine makes the TEXT bigger with the system's text size, never a box written in px, so the table's
+/// own boxes that hold text follow the factor the app passes: a row, the header and the filter row are as high
+/// as one line of the text needs (the heights set are their least), the columns are as many times as wide. The
+/// window of rows built is the one that still fits, and the last row can still be reached.
+#[test]
+fn the_rows_the_header_and_the_columns_follow_the_system_text_size() {
+    let plain = geo_of(&small());
+    assert_eq!(
+        (plain.header_height, plain.filter_height, plain.rows[0].size),
+        (30.0, 26.0, 26.0),
+        "the sizes as they were set, at 1.0"
+    );
+    let big = geo_of(&small().with_text_scale(2.0));
+    // 13 px text at twice the size is 26 px, its line 36.4, with 4 px of air: 41 whole px
+    assert_eq!(big.rows[0].size, 41.0);
+    assert_eq!(big.header_height, 41.0, "the header too: its 30 px were its least");
+    assert_eq!(big.filter_height, 41.0);
+    assert_eq!(big.body_top, 82.0);
+    assert_eq!(big.columns[0].size, 2.0 * plain.columns[0].size, "a column's width is for text too");
+    assert!(big.page_rows < plain.page_rows, "{} rows fit, not {}", big.page_rows, plain.page_rows);
+    assert_eq!(big.page_rows, 5, "(288 - 82) / 41");
+    assert_eq!(big.max_top, 1000 - big.page_rows);
+
+    let mut v = DataTableView::create();
+    v.top = 999_999;
+    let last = geo_of(&small().with_text_scale(2.0).with_view(v));
+    assert_eq!(last.rows.last().map(|b| b.index), Some(999), "the last row can still be reached");
+
+    // the setting 1.0 is no setting
+    assert_eq!(geo_of(&small().with_text_scale(1.0)), plain);
+    // what the engine does not take as a text scale is capped, or no scale: the table never crashes on it
+    assert_eq!(geo_of(&small().with_text_scale(f32::NAN)), plain, "not a number: no scale");
+    assert_eq!(
+        geo_of(&small().with_text_scale(1e9)).columns[0].size,
+        120.0 * azul_css::accessibility::MAX_TEXT_SCALE,
+        "beyond the range: the largest scale"
+    );
+}
+
+/// A row set taller than its text stays as set (a phone's 48 px touch row is 48 px at the largest sizes the
+/// text still fits in), a row set shorter than its text grows.
+#[test]
+fn a_row_taller_than_its_text_stays_as_set() {
+    for scale in [1.0_f32, 1.3, 2.0] {
+        let geo = geo_of(&small().with_row_height(48.0).with_text_scale(scale));
+        assert_eq!(geo.rows[0].size, 48.0, "at {scale}");
+        assert_eq!(geo.filter_height, 48.0, "at {scale}");
+    }
+    let tiny = geo_of(&small().with_row_height(10.0));
+    assert_eq!(tiny.rows[0].size, 23.0, "a 10 px row cannot hold 13 px text: one line and its air");
+    let mut headless = small().with_text_scale(2.0);
+    headless.header_height = 0.0;
+    assert_eq!(geo_of(&headless).header_height, 0.0, "a header of height 0 is no header, at any size");
+}
+
+/// The row and the header hold their line of text at every text size: laid out as the engine lays the table
+/// out (the font size it resolves for a cell under the user's setting), the line - at most 1.3 times the
+/// font - and 2 px above and below fit the box the geometry gives.
+#[test]
+fn a_row_and_the_header_hold_their_line_of_text_at_every_text_size() {
+    for scale in [1.0_f32, 1.3, 2.0, 3.0] {
+        let table = small().with_theme(UiTheme::Flat).with_text_scale(scale);
+        let geo = geo_of(&table);
+        // the rows' DOM inherits the font size of the table node that hosts its VirtualView
+        let host = Dom::create_div()
+            .with_css_props(CssPropertyWithConditionsVec::from_vec(alloc::vec![simple(
+                CssProperty::const_font_size(StyleFontSize::px(table.font_size))
+            )]))
+            .with_child(rows_of(table));
+        let mut styled = StyledDom::create_from_dom(host);
+        under_text_scale(&mut styled, scale);
+        for class in [CELL_CLASS_NAME, HEADER_CLASS_NAME] {
+            let node = nodes_with(&styled, class)[0];
+            let state = styled.get_styled_node_state(&node);
+            let font = crate::solver3::getters::get_element_font_size(&styled, node, &state);
+            assert!(
+                (font - 13.0 * scale).abs() < 0.01,
+                "{class} at {scale}: the engine lays the text out in {font} px"
+            );
+            let line = 1.3 * font + 4.0;
+            let boxed = if class == CELL_CLASS_NAME { geo.rows[0].size } else { geo.header_height };
+            assert!(boxed >= line, "{class} at {scale}: a {boxed} px box for a line of {line} px");
+        }
+    }
+}
+
+/// The pointer reads the same boxes the table was drawn with: at twice the text size the header ends at 41 px,
+/// the filter row at 82, the first row starts there, and a column's edge is where its doubled width ends.
+#[test]
+fn the_pointer_hits_the_boxes_of_the_text_size_the_table_was_drawn_in() {
+    let geo = geo_of(&small().with_text_scale(2.0));
+    assert_eq!(hit_test(&geo, 50.0, 35.0), Hit::Header(0), "the header is 41 px high now");
+    assert_eq!(hit_test(&geo, 238.5, 10.0), Hit::HeaderEdge(0), "the first column ends at 240");
+    assert_eq!(hit_test(&geo, 300.0, 60.0), Hit::Filter(1), "the filter row is 41 - 82");
+    assert_eq!(hit_test(&geo, 100.0, 82.0 + 41.0 * 2.0 + 3.0), Hit::Cell(2, 0));
+}
+
+/// The shared data a render left: the geometry the handlers hit-test against.
+fn geometry_left_by_render(shared: &RefAny) -> Geometry {
+    let mut probe = shared.clone();
+    let guard = probe.downcast_ref::<TableShared>().expect("the shared data");
+    guard.geo.clone()
+}
+
+#[test]
+fn the_table_node_is_one_tab_stop_hosting_the_virtual_view_its_rows_are_rendered_into() {
+    // The rows are the DOM of a VirtualView inside the table node, so the layout - not the app - decides
+    // the box they are built for.
+    let node = small().with_theme(UiTheme::Flat).dom();
+    assert_eq!(node.root.get_tab_index(), Some(azul_core::dom::TabIndex::Auto), "one focus stop");
+    let kids = node.children.as_ref();
+    assert_eq!(kids.len(), 1, "the table node holds its rows' VirtualView and nothing else");
+    assert!(kids[0].root.is_virtual_view_node(), "the node's child is a VirtualView");
+}
+
+/// The room the chrome around the table leaves is the layout's: at twice the text size the ribbon and the
+/// status line take more and the box is shorter - and the app passed the same hint (400 x 300) both times.
+/// The rows built are the ones that fit the box, and the last page ends inside it.
+#[test]
+fn the_rows_rendered_are_the_ones_that_fit_the_box_the_layout_gives_not_the_apps_hint() {
+    // 56 px of header and filter row; the horizontal bar takes 12 px.
+    for (height, whole) in [(300.0_f32, 8_u32), (200.0, 5), (120.0, 2)] {
+        let mut hinted = small();
+        hinted.view.top = 999_999;
+        let shared = shared_of_table(hinted);
+        let rows = render_in(&shared, 400.0, height);
+        assert!(
+            rows.root
+                .get_ids_and_classes()
+                .as_ref()
+                .iter()
+                .any(|c| matches!(c, IdOrClass::Class(name) if name.as_str() == ROWS_CLASS_NAME)),
+            "the rows' root"
+        );
+        let geo = geometry_left_by_render(&shared);
+        assert_eq!(geo.page_rows, whole, "{height} px: whole rows that fit");
+        let last = *geo.rows.last().expect("rows are in view");
+        assert_eq!(last.index, 999, "{height} px: the last row of the table is reachable");
+        assert!(
+            last.end() <= geo.body_bottom,
+            "{height} px: the last row ends at {} inside the box, which ends at {}",
+            last.end(),
+            geo.body_bottom
+        );
+    }
+}
+
+/// A box the layout has not measured yet (no size) renders the table at the app's hint instead of nothing.
+#[test]
+fn a_box_with_no_size_renders_the_hint() {
+    for (w, h) in [(0.0_f32, 0.0_f32), (f32::NAN, f32::NAN), (-5.0, -1.0)] {
+        let shared = shared_of_table(small());
+        let ret = render_ret(&shared, w, h);
+        let geo = geometry_left_by_render(&shared);
+        assert_eq!(geo.page_rows, 8, "the hint's 8 whole rows for a box of {w} x {h}");
+        // the view reports the box it built for: a container with no height of its own gives the
+        // view that size on the next pass, never nothing
+        assert_eq!(
+            (ret.materialized.size.width, ret.materialized.size.height),
+            (400.0, 300.0),
+            "the hint is the report of a box of {w} x {h}"
+        );
+    }
+}
+
 #[test]
 fn the_table_is_one_focus_stop_with_the_grid_role_and_its_cells_carry_their_place() {
-    let dom = small().with_theme(UiTheme::Flat).dom();
-    let info = dom.root.get_accessibility_info().expect("a role");
+    let node = small().with_theme(UiTheme::Flat).dom();
+    let info = node.root.get_accessibility_info().expect("a role");
     assert_eq!(info.role, AccessibilityRole::Grid);
     assert_eq!(info.accessibility_name.as_ref().map(|n| n.as_str()), Some("Orders"));
-    assert_eq!(dom.root.get_tab_index(), Some(azul_core::dom::TabIndex::Auto));
+    assert_eq!(node.root.get_tab_index(), Some(azul_core::dom::TabIndex::Auto));
+    // the cells are the VirtualView's: the rows' DOM
+    let dom = rows_of(small().with_theme(UiTheme::Flat));
     let header = &dom.children.as_ref()[0].children.as_ref()[1];
     let h = header.root.get_accessibility_info().expect("a header role");
     assert_eq!(h.role, AccessibilityRole::ColumnHeader);
@@ -458,7 +684,7 @@ fn a_header_click_sorts_a_small_table_at_once_and_the_header_says_so() {
     let first = view.row_at(0, 1000).into_option().expect("a row");
     assert_eq!(fixtures::amount(first), 0.0, "the smallest amount first");
 
-    let dom = small().with_view(view).with_theme(UiTheme::Flat).dom();
+    let dom = rows_of(small().with_view(view).with_theme(UiTheme::Flat));
     let header = &dom.children.as_ref()[0].children.as_ref()[1];
     let h = header.root.get_accessibility_info().expect("a header role");
     assert_eq!(h.states.as_ref(), &[AccessibilityState::SortedAscending], "aria-sort");
@@ -489,15 +715,15 @@ fn a_big_table_sorts_off_the_ui_thread_and_says_so_meanwhile() {
         changes.iter().any(|c| matches!(c, crate::callbacks::CallbackChange::AddTimer { .. })),
         "the job's timer reads the keys in slices"
     );
-    let dom = small()
+    let sorting = small()
         .with_row_count(100_000)
         .with_view(events[0].view.clone())
-        .with_theme(UiTheme::Flat)
-        .dom();
+        .with_theme(UiTheme::Flat);
     let mut seen = Vec::new();
-    texts(&dom, &mut seen);
+    texts(&rows_of(sorting.clone()), &mut seen);
     assert!(seen.iter().any(|t| t == "Sorting 100,000 rows..."), "{seen:?}");
-    let info = dom.root.get_accessibility_info().expect("a role");
+    let node = sorting.dom();
+    let info = node.root.get_accessibility_info().expect("a role");
     assert!(info.states.as_ref().contains(&AccessibilityState::Busy));
 }
 
@@ -676,7 +902,7 @@ fn escape_cancels_an_edit_and_the_caret_keys_edit_the_line() {
 #[test]
 fn an_edit_shows_its_text_and_caret_over_the_cell() {
     let t = small().with_view(start_cell_edit(&DataTableView::create(), 2, 1, "7.25").view);
-    let styled = StyledDom::create_from_dom(t.with_theme(UiTheme::Flat).dom());
+    let styled = StyledDom::create_from_dom(rows_of(t.with_theme(UiTheme::Flat)));
     assert_eq!(nodes_with(&styled, EDITOR_CLASS_NAME).len(), 1);
     assert_eq!(nodes_with(&styled, CARET_CLASS_NAME).len(), 1);
     assert_eq!(nodes_with(&styled, CURSOR_CLASS_NAME).len(), 0, "the editor stands for the cursor");
@@ -765,7 +991,7 @@ fn a_filter_that_leaves_nothing_says_so() {
     let plan = plan_of(&v, small().columns.as_slice());
     let v = order_now(&small(), v, &plan);
     assert_eq!(v.shown_count(1000), 0);
-    let dom = small().with_view(v).with_theme(UiTheme::Flat).dom();
+    let dom = rows_of(small().with_view(v).with_theme(UiTheme::Flat));
     let mut seen = Vec::new();
     texts(&dom, &mut seen);
     assert!(seen.iter().any(|t| t == "No rows match the filters"), "{seen:?}");
@@ -902,7 +1128,7 @@ fn a_small_table_shows_a_sort_the_app_set_itself_at_its_next_build() {
     assert!(!resolved.table.view.is_sorting(), "ordered at the build");
     let first = resolved.rows[0].row.expect("a row in view");
     assert_eq!(fixtures::amount(first), 25.0, "the biggest amount first");
-    let dom = small().with_view(view).with_theme(UiTheme::Flat).dom();
+    let dom = rows_of(small().with_view(view).with_theme(UiTheme::Flat));
     let mut seen = Vec::new();
     texts(&dom, &mut seen);
     assert!(!seen.iter().any(|t| t.starts_with("Sorting")), "{seen:?}");
@@ -930,7 +1156,7 @@ fn a_big_table_whose_rows_changed_is_ordered_again_through_start_query() {
     view.invalidate_order();
     let big = small().with_row_count(rows).with_view(view);
     let mut seen = Vec::new();
-    texts(&big.clone().with_theme(UiTheme::Flat).dom(), &mut seen);
+    texts(&rows_of(big.clone().with_theme(UiTheme::Flat)), &mut seen);
     assert!(seen.iter().any(|t| t == "Sorting 100,000 rows..."), "{seen:?}");
 
     let caller = Dom::create_div().with_callback(
@@ -957,9 +1183,17 @@ fn a_table_without_a_theme_follows_the_app_theme_and_declares_its_structure_once
         || small().dom(),
         |t: UiTheme| small().with_theme(t).dom(),
     );
+    // the rows its VirtualView renders are built under the same app theme
+    checks::assert_follows_the_app_theme(
+        "data_table (rows)",
+        || rows_of(small()),
+        |t: UiTheme| rows_of(small().with_theme(t)),
+    );
     for theme in checks::BOTH {
         let dom = checks::under(theme, || small().dom());
         theme_checks::assert_structure_is_shared(&format!("data_table built for {}", theme.name()), &dom, &[]);
+        let rows = checks::under(theme, || rows_of(small()));
+        theme_checks::assert_structure_is_shared(&format!("data_table rows built for {}", theme.name()), &rows, &[]);
     }
 }
 
@@ -1009,7 +1243,7 @@ fn a_flora_table_heads_its_columns_in_capitals_and_stripes_and_selects_as_flora_
         at_rest(props, CssPropertyType::BackgroundContent, dark).and_then(|p| theme_checks::bg_color(&p))
     }
 
-    let dom = small().with_theme(UiTheme::Flora).dom();
+    let dom = rows_of(small().with_theme(UiTheme::Flora));
     let header = theme_checks::find(&dom, HEADER_CLASS_NAME).expect("a column title");
     assert!(
         matches!(
@@ -1057,7 +1291,7 @@ fn a_cell_with_an_icon_shows_the_glyph_before_its_text() {
         kids.iter().find_map(first_icon_cell)
     }
     let t = small().with_data_source(RefAny::new(()), file_cells as DataTableDataSourceCallbackType);
-    let dom = t.with_theme(UiTheme::Flat).dom();
+    let dom = rows_of(t.with_theme(UiTheme::Flat));
     let cell = first_icon_cell(&dom).expect("a cell starting with its icon");
     let mut words = Vec::new();
     texts(&cell.children.as_ref()[1], &mut words);
@@ -1088,6 +1322,23 @@ fn a_right_click_or_the_menu_key_asks_for_a_context_menu() {
     assert_eq!(key.kind, DataTableEventKind::ContextMenu);
 }
 
+/// A finger has no right button: a touch held on a row asks for the same
+/// menu the right click does (a phone's quick-action sheet), so the table
+/// listens for the long press as it listens for the right button's release.
+#[test]
+fn a_long_press_asks_for_the_context_menu_as_a_right_click_does() {
+    let callbacks = table_callbacks(&RefAny::new(()));
+    let listens = |filter: HoverEventFilter| callbacks.iter().any(|c| c.event == EventFilter::Hover(filter));
+    assert!(listens(HoverEventFilter::RightMouseUp), "the right button");
+    assert!(listens(HoverEventFilter::LongPress), "the finger held on a row");
+    // one handler each: the long press does not run twice for one touch
+    let long = callbacks
+        .iter()
+        .filter(|c| c.event == EventFilter::Hover(HoverEventFilter::LongPress))
+        .count();
+    assert_eq!(long, 1);
+}
+
 /// A file list's rows drag out: a press on a selected row keeps the
 /// selection until the release, a drag from a row carries the selected
 /// rows and tells the app.
@@ -1105,7 +1356,9 @@ fn rows_dragged_out_carry_the_selected_rows_and_tell_the_app() {
     let up = drag_end(&t.clone().with_view(e.view)).expect("the release");
     assert_eq!(up.view.selection.len(), 1, "a release without a drag: that row alone");
 
-    let styled = StyledDom::create_from_dom(t.with_theme(UiTheme::Flat).dom());
+    // the rows as the table's VirtualView renders them: a row carries the table's state itself (the table node is no parent of a row)
+    let shared = shared_of_table(t.with_theme(UiTheme::Flat));
+    let styled = StyledDom::create_from_dom(render_in(&shared, 600.0, 400.0));
     let rows = nodes_with(&styled, ROW_CLASS_NAME);
     let source = rows
         .iter()

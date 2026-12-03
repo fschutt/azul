@@ -22,26 +22,77 @@
         "#t      { font-size: 20px; color: black; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-    { "op": "assert_exists", "selector": "#imgbox" },
-
-    { "op": "reset_frame_counters" },
-    { "op": "snapshot_frame", "as": "before_add" },
-    { "op": "add_image_to_cache", "css_id": "e2e-live-img", "width": 16, "height": 16, "color": "red" },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 200 },
-    { "op": "get_frame_report" },
-    { "op": "capture_damage_png", "path": "target/e2e/op_image_cache_id_repaints.png" },
-
-    { "op": "assert_changed", "vs": "before_add", "min_damage_rects": 1 },
-    { "op": "assert_damage_covers_changes", "vs": "before_add" },
-
-    { "op": "snapshot_frame", "as": "after_add" },
-    { "op": "remove_image_from_cache", "css_id": "e2e-live-img" },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 200 },
-    { "op": "assert_changed", "vs": "after_add", "min_damage_rects": 1 },
-    { "op": "assert_damage_covers_changes", "vs": "after_add" }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#imgbox"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_add"
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "e2e-live-img",
+      "width": 16,
+      "height": 16,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 200
+    },
+    {
+      "op": "get_frame_report"
+    },
+    {
+      "op": "capture_damage_png",
+      "path": "target/e2e/op_image_cache_id_repaints.png"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_add",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before_add"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after_add"
+    },
+    {
+      "op": "remove_image_from_cache",
+      "css_id": "e2e-live-img"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 200
+    },
+    {
+      "op": "assert_changed",
+      "vs": "after_add",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "after_add"
+    }
   ]
 }

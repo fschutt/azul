@@ -485,7 +485,7 @@ fn build(sheet: ActionSheet) -> Dom {
     let handle = styled(
         Dom::create_div().with_child(styled(
             Dom::create_div(),
-            "width: 38px; height: 4px; border-radius: 2px; background: currentColor; opacity: 0.4;",
+            &format!("width: 38px; height: 4px; border-radius: 2px; background: {}; opacity: 0.4;", surface.ink()),
         )),
         "display: flex; align-items: center; justify-content: center; flex-shrink: 0; height: 24px; width: 100%; cursor: pointer;",
     )

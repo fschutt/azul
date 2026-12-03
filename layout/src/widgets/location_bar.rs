@@ -42,7 +42,10 @@ use alloc::{format, string::String, vec::Vec};
 use azul_core::{
     a11y::{AccessibilityInfo, AccessibilityRole},
     callbacks::{CoreCallback, CoreCallbackData, FocusTarget, Update},
-    dom::{ComponentEventFilter, Dom, DomVec, EventFilter, HoverEventFilter, IdOrClass, IdOrClassVec, TabIndex},
+    dom::{
+        ComponentEventFilter, Dom, DomNodeId, DomVec, EventFilter, HoverEventFilter, IdOrClass, IdOrClassVec,
+        TabIndex,
+    },
     refany::{OptionRefAny, RefAny},
     transient::TransientAnchor,
     window::VirtualKeyCode,
@@ -56,11 +59,12 @@ use azul_css::{
 
 use super::{
     preview::{help_button, PreviewDetail, PreviewDetailVec, MAX_DETAILS},
+    roving,
     sidebar_layout::{chrome_text_cap, FormFactor, TOUCH_PLATFORM},
     text_input::{
         OnTextInputReturn, TextInput, TextInputOnFocusLostCallbackType,
         TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType, TextInputState,
-        TextInputValid,
+        TextInputValid, TEXT_INPUT_CONTAINER_CLASS,
     },
     themes::{decl, OptionUiTheme, UiTheme},
     widget_p_with_text,
@@ -225,6 +229,8 @@ pub struct LocationBar {
     pub placeholder: AzString,
     /// What stands between two folders ("/").
     pub separator: AzString,
+    /// The DOM id of the block's root, for a scenario or an app that addresses it; empty: none.
+    pub dom_id: AzString,
     /// Explicit widget theme for this block, or `None` to follow the app theme.
     pub theme: OptionUiTheme,
     /// Desktop or phone: `Auto` asks the window.
@@ -264,6 +270,7 @@ impl LocationBar {
             text: AzString::from_const_str(""),
             placeholder: AzString::from_const_str(""),
             separator: AzString::from_const_str("/"),
+            dom_id: AzString::from_const_str(""),
             form: FormFactor::Auto,
             on_event: OptionLocationOnEvent::None,
             theme: OptionUiTheme::None,
@@ -343,6 +350,18 @@ impl LocationBar {
     #[must_use]
     pub const fn with_more(mut self, more: bool) -> Self {
         self.set_more(more);
+        self
+    }
+
+    /// The DOM id of the block's root (the other widgets of the family have one: `Sidebar::with_dom_id`).
+    pub fn set_dom_id(&mut self, dom_id: AzString) {
+        self.dom_id = dom_id;
+    }
+
+    /// [`Self::set_dom_id`] for the builder chain.
+    #[must_use]
+    pub fn with_dom_id(mut self, dom_id: AzString) -> Self {
+        self.set_dom_id(dom_id);
         self
     }
 
@@ -570,11 +589,37 @@ extern "C" fn on_field_blur(mut data: RefAny, info: CallbackInfo, _state: TextIn
     }
 }
 
+/// The text field inside `node` (the wrapper of the field): the editing host the keys go to.
+fn field_inside(info: &CallbackInfo, node: DomNodeId) -> Option<DomNodeId> {
+    let mut pending = alloc::vec![node];
+    let mut visited = 0usize;
+    while let Some(current) = pending.pop() {
+        visited += 1;
+        if visited > 64 {
+            return None;
+        }
+        if roving::has_class(info, current, TEXT_INPUT_CONTAINER_CLASS) {
+            return Some(current);
+        }
+        let mut child = info.get_first_child(current);
+        while let Some(c) = child {
+            pending.push(c);
+            child = info.get_next_sibling(c);
+        }
+    }
+    None
+}
+
 /// The field appeared: it takes the keyboard (the wrapper hands the focus to its first focusable
-/// node, the input). Without it neither Escape nor a click elsewhere could end the edit.
+/// node, the input) and its text is selected, so that typing REPLACES the name a rename starts from
+/// (an address bar does the same). Without the focus neither Escape nor a click elsewhere could end the edit.
 extern "C" fn on_field_mounted(_data: RefAny, mut info: CallbackInfo) -> Update {
     let node = info.get_hit_node();
     info.set_focus(FocusTarget::Id(node));
+    // in the same callback: the changes apply in order, the focus first
+    if let Some(field) = field_inside(&info, node) {
+        info.select_all_text(field);
+    }
     Update::DoNothing
 }
 
@@ -651,6 +696,7 @@ fn build(bar: LocationBar) -> Dom {
         text,
         placeholder,
         separator: sep,
+        dom_id,
         form,
         on_event,
         theme,
@@ -828,7 +874,7 @@ fn build(bar: LocationBar) -> Dom {
     )
     .with_ids_and_classes(classes(&[LOCATION_NAME_ROW_CLASS]));
 
-    styled(
+    let root = styled(
         Dom::create_div().with_children(DomVec::from_vec(alloc::vec![crumbs, name_row])),
         &format!(
             "display: flex; flex-direction: column; justify-content: center; gap: 2px; box-sizing: border-box; \
@@ -838,7 +884,17 @@ fn build(bar: LocationBar) -> Dom {
             chrome_text_cap()
         ),
     )
-    .with_ids_and_classes(classes(&[LOCATION_CLASS]))
+    .with_ids_and_classes(classes(&[LOCATION_CLASS]));
+    with_dom_id(root, &dom_id)
+}
+
+/// `dom` with the DOM id the app asked for (none: as it is).
+fn with_dom_id(dom: Dom, dom_id: &AzString) -> Dom {
+    if dom_id.as_str().is_empty() {
+        dom
+    } else {
+        dom.with_id(dom_id.clone())
+    }
 }
 
 /// The most (?) buttons the block shows (with one diagnostic): the Preview's limit.

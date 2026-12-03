@@ -1161,6 +1161,8 @@ mod an_assistive_technology_never_sees_a_stale_tree;
 mod the_accessibility_tree_speaks_the_apps_language;
 #[path = "the_engines_own_words_name_its_controls.rs"]
 mod the_engines_own_words_name_its_controls;
+#[path = "the_accessibility_tree_has_one_unit_when_the_density_changes.rs"]
+mod the_accessibility_tree_has_one_unit_when_the_density_changes;
 #[path = "a_screen_reader_announces_a_controls_declared_name.rs"]
 mod a_screen_reader_announces_a_controls_declared_name;
 #[path = "tab_and_shift_tab_walk_the_rendered_stops_in_reading_order.rs"]
@@ -1549,5 +1551,17 @@ mod the_system_gesture_regions_and_the_rects_an_app_excludes;
 mod the_thread_that_asked_for_a_layout_pass_is_named;
 #[path = "a_step_of_text_editing_builds_the_list_of_the_page_once.rs"]
 mod a_step_of_text_editing_builds_the_list_of_the_page_once;
+#[path = "every_css_string_of_the_widget_family_keeps_all_its_declarations.rs"]
+mod every_css_string_of_the_widget_family_keeps_all_its_declarations;
 #[path = "an_edit_of_text_paints_only_the_boxes_it_changed.rs"]
 mod an_edit_of_text_paints_only_the_boxes_it_changed;
+#[path = "the_keyboard_never_covers_the_focused_field_of_a_scrolling_page.rs"]
+mod the_keyboard_never_covers_the_focused_field_of_a_scrolling_page;
+#[path = "a_window_that_resizes_by_the_keyboard_ends_its_root_above_it.rs"]
+mod a_window_that_resizes_by_the_keyboard_ends_its_root_above_it;
+#[path = "a_caret_that_follows_typing_stays_above_the_keyboard.rs"]
+mod a_caret_that_follows_typing_stays_above_the_keyboard;
+#[path = "a_caret_in_a_view_stays_above_the_keyboard.rs"]
+mod a_caret_in_a_view_stays_above_the_keyboard;
+#[path = "a_pill_the_scrolled_strip_shows_leaves_a_page_that_scrolls_sideways_alone.rs"]
+mod a_pill_the_scrolled_strip_shows_leaves_a_page_that_scrolls_sideways_alone;

@@ -20,6 +20,8 @@
 //! so a state paints SOLID backgrounds and no shadows (a key's label is a
 //! bare text node; a solid wash repeated on it is invisible).
 
+use azul::{dom::Dom, str::String as AzString};
+
 /// One part's look: `base` (every theme), then `flat` by day, `flat_dark`,
 /// `flora` by day and `flora_dark` - runs of declarations; state blocks
 /// (`:hover { .. }`) may nest in each.
@@ -38,6 +40,13 @@ macro_rules! themed {
             " } }"
         )
     };
+}
+
+/// A block of text: a div (the box that lays out) holding its words in a span, so that the words say what they ARE. A div whose only child is text
+/// says nothing about it to assistive technology (the engine's `div-as-text` lint names every one); a label or a control's text is a span.
+#[must_use]
+pub fn text_div(text: impl Into<AzString>) -> Dom {
+    Dom::create_div().with_child(Dom::create_span_with_text(text.into()))
 }
 
 // ==== The surface and the display ====
@@ -584,3 +593,7 @@ mod tests {
         assert_ne!(night.curve(0), day.curve(0));
     }
 }
+
+#[cfg(test)]
+#[path = "look_test.rs"]
+mod look_test;

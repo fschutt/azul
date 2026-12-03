@@ -232,7 +232,7 @@ fn write_source_appendix(f: &mut fs::File, workspace_root: &Path) {
     ];
 
     writeln!(f, "---\n").unwrap();
-    writeln!(f, "## APPENDIX: Current Source Files\n").unwrap();
+    writeln!(f, "## appendix: Current Source Files\n").unwrap();
     writeln!(f, "Full source for refactoring context.\n").unwrap();
 
     for src in &source_files {
@@ -248,7 +248,7 @@ fn write_source_appendix(f: &mut fs::File, workspace_root: &Path) {
                 writeln!(f, "```\n").unwrap();
             }
             Err(e) => {
-                writeln!(f, "### `{}` — MISSING: {}\n", src, e).unwrap();
+                writeln!(f, "### `{}` — missing: {}\n", src, e).unwrap();
             }
         }
     }
@@ -358,13 +358,13 @@ fn cmd_review_md_from_dir(
     writeln!(f, "- Total patches: {}", patches.len()).unwrap();
     writeln!(
         f,
-        "- CODE patches (contain real code changes): {}",
+        "- code patches (contain real code changes): {}",
         code_patches.len()
     )
     .unwrap();
     writeln!(
         f,
-        "- ANNOT patches (annotation-only): {}\n",
+        "- annot patches (annotation-only): {}\n",
         annot_patches.len()
     )
     .unwrap();
@@ -373,7 +373,7 @@ fn cmd_review_md_from_dir(
     writeln!(f, "## All Patches (categorized)\n").unwrap();
     writeln!(f, "```").unwrap();
     for (name, _) in &code_patches {
-        writeln!(f, "CODE  {}", name).unwrap();
+        writeln!(f, "code  {}", name).unwrap();
     }
     for entry in &annot_patches {
         writeln!(f, "{}", entry).unwrap();
@@ -381,7 +381,7 @@ fn cmd_review_md_from_dir(
     writeln!(f, "```\n").unwrap();
 
     // CODE patch diffs
-    writeln!(f, "## CODE Patches — Full Diffs\n").unwrap();
+    writeln!(f, "## code Patches — Full Diffs\n").unwrap();
     writeln!(
         f,
         "Focus your review on these {} patches:\n",
@@ -481,7 +481,7 @@ fn cmd_review_md_from_dir(
 
     println!("Review prompt generated: {}", out_path.display());
     println!(
-        "  {} patches analyzed ({} CODE, {} ANNOT)",
+        "  {} patches analyzed ({} code, {} annot)",
         patches.len(),
         code_patches.len(),
         annot_patches.len()
@@ -599,13 +599,13 @@ fn cmd_review_md_from_commits(
     writeln!(f, "- Total commits: {}", all_commits.len()).unwrap();
     writeln!(
         f,
-        "- CODE commits (contain real code changes): {}",
+        "- code commits (contain real code changes): {}",
         code_commits.len()
     )
     .unwrap();
     writeln!(
         f,
-        "- ANNOT commits (annotation-only): {}",
+        "- annot commits (annotation-only): {}",
         annot_commits.len()
     )
     .unwrap();
@@ -615,7 +615,7 @@ fn cmd_review_md_from_commits(
     writeln!(f, "## All Commits (categorized)\n").unwrap();
     writeln!(f, "```").unwrap();
     for (_hash, line, _) in &code_commits {
-        writeln!(f, "CODE  {}", line).unwrap();
+        writeln!(f, "code  {}", line).unwrap();
     }
     for entry in &annot_commits {
         writeln!(f, "{}", entry).unwrap();
@@ -623,7 +623,7 @@ fn cmd_review_md_from_commits(
     writeln!(f, "```\n").unwrap();
 
     // CODE commit diffs
-    writeln!(f, "## CODE Commits — Full Diffs\n").unwrap();
+    writeln!(f, "## code Commits — Full Diffs\n").unwrap();
     writeln!(
         f,
         "Focus your review on these {} commits:\n",
@@ -674,7 +674,7 @@ fn cmd_review_md_from_commits(
 
     println!("Review prompt generated: {}", out_path.display());
     println!(
-        "  {} commits analyzed ({} CODE, {} ANNOT)",
+        "  {} commits analyzed ({} code, {} annot)",
         all_commits.len(),
         code_commits.len(),
         annot_commits.len()
@@ -842,7 +842,7 @@ pub fn cmd_review_arch(
     .unwrap();
     writeln!(
         f,
-        "Your job is to review the patches WITH the original spec paragraphs and identify"
+        "Your job is to review the patches with the original spec paragraphs and identify"
     )
     .unwrap();
     writeln!(
@@ -896,7 +896,7 @@ pub fn cmd_review_arch(
     writeln!(f, "### 3. Architectural changes needed").unwrap();
     writeln!(
         f,
-        "What structural changes to the PATCHES (not the codebase) are needed?"
+        "What structural changes to the patches (not the codebase) are needed?"
     )
     .unwrap();
     writeln!(
@@ -945,7 +945,7 @@ pub fn cmd_review_arch(
         writeln!(f, "---\n").unwrap();
         writeln!(
             f,
-            "## APPENDIX A: Original Spec Paragraphs ({} total)\n",
+            "## appendix A: Original Spec Paragraphs ({} total)\n",
             para_count
         )
         .unwrap();
@@ -973,7 +973,7 @@ pub fn cmd_review_arch(
 
     // Include review
     writeln!(f, "---\n").unwrap();
-    writeln!(f, "## APPENDIX B: Patch Review (from review-md)\n").unwrap();
+    writeln!(f, "## appendix B: Patch Review (from review-md)\n").unwrap();
     writeln!(f, "{}\n", review_content).unwrap();
 
     // Include source if requested
@@ -1090,7 +1090,7 @@ pub fn cmd_refactor_md(
     .unwrap();
     writeln!(
         f,
-        "helpers, and structural changes that should be made BEFORE applying patches.\n"
+        "helpers, and structural changes that should be made before applying patches.\n"
     )
     .unwrap();
 
@@ -1133,13 +1133,13 @@ pub fn cmd_refactor_md(
 
     // Include review
     writeln!(f, "---\n").unwrap();
-    writeln!(f, "## APPENDIX A: Patch Review\n").unwrap();
+    writeln!(f, "## appendix A: Patch Review\n").unwrap();
     writeln!(f, "{}\n", review_content).unwrap();
 
     // Include arch review if available
     if let Some(arch) = &arch_content {
         writeln!(f, "---\n").unwrap();
-        writeln!(f, "## APPENDIX B: Architecture Review\n").unwrap();
+        writeln!(f, "## appendix B: Architecture Review\n").unwrap();
         writeln!(f, "{}\n", arch).unwrap();
     }
 
@@ -1370,7 +1370,7 @@ pub fn cmd_groups_json(
     writeln!(f, "- **Preferred patch** (for PICK_ONE groups)").unwrap();
     writeln!(
         f,
-        "- **`agent_context`**: A DETAILED instruction block for the applying agent. THIS IS \
+        "- **`agent_context`**: A detailed instruction block for the applying agent. this is \
          CRITICAL.\n"
     )
     .unwrap();
@@ -1382,7 +1382,7 @@ pub fn cmd_groups_json(
     .unwrap();
     writeln!(
         f,
-        "The `agent_context` field is passed VERBATIM to the agent that will apply this group."
+        "The `agent_context` field is passed verbatim to the agent that will apply this group."
     )
     .unwrap();
     writeln!(
@@ -1392,12 +1392,12 @@ pub fn cmd_groups_json(
     .unwrap();
     writeln!(
         f,
-        "it ONLY sees: the patch diff(s), the agent_context, and the current source code."
+        "it only sees: the patch diff(s), the agent_context, and the current source code."
     )
     .unwrap();
     writeln!(
         f,
-        "Therefore, `agent_context` MUST include everything the agent needs:\n"
+        "Therefore, `agent_context` must include everything the agent needs:\n"
     )
     .unwrap();
     writeln!(
@@ -1435,7 +1435,7 @@ pub fn cmd_groups_json(
     .unwrap();
     writeln!(
         f,
-        "- **For MERGE groups**: which parts of each patch to take, where they conflict, how to \
+        "- **For merge groups**: which parts of each patch to take, where they conflict, how to \
          combine them"
     )
     .unwrap();
@@ -1460,12 +1460,12 @@ pub fn cmd_groups_json(
     .unwrap();
     writeln!(
         f,
-        "- ANNOT-only patches come last (they just add comments, easy to adapt)"
+        "- annot-only patches come last (they just add comments, easy to adapt)"
     )
     .unwrap();
     writeln!(
         f,
-        "- Complex MERGE groups come after their dependencies are applied"
+        "- Complex merge groups come after their dependencies are applied"
     )
     .unwrap();
     writeln!(
@@ -1485,10 +1485,10 @@ pub fn cmd_groups_json(
     writeln!(f, "- Have hallucinated APIs or fundamentally wrong logic\n").unwrap();
 
     writeln!(f, "### Task 5: Size limits").unwrap();
-    writeln!(f, "- No group should contain more than 15 CODE patches.").unwrap();
+    writeln!(f, "- No group should contain more than 15 code patches.").unwrap();
     writeln!(
         f,
-        "- If >15 independent CODE patches remain, split them by feature prefix"
+        "- If >15 independent code patches remain, split them by feature prefix"
     )
     .unwrap();
     writeln!(
@@ -1498,15 +1498,15 @@ pub fn cmd_groups_json(
     .unwrap();
     writeln!(
         f,
-        "- ANNOT-only groups may be arbitrarily large (they use a fast-path).\n"
+        "- annot-only groups may be arbitrarily large (they use a fast-path).\n"
     )
     .unwrap();
 
     // Stats
     writeln!(f, "## Patch Inventory\n").unwrap();
     writeln!(f, "- Total patches: {}", patches.len()).unwrap();
-    writeln!(f, "- CODE patches: {}", code_count).unwrap();
-    writeln!(f, "- ANNOT patches: {}", annot_count).unwrap();
+    writeln!(f, "- code patches: {}", code_count).unwrap();
+    writeln!(f, "- annot patches: {}", annot_count).unwrap();
 
     // Features breakdown
     let mut feature_counts: std::collections::BTreeMap<&str, (usize, usize)> =
@@ -1520,7 +1520,7 @@ pub fn cmd_groups_json(
         }
     }
     writeln!(f, "\n### By feature\n").unwrap();
-    writeln!(f, "| Feature | CODE | ANNOT | Total |").unwrap();
+    writeln!(f, "| Feature | code | annot | Total |").unwrap();
     writeln!(f, "|---------|------|-------|-------|").unwrap();
     for (feature, (code, annot)) in &feature_counts {
         writeln!(
@@ -1549,7 +1549,7 @@ pub fn cmd_groups_json(
                 f,
                 "- `{}` [{}] +{}/-{}",
                 p,
-                if info.is_code { "CODE" } else { "ANNOT" },
+                if info.is_code { "code" } else { "annot" },
                 info.added,
                 info.removed,
             )
@@ -1565,7 +1565,7 @@ pub fn cmd_groups_json(
         writeln!(
             f,
             "{} {} {} [+{}/-{}] files: {}",
-            if pi.is_code { "CODE " } else { "ANNOT" },
+            if pi.is_code { "code " } else { "annot" },
             pi.name,
             pi.feature,
             pi.added,
@@ -1581,7 +1581,7 @@ pub fn cmd_groups_json(
     writeln!(f, "---\n").unwrap();
     writeln!(
         f,
-        "## APPENDIX {}: Patch Review (from review-md)\n",
+        "## appendix {}: Patch Review (from review-md)\n",
         appendix as char
     )
     .unwrap();
@@ -1597,7 +1597,7 @@ pub fn cmd_groups_json(
         writeln!(f, "---\n").unwrap();
         writeln!(
             f,
-            "## APPENDIX {}: Architecture Review (from review-arch)\n",
+            "## appendix {}: Architecture Review (from review-arch)\n",
             appendix as char
         )
         .unwrap();
@@ -1614,7 +1614,7 @@ pub fn cmd_groups_json(
         writeln!(f, "---\n").unwrap();
         writeln!(
             f,
-            "## APPENDIX {}: Refactoring Plan (from refactor-md)\n",
+            "## appendix {}: Refactoring Plan (from refactor-md)\n",
             appendix as char
         )
         .unwrap();
@@ -1651,15 +1651,15 @@ pub fn cmd_groups_json(
     writeln!(f, "[").unwrap();
     writeln!(f, "  {{").unwrap();
     writeln!(f, "    \"group_id\": 1,").unwrap();
-    writeln!(f, "    \"action\": \"APPLY\",").unwrap();
+    writeln!(f, "    \"action\": \"apply\",").unwrap();
     writeln!(f, "    \"patches\": [\"floats_004.md.done.001.patch\"],").unwrap();
     writeln!(f, "    \"preferred\": null,").unwrap();
     writeln!(
         f,
-        "    \"agent_context\": \"## Intent\\nFix float overlap: use float MARGIN BOX instead of \
+        "    \"agent_context\": \"## Intent\\nFix float overlap: use float margin box instead of \
          content box for overlap checks (CSS 2.2 §9.5).\\n\\n## Spec\\nCSS 2.2 §9.5: 'The border \
          box of a table, a block-level replaced element, or an element in the normal flow that \
-         establishes a new BFC MUST NOT overlap the margin box of any floats in the same \
+         establishes a new bfc must not overlap the margin box of any floats in the same \
          BFC.'\\n\\n## Known Issues\\n- `is_block_level_replaced()` only checks Image, not \
          video/canvas/input. This is OK for now, just apply as-is.\\n- The margin-box math in \
          `available_line_box_space` is correct: verified origin - margin_start + size + \
@@ -1701,7 +1701,7 @@ pub fn cmd_groups_json(
     writeln!(f, "  }},").unwrap();
     writeln!(f, "  {{").unwrap();
     writeln!(f, "    \"group_id\": 3,").unwrap();
-    writeln!(f, "    \"action\": \"SKIP\",").unwrap();
+    writeln!(f, "    \"action\": \"skip\",").unwrap();
     writeln!(
         f,
         "    \"patches\": [\"display-property_001.md.done.001.patch\"],"
@@ -1710,7 +1710,7 @@ pub fn cmd_groups_json(
     writeln!(f, "    \"preferred\": null,").unwrap();
     writeln!(
         f,
-        "    \"agent_context\": \"SKIP — regression: replaces comprehensive get_display_type() \
+        "    \"agent_context\": \"skip — regression: replaces comprehensive get_display_type() \
          blockification (handles TableRowGroup, RunIn, etc.) with a simpler version that loses \
          these mappings.\""
     )
@@ -1718,7 +1718,7 @@ pub fn cmd_groups_json(
     writeln!(f, "  }}").unwrap();
     writeln!(f, "]").unwrap();
     writeln!(f, "```\n").unwrap();
-    writeln!(f, "IMPORTANT:").unwrap();
+    writeln!(f, "important:").unwrap();
     writeln!(
         f,
         "- Every patch file must appear in exactly one group. Do not omit any patches."
@@ -1726,7 +1726,7 @@ pub fn cmd_groups_json(
     .unwrap();
     writeln!(
         f,
-        "- The `agent_context` must be SELF-CONTAINED. The applying agent sees ONLY this field + \
+        "- The `agent_context` must be self-CONTAINED. The applying agent sees only this field + \
          the patch diffs."
     )
     .unwrap();
@@ -1743,7 +1743,7 @@ pub fn cmd_groups_json(
     .unwrap();
     writeln!(
         f,
-        "- For ANNOT-only groups, `agent_context` can be brief: just say what spec paragraph to \
+        "- For annot-only groups, `agent_context` can be brief: just say what spec paragraph to \
          annotate."
     )
     .unwrap();
@@ -1758,7 +1758,7 @@ pub fn cmd_groups_json(
         out_path.display()
     );
     println!(
-        "  {} patches inventoried ({} CODE, {} ANNOT)",
+        "  {} patches inventoried ({} code, {} annot)",
         patches.len(),
         code_count,
         annot_count
@@ -1912,7 +1912,7 @@ pub fn cmd_agent_apply(args: &AgentApplyArgs, workspace_root: &Path) -> Result<(
         match group.action.as_str() {
             "SKIP" => {
                 println!(
-                    "  [group {}] SKIP: {}",
+                    "  [group {}] skip: {}",
                     group.group_id,
                     group.patches.join(", ")
                 );
@@ -2008,7 +2008,7 @@ pub fn cmd_agent_apply(args: &AgentApplyArgs, workspace_root: &Path) -> Result<(
             use std::collections::BTreeMap;
 
             println!(
-                "  [group {}] APPLY {} patches (splitting by feature prefix)",
+                "  [group {}] apply {} patches (splitting by feature prefix)",
                 group.group_id,
                 patch_contents.len()
             );
@@ -2168,7 +2168,7 @@ pub fn cmd_agent_apply(args: &AgentApplyArgs, workspace_root: &Path) -> Result<(
                         total_sub_failed += sub_patches.len();
                         "Agent exited without making any commits".to_string()
                     };
-                    println!("    [sub:{}] -> FAILED: {}", feature, reason);
+                    println!("    [sub:{}] -> failed: {}", feature, reason);
 
                     sub_results.push(SubGroupResult {
                         feature: feature.clone(),
@@ -2303,7 +2303,7 @@ pub fn cmd_agent_apply(args: &AgentApplyArgs, workspace_root: &Path) -> Result<(
                     commit_count
                 )
             };
-            println!("    -> FAILED: {}", reason);
+            println!("    -> failed: {}", reason);
             group_results.push(AgentApplyGroupResult {
                 group_id: group.group_id,
                 action: group.action.clone(),
@@ -2955,7 +2955,7 @@ fn run_apply_agent(prompt: &str, workspace_root: &Path, group_id: usize) -> Resu
 
                 // Detect token exhaustion or rate limits in output
                 if let Some(failure_reason) = detect_failure_reason(&stdout) {
-                    println!("    -> DETECTED: {} ({}s)", failure_reason, elapsed);
+                    println!("    -> detected: {} ({}s)", failure_reason, elapsed);
                 }
 
                 if status.success() {
@@ -2963,7 +2963,7 @@ fn run_apply_agent(prompt: &str, workspace_root: &Path, group_id: usize) -> Resu
                     return Ok(true);
                 } else {
                     println!(
-                        "    -> FAILED exit={} ({}s)",
+                        "    -> failed exit={} ({}s)",
                         status.code().unwrap_or(-1),
                         elapsed
                     );
@@ -2973,7 +2973,7 @@ fn run_apply_agent(prompt: &str, workspace_root: &Path, group_id: usize) -> Resu
             Ok(None) => {
                 if start.elapsed() > timeout {
                     let _ = child.kill();
-                    println!("    -> TIMEOUT ({}s)", timeout.as_secs());
+                    println!("    -> timeout ({}s)", timeout.as_secs());
                     return Ok(false);
                 }
                 std::thread::sleep(Duration::from_secs(2));
@@ -3122,7 +3122,7 @@ pub fn create_worktree_pool_internal(
             branch,
         });
 
-        println!("  [SLOT {:03}] ready", i);
+        println!("  [slot {:03}] ready", i);
     }
 
     Ok(slots)
@@ -5242,7 +5242,7 @@ pub fn cmd_test_models(
     println!("\n{}", "=".repeat(90));
     println!(
         "{:<10} {:<40} {:>6} {:>8} {:>7} {:<10}",
-        "MODEL", "PROMPT", "SECS", "PATCHES", "DIFF", "STATUS"
+        "model", "prompt", "secs", "patches", "diff", "status"
     );
     println!("{}", "-".repeat(90));
 

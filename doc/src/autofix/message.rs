@@ -219,7 +219,7 @@ impl AutofixMessages {
     ) {
         println!();
         println!("════════════════════════════════════════════════════════════════");
-        println!("                        AUTOFIX SUMMARY                          ");
+        println!("                        autofix summary                          ");
         println!("════════════════════════════════════════════════════════════════");
         println!();
 
@@ -243,7 +243,7 @@ impl AutofixMessages {
 
         // Discovered types (new types found that need to be added to api.json)
         if !discoveries.is_empty() {
-            println!("NEW TYPES ({}):", discoveries.len());
+            println!("new types ({}):", discoveries.len());
             for msg in &discoveries {
                 if let AutofixMessage::TypeDiscovered {
                     type_name,
@@ -268,7 +268,7 @@ impl AutofixMessages {
                 .filter(|c| seen.insert((&c.class_name, &c.old_path, &c.new_path)))
                 .collect();
 
-            println!("PATH CORRECTIONS ({}):", unique_changes.len());
+            println!("PATH corrections ({}):", unique_changes.len());
 
             // Only show first 15 unique changes
             for change in unique_changes.iter().take(15) {
@@ -286,7 +286,7 @@ impl AutofixMessages {
         // Errors (always show)
         let errors = self.messages_by_level(MessageLevel::Error);
         if !errors.is_empty() {
-            println!("ERRORS ({}):", errors.len());
+            println!("errors ({}):", errors.len());
             for msg in errors {
                 println!("   {}", msg);
             }
@@ -295,7 +295,7 @@ impl AutofixMessages {
 
         // Next steps
         if patch_count > 0 {
-            println!("NEXT STEPS:");
+            println!("next steps:");
             println!("   1. Review:  ls {}", patches_dir.display());
             println!(
                 "   2. Apply:   cargo run -- patch {}",
@@ -411,7 +411,7 @@ impl PatchSummary {
 
         if !self.documentation_changes.is_empty() {
             println!(
-                "[NOTE] Documentation Changes ({}):",
+                "[note] Documentation Changes ({}):",
                 self.documentation_changes.len()
             );
             for change in &self.documentation_changes {

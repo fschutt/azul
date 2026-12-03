@@ -121,8 +121,9 @@ def desktop_steps():
     s += shot()                                                   # 1 first look: the panel, the chips, the keys
     s += type_search("Stuttgart") + [op("assert_exists", selector="#__azmaps_results")] + shot()          # 2 results
     s += click("#__azmaps_suggestion-0") + [op("assert_exists", selector="#__azmaps_place")] + tiles() + shot()  # 3 the place (the map flew there: its tiles)
-    s += click("#__azmaps_place-share") + [op("assert_exists", selector="#__azmaps_link-copied")] + shot()   # 3b Share: the notice
-    s += expire_notice() + [op("assert_not_exists", selector="#__azmaps_link-copied")]                      # it goes by itself
+    # 3b Share: the system's share sheet takes the link where the platform has one, and a scripted run records the share (no sheet is drawn);
+    # a desktop with no sheet copies the link and says so (ui::on_place_share)
+    s += click("#__azmaps_place-share") + [op("assert_shared", title="Stuttgart", text="openstreetmap.org/?mlat=48.7")] + shot()
     s += click("#__azmaps_place-route") + [op("assert_exists", selector="#__azmaps_travel")] + shot()  # 4 the way
     s += click("#__azmaps_back") + click("#__azmaps_back") + [op("assert_exists", selector="#__azmaps_chips")]
     s += click("#__azmaps_chip-0") + results_in() + [op("assert_exists", selector="#__azmaps_results")] + shot()   # 5 a chip's search
@@ -137,7 +138,7 @@ def desktop_steps():
 def desktop_file():
     desc = ("AzMaps on a desktop, 1280 x 800: the map fills the window, the panel at the left (search, chips, then the results, the place, "
             "the way), the zoom, locate and map-style keys at the right. Pictures, in order: 1 first look, 2 the results of 'Stuttgart', 3 the "
-            "place, 3b Share (the notice that the link is on the clipboard), 4 the way (Route), 5 a chip's search, 6 dark, 7 the panel folded away to its search key, "
+            "place, 3b Share (a scripted run records the share: no sheet is drawn), 4 the way (Route), 5 a chip's search, 6 dark, 7 the panel folded away to its search key, "
             "8 the settings page (the gear). (The map styles' popover is a window of its own: the host's picture is of the main window, so no step opens it.)")
     return [{
         "name": "azul_maps_desktop_panel_search_place_way",
@@ -327,6 +328,33 @@ def layers_steps():
     return s
 
 
+# ---- what the system asks AzMaps to open ----
+
+def open_wait():
+    """The system's request is delivered by the loop's own pass, not by the op: a few frames (AzWriter's open-with scenario waits six), then the
+    window is settled."""
+    return frames(6) + [op("wait_settled")]
+
+
+def open_steps():
+    """The e2e op `simulate_open` queues a request as a phone's shell reports it and the app's ONE open handler runs (WP-F's API): a `geo:` link
+    with a position opens that place's card, a `geo:0,0?q=` link asks for a name (the search runs), a text with coordinates is a place too, and a
+    link that is no place is refused with a notice, never dropped."""
+    s = [op("set_mode", mode="light")] + tiles()
+    s += [op("simulate_open", action="view", urls=["geo:48.7784,9.18?z=15"])] + open_wait()
+    s += [op("assert_exists", selector="#__azmaps_place")] + shot()                                  # 1 the place a geo link names
+    s += click("#__azmaps_back") + [op("assert_exists", selector="#__azmaps_chips")]
+    s += [op("simulate_open", action="view", urls=["geo:0,0?q=Stuttgart"])] + open_wait() + results_in()
+    s += [op("assert_exists", selector="#__azmaps_results")] + shot()                                # 2 a geo link that asks for a name: searched
+    s += click("#__azmaps_search-clear") + [op("assert_not_exists", selector="#__azmaps_results")]
+    s += [op("simulate_open", action="send", texts=["48.1372, 11.5756"])] + open_wait()
+    s += [op("assert_exists", selector="#__azmaps_place")]                                           # a text with coordinates: a place
+    s += click("#__azmaps_back") + [op("assert_exists", selector="#__azmaps_chips")]
+    s += [op("simulate_open", action="view", urls=["https://example.org/"])] + open_wait()
+    s += [op("assert_not_exists", selector="#__azmaps_place"), op("assert_exists", selector="#__azmaps_link-copied")]   # refused, with a notice
+    return s
+
+
 # ---- the system's text size ----
 
 def grown(base, scale):
@@ -444,14 +472,28 @@ def files():
         "name": "azul_maps_layers_key_opens_the_styles_inside_the_window_phone_device",
         "config": {"continue_on_failure": True},
         "description": "On the phone itself a tap on the layers key opens the map styles' popover inside the window and a style row picks a style "
-                       "and closes it. Pictures, in order: 1 the popover over the map, 2 the map in the colourful style. KNOWN FAILING on a device "
-                       "(`expect`: fail, XFAIL until the engine is fixed, then XPASS says to remove the marker): the popover opens (popup_count 1, "
-                       "a real tap and the engine's click alike) but its content is never laid out, every node of it has no rect (QA's run "
-                       "46970788738 on the Pixel 8 image); the same walk passes in a Pixel 8 sized host window (maps_layers_phone.json). "
-                       "The engine's, WP-P's inline popups.",
-        "expect": "fail",
+                       "and closes it. Pictures, in order: 1 the popover over the map, 2 the map in the colourful style. It failed on a device until "
+                       "the engine's layout pass noticed a popup that had just opened (QA's run 46970788738: popup_count 1 but every node of the "
+                       "menu without a rect); it passes with that fix (run 46978704115, the Pixel 8 image).",
         "only_on": PHONES,
         "steps": layers_steps(),
+    }]
+    # The e2e op simulate_open queues a request and the loop's own pass runs the app's handler: on a phone's shell, and on the headless window of a
+    # desktop host since 5e1c6305e1 (it pumped the open queue not at all before: run 46993007871 saw no handler run).
+    open_text = ("The system's open request (the e2e op simulate_open) opens a place from a geo: link, searches the name a geo:0,0?q= link asks "
+                 "for, takes coordinates sent as a text for a place and refuses a link that is no place with a notice. Pictures, in order: 1 the "
+                 "place a geo link names, 2 the results of the name a link asks for.")
+    out["maps_open_phone.json"] = [{
+        "name": "azul_maps_open_geo_links_and_texts_phone_host",
+        "description": "In a Pixel 8 sized window. " + open_text,
+        "only_on": DESKTOPS,
+        "steps": window("pixel8", 411, 914, "pixel8") + open_steps(),
+    }]
+    out["maps_open_device.json"] = [{
+        "name": "azul_maps_open_geo_links_and_texts_phone_device",
+        "description": "On the phone itself. " + open_text,
+        "only_on": PHONES,
+        "steps": open_steps(),
     }]
     out.update(text_files())
     out["maps_search_limit.json"] = [{

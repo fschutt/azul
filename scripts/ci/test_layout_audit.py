@@ -446,6 +446,44 @@ class AuditTests(unittest.TestCase):
         self.assertIn("portrait: window 411.4 x 914.3 dp", text)
 
 
+class A11yUnitsTests(unittest.TestCase):
+    """WP-A11Y's E16 (master 3d2c8beee4, 3 Dec 2026): the accessibility tree is in DEVICE pixels at the density the layout was made with; the root group is the window's"""
+
+    def setUp(self):
+        self.bars = la.parse_system_bars(WINDOW_DUMP)             # the app's bounds: [0, 128, 1080, 2274]
+
+    def test_a_tree_in_device_pixels_matches_the_window_and_its_layout(self):
+        layout = [node(0, "body", 0, 48.76, 411.43, 817.52), node(1, "button", 20, 100, 200, 48)]
+        tree = [a11y(0, 0, "Group", None, 0, 48.76, 411.43, 817.52), a11y(1, 1, "Button", "Go", 22, 102, 196, 44, clickable=True, parent=0)]
+        r = la.audit(answer(layout), answer(tree), STATE, self.bars, "portrait")
+        au = r["a11y_units"]
+        self.assertTrue(au["root_matches_app"])
+        self.assertFalse(au["published_in_dp"])
+        self.assertEqual((au["compared"], au["outside"]), (2, 0))
+        self.assertIn("the root group [0.0, 128.0, 1080.0, 2274.0] matches the app bounds [0.0, 128.0, 1080.0, 2274.0]", la.report_markdown([r]))
+
+    def test_a_tree_published_in_dp_is_named_with_the_old_azreader_bounds(self):
+        # an empty AzReader library before E16: the first layout of a window at 2.625 published at 1.0, [0, 48.8, 411.4, 866.3]
+        layout = [node(0, "body", 0, 48.8, 411.4, 817.5), node(1, "button", 20, 100, 200, 48)]
+        tree = [dict(a11y(0, 0, "Group", None, 0, 48.8, 411.4, 817.5), bounds=[0.0, 48.8, 411.4, 866.3]),
+                dict(a11y(1, 1, "Button", "Go", 22, 102, 196, 44, clickable=True, parent=0), bounds=[22.0, 102.0, 218.0, 146.0])]
+        r = la.audit(answer(layout), answer(tree), STATE, self.bars, "portrait")
+        au = r["a11y_units"]
+        self.assertFalse(au["root_matches_app"])
+        self.assertTrue(au["published_in_dp"])
+        self.assertEqual(au["root_bounds"], [0.0, 48.8, 411.4, 866.3])
+        self.assertGreaterEqual(au["outside"], 1)                     # the button's box divided by 2.625 is a fraction of its place
+        self.assertIn("DOES NOT match", la.report_markdown([r]))
+        self.assertIn("published in dp", la.report_markdown([r]))
+
+    def test_a_grown_hit_box_lies_outside_the_layout_box(self):
+        # a 28 dp control published as its 48 dp hit box (WP-E1's hit-slop leaking into the tree) is counted: E16 says the tree reports its own 28 dp box
+        layout = [node(0, "body", 0, 48.76, 411.43, 817.52), node(1, "button", 20, 100, 28, 28)]
+        tree = [a11y(0, 0, "Group", None, 0, 48.76, 411.43, 817.52), a11y(1, 1, "Button", "x", 10, 90, 48, 48, clickable=True, parent=0)]
+        r = la.audit(answer(layout), answer(tree), STATE, self.bars, "portrait")
+        self.assertEqual(r["a11y_units"]["outside"], 1)
+
+
 class WordsTests(unittest.TestCase):
     def tree(self, names):
         return answer([a11y(i + 1, i, "Label", n, 0, i * 20, 100, 20) for i, n in enumerate(names)])

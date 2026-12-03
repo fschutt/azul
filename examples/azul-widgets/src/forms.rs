@@ -52,12 +52,12 @@ const BROWSERS: &[&str] = &["Firefox", "Chrome", "Safari", "Edge"];
 const NOTE_CSS: &str = "font-size: 12px; color: system:secondary-text; margin: 0px;";
 /// A row of controls.
 const ROW_CSS: &str = "display: flex; flex-direction: row; align-items: center; gap: 8px;";
-/// One of the two side-by-side columns of fields: each wants 260 px.
+/// One of the two side-by-side columns of fields: each wants 260 px. It is an item of a ROW (`COLUMNS_CSS`): the basis is its width.
 const COLUMN_CSS: &str =
     "display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; flex-basis: 260px; min-width: 0px;";
-/// The wrapper of the XML half: one column that takes what the box around it gives.
-const XML_COLUMN_CSS: &str =
-    "display: flex; flex-direction: column; flex-grow: 1; flex-basis: 0px; min-width: 0px;";
+/// A plain column: its parts one under the other, no wider than the box around it (the Rust-built controls and the XML half, inside
+/// the wrapper that carries the caption). No basis and no grow: inside a column those are about its HEIGHT.
+const STACK_CSS: &str = "display: flex; flex-direction: column; min-width: 0px;";
 /// The two columns, side by side where there is room for both and one under the other where there is not: on a phone (411 dp) the
 /// second column stood 274 dp from the left and crossed the window's edge.
 const COLUMNS_CSS: &str = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 32px;";
@@ -247,6 +247,16 @@ fn column(items: Vec<Dom>) -> Dom {
     Dom::create_div().with_css(COLUMN_CSS).with_children(items)
 }
 
+/// `items` one under the other ([`STACK_CSS`]).
+fn stack(items: Vec<Dom>) -> Dom {
+    Dom::create_div().with_css(STACK_CSS).with_children(items)
+}
+
+/// One half of the raw card: the captioned `content` as a column of the row (`COLUMN_CSS`: its basis is its width).
+fn half(label: &str, content: Dom) -> Dom {
+    Dom::create_div().with_css(COLUMN_CSS).with_child(captioned(label, content))
+}
+
 fn note(text: &str) -> Dom {
     Dom::create_p_with_text(text).with_css(NOTE_CSS)
 }
@@ -368,7 +378,8 @@ pub(crate) fn every_input_section(data: &RefAny, demo: &FormDemo, theme: UiTheme
                 .with_accessibility_name("Full name")
                 .with_on_text_input(data.clone(), on_full_name)
                 .with_theme(theme)
-                .dom(),
+                .dom()
+                .with_id("form-full-name"),
         ),
         field(
             "Password",
@@ -744,7 +755,7 @@ fn rust_controls() -> Dom {
     let input = |ty: &str, name: &str, label: &str| {
         Dom::create_input(ty, name, label, SmallAriaInfo::label(label))
     };
-    column(vec![
+    stack(vec![
         captioned(
             "type=text",
             input("text", "nickname", "Nickname")
@@ -859,7 +870,7 @@ fn xml_controls() -> Dom {
         .map(|body| body.children.clone());
     match body_content {
         Some(children) => Dom::create_div()
-            .with_css(XML_COLUMN_CSS)
+            .with_css(STACK_CSS)
             .with_children(children),
         None => document,
     }
@@ -870,14 +881,8 @@ fn xml_controls() -> Dom {
 pub(crate) fn raw_inputs_section(data: &RefAny, demo: &FormDemo, theme: UiTheme) -> Dom {
     let form = Form::create(vec![Dom::create_div()
         .with_css(COLUMNS_CSS)
-        .with_child(captioned(
-            "Built in Rust (Dom::create_input)",
-            rust_controls(),
-        ))
-        .with_child(captioned(
-            "Parsed from XML (Dom::create_from_parsed_xml)",
-            xml_controls(),
-        ))])
+        .with_child(half("Built in Rust (Dom::create_input)", rust_controls()))
+        .with_child(half("Parsed from XML (Dom::create_from_parsed_xml)", xml_controls()))])
     .with_on_submit(data.clone(), on_raw_submit)
     .with_on_reset(data.clone(), on_raw_reset)
     .with_accessibility_name("Raw HTML inputs")

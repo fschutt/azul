@@ -782,7 +782,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                     .with_selected(s.selected_choice)
                     .with_on_choice_change(data.clone(), on_dropdown)
                     .with_theme(theme)
-                    .dom(),
+                    .dom()
+                    // The overlays scenarios address it by this id: the text "Blue" is also a surface of the sidebar demo ("Blue jeans").
+                    .with_id("dropdown"),
             ),
             // ComboBox has no widget theme (yet): the same look in both.
             labelled(

@@ -6,7 +6,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzSheets on a desktop: the controls the refactor added have an accessible name (the effective names of the accessibility tree).",
+    "description": "AzSheets on a desktop: the controls the refactor added have an accessible name (the effective names of the accessibility tree). The sync pie of the status slot is named Sync and says the state in its text.",
     "steps": [
       {
         "op": "set_display_preset",
@@ -65,6 +65,10 @@
       {
         "op": "assert_response",
         "contains": "\"name\":\"AutoSum\""
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Sync, Unsaved changes\""
       }
     ]
   },
