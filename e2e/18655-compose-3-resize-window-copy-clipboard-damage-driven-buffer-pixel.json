@@ -1,0 +1,149 @@
+{
+  "_source_hash": "ceeae9f05085eb0c",
+  "_source": "[compose/3] in one timeline, resize the window, then press and drag to start a text selection, then copy the selection to the clipboard, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "compose_resize_drag_select_copy_pixel_identity_text_ceeae9f0",
+  "description": "In one timeline, resize the window, press and drag to start a text selection, then copy the selection, and assert at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"para\">The quick brown fox jumps over the lazy dog</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#root { width: 300px; height: 120px; background: white; }",
+        "#para { width: 300px; margin: 0; padding: 0; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 350
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 8
+    },
+    {
+      "op": "mouse_down",
+      "x": 10,
+      "y": 8,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 8
+    },
+    {
+      "op": "mouse_move",
+      "x": 250,
+      "y": 8
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s1",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s1",
+      "pixel_identity": true
+    },
+    {
+      "op": "mouse_up",
+      "x": 250,
+      "y": 8,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "key_down",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s2",
+      "pixel_identity": true
+    }
+  ]
+}

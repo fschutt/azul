@@ -1,0 +1,72 @@
+{
+  "_source_hash": "8b1b7f419b394cbf",
+  "_source": "[css/layout] mount a box with a CSS transform applied and change its flex-direction from row to column via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_direction_override_repaints_transformed_flex_row_8b1b7f41",
+  "description": "Mount a flex box with a CSS transform applied, change its flex-direction from row to column via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\">",
+        "    <div class=\"item\" id=\"a\"></div>",
+        "    <div class=\"item\" id=\"b\"></div>",
+        "    <div class=\"item\" id=\"c\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { display: flex; flex-direction: row; width: 300px; height: 200px; background: #dddddd; transform: translateX(20px) rotate(5deg); }",
+        "#a { background: red; }",
+        "#b { background: green; }",
+        "#c { background: blue; }",
+        ".item { width: 50px; height: 40px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

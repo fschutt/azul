@@ -1,0 +1,169 @@
+{
+  "_source_hash": "cc1120aa766fb1c9",
+  "_source": "[fuzz/branch-delete] take this op/settle scenario: «drive the gamepad_button debug op against a mounted DOM, assert the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "gamepad_button_delete_node_survives_block_box_cc1120aa",
+  "description": "Drive gamepad_button on a mounted DOM, then delete #box (may be refused) just before the background-color override, and check the window still works: #box is gone, #root still has a finite rect, the window settles and the managers are consistent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\"></div>",
+        "  <div id=\"side\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: row; }",
+        "#box { width: 100px; height: 80px; background: blue; }",
+        "#side { width: 60px; height: 80px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "gamepad_connect",
+      "id": 0
+    },
+    {
+      "op": "gamepad_button",
+      "id": 0,
+      "button": "south",
+      "pressed": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#box",
+      "may_refuse": true
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "background-color",
+      "value": "red",
+      "may_refuse": true
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#box",
+      "expected": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

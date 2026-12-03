@@ -1,0 +1,72 @@
+{
+  "_source_hash": "85a74a0e4fa3bbeb",
+  "_source": "[css/layout] mount a table with 20 rows and 5 columns and change its flex-direction from row to column via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "css_override_flex_direction_one_layout_pass_table_20x5_85a74a0e",
+  "description": "Mount a 20-row, 5-column table, change its flex-direction from row to column via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"table\">",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "<div class=\"r\"><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div><div class=\"c\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#table { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".r { display: flex; flex-direction: row; flex-shrink: 0; width: 18px; height: 12px; background: #dddddd; }",
+        ".c { width: 3px; height: 10px; flex-shrink: 0; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#table",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

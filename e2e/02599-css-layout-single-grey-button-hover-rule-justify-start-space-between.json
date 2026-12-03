@@ -1,0 +1,79 @@
+{
+  "_source_hash": "7b1eab21129a7311",
+  "_source": "[css/layout] mount a single grey button with a :hover rule and change its justify-content from flex-start to space-between via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "justify_content_override_repaints_sound_damage_flex_button_7b1eab21",
+  "description": "Mount a grey flex button with a :hover rule and two painted children, change its justify-content from flex-start to space-between via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left on screen. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"btn\" class=\"button\">",
+        "    <div id=\"k1\" class=\"kid one\"></div>",
+        "    <div id=\"k2\" class=\"kid two\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#btn { display: flex; flex-direction: row; justify-content: flex-start; align-items: center; width: 300px; height: 60px; background: #808080; }",
+        "#btn:hover { background: #909090; }",
+        ".kid { width: 40px; height: 40px; flex-shrink: 0; }",
+        ".one { background: red; }",
+        ".two { background: blue; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#btn"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#btn",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

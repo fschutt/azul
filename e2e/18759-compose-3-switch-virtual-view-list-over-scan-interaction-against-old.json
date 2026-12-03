@@ -1,0 +1,257 @@
+{
+  "_source_hash": "e4019145efdb89f0",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then scroll a virtual-view list past its over-scan window, then re-run the interaction against the subtree that replaced the old one, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "tab_switch_then_virtual_list_scroll_damage_pixel_identical_e4019145",
+  "description": "Switch a tab so the whole subtree is replaced, scroll a virtual-view list past its over-scan window, switch again and scroll the replacement list, and check at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"tabs\"><div class=\"tab sel\" id=\"tab-a\">A</div><div class=\"tab\" id=\"tab-b\">B</div></div>",
+        "<div id=\"panel-a\"><div id=\"list-a\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: #dddddd; }",
+        ".tab { width: 80px; height: 30px; background: #999999; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".sel { background: #3366cc; }",
+        "#panel-a { width: 400px; height: 240px; background: #eeeeff; }",
+        "#list-a { width: 300px; height: 200px; overflow: auto; background: #ffffff; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#list-a",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Alpha row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; height: 24px; background: #ccffcc; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab sel\" id=\"tab-b\">B</div></div>",
+        "<div id=\"panel-b\"><div id=\"list-b\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: #dddddd; }",
+        ".tab { width: 80px; height: 30px; background: #999999; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".sel { background: #3366cc; }",
+        "#panel-b { width: 400px; height: 240px; background: #ffeeee; }",
+        "#list-b { width: 300px; height: 200px; overflow: auto; background: #ffffff; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#list-b",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Beta row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; height: 24px; background: #ffcccc; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list-b",
+      "delta_x": 0,
+      "delta_y": 1000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s1"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s1",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"tabs\"><div class=\"tab sel\" id=\"tab-a\">A</div><div class=\"tab\" id=\"tab-b\">B</div></div>",
+        "<div id=\"panel-c\"><div id=\"list-c\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: #dddddd; }",
+        ".tab { width: 80px; height: 30px; background: #999999; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".sel { background: #3366cc; }",
+        "#panel-c { width: 400px; height: 240px; background: #eeffee; }",
+        "#list-c { width: 300px; height: 200px; overflow: auto; background: #ffffff; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#list-c",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Gamma row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; height: 24px; background: #ccccff; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s2",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s3"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list-c",
+      "delta_x": 0,
+      "delta_y": 1000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s3"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s3",
+      "pixel_identity": true
+    }
+  ]
+}

@@ -1,0 +1,161 @@
+{
+  "_source_hash": "1d99f2b98abccb9b",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then resize the window, and assert no manager key points at a dead node at any checkpoint",
+  "name": "tab_swap_resize_no_dead_manager_keys_tabbed_panel_1d99f2b9",
+  "description": "Interact with a tab's subtree (focus, hover, scroll), replace the whole subtree, repeat the interaction on the replacement, then resize, asserting after each checkpoint that no manager key points at a dead node.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab_a\">A</div><div class=\"tab\" id=\"tab_b\">B</div></div>",
+        "<div id=\"panel\">",
+        "<div id=\"pane_a\">",
+        "<div id=\"field_a\" contenteditable=\"true\">alpha</div>",
+        "<div id=\"list_a\"><div class=\"item\" id=\"item_a\">a1</div><div class=\"item\">a2</div><div class=\"item\">a3</div><div class=\"item\">a4</div><div class=\"item\">a5</div><div class=\"item\">a6</div><div class=\"item\">a7</div><div class=\"item\">a8</div></div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: lightgray; }",
+        "#field_a, #field_b { width: 200px; height: 30px; background: lightyellow; }",
+        "#list_a, #list_b { width: 200px; height: 100px; overflow: auto; background: lightblue; }",
+        ".item { width: 180px; height: 30px; background: steelblue; flex-shrink: 0; }",
+        "#item_a, #item_b { background: tomato; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#field_a"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#item_a"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list_a",
+      "delta_x": 0,
+      "delta_y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "click",
+      "selector": "#tab_b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab_a\">A</div><div class=\"tab\" id=\"tab_b\">B</div></div>",
+        "<div id=\"panel\">",
+        "<div id=\"pane_b\">",
+        "<div id=\"field_b\" contenteditable=\"true\">beta</div>",
+        "<div id=\"list_b\"><div class=\"item\" id=\"item_b\">b1</div><div class=\"item\">b2</div><div class=\"item\">b3</div><div class=\"item\">b4</div><div class=\"item\">b5</div><div class=\"item\">b6</div><div class=\"item\">b7</div><div class=\"item\">b8</div></div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: lightgray; }",
+        "#field_a, #field_b { width: 200px; height: 30px; background: lightyellow; }",
+        "#list_a, #list_b { width: 200px; height: 100px; overflow: auto; background: lightblue; }",
+        ".item { width: 180px; height: 30px; background: steelblue; flex-shrink: 0; }",
+        "#item_a, #item_b { background: tomato; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#pane_a"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#pane_b"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#field_b"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#item_b"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list_b",
+      "delta_x": 0,
+      "delta_y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "resize",
+      "width": 320,
+      "height": 240
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

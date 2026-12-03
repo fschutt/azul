@@ -1,0 +1,81 @@
+{
+  "_source_hash": "328041874b8bfe9f",
+  "_source": "[css/structural] mount a deeply nested 12-level div chain with one leaf and change its overflow from visible to hidden via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "overflow_override_manager_invariants_nested_div_chain_32804187",
+  "description": "Mount a 12-level nested div chain with one leaf, switch the overflow of one level from visible to hidden via set_node_css_override, and assert the manager invariants (every manager key points at a live node) still hold.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"l1\" class=\"lvl\"><div id=\"l2\" class=\"lvl\"><div id=\"l3\" class=\"lvl\"><div id=\"l4\" class=\"lvl\"><div id=\"l5\" class=\"lvl\"><div id=\"l6\" class=\"lvl\"><div id=\"l7\" class=\"lvl\"><div id=\"l8\" class=\"lvl\"><div id=\"l9\" class=\"lvl\"><div id=\"l10\" class=\"lvl\"><div id=\"l11\" class=\"lvl\"><div id=\"l12\" class=\"lvl\"><div id=\"leaf\"></div></div></div></div></div></div></div></div></div></div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".lvl { width: 200px; height: 100px; overflow: visible; }",
+        "#l1 { background: red; }",
+        "#leaf { width: 100px; height: 200px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".lvl",
+      "expected": 12
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#leaf"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before_mgr"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#l1",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#leaf"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".lvl",
+      "expected": 12
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 0
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    }
+  ]
+}

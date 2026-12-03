@@ -1,0 +1,145 @@
+{
+  "_source_hash": "f03c2fd018781800",
+  "_source": "[input/damage] mount a horizontally scrollable strip of 40 cells and deliver a horizontal wheel scroll to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "wheel_horizontal_scroll_damage_sound_tight_strip_f03c2fd0",
+  "description": "Mount a horizontally scrollable strip of 40 cells, deliver a horizontal wheel scroll, and assert the repaint is sound (every changed pixel inside damage, damage-driven buffer matches full repaint) and tight (a bounded patch, not a full window redraw). [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"cell c0\">0</div><div class=\"cell c1\">1</div><div class=\"cell c0\">2</div><div class=\"cell c1\">3</div>",
+        "    <div class=\"cell c0\">4</div><div class=\"cell c1\">5</div><div class=\"cell c0\">6</div><div class=\"cell c1\">7</div>",
+        "    <div class=\"cell c0\">8</div><div class=\"cell c1\">9</div><div class=\"cell c0\">10</div><div class=\"cell c1\">11</div>",
+        "    <div class=\"cell c0\">12</div><div class=\"cell c1\">13</div><div class=\"cell c0\">14</div><div class=\"cell c1\">15</div>",
+        "    <div class=\"cell c0\">16</div><div class=\"cell c1\">17</div><div class=\"cell c0\">18</div><div class=\"cell c1\">19</div>",
+        "    <div class=\"cell c0\">20</div><div class=\"cell c1\">21</div><div class=\"cell c0\">22</div><div class=\"cell c1\">23</div>",
+        "    <div class=\"cell c0\">24</div><div class=\"cell c1\">25</div><div class=\"cell c0\">26</div><div class=\"cell c1\">27</div>",
+        "    <div class=\"cell c0\">28</div><div class=\"cell c1\">29</div><div class=\"cell c0\">30</div><div class=\"cell c1\">31</div>",
+        "    <div class=\"cell c0\">32</div><div class=\"cell c1\">33</div><div class=\"cell c0\">34</div><div class=\"cell c1\">35</div>",
+        "    <div class=\"cell c0\">36</div><div class=\"cell c1\">37</div><div class=\"cell c0\">38</div><div class=\"cell c1\">39</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { width: 400px; height: 80px; display: flex; flex-direction: row; overflow-x: scroll; overflow-y: hidden; background: #eeeeee; }",
+        ".cell { width: 80px; height: 60px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }",
+        ".c0 { background: #3366cc; }",
+        ".c1 { background: #cc6633; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 200,
+      "y": 40,
+      "delta_x": 0,
+      "delta_y": 0
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 200,
+      "y": 40,
+      "delta_x": -120,
+      "delta_y": 0
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#strip",
+      "x": 120
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

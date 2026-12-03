@@ -1,0 +1,98 @@
+{
+  "_source_hash": "52557c38ab321eb2",
+  "_source": "[css/layout] mount a horizontally scrollable strip of 40 cells and change its padding from 0px to 16px via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "padding_override_one_layout_pass_scroll_strip_52557c38",
+  "description": "Mount a horizontally scrollable strip of 40 cells, change its padding from 0px to 16px via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"strip\">",
+        "<div class=\"cell\" id=\"c0\"></div>",
+        "<div class=\"cell\" id=\"c1\"></div>",
+        "<div class=\"cell\" id=\"c2\"></div>",
+        "<div class=\"cell\" id=\"c3\"></div>",
+        "<div class=\"cell\" id=\"c4\"></div>",
+        "<div class=\"cell\" id=\"c5\"></div>",
+        "<div class=\"cell\" id=\"c6\"></div>",
+        "<div class=\"cell\" id=\"c7\"></div>",
+        "<div class=\"cell\" id=\"c8\"></div>",
+        "<div class=\"cell\" id=\"c9\"></div>",
+        "<div class=\"cell\" id=\"c10\"></div>",
+        "<div class=\"cell\" id=\"c11\"></div>",
+        "<div class=\"cell\" id=\"c12\"></div>",
+        "<div class=\"cell\" id=\"c13\"></div>",
+        "<div class=\"cell\" id=\"c14\"></div>",
+        "<div class=\"cell\" id=\"c15\"></div>",
+        "<div class=\"cell\" id=\"c16\"></div>",
+        "<div class=\"cell\" id=\"c17\"></div>",
+        "<div class=\"cell\" id=\"c18\"></div>",
+        "<div class=\"cell\" id=\"c19\"></div>",
+        "<div class=\"cell\" id=\"c20\"></div>",
+        "<div class=\"cell\" id=\"c21\"></div>",
+        "<div class=\"cell\" id=\"c22\"></div>",
+        "<div class=\"cell\" id=\"c23\"></div>",
+        "<div class=\"cell\" id=\"c24\"></div>",
+        "<div class=\"cell\" id=\"c25\"></div>",
+        "<div class=\"cell\" id=\"c26\"></div>",
+        "<div class=\"cell\" id=\"c27\"></div>",
+        "<div class=\"cell\" id=\"c28\"></div>",
+        "<div class=\"cell\" id=\"c29\"></div>",
+        "<div class=\"cell\" id=\"c30\"></div>",
+        "<div class=\"cell\" id=\"c31\"></div>",
+        "<div class=\"cell\" id=\"c32\"></div>",
+        "<div class=\"cell\" id=\"c33\"></div>",
+        "<div class=\"cell\" id=\"c34\"></div>",
+        "<div class=\"cell\" id=\"c35\"></div>",
+        "<div class=\"cell\" id=\"c36\"></div>",
+        "<div class=\"cell\" id=\"c37\"></div>",
+        "<div class=\"cell\" id=\"c38\"></div>",
+        "<div class=\"cell\" id=\"c39\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 400px; height: 80px; padding: 0px; overflow-x: auto; overflow-y: hidden; background: gray; }",
+        ".cell { width: 50px; height: 50px; flex-shrink: 0; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "padding",
+      "value": "16px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

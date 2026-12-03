@@ -1,0 +1,151 @@
+{
+  "_source_hash": "b3e0d7b7e2941a2a",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then press and drag to start a text selection, then hover a sibling node while the drag is live, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "damage_buffer_matches_oracle_tab_switch_drag_hover_b3e0d7b7",
+  "description": "Switch a tab so a whole subtree is replaced, press and drag to start a text selection, then hover a sibling node while the drag is live, and assert at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"panels\">",
+        "    <div id=\"pa\" class=\"shown\"><p class=\"line a\">Tab A content that is replaced</p></div>",
+        "    <div id=\"pb\" class=\"hidden\"><p class=\"line b\">Tab B selectable text content here</p></div>",
+        "  </div>",
+        "  <div id=\"sib\">sibling hover target</div>",
+        "  <div id=\"tabs\"><span id=\"ta\" class=\"tab\">A</span><span id=\"tb\" class=\"tab\">B</span></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#panels { height: 120px; width: 400px; background: #dde; }",
+        "#pa, #pb { height: 120px; }",
+        ".shown { display: block; }",
+        ".hidden { display: none; }",
+        ".line { margin: 0; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 20px; color: black; }",
+        "#pa { background: #fdd; }",
+        "#pb { background: #dfd; }",
+        "#sib { height: 60px; width: 400px; background: #ccc; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#sib:hover { background: orange; }",
+        "#tabs { height: 40px; background: #99c; }",
+        ".tab { display: inline-block; width: 40px; height: 40px; background: #669; color: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c0"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#pa",
+      "classes": [
+        "hidden"
+      ],
+      "id": "pa"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#pb",
+      "classes": [
+        "shown"
+      ],
+      "id": "pb"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "c0",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c1"
+    },
+    {
+      "op": "mouse_down",
+      "x": 5,
+      "y": 10
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "c1",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c1",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c2"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#sib"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "c2",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c2",
+      "pixel_identity": true
+    }
+  ]
+}

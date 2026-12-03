@@ -1,0 +1,136 @@
+{
+  "_source_hash": "5b0e71e0ac2b6311",
+  "_source": "[fuzz/branch-delete] take this op/incremental scenario: «drive the gamepad_axis debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "gamepad_axis_after_innermost_delete_survives_flex_row_5b0e71e0",
+  "description": "Fuzz branch-delete of the gamepad_axis scenario: delete the innermost mounted element right before the gamepad_axis input, then assert the node is gone and the window still answers, settles and keeps its manager invariants.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"row\">",
+        "    <div class=\"box\" id=\"a\"></div>",
+        "    <div class=\"box\" id=\"inner\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#row { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "gamepad_connect",
+      "id": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_dom_tree"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#inner",
+      "may_refuse": true
+    },
+    {
+      "op": "gamepad_axis",
+      "id": 0,
+      "axis": "left_stick_x",
+      "value": 0.75
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#inner",
+      "expected": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

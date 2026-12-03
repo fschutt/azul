@@ -1,0 +1,133 @@
+{
+  "_source_hash": "d06937cbf1654dba",
+  "_source": "[mut/css/paint-only] mount a table with 20 rows and 1 columns and change its transform from none to translate(20px, 0) via set_node_css_override; HOSTILE VALUE: the columns count `5` is replaced by 1; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "css_transform_override_hostile_columns_table_d06937cb",
+  "description": "Mount a 20-row, 1-column table (hostile: the 5-column count replaced by 1), override its transform from none to translate(20px, 0) with the step allowed to be refused, then assert the window still renders, answers finite rects, settles, keeps manager invariants and takes input.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<table id=\"tbl\">",
+        "<tr><td>Row 1</td></tr>",
+        "<tr><td>Row 2</td></tr>",
+        "<tr><td>Row 3</td></tr>",
+        "<tr><td>Row 4</td></tr>",
+        "<tr><td>Row 5</td></tr>",
+        "<tr><td>Row 6</td></tr>",
+        "<tr><td>Row 7</td></tr>",
+        "<tr><td>Row 8</td></tr>",
+        "<tr><td>Row 9</td></tr>",
+        "<tr><td>Row 10</td></tr>",
+        "<tr><td>Row 11</td></tr>",
+        "<tr><td>Row 12</td></tr>",
+        "<tr><td>Row 13</td></tr>",
+        "<tr><td>Row 14</td></tr>",
+        "<tr><td>Row 15</td></tr>",
+        "<tr><td>Row 16</td></tr>",
+        "<tr><td>Row 17</td></tr>",
+        "<tr><td>Row 18</td></tr>",
+        "<tr><td>Row 19</td></tr>",
+        "<tr><td>Row 20</td></tr>",
+        "</table>"
+      ],
+      "css": [
+        "#tbl { transform: none; background: blue; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        "td { height: 10px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tbl",
+      "property": "transform",
+      "value": "translate(20px, 0)",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

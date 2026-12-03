@@ -1,0 +1,134 @@
+{
+  "_source_hash": "8d44ff5ccc072904",
+  "_source": "[compose/2] in one timeline, click into a text node to give it focus and select the whole paragraph with ctrl+a, then start a smooth scroll_into_view towards an off-screen node, and assert after the last step every state machine is idle and the window reaches FrameDamage::None",
+  "name": "compose_focus_select_all_smooth_scroll_idle_scroller_8d44ff5c",
+  "description": "Click into a text node to focus it, select all with ctrl+a, start a smooth scroll_into_view towards an off-screen node, then assert every state machine is idle and the window reaches no damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <p id=\"para\" contenteditable=\"true\">Select this whole paragraph of text</p>",
+        "    <div id=\"spacer\"></div>",
+        "    <div id=\"target\">Target</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 400px; height: 200px; overflow: auto; background: #eeeeee; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; height: 40px; margin: 0; background: #ffffcc; }",
+        "#spacer { width: 100px; height: 600px; background: #cccccc; }",
+        "#target { width: 100px; height: 40px; background: red; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "end",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

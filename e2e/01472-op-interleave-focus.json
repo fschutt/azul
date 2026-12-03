@@ -1,0 +1,121 @@
+{
+  "_source_hash": "9205fe0e16698db7",
+  "_source": "[op/interleave] drive the focus debug op against a mounted DOM, issue the op while a smooth scroll animation started earlier in the same timeline is still running, and assert both the animation and the op complete and the window settles",
+  "name": "focus_node_during_smooth_scroll_settles_scroll_list_9205fe0e",
+  "description": "Issue the focus_node debug op while a wheel-driven smooth scroll started earlier is still gliding, then assert the scroll completes, the node holds focus and the window settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\">Row 1</div>",
+        "  <div class=\"row\">Row 2</div>",
+        "  <div class=\"row\">Row 3</div>",
+        "  <div class=\"row\">Row 4</div>",
+        "  <div class=\"row\">Row 5</div>",
+        "  <div class=\"row\">Row 6</div>",
+        "  <div class=\"row\">Row 7</div>",
+        "  <div class=\"row\">Row 8</div>",
+        "  <div class=\"row\">Row 9</div>",
+        "  <div class=\"row\">Row 10</div>",
+        "  <div class=\"row\">Row 11</div>",
+        "  <div class=\"row\">Row 12</div>",
+        "  <div class=\"row\">Row 13</div>",
+        "  <div class=\"row\">Row 14</div>",
+        "  <div class=\"row\">Row 15</div>",
+        "  <div class=\"row\">Row 16</div>",
+        "  <div class=\"row\">Row 17</div>",
+        "  <div class=\"row\">Row 18</div>",
+        "  <div class=\"row\">Row 19</div>",
+        "  <div class=\"row\">Row 20</div>",
+        "</div>",
+        "<div id=\"field\" tabindex=\"0\">Field</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#list { width: 400px; height: 200px; overflow: auto; background: #eeeeee; }",
+        ".row { height: 40px; width: 380px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #cce; border-bottom: 1px solid #333; }",
+        "#field { width: 400px; height: 40px; background: #ccffcc; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#field"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 120
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#field"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

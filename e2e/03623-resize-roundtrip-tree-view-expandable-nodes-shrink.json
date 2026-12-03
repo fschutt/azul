@@ -1,0 +1,141 @@
+{
+  "_source_hash": "78389006e74757fc",
+  "_source": "[resize/roundtrip] window starts at 800x900 with a tree view with expandable nodes, snapshot the frame, resize to 500x600 (shrink both axes), let it settle, then resize back to 800x900 and assert the frame is pixel-identical to that first snapshot — a resize that loses, clips or corrupts content shows up as a diff at the ORIGINAL size, which is the only size at which a pixel comparison across a resize means anything",
+  "name": "resize_roundtrip_pixel_identical_tree_view_78389006",
+  "description": "Start at 800x900 with a tree view of expandable nodes, snapshot the frame, shrink to 500x600, settle, resize back to 800x900 and assert the frame is pixel-identical to the first snapshot.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 900,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node open\" id=\"n1\"><span class=\"arrow\">v</span><span class=\"label\">src</span></div>",
+        "  <div class=\"children\" id=\"c1\">",
+        "    <div class=\"node open lvl1\" id=\"n2\"><span class=\"arrow\">v</span><span class=\"label\">core</span></div>",
+        "    <div class=\"children lvl1\" id=\"c2\">",
+        "      <div class=\"node leaf lvl2\" id=\"n3\"><span class=\"arrow\">-</span><span class=\"label\">layout.rs</span></div>",
+        "      <div class=\"node leaf lvl2\" id=\"n4\"><span class=\"arrow\">-</span><span class=\"label\">paint.rs</span></div>",
+        "    </div>",
+        "    <div class=\"node closed lvl1\" id=\"n5\"><span class=\"arrow\">&gt;</span><span class=\"label\">widgets</span></div>",
+        "    <div class=\"node leaf lvl1\" id=\"n6\"><span class=\"arrow\">-</span><span class=\"label\">lib.rs</span></div>",
+        "  </div>",
+        "  <div class=\"node closed\" id=\"n7\"><span class=\"arrow\">&gt;</span><span class=\"label\">tests</span></div>",
+        "  <div class=\"node open\" id=\"n8\"><span class=\"arrow\">v</span><span class=\"label\">docs</span></div>",
+        "  <div class=\"children\" id=\"c8\">",
+        "    <div class=\"node leaf lvl1\" id=\"n9\"><span class=\"arrow\">-</span><span class=\"label\">readme.md</span></div>",
+        "  </div>",
+        "  <div class=\"node closed\" id=\"n10\"><span class=\"arrow\">&gt;</span><span class=\"label\">target</span></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#tree { display: flex; flex-direction: column; width: 100%; background: #eef2f7; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        ".node { display: flex; flex-direction: row; height: 32px; width: 100%; background: #dde5f0; border-bottom: 1px solid #99a; }",
+        ".open { background: #c8d8f0; }",
+        ".closed { background: #f0d8c8; }",
+        ".leaf { background: #d8f0c8; }",
+        ".lvl1 { padding-left: 24px; }",
+        ".lvl2 { padding-left: 48px; }",
+        ".children { display: flex; flex-direction: column; width: 100%; }",
+        ".arrow { width: 20px; height: 32px; color: #a00; }",
+        ".label { height: 32px; color: #003; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "first"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 500
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 600
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 800
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 900
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "first",
+      "threshold": 0
+    }
+  ]
+}

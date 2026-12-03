@@ -1,0 +1,59 @@
+{
+  "_source_hash": "f0e7cdd798bcbcbb",
+  "_source": "[op/managers] drive the ime_composition_update debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "ime_composition_update_manager_keys_valid_contenteditable_f0e7cdd7",
+  "description": "Drive the ime_composition_update debug op against a mounted contenteditable DOM, then assert no manager key points at a node that does not exist.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "  <div id=\"other\">side</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 200px; height: 40px; background: lightgray; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#other { width: 100px; height: 30px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "ime_composition_update",
+      "text": "にほ",
+      "cursor_begin": 0,
+      "cursor_end": 6
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

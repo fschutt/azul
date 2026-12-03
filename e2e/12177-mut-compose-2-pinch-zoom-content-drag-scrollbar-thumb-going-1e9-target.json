@@ -2,7 +2,7 @@
   "_source_hash": "c39228d762f26b66",
   "_source": "[mut/compose/2] in one timeline, pinch-zoom the content, then drag the scrollbar thumb (the drag's mouse_move going to x = -1e9, y = -1e9); HOSTILE VALUE: the drag's target position, which the original line left at an ordinary value, is -1e9; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
   "name": "pinch_then_scrollbar_drag_hostile_target_scroller_c39228d7",
-  "description": "Pinch-zoom the content, then drag the scrollbar thumb with a hostile mouse_move target of -1e9,-1e9; the window must stay alive, report finite rects, settle, keep manager invariants and render a follow-up mouse_move. [known failure 2026-12-03: unsupported_callback_change: e2e runner: CallbackChange::InjectNativeGesture is not supported by the headless runner (no platform gesture source) — this scenari]",
+  "description": "Pinch-zoom the content, then drag the scrollbar thumb with a hostile mouse_move target of -1e9,-1e9; the window must stay alive, report finite rects, settle, keep manager invariants and render a follow-up mouse_move.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -192,6 +192,5 @@
     {
       "op": "wait_frame"
     }
-  ],
-  "expect": "fail"
+  ]
 }

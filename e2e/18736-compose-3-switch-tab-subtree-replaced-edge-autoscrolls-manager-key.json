@@ -1,0 +1,165 @@
+{
+  "_source_hash": "45055c2bb77050a3",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then press and drag to start a text selection, then drag past the container edge so it autoscrolls, and assert no manager key points at a dead node at any checkpoint",
+  "name": "selection_autoscroll_after_subtree_swap_no_dead_manager_keys_45055c2b",
+  "description": "Switch a tab (replace a whole subtree), press and drag to start a text selection, drag past the container edge to autoscroll, and assert at every checkpoint that no manager key points at a dead node. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <p class=\"line\">Line one of the selectable text in the scroller</p>",
+        "  <p class=\"line\">Line two of the selectable text in the scroller</p>",
+        "  <p class=\"line\">Line three of the selectable text in the scroller</p>",
+        "  <p class=\"line\">Line four of the selectable text in the scroller</p>",
+        "  <p class=\"line\">Line five of the selectable text in the scroller</p>",
+        "  <p class=\"line\">Line six of the selectable text in the scroller</p>",
+        "  <p class=\"line\">Line seven of the selectable text in the scroller</p>",
+        "  <p class=\"line\">Line eight of the selectable text in the scroller</p>",
+        "  <p class=\"line\">Line nine of the selectable text in the scroller</p>",
+        "  <p class=\"line\">Line ten of the selectable text in the scroller</p>",
+        "  <p class=\"line\">Line eleven of the selectable text in the scroller</p>",
+        "  <p class=\"line\">Line twelve of the selectable text in the scroller</p>",
+        "</div>",
+        "<div id=\"tabs\">",
+        "  <div class=\"tab\" id=\"tab_a\">Tab A</div>",
+        "  <div class=\"tab\" id=\"tab_b\">Tab B</div>",
+        "</div>",
+        "<div id=\"content\">",
+        "  <div id=\"panel_a\">",
+        "    <p class=\"pa\">Panel A first</p>",
+        "    <p class=\"pa\">Panel A second</p>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#scroller { width: 200px; height: 100px; overflow: auto; background: #eeeeee; }",
+        ".line { font-family: \"Azul Mock Mono\"; font-size: 14px; height: 24px; margin: 0; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: #88aaff; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        "#content { width: 200px; height: 80px; background: #ffddaa; }",
+        "#panel_a { width: 200px; height: 80px; background: #aaffaa; }",
+        ".panel { width: 200px; height: 80px; background: #ffaaaa; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panel_a"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#content",
+      "node_type": "div",
+      "id": "panel_b",
+      "classes": [
+        "panel"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panel_b"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panel_a"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 20
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 200
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_up",
+      "x": 120,
+      "y": 200
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ],
+  "expect": "fail"
+}

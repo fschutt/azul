@@ -1,0 +1,78 @@
+{
+  "_source_hash": "f52668513791f68a",
+  "_source": "[css/layout] mount a table with 20 rows and 5 columns and change its align-items from stretch to center via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "align_items_center_repaints_sound_table_20x5_f5266851",
+  "description": "Mount a 20-row, 5-column table, change align-items from stretch to center via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"table\">",
+        "<div class=\"col tallcol\" id=\"c0\"><div class=\"cell t\"></div><div class=\"cell t\"></div><div class=\"cell t\"></div><div class=\"cell t\"></div><div class=\"cell t\"></div><div class=\"cell t\"></div><div class=\"cell t\"></div><div class=\"cell t\"></div><div class=\"cell t\"></div><div class=\"cell t\"></div><div class=\"cell t\"></div><div class=\"cell t\"></div><div class=\"cell t\"></div><div class=\"cell t\"></div><div class=\"cell t\"></div><div class=\"cell t\"></div><div class=\"cell t\"></div><div class=\"cell t\"></div><div class=\"cell t\"></div><div class=\"cell t\"></div></div>",
+        "<div class=\"col shortcol a\" id=\"c1\"><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div></div>",
+        "<div class=\"col shortcol b\" id=\"c2\"><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div></div>",
+        "<div class=\"col shortcol a\" id=\"c3\"><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div></div>",
+        "<div class=\"col shortcol b\" id=\"c4\"><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div><div class=\"cell s\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#table { display: flex; flex-direction: row; align-items: stretch; width: 400px; background: white; }",
+        ".col { width: 70px; flex-shrink: 0; margin-right: 10px; }",
+        ".tallcol { background: #333333; }",
+        ".a { background: #d03030; }",
+        ".b { background: #3060d0; }",
+        ".cell { width: 60px; margin-left: 5px; background: #eeeeaa; }",
+        ".t { height: 14px; }",
+        ".s { height: 10px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#table",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

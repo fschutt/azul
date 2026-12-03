@@ -1,0 +1,75 @@
+{
+  "_source_hash": "21eb92e873977139",
+  "_source": "[callback/effect] call CallbackInfo::move_cursor_to_line_end from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "move_cursor_to_line_end_refreshes_frame_contenteditable_21eb92e8",
+  "description": "Call CallbackInfo::move_cursor_to_line_end from a click callback on a focused contenteditable and assert the next frame has damage and the pixels differ.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">hello world</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 40px; background: #dde; color: black; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "move_cursor_to_document_start",
+      "target": "#editor",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "move_cursor_to_line_end",
+      "target": "#editor",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

@@ -1,0 +1,86 @@
+{
+  "_source_hash": "e6f23a34dc315dac",
+  "_source": "[op/repeat] drive the snapshot_resources debug op against a mounted DOM, issue the op 50 times in a row and assert no counter grows without bound and the frame still settles",
+  "name": "snapshot_resources_repeat_no_growth_text_fixture_e6f23a34",
+  "description": "Mount a DOM with text, issue snapshot_resources 50 times in a row, assert no resource counter grows without bound and the frame still settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"a\" class=\"box\">Hello</div>",
+        "  <div id=\"b\" class=\"box\">World</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; background: white; }",
+        ".box { width: 100px; height: 40px; background: blue; color: white; font-family: MyFakeFamilyA, \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "repeated",
+      "repeat": 50,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    },
+    {
+      "op": "assert_memory_growth",
+      "vs": "baseline",
+      "max_bytes": 16777216
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    }
+  ]
+}

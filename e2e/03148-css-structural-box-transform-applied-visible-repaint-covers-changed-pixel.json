@@ -1,0 +1,89 @@
+{
+  "_source_hash": "aecf50b89a30e566",
+  "_source": "[css/structural] mount a box with a CSS transform applied and change its overflow from visible to hidden via set_node_css_override, assert the repaint covers every changed pixel, is declared structural if it goes Full, and the window settles afterwards",
+  "name": "overflow_hidden_with_transform_repaint_sound_settles_aecf50b8",
+  "description": "Mount a transformed box holding a larger painted child, switch its overflow from visible to hidden via set_node_css_override, assert the repaint covers every changed pixel (a Full repaint is a structural change), and the window settles afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\">",
+        "    <div id=\"kid\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 200px; height: 100px; background: red; overflow: visible; transform: translate(20px, 20px); }",
+        "#kid { width: 100px; height: 200px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

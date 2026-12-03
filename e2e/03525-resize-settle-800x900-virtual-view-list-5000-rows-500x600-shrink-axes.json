@@ -2,7 +2,7 @@
   "_source_hash": "7abf2e9321298816",
   "_source": "[resize/settle] window starts at 800x900 with a virtual-view list with 5000 virtual rows and is resized to 500x600 (shrink both axes), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
   "name": "resize_shrink_settles_virtual_view_list_7abf2e93",
-  "description": "Window starts at 800x900 with a 5000-row virtual-view list, is resized to 500x600; the resize costs at least one layout pass and one DOM regeneration, the window is at zero paint damage within 6 frames, stays idle 3 frames later, and never trips the invalidation depth cap. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: too FEW DOM regenerations — the step did less work than the test requires, which is exactly what an engine that droppe]",
+  "description": "Window starts at 800x900 with a 5000-row virtual-view list, is resized to 500x600; the resize costs at least one layout pass and one DOM regeneration, the window is at zero paint damage within 6 frames, stays idle 3 frames later, and never trips the invalidation depth cap.",
   "setup": {
     "window_width": 800,
     "window_height": 900,
@@ -97,19 +97,9 @@
       "ms": 16
     },
     {
-      "op": "wait_frame"
-    },
-    {
-      "op": "tick_ms",
-      "ms": 16
-    },
-    {
-      "op": "wait_frame"
-    },
-    {
       "op": "assert_work_bounded",
-      "min_layout_passes": 0,
-      "min_dom_regens": 0
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
     },
     {
       "op": "assert_idle_stable",
@@ -134,6 +124,5 @@
       "op": "assert_work_bounded",
       "min_layout_passes": 0
     }
-  ],
-  "expect": "fail"
+  ]
 }

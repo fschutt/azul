@@ -1,0 +1,100 @@
+{
+  "_source_hash": "23307a882a1398b2",
+  "_source": "[op/managers] drive the mouse_move debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "mouse_move_manager_invariants_nested_boxes_23307a88",
+  "description": "Drive the mouse_move debug op against a mounted DOM and assert that no manager key points at a node that does not exist afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"><div class=\"inner\" id=\"a1\"></div></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <div class=\"box\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 100px; height: 100px; background: blue; }",
+        ".box:hover { background: red; }",
+        ".inner { width: 40px; height: 40px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#a1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#c"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "mouse_move",
+      "x": 390,
+      "y": 290
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "before",
+      "changed": [
+        "hover"
+      ],
+      "min_populated": 1
+    }
+  ]
+}

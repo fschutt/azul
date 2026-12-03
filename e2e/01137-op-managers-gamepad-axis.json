@@ -1,0 +1,102 @@
+{
+  "_source_hash": "9a4010a7da6eb5d6",
+  "_source": "[op/managers] drive the gamepad_axis debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "gamepad_axis_manager_invariants_basic_dom_9a4010a7",
+  "description": "Drive the gamepad_axis debug op against a mounted DOM and assert no manager key points at a node that does not exist afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "gamepad_connect",
+      "id": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_axis",
+      "id": 0,
+      "axis": "left_stick_x",
+      "value": 1.0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_axis",
+      "id": 0,
+      "axis": "left_stick_y",
+      "value": -1.0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_axis",
+      "id": 0,
+      "axis": "right_stick_x",
+      "value": 0.5
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_axis",
+      "id": 0,
+      "axis": "left_z",
+      "value": 1.0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_axis",
+      "id": 0,
+      "axis": "left_stick_x",
+      "value": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

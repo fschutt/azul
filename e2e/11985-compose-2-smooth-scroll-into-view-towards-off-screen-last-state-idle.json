@@ -1,0 +1,140 @@
+{
+  "_source_hash": "f360974658d187c0",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then drag the scrollbar thumb, and assert after the last step every state machine is idle and the window reaches FrameDamage::None",
+  "name": "smooth_scroll_into_view_then_thumb_drag_idle_scroll_container_f3609746",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then drag the scrollbar thumb, and assert every state machine ends idle and the window reaches FrameDamage::None.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row\" id=\"r0\"></div>",
+        "<div class=\"row\" id=\"r1\"></div>",
+        "<div class=\"row\" id=\"r2\"></div>",
+        "<div class=\"row\" id=\"r3\"></div>",
+        "<div class=\"row\" id=\"r4\"></div>",
+        "<div class=\"row\" id=\"r5\"></div>",
+        "<div class=\"row\" id=\"r6\"></div>",
+        "<div class=\"row\" id=\"r7\"></div>",
+        "<div class=\"row\" id=\"r8\"></div>",
+        "<div class=\"row\" id=\"r9\"></div>",
+        "<div class=\"row\" id=\"target\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#list { width: 200px; height: 200px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 150px; height: 100px; flex-shrink: 0; background: steelblue; margin-bottom: 4px; }",
+        "#target { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_down",
+      "x": 195,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 60
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 110
+    },
+    {
+      "op": "mouse_up",
+      "x": 195,
+      "y": 110,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_stable"
+    }
+  ]
+}

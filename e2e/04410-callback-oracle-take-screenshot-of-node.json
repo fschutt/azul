@@ -1,0 +1,69 @@
+{
+  "_source_hash": "86fb7b7607f7e7ab",
+  "_source": "[callback/oracle] call CallbackInfo::take_screenshot_of_node from an assertion callback and assert it renders a full repaint that is pixel-identical to the incremental buffer for the same frame",
+  "name": "take_screenshot_of_node_full_repaint_pixel_identical_flat_boxes_86fb7b76",
+  "description": "Call CallbackInfo::take_screenshot_of_node on a node after an incremental repaint and assert the full repaint is pixel-identical to the incremental buffer for the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\"></div>",
+        "  <div id=\"side\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#box { width: 100px; height: 80px; background: red; }",
+        "#side { width: 60px; height: 40px; background: green; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "background-color",
+      "value": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "take_screenshot_of_node",
+      "node_id": "#box"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "not_equals": null
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

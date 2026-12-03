@@ -1,0 +1,87 @@
+{
+  "_source_hash": "13c8b136904c0a0d",
+  "_source": "[contract/inspect-move] mount a contenteditable div#ed holding the single line \"hello world\" (11 bytes), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 11} and wait_frame, then call inspect_move_cursor_to_line_start on #ed and keep its result, then call move_cursor_to_line_start {\"target\": \"#ed\", \"extend_selection\": false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the cursor inspect_move_cursor_to_line_start predicted (same byte, same affinity); a grapheme cluster is never split, so the byte is never inside a multi-byte cluster",
+  "name": "inspect_move_line_start_matches_actual_contenteditable_13c8b136",
+  "description": "Mount a contenteditable #ed with \"hello world\", put the caret at byte 11, and check that move_cursor_to_line_start lands on the cursor inspect_move_cursor_to_line_start predicted. [known failure, E99: the inspect_* contract: the dry-run op and the real edit (move_cursor, delete, extend_selection) disagree on the value]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">hello world</div>"
+      ],
+      "css": [
+        "#ed { font-family: \"Azul Mock Mono\"; font-size: 16px; width: 300px; height: 40px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 11
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_cursor_position",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 11
+    },
+    {
+      "op": "inspect_move_cursor_to_line_start",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.affinity",
+      "equals": "leading"
+    },
+    {
+      "op": "move_cursor_to_line_start",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_cursor_position",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.affinity",
+      "equals": "leading"
+    }
+  ],
+  "expect": "fail"
+}

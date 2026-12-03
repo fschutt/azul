@@ -1,0 +1,90 @@
+{
+  "_source_hash": "acdc13e5072e8ae8",
+  "_source": "[op/resources] drive the rotate debug op against a mounted DOM, assert every resource counter returns to its pre-op baseline after 3 GC frames",
+  "name": "rotate_resources_return_baseline_text_box_acdc13e5",
+  "description": "Drive the rotate debug op against a mounted DOM, then assert every resource counter returns to its pre-op baseline after 3 GC frames.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\">Rotate me</div>",
+        "  <div id=\"other\">Second</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#box { width: 200px; height: 60px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#other { width: 100px; height: 40px; background: green; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "rotate",
+      "angle_radians": 0.5,
+      "center_x": 100,
+      "center_y": 100,
+      "duration_ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "font_families_map": "eq",
+      "font_id_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

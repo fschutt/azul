@@ -1,0 +1,139 @@
+{
+  "_source_hash": "d411ccb7add5bd6b",
+  "_source": "[mut/css/paint-only] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its box-shadow from none to 0 0 0 black via set_node_css_override; HOSTILE VALUE: the box-shadow length/number inside the value set by set_node_css_override `8px` is replaced by 0; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "box_shadow_zero_hostile_nested_scroll_d411ccb7",
+  "description": "Mount a scroll container of 40 rows nested inside another scroll container of 40 rows, override the inner box-shadow from none to the hostile value '0 0 0 black' (8px replaced by 0), then check the window still renders, answers sane numbers, settles, keeps manager invariants and takes a follow-up mouse move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"orow\">o1</div><div class=\"orow\">o2</div><div class=\"orow\">o3</div><div class=\"orow\">o4</div><div class=\"orow\">o5</div>",
+        "<div class=\"orow\">o6</div><div class=\"orow\">o7</div><div class=\"orow\">o8</div><div class=\"orow\">o9</div><div class=\"orow\">o10</div>",
+        "<div class=\"orow\">o11</div><div class=\"orow\">o12</div><div class=\"orow\">o13</div><div class=\"orow\">o14</div><div class=\"orow\">o15</div>",
+        "<div class=\"orow\">o16</div><div class=\"orow\">o17</div><div class=\"orow\">o18</div><div class=\"orow\">o19</div><div class=\"orow\">o20</div>",
+        "<div id=\"inner\">",
+        "<div class=\"irow\">i1</div><div class=\"irow\">i2</div><div class=\"irow\">i3</div><div class=\"irow\">i4</div><div class=\"irow\">i5</div>",
+        "<div class=\"irow\">i6</div><div class=\"irow\">i7</div><div class=\"irow\">i8</div><div class=\"irow\">i9</div><div class=\"irow\">i10</div>",
+        "<div class=\"irow\">i11</div><div class=\"irow\">i12</div><div class=\"irow\">i13</div><div class=\"irow\">i14</div><div class=\"irow\">i15</div>",
+        "<div class=\"irow\">i16</div><div class=\"irow\">i17</div><div class=\"irow\">i18</div><div class=\"irow\">i19</div><div class=\"irow\">i20</div>",
+        "<div class=\"irow\">i21</div><div class=\"irow\">i22</div><div class=\"irow\">i23</div><div class=\"irow\">i24</div><div class=\"irow\">i25</div>",
+        "<div class=\"irow\">i26</div><div class=\"irow\">i27</div><div class=\"irow\">i28</div><div class=\"irow\">i29</div><div class=\"irow\">i30</div>",
+        "<div class=\"irow\">i31</div><div class=\"irow\">i32</div><div class=\"irow\">i33</div><div class=\"irow\">i34</div><div class=\"irow\">i35</div>",
+        "<div class=\"irow\">i36</div><div class=\"irow\">i37</div><div class=\"irow\">i38</div><div class=\"irow\">i39</div><div class=\"irow\">i40</div>",
+        "</div>",
+        "<div class=\"orow\">o21</div><div class=\"orow\">o22</div><div class=\"orow\">o23</div><div class=\"orow\">o24</div><div class=\"orow\">o25</div>",
+        "<div class=\"orow\">o26</div><div class=\"orow\">o27</div><div class=\"orow\">o28</div><div class=\"orow\">o29</div><div class=\"orow\">o30</div>",
+        "<div class=\"orow\">o31</div><div class=\"orow\">o32</div><div class=\"orow\">o33</div><div class=\"orow\">o34</div><div class=\"orow\">o35</div>",
+        "<div class=\"orow\">o36</div><div class=\"orow\">o37</div><div class=\"orow\">o38</div><div class=\"orow\">o39</div><div class=\"orow\">o40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 300px; height: 250px; overflow: auto; background: white; }",
+        "#inner { width: 200px; height: 100px; overflow: auto; background: lightgray; box-shadow: none; }",
+        ".orow { height: 24px; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".irow { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 12px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "box-shadow",
+      "value": "0 0 0 black",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

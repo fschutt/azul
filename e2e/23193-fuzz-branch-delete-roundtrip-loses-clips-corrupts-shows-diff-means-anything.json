@@ -1,0 +1,158 @@
+{
+  "_source_hash": "b4f0c6d3b6049748",
+  "_source": "[fuzz/branch-delete] take this resize/roundtrip scenario: «window starts at 500x600 with a contenteditable multi-line textarea holding 40 lines of text, twice its own height, snapshot the frame, resize to 800x900 (grow both axes), let it settle, then resize back to 500x600 and assert the frame is pixel-identical to that first snapshot — a resize that loses, clips or corrupts content shows up as a diff at the ORIGINAL size, which is the only size at which a pixel comparison across a resize means anything». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "resize_roundtrip_delete_editor_contenteditable_40_lines_b4f0c6d3",
+  "description": "Mount a 500x600 window with a 40-line contenteditable multi-line editor, snapshot it, resize to 800x900 and settle, then delete the editor right before the resize back to 500x600. The engine may refuse the delete but must not panic, and the window must still work afterwards.",
+  "setup": {
+    "window_width": 500,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"editor\" contenteditable=\"true\">line 01",
+        "line 02",
+        "line 03",
+        "line 04",
+        "line 05",
+        "line 06",
+        "line 07",
+        "line 08",
+        "line 09",
+        "line 10",
+        "line 11",
+        "line 12",
+        "line 13",
+        "line 14",
+        "line 15",
+        "line 16",
+        "line 17",
+        "line 18",
+        "line 19",
+        "line 20",
+        "line 21",
+        "line 22",
+        "line 23",
+        "line 24",
+        "line 25",
+        "line 26",
+        "line 27",
+        "line 28",
+        "line 29",
+        "line 30",
+        "line 31",
+        "line 32",
+        "line 33",
+        "line 34",
+        "line 35",
+        "line 36",
+        "line 37",
+        "line 38",
+        "line 39",
+        "line 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 400px; background: white; }",
+        "#editor { width: 360px; height: 300px; overflow: auto; background: #eeeeee; white-space: pre-line; font-family: \"Azul Mock Mono\"; font-size: 12px; line-height: 15px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "first"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "get_dom_tree"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#editor",
+      "may_refuse": true
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#editor",
+      "expected": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

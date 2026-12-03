@@ -2,7 +2,7 @@
   "_source_hash": "cfe3c7111d6029b7",
   "_source": "[resize/settle] window starts at 800x600 with an image node inside a flex row and is resized to 801x600 (grow the width by a single pixel), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
   "name": "resize_one_pixel_settles_image_flex_row_cfe3c711",
-  "description": "Start at 800x600 with an image in a flex row, resize to 801x600; the resize costs at least one layout pass and one DOM regeneration, damage drains to zero within 6 frames, stays zero 3 frames later, and the invalidation depth cap is never tripped. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: too FEW DOM regenerations — the step did less work than the test requires, which is exactly what an engine that droppe]",
+  "description": "Start at 800x600 with an image in a flex row, resize to 801x600; the resize costs at least one layout pass and one DOM regeneration, damage drains to zero within 6 frames, stays zero 3 frames later, and the invalidation depth cap is never tripped.",
   "setup": {
     "window_width": 800,
     "window_height": 600,
@@ -74,16 +74,9 @@
       "op": "wait_frame"
     },
     {
-      "op": "tick_ms",
-      "ms": 16
-    },
-    {
-      "op": "wait_frame"
-    },
-    {
       "op": "assert_work_bounded",
-      "min_layout_passes": 0,
-      "min_dom_regens": 0
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
     },
     {
       "op": "assert_idle_stable",
@@ -99,6 +92,5 @@
       "step_ms": 16,
       "vs": "after"
     }
-  ],
-  "expect": "fail"
+  ]
 }

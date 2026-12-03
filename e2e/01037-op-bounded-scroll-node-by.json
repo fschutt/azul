@@ -1,0 +1,66 @@
+{
+  "_source_hash": "180561ff1e61edf8",
+  "_source": "[op/bounded] drive the scroll_node_by debug op against a mounted DOM, assert the op costs a bounded number of relayout iterations and never trips the MAX_EVENT_RECURSION_DEPTH cap",
+  "name": "scroll_node_by_bounded_work_scroll_container_180561ff",
+  "description": "Drive scroll_node_by against a mounted scrollable DOM and assert the op costs a bounded number of relayout iterations and never trips the event recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\" id=\"r0\"></div>",
+        "  <div class=\"row\" id=\"r1\"></div>",
+        "  <div class=\"row\" id=\"r2\"></div>",
+        "  <div class=\"row\" id=\"r3\"></div>",
+        "  <div class=\"row\" id=\"r4\"></div>",
+        "  <div class=\"row\" id=\"r5\"></div>",
+        "  <div class=\"row\" id=\"r6\"></div>",
+        "  <div class=\"row\" id=\"r7\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 300px; height: 200px; overflow: auto; background: white; }",
+        ".row { width: 280px; height: 60px; background: blue; margin-bottom: 4px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list",
+      "delta_x": 0,
+      "delta_y": 80
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 80
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 0,
+      "max_relayouts": 2
+    }
+  ]
+}

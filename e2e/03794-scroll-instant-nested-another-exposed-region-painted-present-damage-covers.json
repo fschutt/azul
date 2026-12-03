@@ -1,0 +1,147 @@
+{
+  "_source_hash": "6fbc38c62f41f38b",
+  "_source": "[scroll/instant] perform an instant scroll on a scroll container nested inside another scroll container, assert the exposed strip is the only region PAINTED while the present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly",
+  "name": "instant_scroll_nested_container_damage_sound_6fbc38c6",
+  "description": "Perform an instant scroll on a scroll container nested inside another scroll container; the exposed strip is the only region painted, present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "  <div id=\"header\"></div>",
+        "  <div id=\"inner\">",
+        "    <div class=\"row r0\"></div>",
+        "    <div class=\"row r1\"></div>",
+        "    <div class=\"row r2\"></div>",
+        "    <div class=\"row r3\"></div>",
+        "    <div class=\"row r4\"></div>",
+        "    <div class=\"row r5\"></div>",
+        "    <div class=\"row r6\"></div>",
+        "    <div class=\"row r7\"></div>",
+        "    <div class=\"row r8\"></div>",
+        "    <div class=\"row r9\"></div>",
+        "    <div class=\"row r10\"></div>",
+        "    <div class=\"row r11\"></div>",
+        "  </div>",
+        "  <div id=\"footer\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#header { width: 400px; height: 40px; background: gray; flex-shrink: 0; }",
+        "#inner { width: 300px; height: 200px; overflow: auto; background: lightyellow; margin-left: 20px; }",
+        "#footer { width: 400px; height: 400px; background: lightblue; flex-shrink: 0; }",
+        ".row { width: 260px; height: 40px; flex-shrink: 0; }",
+        ".r0 { background: red; }",
+        ".r1 { background: orange; }",
+        ".r2 { background: yellow; }",
+        ".r3 { background: green; }",
+        ".r4 { background: teal; }",
+        ".r5 { background: blue; }",
+        ".r6 { background: purple; }",
+        ".r7 { background: pink; }",
+        ".r8 { background: brown; }",
+        ".r9 { background: black; }",
+        ".r10 { background: navy; }",
+        ".r11 { background: maroon; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#inner",
+      "delta_x": 0,
+      "delta_y": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#inner",
+      "delta_x": 0,
+      "delta_y": 30
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#inner",
+      "y": 30
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before",
+      "which": "present"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

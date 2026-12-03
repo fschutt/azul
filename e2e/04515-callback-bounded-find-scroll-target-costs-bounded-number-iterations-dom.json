@@ -1,0 +1,57 @@
+{
+  "_source_hash": "840675680225a108",
+  "_source": "[callback/bounded] call CallbackInfo::find_scroll_target from a callback and assert the event costs a bounded number of relayout iterations, DOM regenerations, and never trips the recursion depth cap",
+  "name": "find_scroll_target_work_bounded_scroll_container_84067568",
+  "description": "Call CallbackInfo::find_scroll_target from a callback on a node inside a scroll container and assert the event costs a bounded number of relayouts and DOM regenerations and never trips the recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div id=\"kid\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#scroller { width: 200px; height: 100px; overflow: auto; background: white; }",
+        "#kid { width: 150px; height: 400px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "find_scroll_target",
+      "node_id": "#kid"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#scroller"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 2,
+      "max_dom_regens": 1
+    }
+  ]
+}

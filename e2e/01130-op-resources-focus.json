@@ -1,0 +1,104 @@
+{
+  "_source_hash": "30ae738bc4dbab47",
+  "_source": "[op/resources] drive the focus debug op against a mounted DOM, assert every resource counter returns to its pre-op baseline after 3 GC frames",
+  "name": "focus_node_resources_return_baseline_inputs_30ae738b",
+  "description": "Drive the focus_node debug op against a mounted DOM with text in a mock font, then after 3 GC frames assert every resource counter returns to its pre-op baseline.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"a\" tabindex=\"0\" class=\"box\">Alpha</div>",
+        "  <div id=\"b\" tabindex=\"0\" class=\"box\">Beta</div>",
+        "  <div id=\"c\" tabindex=\"0\" class=\"box\">Gamma</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".box { width: 80px; height: 40px; background: blue; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#c"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "font_families_map": "eq",
+      "font_id_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

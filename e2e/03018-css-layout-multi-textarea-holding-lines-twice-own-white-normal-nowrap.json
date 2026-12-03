@@ -1,0 +1,121 @@
+{
+  "_source_hash": "64ced41cebfaf790",
+  "_source": "[css/layout] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and change its white-space from normal to nowrap via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "white_space_nowrap_damage_then_idle_contenteditable_textarea_64ced41c",
+  "description": "Mount a contenteditable multi-line textarea of 40 lines (twice its height), override white-space from normal to nowrap, assert the change first produces damage and changed pixels, then the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"editor\" contenteditable=\"true\">",
+        "<div class=\"line\">Line 01 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 02 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 03 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 04 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 05 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 06 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 07 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 08 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 09 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 10 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 11 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 12 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 13 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 14 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 15 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 16 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 17 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 18 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 19 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 20 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 21 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 22 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 23 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 24 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 25 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 26 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 27 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 28 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 29 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 30 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 31 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 32 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 33 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 34 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 35 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 36 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 37 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 38 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 39 the quick brown fox jumps over the lazy dog again and again</div>",
+        "<div class=\"line\">Line 40 the quick brown fox jumps over the lazy dog again and again</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 200px; height: 200px; overflow: auto; background: #eeeeff; white-space: normal; font-family: \"Azul Mock Mono\"; font-size: 10px; line-height: 10px; color: black; }",
+        ".line { height: auto; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#editor",
+      "property": "white-space",
+      "value": "nowrap"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

@@ -1,0 +1,123 @@
+{
+  "_source_hash": "b0d50a061af50ec2",
+  "_source": "[contract/undo-text] mount a contenteditable div#ed holding \"start\", focus_node #ed, wait_frame, insert_text {\"node_id\": \"#ed\", \"text\": \"zz\"} (the callback API, not typing) with a wait_frame after each step and get_node_text_content read before the last edit, then assert get_undo_text on #ed EQUALS that text from before the last edit (it is the text an undo restores), press primary+z (key_down {\"key\": \"z\", \"modifiers\": {\"primary\": true}} + key_up), wait_frame, and assert get_node_text_content now equals it too while get_redo_text equals the text from after the last edit",
+  "name": "undo_text_matches_restored_text_contenteditable_b0d50a06",
+  "description": "After two insert_text edits on a contenteditable #ed, get_undo_text equals the text before the last edit; primary+z restores that text and get_redo_text equals the text after the last edit. [known failure, E99: the inspect_* contract: the dry-run op and the real edit (move_cursor, delete, extend_selection) disagree on the value]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">start</div>"
+      ],
+      "css": [
+        "#ed { width: 200px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "move_cursor_to_document_end",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "insert_text",
+      "node_id": "#ed",
+      "text": "zz"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "startzz"
+    },
+    {
+      "op": "insert_text",
+      "node_id": "#ed",
+      "text": "yy"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "startzzyy"
+    },
+    {
+      "op": "get_undo_text",
+      "node_id": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "startzz"
+    },
+    {
+      "op": "key_down",
+      "key": "z",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "z",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "startzz"
+    },
+    {
+      "op": "get_redo_text",
+      "node_id": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "startzzyy"
+    }
+  ],
+  "expect": "fail"
+}

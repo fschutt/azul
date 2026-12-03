@@ -1,0 +1,151 @@
+{
+  "_source_hash": "092742bf7463f9bf",
+  "_source": "[compose/3] in one timeline, pinch-zoom the content, then press and drag to start a text selection, then copy the selection to the clipboard, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "pinch_select_copy_damage_pixel_identical_text_block_092742bf",
+  "description": "Pinch-zoom the content, press and drag to start a text selection, copy it to the clipboard, and at each checkpoint assert the damage-driven buffer is pixel-identical to the full-repaint oracle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"text\">Hello selectable world of text for the pinch and copy test</div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#text { width: 300px; height: 100px; font-family: \"Azul Mock Mono\"; font-size: 20px; color: black; background: #eeeeee; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp0"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 100,
+      "center_y": 50,
+      "initial_distance": 100,
+      "current_distance": 150,
+      "duration_ms": 100,
+      "began": true,
+      "ended": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp1"
+    },
+    {
+      "op": "mouse_move",
+      "x": 5,
+      "y": 10
+    },
+    {
+      "op": "mouse_down",
+      "x": 5,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 80,
+      "y": 10
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 12
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp1",
+      "pixel_identity": true
+    },
+    {
+      "op": "mouse_up",
+      "x": 150,
+      "y": 12,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp2"
+    },
+    {
+      "op": "key_down",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp2",
+      "pixel_identity": true
+    }
+  ]
+}

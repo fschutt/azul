@@ -1,0 +1,66 @@
+{
+  "_source_hash": "1da042949643cbf2",
+  "_source": "[callback/effect] call CallbackInfo::set_cursor_visibility from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "set_cursor_visibility_refreshes_frame_contenteditable_1da04294",
+  "description": "Call CallbackInfo::set_cursor_visibility from a click callback on a focused contenteditable and assert the resulting frame refreshes: damage is non-empty and the pixels differ.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">hello world</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 40px; margin: 20px; background: white; color: black; font-family: \"Azul Mock Mono\"; font-size: 20px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "set_cursor_visibility",
+      "visible": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_cursor_visibility",
+      "visible": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

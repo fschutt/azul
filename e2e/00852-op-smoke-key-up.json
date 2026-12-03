@@ -1,0 +1,80 @@
+{
+  "_source_hash": "0bd158c5d0b9264e",
+  "_source": "[op/smoke] drive the key_up debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "key_up_op_accepted_smoke_0bd158c5",
+  "description": "Drive the key_up debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".box { width: 100px; height: 50px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "key_down",
+      "key": "a"
+    },
+    {
+      "op": "key_up",
+      "key": "a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 4,
+      "max_dom_regens": 0
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    }
+  ]
+}

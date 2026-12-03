@@ -1,0 +1,80 @@
+{
+  "_source_hash": "ffc86874073e1a88",
+  "_source": "[css/structural] mount a single grey button with a :hover rule and change its position from static to absolute via set_node_css_override, assert the repaint covers every changed pixel, is declared structural if it goes Full, and the window settles afterwards",
+  "name": "position_static_to_absolute_covers_changes_hover_button_ffc86874",
+  "description": "Mount a single grey button with a :hover rule and a painted sibling after it, override the button's position from static to absolute, assert the repaint covers every changed pixel (layout ran, so structural), and that the window settles afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <button id=\"btn\">Go</button>",
+        "  <div id=\"after\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#btn { display: block; width: 100px; height: 40px; background: grey; border-width: 0px; font-family: \"Azul Mock Mono\"; }",
+        "#btn:hover { background: darkgrey; }",
+        "#after { width: 100px; height: 40px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#btn",
+      "property": "position",
+      "value": "absolute"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before",
+      "which": "present"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

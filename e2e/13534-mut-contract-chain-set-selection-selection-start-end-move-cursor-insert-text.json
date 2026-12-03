@@ -2,7 +2,7 @@
   "_source_hash": "61c427354ca38d20",
   "_source": "[mut/contract/chain] mount a contenteditable div#ed holding \"hello world\" with CSS .big { font-size: -0 }, wait_frame, then in ONE step each without a frame in between: set_selection {\"node_id\": \"#ed\", \"selection\": {\"start\": 1, \"end\": 4}}, move_cursor {\"node_id\": \"#ed\", \"cursor\": 3}, insert_text {\"node_id\": \"#ed\", \"text\": \"QQ\"}; then wait_frame; HOSTILE VALUE: the font-size value in the stylesheet `24px` is replaced by -0; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on #ed answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
   "name": "hostile_font_size_neg_zero_edit_chain_contenteditable_61c42735",
-  "description": "Mount a contenteditable div#ed holding 'hello world' with .big font-size -0 (hostile value replacing 24px), run set_selection, move_cursor and insert_text each in one step with no frame between, then assert the window still renders, #ed has a finite rect, settles, keeps manager invariants and answers a mouse_move.",
+  "description": "Mount a contenteditable div#ed holding 'hello world' with .big font-size -0 (hostile value replacing 24px), run set_selection, move_cursor and insert_text each in one step with no frame between, then assert the window still renders, #ed has a finite rect, settles, keeps manager invariants and answers a mouse_move. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -143,14 +143,7 @@
       "vs": "settled"
     },
     {
-      "op": "assert_manager_invariants",
-      "cross": [
-        "X2",
-        "X3",
-        "X5",
-        "X9",
-        "X10"
-      ]
+      "op": "assert_manager_invariants"
     },
     {
       "op": "mouse_move",
@@ -160,5 +153,6 @@
     {
       "op": "wait_frame"
     }
-  ]
+  ],
+  "expect": "fail"
 }

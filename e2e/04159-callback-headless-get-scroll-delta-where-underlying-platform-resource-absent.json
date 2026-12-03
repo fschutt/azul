@@ -1,0 +1,56 @@
+{
+  "_source_hash": "4f6eb25eae77c4a8",
+  "_source": "[callback/headless] call CallbackInfo::get_scroll_delta under AZ_BACKEND=headless where the underlying platform resource is absent, and assert it degrades cleanly (None/default, no panic, no abort)",
+  "name": "get_scroll_delta_degrades_cleanly_headless_scroller_4f6eb25e",
+  "description": "Call CallbackInfo::get_scroll_delta under the headless backend, outside any Scroll dispatch, and assert it answers None/default without panic or abort, and the window stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"list\">",
+        "  <div id=\"tall\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 200px; height: 100px; overflow: auto; background: white; }",
+        "#tall { width: 100px; height: 400px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_scroll_delta",
+      "node_id": "#list"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_scroll_delta"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#list"
+    },
+    {
+      "op": "assert_idle_stable"
+    }
+  ]
+}

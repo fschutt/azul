@@ -1,0 +1,68 @@
+{
+  "_source_hash": "c3313a6035705634",
+  "_source": "[css/layout] mount a single grey button with a :hover rule and change its padding from 0px to 16px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "padding_override_repaints_sound_button_hover_c3313a60",
+  "description": "Mount a single grey button with a :hover rule, change its padding from 0px to 16px via set_node_css_override, and assert the change is repainted, damage covers every changed pixel and nothing stale is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <button id=\"btn\" class=\"btn\">Go</button>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".btn { display: block; padding: 0px; margin: 20px; background-color: grey; color: black; font-family: \"Azul Mock Mono\"; font-size: 14px; border: none; }",
+        ".btn:hover { background-color: darkgrey; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#btn",
+      "property": "padding",
+      "value": "16px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

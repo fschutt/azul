@@ -1,0 +1,114 @@
+{
+  "_source_hash": "c5b0c7a0174c1929",
+  "_source": "[cross/X9] run a momentum scroll of the node's container and abort it halfway with an Escape keypress, then assert invariant X9 still holds: scrollbar_fade_active returns to false within the fade duration of the last scroll",
+  "name": "momentum_scroll_escape_abort_x9_scrollbar_fade_scroll_list_c5b0c7a0",
+  "description": "Run a momentum scroll of a container, abort it halfway with an Escape keypress, then assert cross invariant X9 holds and scrollbar_fade_active returns to false within the fade duration of the last scroll.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\" id=\"r0\">Row 0</div>",
+        "  <div class=\"row\" id=\"r1\">Row 1</div>",
+        "  <div class=\"row\" id=\"r2\">Row 2</div>",
+        "  <div class=\"row\" id=\"r3\">Row 3</div>",
+        "  <div class=\"row\" id=\"r4\">Row 4</div>",
+        "  <div class=\"row\" id=\"r5\">Row 5</div>",
+        "  <div class=\"row\" id=\"r6\">Row 6</div>",
+        "  <div class=\"row\" id=\"r7\">Row 7</div>",
+        "  <div class=\"row\" id=\"r8\">Row 8</div>",
+        "  <div class=\"row\" id=\"r9\">Row 9</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 300px; height: 200px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".row { width: 280px; height: 60px; background: lightblue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -240
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "Escape"
+    },
+    {
+      "op": "key_up",
+      "key": "Escape"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X9"
+      ],
+      "managers": [
+        "scroll"
+      ]
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

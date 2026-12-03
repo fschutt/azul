@@ -1,0 +1,114 @@
+{
+  "_source_hash": "a9a71f686bf2fd49",
+  "_source": "[cross/X1] run a virtual-view scroll that has the node in its over-scan window and abort it halfway with an Escape keypress, then assert invariant X1 still holds: scroll_into_view and ScrollManager agree on which container scrolled and by how much",
+  "name": "escape_abort_scroll_into_view_x1_holds_virtual_view_a9a71f68",
+  "description": "Scroll a virtual-view host into view with a smooth scroll_into_view, abort it halfway with an Escape keypress, then assert cross-manager invariant X1 (scroll_into_view and ScrollManager agree on the scrolled container). [known failure, E97: the engine's own cross-manager invariant (X1 scroll / X4 drag / X10 gpu_state ...) is violated by an ordinary interaction]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"spacer\"></div>",
+        "<div class=\"list\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#spacer { width: 300px; height: 600px; background: gray; }",
+        ".list { width: 300px; height: 200px; overflow: auto; background: white; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": ".list",
+      "delta_x": 0,
+      "delta_y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": ".list",
+      "block": "start",
+      "inline": "nearest",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "key_down",
+      "key": "Escape"
+    },
+    {
+      "op": "key_up",
+      "key": "Escape"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll",
+        "virtual_view"
+      ],
+      "cross": [
+        "X1",
+        "X2",
+        "X3",
+        "X5",
+        "X6",
+        "X9",
+        "X10"
+      ],
+      "min_checked": 1
+    }
+  ],
+  "expect": "fail"
+}

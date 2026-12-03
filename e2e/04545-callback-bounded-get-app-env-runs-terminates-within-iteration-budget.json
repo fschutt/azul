@@ -1,0 +1,57 @@
+{
+  "_source_hash": "639b918ffc6cfb59",
+  "_source": "[callback/bounded] call CallbackInfo::get_app_env from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
+  "name": "get_app_env_callback_bounded_relayouts_639b918f",
+  "description": "Call CallbackInfo::get_app_env from a callback and assert the event it runs in terminates within the relayout iteration budget and never trips the recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "get_app_env"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_app_env"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 4,
+      "max_dom_regens": 0,
+      "exact_layout_passes": 0
+    }
+  ]
+}

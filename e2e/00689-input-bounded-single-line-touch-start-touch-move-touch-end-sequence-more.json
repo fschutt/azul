@@ -1,0 +1,62 @@
+{
+  "_source_hash": "dcc989a771595cda",
+  "_source": "[input/bounded] mount a contenteditable single-line input and deliver a touch_start / touch_move / touch_end sequence to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "touch_sequence_bounded_work_contenteditable_input_dcc989a7",
+  "description": "Mount a contenteditable single-line input, deliver touch_start/touch_move/touch_end to it, and assert exactly one event pass, zero DOM regenerations, at least one layout pass, and the recursion depth cap never tripped.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"input\" contenteditable=\"true\">hello</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#input { width: 200px; height: 30px; white-space: nowrap; overflow: hidden; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #eeeeee; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 50,
+      "y": 15
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 60,
+      "y": 15
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 1,
+      "exact_dom_regens": 0,
+      "min_relayouts": 1
+    }
+  ]
+}

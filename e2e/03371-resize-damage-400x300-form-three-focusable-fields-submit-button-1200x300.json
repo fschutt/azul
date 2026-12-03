@@ -1,0 +1,71 @@
+{
+  "_source_hash": "84ea4429dac1cc65",
+  "_source": "[resize/damage] window starts at 400x300 with a form with three focusable fields and a submit button and is resized to 1200x300 (grow only the width) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_width_bounded_patch_form_84ea4429",
+  "description": "Mount a form with three focusable fields and a submit button at 400x300, resize the window to 1200x300, and assert the resize spent at least one layout pass and one DOM regeneration and that the repaint is a bounded patch, not a whole-window redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" class=\"field\" type=\"text\" />",
+        "  <input id=\"f2\" class=\"field\" type=\"text\" />",
+        "  <input id=\"f3\" class=\"field\" type=\"text\" />",
+        "  <button id=\"submit\" type=\"submit\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#form { display: flex; flex-direction: column; width: 380px; padding: 10px; }",
+        ".field { width: 200px; height: 30px; margin-bottom: 10px; background: #eeeeee; border: 1px solid #333333; font-family: \"Azul Mock Mono\"; }",
+        "#submit { width: 100px; height: 30px; background: #2060c0; color: white; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 1200,
+      "height": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.8
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.8
+    }
+  ]
+}

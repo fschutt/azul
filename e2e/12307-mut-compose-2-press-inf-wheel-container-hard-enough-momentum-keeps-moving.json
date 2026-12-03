@@ -1,0 +1,172 @@
+{
+  "_source_hash": "ae429787983cadb2",
+  "_source": "[mut/compose/2] in one timeline, press and drag (the drag's mouse_move going to x = -inf, y = -inf) to start a text selection, then wheel-scroll the container hard enough that momentum keeps it moving; HOSTILE VALUE: the drag's target position, which the original line left at an ordinary value, is -inf (written as the JSON string \"-inf\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "selection_drag_inf_then_wheel_momentum_survives_text_container_ae429787",
+  "description": "Press and drag with a mouse_move to (-inf, -inf) to start a text selection, then wheel-scroll the container with momentum; the engine may refuse or clamp the hostile value but must not panic, and the window must still render, report finite body bounds, settle, hold manager invariants and accept a follow-up mouse_move. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"box\">",
+        "<p id=\"l1\">Line one of selectable text in the container</p>",
+        "<p id=\"l2\">Line two of selectable text in the container</p>",
+        "<p id=\"l3\">Line three of selectable text in the container</p>",
+        "<p id=\"l4\">Line four of selectable text in the container</p>",
+        "<p id=\"l5\">Line five of selectable text in the container</p>",
+        "<p id=\"l6\">Line six of selectable text in the container</p>",
+        "<p id=\"l7\">Line seven of selectable text in the container</p>",
+        "<p id=\"l8\">Line eight of selectable text in the container</p>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#box { width: 300px; height: 150px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "p { margin: 0; height: 40px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": "-inf",
+      "y": "-inf",
+      "may_refuse": true
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -240,
+      "may_refuse": true
+    },
+    {
+      "op": "mouse_up",
+      "x": 20,
+      "y": 20,
+      "button": "left",
+      "may_refuse": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ],
+  "expect": "fail"
+}

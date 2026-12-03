@@ -1,0 +1,146 @@
+{
+  "_source_hash": "f5992c70bb652dc7",
+  "_source": "[mut/resize/settle] window starts at 1x100000 with a scroll container of 40 rows nested inside another scroll container of 40 rows and is resized to 60x40 (shrink below the content's minimum); HOSTILE VALUE: the window size `300x200` is replaced by 1x100000; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic; the engine may refuse a size it will not allocate (the step fails cleanly under may_refuse) or honour it; either is fine, a hang or a panic is not. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "resize_hostile_size_nested_scrollers_survives_f5992c70",
+  "description": "Mount two nested 40-row scroll containers, resize the window to the hostile 1x100000 (may be refused or clamped), then shrink to 60x40 and assert the window still renders, reports finite body bounds, settles, keeps manager invariants and accepts a mouse move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"o\">o0</div><div class=\"o\">o1</div><div class=\"o\">o2</div><div class=\"o\">o3</div><div class=\"o\">o4</div>",
+        "<div class=\"o\">o5</div><div class=\"o\">o6</div><div class=\"o\">o7</div><div class=\"o\">o8</div><div class=\"o\">o9</div>",
+        "<div class=\"o\">o10</div><div class=\"o\">o11</div><div class=\"o\">o12</div><div class=\"o\">o13</div><div class=\"o\">o14</div>",
+        "<div class=\"o\">o15</div><div class=\"o\">o16</div><div class=\"o\">o17</div><div class=\"o\">o18</div><div class=\"o\">o19</div>",
+        "<div id=\"inner\">",
+        "<div class=\"i\">i0</div><div class=\"i\">i1</div><div class=\"i\">i2</div><div class=\"i\">i3</div><div class=\"i\">i4</div>",
+        "<div class=\"i\">i5</div><div class=\"i\">i6</div><div class=\"i\">i7</div><div class=\"i\">i8</div><div class=\"i\">i9</div>",
+        "<div class=\"i\">i10</div><div class=\"i\">i11</div><div class=\"i\">i12</div><div class=\"i\">i13</div><div class=\"i\">i14</div>",
+        "<div class=\"i\">i15</div><div class=\"i\">i16</div><div class=\"i\">i17</div><div class=\"i\">i18</div><div class=\"i\">i19</div>",
+        "<div class=\"i\">i20</div><div class=\"i\">i21</div><div class=\"i\">i22</div><div class=\"i\">i23</div><div class=\"i\">i24</div>",
+        "<div class=\"i\">i25</div><div class=\"i\">i26</div><div class=\"i\">i27</div><div class=\"i\">i28</div><div class=\"i\">i29</div>",
+        "<div class=\"i\">i30</div><div class=\"i\">i31</div><div class=\"i\">i32</div><div class=\"i\">i33</div><div class=\"i\">i34</div>",
+        "<div class=\"i\">i35</div><div class=\"i\">i36</div><div class=\"i\">i37</div><div class=\"i\">i38</div><div class=\"i\">i39</div>",
+        "</div>",
+        "<div class=\"o\">o20</div><div class=\"o\">o21</div><div class=\"o\">o22</div><div class=\"o\">o23</div><div class=\"o\">o24</div>",
+        "<div class=\"o\">o25</div><div class=\"o\">o26</div><div class=\"o\">o27</div><div class=\"o\">o28</div><div class=\"o\">o29</div>",
+        "<div class=\"o\">o30</div><div class=\"o\">o31</div><div class=\"o\">o32</div><div class=\"o\">o33</div><div class=\"o\">o34</div>",
+        "<div class=\"o\">o35</div><div class=\"o\">o36</div><div class=\"o\">o37</div><div class=\"o\">o38</div><div class=\"o\">o39</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#outer { width: 300px; height: 200px; overflow: auto; background: #eee; }",
+        "#inner { width: 250px; height: 100px; overflow: auto; background: #cde; }",
+        ".o { height: 20px; min-width: 200px; background: #ccc; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".i { height: 20px; min-width: 150px; background: #99f; font-family: \"Azul Mock Mono\"; font-size: 12px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "resize",
+      "width": 1,
+      "height": 100000,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "resize",
+      "width": 60,
+      "height": 40,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

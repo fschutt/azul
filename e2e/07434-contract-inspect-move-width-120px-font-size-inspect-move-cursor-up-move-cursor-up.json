@@ -1,0 +1,72 @@
+{
+  "_source_hash": "64094a626a0351eb",
+  "_source": "[contract/inspect-move] mount a contenteditable div#ed, width 120px, font-size 16px, holding \"alpha beta gamma delta epsilon\" so it wraps onto at least two visual lines, focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 28} and wait_frame, then call inspect_move_cursor_up on #ed and keep its result, then call move_cursor_up {\"target\": \"#ed\", \"extend_selection\": false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the cursor inspect_move_cursor_up predicted (same byte, same affinity); a grapheme cluster is never split, so the byte is never inside a multi-byte cluster",
+  "name": "inspect_move_cursor_up_matches_move_cursor_up_wrapped_contenteditable_64094a62",
+  "description": "In a wrapped 120px contenteditable, the cursor inspect_move_cursor_up predicts from byte 28 equals the cursor move_cursor_up actually leaves (same byte, same affinity); the byte is never inside a multi-byte cluster.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">alpha beta gamma delta epsilon</div>"
+      ],
+      "css": [
+        "#ed { width: 120px; font-size: 16px; font-family: \"Azul Mock Mono\"; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 28
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_move_cursor_up",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "object"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 16
+    },
+    {
+      "op": "move_cursor_up",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_cursor_position",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 16
+    }
+  ]
+}

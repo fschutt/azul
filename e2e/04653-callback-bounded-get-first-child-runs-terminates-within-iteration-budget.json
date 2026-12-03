@@ -1,0 +1,58 @@
+{
+  "_source_hash": "5eae25d1d1d2e0a9",
+  "_source": "[callback/bounded] call CallbackInfo::get_first_child from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
+  "name": "get_first_child_callback_bounded_flex_row_5eae25d1",
+  "description": "Call CallbackInfo::get_first_child from a callback and assert the event it runs in terminates within the relayout iteration budget and never trips the recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div class=\"box\" id=\"a\"><div id=\"kid\"></div></div>",
+        "<div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }",
+        "#kid { width: 20px; height: 20px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "get_first_child",
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#kid"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 2
+    }
+  ]
+}

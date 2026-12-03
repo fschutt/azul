@@ -1,0 +1,129 @@
+{
+  "_source_hash": "39515fa184f5c496",
+  "_source": "[input/over-invalidation] mount a tree view with expandable nodes and deliver a mouse_down on the node followed by a mouse_up delivered outside the window bounds to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "mouse_down_up_outside_window_no_damage_tree_view_39515fa1",
+  "description": "Mount a tree view with expandable nodes, mouse_down on a node then mouse_up outside the window bounds: no paint damage, pixels identical, at most one event pass, zero DOM regens and zero layout passes; then a background-color override on the node as a positive control produces damage and changes pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node\" id=\"n1\">",
+        "    <div class=\"label\" id=\"l1\">Root</div>",
+        "    <div class=\"children\" id=\"c1\">",
+        "      <div class=\"node\" id=\"n2\"><div class=\"label\" id=\"l2\">Child A</div></div>",
+        "      <div class=\"node\" id=\"n3\"><div class=\"label\" id=\"l3\">Child B</div></div>",
+        "    </div>",
+        "  </div>",
+        "  <div class=\"node\" id=\"n4\">",
+        "    <div class=\"label\" id=\"l4\">Second</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#tree { width: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".node { background: #dddddd; margin: 4px; padding: 4px; }",
+        ".label { height: 20px; background: #88aacc; color: black; }",
+        ".children { margin-left: 20px; }",
+        "#n1 { width: 200px; height: 100px; background: #cccccc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#l1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "hovered"
+    },
+    {
+      "op": "mouse_down",
+      "x": 60,
+      "y": 30,
+      "button": "left"
+    },
+    {
+      "op": "mouse_up",
+      "x": -500,
+      "y": -500,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "hovered"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#n1",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

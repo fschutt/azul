@@ -1,0 +1,60 @@
+{
+  "_source_hash": "ee493478403f055f",
+  "_source": "[css/layout] mount a sticky header above a scrolling body and change its flex-grow from 0 to 1 via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "flex_grow_override_one_layout_pass_sticky_header_ee493478",
+  "description": "Mount a sticky header above a scrolling body, change the header's flex-grow from 0 to 1 via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div id=\"body\">",
+        "    <div id=\"content\">Content</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        "#header { position: sticky; top: 0px; height: 40px; flex-grow: 0; flex-shrink: 0; background: blue; font-family: \"Azul Mock Mono\"; }",
+        "#body { height: 100px; flex-shrink: 0; overflow: auto; background: green; }",
+        "#content { width: 300px; height: 600px; background: yellow; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#header",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

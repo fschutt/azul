@@ -1,0 +1,143 @@
+{
+  "_source_hash": "b89141da4b9efbf6",
+  "_source": "[mut/css/paint-only] mount a 10x10 grid of coloured boxes and change its border-color from red to hsl(1e30deg, 1e10%, -50%) on the node's existing 2px border via set_node_css_override; HOSTILE VALUE: the border-color value set by set_node_css_override `blue` is replaced by hsl(1e30deg, 1e10%, -50%); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "hostile_border_color_override_survives_grid_b89141da",
+  "description": "Mount a 10x10 grid of coloured boxes with a 2px red border, override one box's border-color with the hostile hsl(1e30deg, 1e10%, -50%) via set_node_css_override (may be refused or clamped, never panic), then assert the window still renders, answers sane numbers, settles, keeps manager invariants and handles a mouse move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"row\"><div class=\"cell c0\" id=\"target\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c5\"></div><div class=\"cell c6\"></div><div class=\"cell c7\"></div><div class=\"cell c8\"></div><div class=\"cell c9\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c5\"></div><div class=\"cell c6\"></div><div class=\"cell c7\"></div><div class=\"cell c8\"></div><div class=\"cell c9\"></div><div class=\"cell c0\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c5\"></div><div class=\"cell c6\"></div><div class=\"cell c7\"></div><div class=\"cell c8\"></div><div class=\"cell c9\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c5\"></div><div class=\"cell c6\"></div><div class=\"cell c7\"></div><div class=\"cell c8\"></div><div class=\"cell c9\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c4\"></div><div class=\"cell c5\"></div><div class=\"cell c6\"></div><div class=\"cell c7\"></div><div class=\"cell c8\"></div><div class=\"cell c9\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c5\"></div><div class=\"cell c6\"></div><div class=\"cell c7\"></div><div class=\"cell c8\"></div><div class=\"cell c9\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c6\"></div><div class=\"cell c7\"></div><div class=\"cell c8\"></div><div class=\"cell c9\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c5\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c7\"></div><div class=\"cell c8\"></div><div class=\"cell c9\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c5\"></div><div class=\"cell c6\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c8\"></div><div class=\"cell c9\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c5\"></div><div class=\"cell c6\"></div><div class=\"cell c7\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c9\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c5\"></div><div class=\"cell c6\"></div><div class=\"cell c7\"></div><div class=\"cell c8\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#grid { width: 400px; height: 300px; }",
+        ".row { display: flex; flex-direction: row; }",
+        ".cell { width: 30px; height: 25px; margin: 1px; box-sizing: border-box; border: 2px solid red; }",
+        ".c0 { background: #e6194b; }",
+        ".c1 { background: #3cb44b; }",
+        ".c2 { background: #ffe119; }",
+        ".c3 { background: #4363d8; }",
+        ".c4 { background: #f58231; }",
+        ".c5 { background: #911eb4; }",
+        ".c6 { background: #46f0f0; }",
+        ".c7 { background: #f032e6; }",
+        ".c8 { background: #bcf60c; }",
+        ".c9 { background: #008080; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#target",
+      "property": "border-color",
+      "value": "hsl(1e30deg, 1e10%, -50%)",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

@@ -1,0 +1,98 @@
+{
+  "_source_hash": "ebc0b888ad76df3d",
+  "_source": "[dpi/roundtrip] mount a tree view with expandable nodes, snapshot the frame, change the DPI scale from 1.0 to 2.0 via dpi_changed, let it settle, then change it back to 1.0 and assert the frame is pixel-identical to that first snapshot — the doubled scale changes the SCREENSHOT DIMENSIONS, so a one-way DPI change auto-passes every pixel assertion in the harness and only the round trip is a real comparison",
+  "name": "dpi_roundtrip_pixel_identical_tree_view_ebc0b888",
+  "description": "Mount an expandable tree view, snapshot, change DPI 1.0 to 2.0 via dpi_changed, settle, change back to 1.0 and assert the frame is pixel-identical to the first snapshot, with a control that the 2.0 state differed.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node\" id=\"n1\"><div class=\"row r1\" id=\"row1\"><span class=\"arrow\">v</span><span class=\"lbl\">Root</span></div>",
+        "    <div class=\"children\" id=\"c1\">",
+        "      <div class=\"node\" id=\"n2\"><div class=\"row r2\" id=\"row2\"><span class=\"arrow\">v</span><span class=\"lbl\">Folder A</span></div>",
+        "        <div class=\"children\" id=\"c2\">",
+        "          <div class=\"leaf\" id=\"leaf1\"><span class=\"lbl\">file1.txt</span></div>",
+        "          <div class=\"leaf\" id=\"leaf2\"><span class=\"lbl\">file2.txt</span></div>",
+        "        </div>",
+        "      </div>",
+        "      <div class=\"node\" id=\"n3\"><div class=\"row r3\" id=\"row3\"><span class=\"arrow\">&gt;</span><span class=\"lbl\">Folder B</span></div></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#tree { width: 400px; height: 300px; background: #f0f0f0; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".row { height: 24px; background: #cce0ff; border-bottom: 1px solid #6688cc; display: flex; flex-direction: row; }",
+        ".r2 { background: #ffe0cc; }",
+        ".r3 { background: #ccffcc; }",
+        ".children { margin-left: 20px; }",
+        ".leaf { height: 20px; margin-left: 20px; background: #ffffaa; }",
+        ".arrow { width: 16px; color: #aa0000; }",
+        ".lbl { color: #000000; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "dpi1_first"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "hidpi_factor",
+      "expected": 2.0,
+      "tolerance": 0.01
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 96
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "hidpi_factor",
+      "expected": 1.0,
+      "tolerance": 0.01
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "dpi1_first"
+    }
+  ]
+}

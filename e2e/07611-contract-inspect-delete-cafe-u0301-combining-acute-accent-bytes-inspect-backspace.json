@@ -1,0 +1,117 @@
+{
+  "_source_hash": "d28d65b6fa2d88f5",
+  "_source": "[contract/inspect-delete] mount a contenteditable div#ed holding \"cafe\\u0301 ok\" (the e and the combining acute accent are ONE grapheme cluster, 3 bytes), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 0}, wait_frame, call inspect_backspace on #ed and keep the range and text it predicts, then call delete_backward {\"target\": \"#ed\"}, wait_frame, and assert get_node_text_content on #ed is the original text with EXACTLY that range removed (byte-exact, a whole grapheme cluster or nothing), get_node_text_length dropped by the predicted length, and at the edge where nothing can be deleted the prediction is null AND the text is unchanged",
+  "name": "inspect_backspace_matches_delete_backward_grapheme_contenteditable_d28d65b6",
+  "description": "Mount a contenteditable with a combining-accent grapheme cluster, check that inspect_backspace predicts null and delete_backward changes nothing at the start edge, then check that backspace after the cluster removes the whole cluster byte-exact and shrinks the length by the predicted amount.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">café ok</div>"
+      ],
+      "css": [
+        "#ed { width: 200px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_backspace",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "null"
+    },
+    {
+      "op": "delete_backward",
+      "target": "#ed"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "café ok"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 9
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 6
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_backspace",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "not_equals": null
+    },
+    {
+      "op": "delete_backward",
+      "target": "#ed"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "caf ok"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 6
+    }
+  ]
+}

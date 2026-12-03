@@ -2,7 +2,7 @@
   "_source_hash": "a9df4a8c63f1ce41",
   "_source": "[css/layout] mount a sticky header above a scrolling body and change its border-width from 2px to 10px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
   "name": "border_width_change_repaints_sticky_header_a9df4a8c",
-  "description": "Mount a sticky header above a scrolling body, change the header's border-width from 2px to 10px via set_node_css_override, and assert it is repainted, damage covers every changed pixel and nothing stale is left on screen. [known failure 2026-12-03: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: exp]",
+  "description": "Mount a sticky header above a scrolling body, change the header's border-width from 2px to 10px via set_node_css_override, and assert it is repainted, damage covers every changed pixel and nothing stale is left on screen. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -1,0 +1,73 @@
+{
+  "_source_hash": "fd9d679925a0f63a",
+  "_source": "[css/layout] mount an absolutely positioned overlay above the content and change its justify-content from flex-start to space-between via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "overlay_justify_content_repaint_sound_abs_flex_row_fd9d6799",
+  "description": "Mount an absolutely positioned flex overlay above content, change its justify-content from flex-start to space-between via set_node_css_override, and assert the change is repainted, damage covers every changed pixel, and no stale region remains. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"content\"></div>",
+        "  <div id=\"overlay\">",
+        "    <div class=\"item\" id=\"i1\"></div>",
+        "    <div class=\"item\" id=\"i2\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        "#content { width: 400px; height: 300px; background: #dddddd; }",
+        "#overlay { position: absolute; left: 0px; top: 50px; width: 400px; height: 80px; display: flex; flex-direction: row; justify-content: flex-start; background: #333333; }",
+        ".item { width: 60px; height: 80px; background: red; flex-shrink: 0; }",
+        "#i2 { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#overlay",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

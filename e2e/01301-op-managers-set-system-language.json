@@ -1,0 +1,103 @@
+{
+  "_source_hash": "26c5dfd5b34a5614",
+  "_source": "[op/managers] drive the set_system_language debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "set_system_language_manager_invariants_basic_dom_26c5dfd5",
+  "description": "Drive the set_system_language debug op against a mounted DOM, then assert no manager key points at a node that does not exist afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">Hello</div>",
+        "  <div class=\"box\" id=\"b\" contenteditable=\"true\">World</div>",
+        "  <div class=\"box\" id=\"c\">Third</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        ".box { width: 200px; height: 40px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "set_system_language",
+      "locale": "de-DE"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_system_language"
+    },
+    {
+      "op": "assert_response",
+      "path": "system",
+      "equals": "de-DE"
+    },
+    {
+      "op": "set_system_language",
+      "locale": "ar-SA"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_system_language",
+      "locale": ""
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#b"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 3
+    }
+  ]
+}

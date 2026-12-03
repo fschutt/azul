@@ -1,0 +1,166 @@
+{
+  "_source_hash": "53453cbc9d1634cb",
+  "_source": "[css/structural] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its overflow from visible to hidden via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "overflow_visible_to_hidden_manager_invariants_nested_scrollers_53453cbc",
+  "description": "Mount a scroll container of 40 rows nested inside another scroll container of 40 rows, change the inner one's overflow from visible to hidden via set_node_css_override, and assert every manager key still points at a live node.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "  <div id=\"orow0\" class=\"orow\">Outer 0</div>",
+        "  <div id=\"inner\">",
+        "    <div class=\"irow\">Inner 0</div>",
+        "    <div class=\"irow\">Inner 1</div>",
+        "    <div class=\"irow\">Inner 2</div>",
+        "    <div class=\"irow\">Inner 3</div>",
+        "    <div class=\"irow\">Inner 4</div>",
+        "    <div class=\"irow\">Inner 5</div>",
+        "    <div class=\"irow\">Inner 6</div>",
+        "    <div class=\"irow\">Inner 7</div>",
+        "    <div class=\"irow\">Inner 8</div>",
+        "    <div class=\"irow\">Inner 9</div>",
+        "    <div class=\"irow\">Inner 10</div>",
+        "    <div class=\"irow\">Inner 11</div>",
+        "    <div class=\"irow\">Inner 12</div>",
+        "    <div class=\"irow\">Inner 13</div>",
+        "    <div class=\"irow\">Inner 14</div>",
+        "    <div class=\"irow\">Inner 15</div>",
+        "    <div class=\"irow\">Inner 16</div>",
+        "    <div class=\"irow\">Inner 17</div>",
+        "    <div class=\"irow\">Inner 18</div>",
+        "    <div class=\"irow\">Inner 19</div>",
+        "    <div class=\"irow\">Inner 20</div>",
+        "    <div class=\"irow\">Inner 21</div>",
+        "    <div class=\"irow\">Inner 22</div>",
+        "    <div class=\"irow\">Inner 23</div>",
+        "    <div class=\"irow\">Inner 24</div>",
+        "    <div class=\"irow\">Inner 25</div>",
+        "    <div class=\"irow\">Inner 26</div>",
+        "    <div class=\"irow\">Inner 27</div>",
+        "    <div class=\"irow\">Inner 28</div>",
+        "    <div class=\"irow\">Inner 29</div>",
+        "    <div class=\"irow\">Inner 30</div>",
+        "    <div class=\"irow\">Inner 31</div>",
+        "    <div class=\"irow\">Inner 32</div>",
+        "    <div class=\"irow\">Inner 33</div>",
+        "    <div class=\"irow\">Inner 34</div>",
+        "    <div class=\"irow\">Inner 35</div>",
+        "    <div class=\"irow\">Inner 36</div>",
+        "    <div class=\"irow\">Inner 37</div>",
+        "    <div class=\"irow\">Inner 38</div>",
+        "    <div class=\"irow\">Inner 39</div>",
+        "  </div>",
+        "  <div class=\"orow\">Outer 1</div>",
+        "  <div class=\"orow\">Outer 2</div>",
+        "  <div class=\"orow\">Outer 3</div>",
+        "  <div class=\"orow\">Outer 4</div>",
+        "  <div class=\"orow\">Outer 5</div>",
+        "  <div class=\"orow\">Outer 6</div>",
+        "  <div class=\"orow\">Outer 7</div>",
+        "  <div class=\"orow\">Outer 8</div>",
+        "  <div class=\"orow\">Outer 9</div>",
+        "  <div class=\"orow\">Outer 10</div>",
+        "  <div class=\"orow\">Outer 11</div>",
+        "  <div class=\"orow\">Outer 12</div>",
+        "  <div class=\"orow\">Outer 13</div>",
+        "  <div class=\"orow\">Outer 14</div>",
+        "  <div class=\"orow\">Outer 15</div>",
+        "  <div class=\"orow\">Outer 16</div>",
+        "  <div class=\"orow\">Outer 17</div>",
+        "  <div class=\"orow\">Outer 18</div>",
+        "  <div class=\"orow\">Outer 19</div>",
+        "  <div class=\"orow\">Outer 20</div>",
+        "  <div class=\"orow\">Outer 21</div>",
+        "  <div class=\"orow\">Outer 22</div>",
+        "  <div class=\"orow\">Outer 23</div>",
+        "  <div class=\"orow\">Outer 24</div>",
+        "  <div class=\"orow\">Outer 25</div>",
+        "  <div class=\"orow\">Outer 26</div>",
+        "  <div class=\"orow\">Outer 27</div>",
+        "  <div class=\"orow\">Outer 28</div>",
+        "  <div class=\"orow\">Outer 29</div>",
+        "  <div class=\"orow\">Outer 30</div>",
+        "  <div class=\"orow\">Outer 31</div>",
+        "  <div class=\"orow\">Outer 32</div>",
+        "  <div class=\"orow\">Outer 33</div>",
+        "  <div class=\"orow\">Outer 34</div>",
+        "  <div class=\"orow\">Outer 35</div>",
+        "  <div class=\"orow\">Outer 36</div>",
+        "  <div class=\"orow\">Outer 37</div>",
+        "  <div class=\"orow\">Outer 38</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; }",
+        "#inner { width: 300px; height: 120px; overflow: visible; background: lightblue; }",
+        ".orow { height: 24px; font-size: 14px; background: #eeeeee; }",
+        ".irow { height: 20px; font-size: 12px; background: #cceeff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#outer",
+      "delta_x": 0,
+      "delta_y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#outer",
+      "y": 50
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#inner"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#outer"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".irow",
+      "expected": 40
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "_source_hash": "db7fa85964fcd442",
   "_source": "[cross/X10] run a long-press gesture on the node to completion and assert invariant X10: no manager key refers to a node that no longer exists",
   "name": "long_press_completes_manager_invariant_x10_box_db7fa859",
-  "description": "Run a long-press gesture on a node to completion and assert cross-manager invariant X10: no manager key refers to a node that no longer exists. [known failure 2026-12-03: unsupported_callback_change: e2e runner: CallbackChange::InjectNativeGesture is not supported by the headless runner (no platform gesture source) — this scenari]",
+  "description": "Run a long-press gesture on a node to completion and assert cross-manager invariant X10: no manager key refers to a node that no longer exists.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -75,6 +75,5 @@
       ],
       "min_checked": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

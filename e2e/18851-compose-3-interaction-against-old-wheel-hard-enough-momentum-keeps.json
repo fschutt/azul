@@ -1,0 +1,229 @@
+{
+  "_source_hash": "47a46cf124349c6f",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then wheel-scroll the container hard enough that momentum keeps it moving, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "tab_switch_hover_wheel_momentum_damage_pixel_identity_scroller_47a46cf1",
+  "description": "Hover a row, switch a tab so the whole panel subtree is replaced, hover a row of the new subtree, then wheel-scroll hard so momentum keeps going, and check the damage-driven buffer matches the full-repaint oracle at each checkpoint. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"tabs\"><div class=\"tab sel\" id=\"tab-a\">A</div><div class=\"tab\" id=\"tab-b\">B</div></div>",
+        "<div id=\"scroller\">",
+        "<div class=\"row r1\" id=\"a1\">a1</div><div class=\"row r2\" id=\"a2\">a2</div><div class=\"row r1\" id=\"a3\">a3</div><div class=\"row r2\" id=\"a4\">a4</div><div class=\"row r1\" id=\"a5\">a5</div><div class=\"row r2\" id=\"a6\">a6</div><div class=\"row r1\" id=\"a7\">a7</div><div class=\"row r2\" id=\"a8\">a8</div><div class=\"row r1\" id=\"a9\">a9</div><div class=\"row r2\" id=\"a10\">a10</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; background: #dddddd; }",
+        ".tab { width: 80px; height: 40px; background: #bbbbbb; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".sel { background: #6688cc; }",
+        "#scroller { width: 300px; height: 200px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 280px; height: 30px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".r1 { background: #cc4444; }",
+        ".r2 { background: #44aa55; }",
+        ".row:hover { background: #ff9900; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#a2"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab sel\" id=\"tab-b\">B</div></div>",
+        "<div id=\"scroller\">",
+        "<div class=\"row r2\" id=\"b1\">b1</div><div class=\"row r1\" id=\"b2\">b2</div><div class=\"row r2\" id=\"b3\">b3</div><div class=\"row r1\" id=\"b4\">b4</div><div class=\"row r2\" id=\"b5\">b5</div><div class=\"row r1\" id=\"b6\">b6</div><div class=\"row r2\" id=\"b7\">b7</div><div class=\"row r1\" id=\"b8\">b8</div><div class=\"row r2\" id=\"b9\">b9</div><div class=\"row r1\" id=\"b10\">b10</div><div class=\"row r2\" id=\"b11\">b11</div><div class=\"row r1\" id=\"b12\">b12</div><div class=\"row r2\" id=\"b13\">b13</div><div class=\"row r1\" id=\"b14\">b14</div><div class=\"row r2\" id=\"b15\">b15</div><div class=\"row r1\" id=\"b16\">b16</div><div class=\"row r2\" id=\"b17\">b17</div><div class=\"row r1\" id=\"b18\">b18</div><div class=\"row r2\" id=\"b19\">b19</div><div class=\"row r1\" id=\"b20\">b20</div><div class=\"row r2\" id=\"b21\">b21</div><div class=\"row r1\" id=\"b22\">b22</div><div class=\"row r2\" id=\"b23\">b23</div><div class=\"row r1\" id=\"b24\">b24</div><div class=\"row r2\" id=\"b25\">b25</div><div class=\"row r1\" id=\"b26\">b26</div><div class=\"row r2\" id=\"b27\">b27</div><div class=\"row r1\" id=\"b28\">b28</div><div class=\"row r2\" id=\"b29\">b29</div><div class=\"row r1\" id=\"b30\">b30</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; background: #dddddd; }",
+        ".tab { width: 80px; height: 40px; background: #bbbbbb; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".sel { background: #6688cc; }",
+        "#scroller { width: 300px; height: 200px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 280px; height: 30px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".r1 { background: #cc4444; }",
+        ".r2 { background: #44aa55; }",
+        ".row:hover { background: #ff9900; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s1",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#b4"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s2",
+      "pixel_identity": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s3"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 120,
+      "delta_x": 0,
+      "delta_y": -1200
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s3",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s3",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s4"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s4",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s5"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 200
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s5",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

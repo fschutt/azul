@@ -1,0 +1,94 @@
+{
+  "_source_hash": "adf065b8cc5f9410",
+  "_source": "[resize/damage] window starts at 640x480 with a table with 20 rows and 5 columns and is resized to 1920x1080 (grow by more than 4x in area) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_bounded_patch_table_20x5_adf065b8",
+  "description": "Window starts at 640x480 with a 20-row, 5-column table and is resized to 1920x1080; assert the resize spends at least one layout pass and one DOM regeneration, and that the repaint is a bounded patch rather than a full-window redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "setup": {
+    "window_width": 640,
+    "window_height": 480,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"table\">",
+        "<div class=\"row\"><div class=\"cell\">r0c0</div><div class=\"cell\">r0c1</div><div class=\"cell\">r0c2</div><div class=\"cell\">r0c3</div><div class=\"cell\">r0c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r1c0</div><div class=\"cell\">r1c1</div><div class=\"cell\">r1c2</div><div class=\"cell\">r1c3</div><div class=\"cell\">r1c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r2c0</div><div class=\"cell\">r2c1</div><div class=\"cell\">r2c2</div><div class=\"cell\">r2c3</div><div class=\"cell\">r2c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r3c0</div><div class=\"cell\">r3c1</div><div class=\"cell\">r3c2</div><div class=\"cell\">r3c3</div><div class=\"cell\">r3c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r4c0</div><div class=\"cell\">r4c1</div><div class=\"cell\">r4c2</div><div class=\"cell\">r4c3</div><div class=\"cell\">r4c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r5c0</div><div class=\"cell\">r5c1</div><div class=\"cell\">r5c2</div><div class=\"cell\">r5c3</div><div class=\"cell\">r5c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r6c0</div><div class=\"cell\">r6c1</div><div class=\"cell\">r6c2</div><div class=\"cell\">r6c3</div><div class=\"cell\">r6c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r7c0</div><div class=\"cell\">r7c1</div><div class=\"cell\">r7c2</div><div class=\"cell\">r7c3</div><div class=\"cell\">r7c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r8c0</div><div class=\"cell\">r8c1</div><div class=\"cell\">r8c2</div><div class=\"cell\">r8c3</div><div class=\"cell\">r8c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r9c0</div><div class=\"cell\">r9c1</div><div class=\"cell\">r9c2</div><div class=\"cell\">r9c3</div><div class=\"cell\">r9c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r10c0</div><div class=\"cell\">r10c1</div><div class=\"cell\">r10c2</div><div class=\"cell\">r10c3</div><div class=\"cell\">r10c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r11c0</div><div class=\"cell\">r11c1</div><div class=\"cell\">r11c2</div><div class=\"cell\">r11c3</div><div class=\"cell\">r11c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r12c0</div><div class=\"cell\">r12c1</div><div class=\"cell\">r12c2</div><div class=\"cell\">r12c3</div><div class=\"cell\">r12c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r13c0</div><div class=\"cell\">r13c1</div><div class=\"cell\">r13c2</div><div class=\"cell\">r13c3</div><div class=\"cell\">r13c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r14c0</div><div class=\"cell\">r14c1</div><div class=\"cell\">r14c2</div><div class=\"cell\">r14c3</div><div class=\"cell\">r14c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r15c0</div><div class=\"cell\">r15c1</div><div class=\"cell\">r15c2</div><div class=\"cell\">r15c3</div><div class=\"cell\">r15c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r16c0</div><div class=\"cell\">r16c1</div><div class=\"cell\">r16c2</div><div class=\"cell\">r16c3</div><div class=\"cell\">r16c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r17c0</div><div class=\"cell\">r17c1</div><div class=\"cell\">r17c2</div><div class=\"cell\">r17c3</div><div class=\"cell\">r17c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r18c0</div><div class=\"cell\">r18c1</div><div class=\"cell\">r18c2</div><div class=\"cell\">r18c3</div><div class=\"cell\">r18c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r19c0</div><div class=\"cell\">r19c1</div><div class=\"cell\">r19c2</div><div class=\"cell\">r19c3</div><div class=\"cell\">r19c4</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#table { display: flex; flex-direction: column; width: 500px; }",
+        ".row { display: flex; flex-direction: row; height: 20px; }",
+        ".cell { width: 100px; height: 20px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 12px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 1920
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 1080
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

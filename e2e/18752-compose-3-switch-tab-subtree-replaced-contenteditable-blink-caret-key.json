@@ -1,0 +1,139 @@
+{
+  "_source_hash": "4cddc0a1a6447c40",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then focus a contenteditable node and blink the caret, then type a character into the focused node, and assert no manager key points at a dead node at any checkpoint",
+  "name": "tab_switch_focus_blink_type_no_dead_manager_keys_contenteditable_4cddc0a1",
+  "description": "In one timeline, switch a tab so a whole subtree is replaced, then focus a contenteditable node and blink the caret, then type a character into it, and assert no manager key points at a dead node at any checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div class=\"tab active\" id=\"tab-a\">A</div>",
+        "  <div class=\"tab\" id=\"tab-b\">B</div>",
+        "</div>",
+        "<div id=\"panel-a\">",
+        "  <div id=\"a-field\" contenteditable=\"true\">alpha</div>",
+        "  <div id=\"a-extra\">extra</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tabs { display: flex; flex-direction: row; }",
+        "#tab-a, #tab-b { width: 60px; height: 24px; background: #ccc; }",
+        "#panel-a { width: 300px; height: 100px; background: #eef; }",
+        "#a-field { width: 200px; height: 30px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#a-field"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 500
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div class=\"tab\" id=\"tab-a\">A</div>",
+        "  <div class=\"tab active\" id=\"tab-b\">B</div>",
+        "</div>",
+        "<div id=\"panel-b\">",
+        "  <div id=\"b-label\">beta</div>",
+        "  <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "  <div id=\"b-extra\">more</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tabs { display: flex; flex-direction: row; }",
+        "#tab-a, #tab-b { width: 60px; height: 24px; background: #ccc; }",
+        "#panel-b { width: 300px; height: 120px; background: #efe; }",
+        "#editor { width: 200px; height: 30px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#a-field"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#editor"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 500
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 500
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "text_input",
+      "text": "x"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

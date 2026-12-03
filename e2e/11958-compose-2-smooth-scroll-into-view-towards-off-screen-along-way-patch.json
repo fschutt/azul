@@ -1,0 +1,129 @@
+{
+  "_source_hash": "b11766051477631f",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then press and drag to start a text selection, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "smooth_scroll_then_text_drag_damage_incremental_scroller_b1176605",
+  "description": "Start a smooth scroll_into_view toward an off-screen node, then press and drag to start a text selection, and assert every repaint along the way is an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"label\">Select this text here please</div>",
+        "  <div id=\"scroller\">",
+        "    <div class=\"row a\">r1</div>",
+        "    <div class=\"row b\">r2</div>",
+        "    <div class=\"row a\">r3</div>",
+        "    <div class=\"row b\">r4</div>",
+        "    <div class=\"row a\">r5</div>",
+        "    <div class=\"row b\">r6</div>",
+        "    <div class=\"row a\">r7</div>",
+        "    <div class=\"row b\">r8</div>",
+        "    <div class=\"row a\">r9</div>",
+        "    <div class=\"row b\">r10</div>",
+        "    <div class=\"row a\">r11</div>",
+        "    <div class=\"row b\">r12</div>",
+        "    <div class=\"row a\">r13</div>",
+        "    <div class=\"row b\">r14</div>",
+        "    <div class=\"row a\">r15</div>",
+        "    <div class=\"row b\">r16</div>",
+        "    <div class=\"row a\">r17</div>",
+        "    <div class=\"row b\">r18</div>",
+        "    <div class=\"row a\">r19</div>",
+        "    <div class=\"row hot\" id=\"target\">target</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#label { width: 400px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }",
+        "#scroller { width: 200px; height: 120px; overflow: auto; background: white; }",
+        ".row { width: 180px; height: 30px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".a { background: lightblue; }",
+        ".b { background: lightgreen; }",
+        ".hot { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "mouse_down",
+      "x": 10,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "mouse_move",
+      "x": 80,
+      "y": 10
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 10
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

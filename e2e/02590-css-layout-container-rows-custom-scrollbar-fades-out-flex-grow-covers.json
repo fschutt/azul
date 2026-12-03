@@ -1,0 +1,151 @@
+{
+  "_source_hash": "0d42af72300c95a7",
+  "_source": "[css/layout] mount a container of 40 rows with a custom scrollbar that fades out and change its flex-grow from 0 to 1 via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_grow_override_repaint_sound_scrollbar_list_0d42af72",
+  "description": "Mount a 40-row scrollable container with a custom fading scrollbar, change its flex-grow from 0 to 1 via set_node_css_override, and assert the change repaints, the damage covers every differing pixel, and no stale region is left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "</div>",
+        "<div id=\"side\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#list { display: flex; flex-direction: column; width: 150px; height: 300px; flex-grow: 0; overflow: auto; background: #dddddd; scrollbar-color: red blue; }",
+        ".row { height: 10px; flex-shrink: 0; }",
+        ".a { background: green; }",
+        ".b { background: orange; }",
+        "#side { width: 100px; height: 300px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 50,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -60
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 60
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

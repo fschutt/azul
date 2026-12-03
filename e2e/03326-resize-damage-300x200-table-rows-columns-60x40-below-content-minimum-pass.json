@@ -1,0 +1,85 @@
+{
+  "_source_hash": "be695f89e93e47e2",
+  "_source": "[resize/damage] window starts at 300x200 with a table with 20 rows and 5 columns and is resized to 60x40 (shrink below the content's minimum) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_shrink_below_min_bounded_patch_table_20x5_be695f89",
+  "description": "A 300x200 window holds a 20-row, 5-column table and is resized to 60x40, below the content's minimum. The resize must spend at least one layout pass and one DOM regeneration, and the repaint it schedules must be a bounded patch, not a whole-window redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "setup": {
+    "window_width": 300,
+    "window_height": 200,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<table id=\"grid\">",
+        "<tr><td>a1</td><td>b1</td><td>c1</td><td>d1</td><td>e1</td></tr>",
+        "<tr><td>a2</td><td>b2</td><td>c2</td><td>d2</td><td>e2</td></tr>",
+        "<tr><td>a3</td><td>b3</td><td>c3</td><td>d3</td><td>e3</td></tr>",
+        "<tr><td>a4</td><td>b4</td><td>c4</td><td>d4</td><td>e4</td></tr>",
+        "<tr><td>a5</td><td>b5</td><td>c5</td><td>d5</td><td>e5</td></tr>",
+        "<tr><td>a6</td><td>b6</td><td>c6</td><td>d6</td><td>e6</td></tr>",
+        "<tr><td>a7</td><td>b7</td><td>c7</td><td>d7</td><td>e7</td></tr>",
+        "<tr><td>a8</td><td>b8</td><td>c8</td><td>d8</td><td>e8</td></tr>",
+        "<tr><td>a9</td><td>b9</td><td>c9</td><td>d9</td><td>e9</td></tr>",
+        "<tr><td>a10</td><td>b10</td><td>c10</td><td>d10</td><td>e10</td></tr>",
+        "<tr><td>a11</td><td>b11</td><td>c11</td><td>d11</td><td>e11</td></tr>",
+        "<tr><td>a12</td><td>b12</td><td>c12</td><td>d12</td><td>e12</td></tr>",
+        "<tr><td>a13</td><td>b13</td><td>c13</td><td>d13</td><td>e13</td></tr>",
+        "<tr><td>a14</td><td>b14</td><td>c14</td><td>d14</td><td>e14</td></tr>",
+        "<tr><td>a15</td><td>b15</td><td>c15</td><td>d15</td><td>e15</td></tr>",
+        "<tr><td>a16</td><td>b16</td><td>c16</td><td>d16</td><td>e16</td></tr>",
+        "<tr><td>a17</td><td>b17</td><td>c17</td><td>d17</td><td>e17</td></tr>",
+        "<tr><td>a18</td><td>b18</td><td>c18</td><td>d18</td><td>e18</td></tr>",
+        "<tr><td>a19</td><td>b19</td><td>c19</td><td>d19</td><td>e19</td></tr>",
+        "<tr><td>a20</td><td>b20</td><td>c20</td><td>d20</td><td>e20</td></tr>",
+        "</table>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#grid { font-family: \"Azul Mock Mono\"; font-size: 12px; background: #dde; }",
+        "td { padding: 2px; background: #cde; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 60,
+      "height": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,79 @@
+{
+  "_source_hash": "1714039808eff2e2",
+  "_source": "[op/interleave] drive the click_node debug op against a mounted DOM, issue the op while a smooth scroll animation started earlier in the same timeline is still running, and assert both the animation and the op complete and the window settles",
+  "name": "click_node_during_smooth_scroll_settles_scroll_list_17140398",
+  "description": "Drive click_node against a mounted DOM while a smooth scroll_into_view animation started earlier is still running, then assert the click op completes, the scroll reaches its target and the window settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div id=\"target\"></div>",
+        "    <div id=\"tall\"></div>",
+        "    <div id=\"far\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: #eeeeee; }",
+        "#target { width: 200px; height: 50px; background: red; flex-shrink: 0; }",
+        "#tall { width: 200px; height: 1000px; background: blue; flex-shrink: 0; }",
+        "#far { width: 200px; height: 50px; background: green; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 0
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#far",
+      "block": "end",
+      "behavior": "smooth"
+    },
+    {
+      "op": "click_node",
+      "node_id": 4
+    },
+    {
+      "op": "assert_response",
+      "not_contains": "error"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 900,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

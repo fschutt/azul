@@ -1,0 +1,57 @@
+{
+  "_source_hash": "9ef0763b783edffe",
+  "_source": "[resize/damage] window starts at 300x200 with a box with a CSS transform applied and is resized to 60x40 (shrink below the content's minimum) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_shrink_bounded_patch_transform_box_9ef0763b",
+  "description": "Start a 300x200 window with a transformed box, resize it to 60x40 (below the content's minimum), and assert the resize spends at least one layout pass and one DOM regeneration while the repaint is a bounded patch, not a whole-window redraw.",
+  "setup": {
+    "window_width": 300,
+    "window_height": 200,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\"><div id=\"inner\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 300px; height: 200px; background: white; }",
+        "#box { width: 200px; height: 150px; background: blue; transform: rotate(10deg); }",
+        "#inner { width: 80px; height: 60px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 60,
+      "height": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

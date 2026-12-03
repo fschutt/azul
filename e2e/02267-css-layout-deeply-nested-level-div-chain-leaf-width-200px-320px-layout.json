@@ -1,0 +1,82 @@
+{
+  "_source_hash": "071187e4a471e17f",
+  "_source": "[css/layout] mount a deeply nested 12-level div chain with one leaf and change its width from 200px to 320px via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "width_override_single_layout_pass_nested_chain_071187e4",
+  "description": "Mount a 12-level nested div chain with one leaf, change the leaf's width from 200px to 320px via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and zero event passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"l1\" class=\"lvl\">",
+        "<div id=\"l2\" class=\"lvl\">",
+        "<div id=\"l3\" class=\"lvl\">",
+        "<div id=\"l4\" class=\"lvl\">",
+        "<div id=\"l5\" class=\"lvl\">",
+        "<div id=\"l6\" class=\"lvl\">",
+        "<div id=\"l7\" class=\"lvl\">",
+        "<div id=\"l8\" class=\"lvl\">",
+        "<div id=\"l9\" class=\"lvl\">",
+        "<div id=\"l10\" class=\"lvl\">",
+        "<div id=\"l11\" class=\"lvl\">",
+        "<div id=\"l12\" class=\"lvl\">",
+        "<div id=\"leaf\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        ".lvl { display: block; }",
+        "#leaf { width: 200px; height: 40px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#leaf",
+      "property": "width",
+      "value": "320px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

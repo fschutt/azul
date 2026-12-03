@@ -1,0 +1,150 @@
+{
+  "_source_hash": "37c2bfac934527bc",
+  "_source": "[mut/compose/2] in one timeline, drag the scrollbar thumb (the drag's mouse_move going to x = inf, y = inf), then long-press a node and open a context menu for it with open_menu_for_node; HOSTILE VALUE: the drag's target position, which the original line left at an ordinary value, is inf (written as the JSON string \"inf\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "scrollbar_drag_inf_then_menu_survives_scroller_37c2bfac",
+  "description": "Drag the scrollbar thumb with the drag's mouse_move going to inf,inf, then long-press a node and open a context menu for it; the window must still render, settle and accept input. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div id=\"item\" class=\"row\">Item one</div>",
+        "  <div class=\"row\">Item two</div>",
+        "  <div class=\"row\">Item three</div>",
+        "  <div class=\"row\">Item four</div>",
+        "  <div class=\"row\">Item five</div>",
+        "  <div class=\"row\">Item six</div>",
+        "  <div class=\"row\">Item seven</div>",
+        "  <div class=\"row\">Item eight</div>",
+        "</div>"
+      ],
+      "css": [
+        "#scroller { width: 200px; height: 200px; overflow: auto; background: white; }",
+        ".row { height: 60px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #ddeeff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_down",
+      "x": 195,
+      "y": 10
+    },
+    {
+      "op": "mouse_move",
+      "x": "inf",
+      "y": "inf",
+      "may_refuse": true
+    },
+    {
+      "op": "mouse_up",
+      "x": 195,
+      "y": 10
+    },
+    {
+      "op": "long_press",
+      "x": 50,
+      "y": 20,
+      "duration_ms": 500
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste",
+        "Delete"
+      ],
+      "node_id": "#item",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ],
+  "expect": "fail"
+}

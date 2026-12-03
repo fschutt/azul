@@ -1,0 +1,61 @@
+{
+  "_source_hash": "11eb3f5fe384f3d9",
+  "_source": "[css/layout] mount two z-index stacked translucent boxes and change its align-items from stretch to center via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "align_items_override_one_layout_pass_zstacked_flex_row_11eb3f5f",
+  "description": "Mount two z-index stacked translucent boxes in a flex row, change the row's align-items from stretch to center via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"row\">",
+        "    <div id=\"a\" class=\"box\"><div class=\"kid\"></div></div>",
+        "    <div id=\"b\" class=\"box\"><div class=\"kid\"></div></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#row { display: flex; flex-direction: row; align-items: stretch; width: 400px; height: 200px; }",
+        "#a { position: relative; z-index: 1; width: 150px; background: rgba(255, 0, 0, 0.5); }",
+        "#b { position: relative; z-index: 2; width: 150px; margin-left: -50px; background: rgba(0, 0, 255, 0.5); }",
+        ".kid { width: 40px; height: 40px; background: green; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#row",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

@@ -1,0 +1,124 @@
+{
+  "_source_hash": "cccae0a3b494ad10",
+  "_source": "[css/structural] mount a tab strip with three switchable panels and change its display from block to none via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "display_none_manager_invariants_tab_strip_cccae0a3",
+  "description": "Mount a tab strip with three switchable panels, change its display from block to none via set_node_css_override, and assert every manager key still points at a live node afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\" class=\"tabs\">",
+        "  <div id=\"strip\" class=\"strip\">",
+        "    <div id=\"tab1\" class=\"tab\" tabindex=\"0\">One</div>",
+        "    <div id=\"tab2\" class=\"tab\" tabindex=\"0\">Two</div>",
+        "    <div id=\"tab3\" class=\"tab\" tabindex=\"0\">Three</div>",
+        "  </div>",
+        "  <div id=\"panel1\" class=\"panel p1\">Panel one</div>",
+        "  <div id=\"panel2\" class=\"panel p2\">Panel two</div>",
+        "  <div id=\"panel3\" class=\"panel p3\">Panel three</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; font-family: \"Azul Mock Mono\"; }",
+        "#tabs { display: block; width: 300px; background: #dddddd; }",
+        "#strip { display: flex; flex-direction: row; background: #888888; }",
+        ".tab { width: 80px; height: 30px; background: #3366cc; color: white; }",
+        ".panel { height: 40px; background: #cc6633; }",
+        ".p2, .p3 { display: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#tab2"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#tab1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#tab2"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tabs",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#tabs"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#tab2"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".tab",
+      "expected": 3
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".panel",
+      "expected": 3
+    }
+  ]
+}

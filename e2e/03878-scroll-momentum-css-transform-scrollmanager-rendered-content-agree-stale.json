@@ -2,7 +2,7 @@
   "_source_hash": "0b1c1a61d038454d",
   "_source": "[scroll/momentum] perform a wheel scroll with momentum on a scroll container inside a CSS transform, assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset",
   "name": "wheel_momentum_in_transform_agrees_rendered_scroll_container_0b1c1a61",
-  "description": "Wheel-scroll with momentum a scroll container nested inside a CSS-transformed parent, then assert the ScrollManager offset and rendered content agree and no stale row remains at the old offset. [holds on Linux only (2026-12-03): the same scenario fails on macOS, passes on Linux]",
+  "description": "Wheel-scroll with momentum a scroll container nested inside a CSS-transformed parent, then assert the ScrollManager offset and rendered content agree and no stale row remains at the old offset.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -155,8 +155,5 @@
     {
       "op": "assert_state_machines_idle"
     }
-  ],
-  "only_on": [
-    "linux"
   ]
 }

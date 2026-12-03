@@ -2,7 +2,7 @@
   "_source_hash": "25751609b16b76e0",
   "_source": "[manager/gpu_state] exercise the gpu_state manager by scrolling so the scrollbar fades in and out, then assert it does not force a full redraw when only it changed",
   "name": "scrollbar_fade_gpu_state_no_full_redraw_scroller_25751609",
-  "description": "Scroll a scroller so its scrollbar fades in and out (gpu_state manager) and assert the fade repaints as a patch and never forces a full redraw, with a control that a real content change does repaint. [known failure 2026-12-03: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: exp]",
+  "description": "Scroll a scroller so its scrollbar fades in and out (gpu_state manager) and assert the fade repaints as a patch and never forces a full redraw, with a control that a real content change does repaint. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

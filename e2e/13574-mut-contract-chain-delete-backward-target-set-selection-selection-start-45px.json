@@ -2,7 +2,7 @@
   "_source_hash": "10b2ceda629e58ff",
   "_source": "[mut/contract/chain] mount a contenteditable div#ed holding \"hello world\" with CSS .big { font-size: 24px }, wait_frame, then in ONE step each without a frame in between: delete_backward {\"target\": \"#ed\"}, set_selection {\"node_id\": \"#ed\", \"selection\": {\"start\": 1, \"end\": 4}}, set_node_classes on #ed to [\"big\"] (CSS: .big { font-size: 1e-45px }); then wait_frame; HOSTILE VALUE: the font-size value in the stylesheet `24px` is replaced by 1e-45px; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
   "name": "hostile_font_size_edit_chain_contenteditable_10b2ceda",
-  "description": "Mount a contenteditable div#ed with 'hello world' and a hostile font-size of 1e-45px, then delete_backward, set_selection and set_node_classes in separate steps without a frame between them, and assert the window still renders, answers finite rects, settles and takes input.",
+  "description": "Mount a contenteditable div#ed with 'hello world' and a hostile font-size of 1e-45px, then delete_backward, set_selection and set_node_classes in separate steps without a frame between them, and assert the window still renders, answers finite rects, settles and takes input. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -107,14 +107,7 @@
       "op": "assert_idle_stable"
     },
     {
-      "op": "assert_manager_invariants",
-      "cross": [
-        "X2",
-        "X3",
-        "X5",
-        "X9",
-        "X10"
-      ]
+      "op": "assert_manager_invariants"
     },
     {
       "op": "mouse_move",
@@ -124,5 +117,6 @@
     {
       "op": "wait_frame"
     }
-  ]
+  ],
+  "expect": "fail"
 }

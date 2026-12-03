@@ -1,0 +1,73 @@
+{
+  "_source_hash": "448f2891c7f82fff",
+  "_source": "[callback/idle] call CallbackInfo::get_cursor_position on every one of 20 idle frames and assert the window still reaches FrameDamage::None and ZERO layout passes are spent by the read",
+  "name": "get_cursor_position_idle_zero_layout_flex_row_448f2891",
+  "description": "Call CallbackInfo::get_cursor_position on every one of 20 idle frames and assert the window still reaches no damage and zero layout passes are spent by the read.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "get_cursor_position",
+      "repeat": 20,
+      "frame_each": true
+    },
+    {
+      "op": "get_cursor_position"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "object"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

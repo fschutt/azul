@@ -1,0 +1,129 @@
+{
+  "_source_hash": "cab16e1d637de0af",
+  "_source": "[fuzz/branch-repeat] take this mutate/reorder-siblings scenario: «start a text-selection drag across the node, then reorder the node's siblings immediately after mouse_down, before any movement, assert nothing panics and every manager key still points at the same LOGICAL node it did before the mutation». Build its fixture and steps as written, but take a snapshot_resources as \"base\" just before its last input, mutation or callback step, then issue that step 200 times in a row instead of once, with no wait_frame in between; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every repetition. Drop the scenario's own assertions (they assume no hostile step); instead assert_memory_growth against \"base\" is at most 64 MiB (67108864 bytes) and assert_resource_counts against \"base\" reports fonts le and images le. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "mutate_reorder_siblings_after_mouse_down_x200_text_selection_cab16e1d",
+  "description": "Start a text-selection drag, reorder siblings right after mouse_down by inserting a node 200 times with no frame between; the engine may refuse, never panic, memory and resources stay bounded, and the window stays healthy. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"list\">",
+        "    <p id=\"p1\">First paragraph of selectable text</p>",
+        "    <p id=\"p2\">Second paragraph of selectable text</p>",
+        "    <p id=\"p3\">Third paragraph of selectable text</p>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#list { width: 400px; }",
+        "p { margin: 0; width: 400px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        ".moved { width: 400px; height: 10px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#p1"
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#p2"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "base"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#list",
+      "node_type": "div",
+      "classes": [
+        "moved"
+      ],
+      "may_refuse": true,
+      "repeat": 200
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_memory_growth",
+      "vs": "base",
+      "max_bytes": 67108864
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "base",
+      "fonts": "le",
+      "images": "le"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ],
+  "expect": "fail"
+}

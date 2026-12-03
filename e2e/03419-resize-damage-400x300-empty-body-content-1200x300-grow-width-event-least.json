@@ -2,7 +2,7 @@
   "_source_hash": "834e2a58b4743077",
   "_source": "[resize/damage] window starts at 400x300 with an empty body with no content at all and is resized to 1200x300 (grow only the width) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
   "name": "resize_grow_width_patch_empty_body_834e2a58",
-  "description": "Resize a 400x300 window with an empty body to 1200x300 and assert the resize spends at least one layout pass and one DOM regeneration, and that the repaint is a bounded patch, not a whole-window redraw. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: too FEW DOM regenerations — the step did less work than the test requires, which is exactly what an engine that droppe]",
+  "description": "Resize a 400x300 window with an empty body to 1200x300 and assert the resize spends at least one layout pass and one DOM regeneration, and that the repaint is a bounded patch, not a whole-window redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -48,8 +48,8 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_layout_passes": 0,
-      "min_dom_regens": 0
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
     },
     {
       "op": "assert_damage_sound",

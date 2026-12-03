@@ -1,0 +1,276 @@
+{
+  "_source_hash": "e7eee5cbc22b6cfd",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then wheel-scroll the container hard enough that momentum keeps it moving, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "tab_switch_rerun_wheel_momentum_incremental_damage_scroll_panel_e7eee5cb",
+  "description": "Switch a tab so the whole panel subtree is replaced, repeat the hover interaction on the replacement panel, then wheel-scroll it hard enough for momentum, and assert every repaint is an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div id=\"tab_a\" class=\"tab\"></div>",
+        "    <div id=\"tab_b\" class=\"tab\"></div>",
+        "  </div>",
+        "  <div id=\"content\">",
+        "    <div id=\"panel_a\" class=\"panel\">",
+        "      <div id=\"a1\" class=\"row\"></div>",
+        "      <div id=\"a2\" class=\"row\"></div>",
+        "      <div id=\"a3\" class=\"row\"></div>",
+        "      <div id=\"a4\" class=\"row\"></div>",
+        "      <div id=\"a5\" class=\"row\"></div>",
+        "      <div id=\"a6\" class=\"row\"></div>",
+        "      <div id=\"a7\" class=\"row\"></div>",
+        "      <div id=\"a8\" class=\"row\"></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#tabs { width: 400px; height: 30px; display: flex; flex-direction: row; background: #cccccc; }",
+        ".tab { width: 60px; height: 30px; background: #888888; }",
+        "#content { width: 400px; height: 100px; }",
+        ".panel { width: 200px; height: 100px; overflow: auto; background: #eeeeee; display: flex; flex-direction: column; }",
+        ".row { width: 180px; height: 40px; background: blue; flex-shrink: 0; }",
+        ".row:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "p1"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#a1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "click",
+      "selector": "#tab_b"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panel_a"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#content",
+      "node_type": "div",
+      "classes": [
+        "panel"
+      ],
+      "id": "panel_b"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel_b",
+      "node_type": "div",
+      "classes": [
+        "row"
+      ],
+      "id": "b1"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel_b",
+      "node_type": "div",
+      "classes": [
+        "row"
+      ],
+      "id": "b2"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel_b",
+      "node_type": "div",
+      "classes": [
+        "row"
+      ],
+      "id": "b3"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel_b",
+      "node_type": "div",
+      "classes": [
+        "row"
+      ],
+      "id": "b4"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel_b",
+      "node_type": "div",
+      "classes": [
+        "row"
+      ],
+      "id": "b5"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel_b",
+      "node_type": "div",
+      "classes": [
+        "row"
+      ],
+      "id": "b6"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel_b",
+      "node_type": "div",
+      "classes": [
+        "row"
+      ],
+      "id": "b7"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel_b",
+      "node_type": "div",
+      "classes": [
+        "row"
+      ],
+      "id": "b8"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panel_a"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".row",
+      "expected": 8
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "p1",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "p2"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#b1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "p2",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "p2",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "p3"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 80,
+      "delta_x": 0,
+      "delta_y": -600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#panel_b",
+      "y": 120,
+      "tolerance": 101
+    },
+    {
+      "op": "assert_changed",
+      "vs": "p3",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "p3",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

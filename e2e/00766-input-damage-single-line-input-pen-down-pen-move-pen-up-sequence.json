@@ -1,0 +1,119 @@
+{
+  "_source_hash": "61efe1b6e4a56a8b",
+  "_source": "[input/damage] mount a contenteditable single-line input and deliver a pen_down / pen_move / pen_up sequence to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "pen_sequence_damage_sound_tight_contenteditable_input_61efe1b6",
+  "description": "Mount a contenteditable single-line input, deliver pen_down / pen_move / pen_up to it, and assert the repaint is sound (covers every changed pixel, matches the full-repaint oracle) and tight (a bounded patch, not a full-window redraw).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"input\" class=\"field\" contenteditable=\"true\">hello pen input</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".field { width: 200px; height: 30px; margin: 20px; background: #dde8ff; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#input"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "pen_down",
+      "x": 40,
+      "y": 35,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_move",
+      "x": 80,
+      "y": 35,
+      "pressure": 0.6
+    },
+    {
+      "op": "pen_move",
+      "x": 120,
+      "y": 35,
+      "pressure": 0.6
+    },
+    {
+      "op": "pen_up",
+      "x": 120,
+      "y": 35
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

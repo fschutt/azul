@@ -1,0 +1,206 @@
+{
+  "_source_hash": "7f4e207c139e1122",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then press and drag to start a text selection, then re-run the interaction against the subtree that replaced the old one, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "tab_switch_then_drag_select_damage_pixel_identical_replaced_subtree_7f4e207c",
+  "description": "Switch a tab so a whole subtree is replaced, press and drag to start a text selection, then switch again and re-run the drag against the replacing subtree, checking at each checkpoint that damage-driven output is pixel-identical to the full-repaint oracle. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div class=\"tab active\" id=\"t1\">One</div><div class=\"tab\" id=\"t2\">Two</div><div class=\"tab\" id=\"t3\">Three</div></div>",
+        "<div id=\"panel\"><div class=\"line\" id=\"l1\">Alpha panel text one</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; background: #dddddd; }",
+        ".tab { width: 80px; height: 40px; background: #bbbbbb; }",
+        ".active { background: #4477cc; }",
+        "#panel { width: 400px; height: 100px; background: #eeeeaa; }",
+        ".line { height: 24px; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp0"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"t1\">One</div><div class=\"tab active\" id=\"t2\">Two</div><div class=\"tab\" id=\"t3\">Three</div></div>",
+        "<div id=\"panel\"><div class=\"box2\" id=\"b2\"><div class=\"line\" id=\"l2\">Bravo subtree replaced</div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; background: #dddddd; }",
+        ".tab { width: 80px; height: 40px; background: #bbbbbb; }",
+        ".active { background: #4477cc; }",
+        "#panel { width: 400px; height: 100px; background: #aaddee; }",
+        ".box2 { width: 400px; height: 100px; background: #aaddee; }",
+        ".line { height: 24px; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp1"
+    },
+    {
+      "op": "mouse_move",
+      "x": 8,
+      "y": 50
+    },
+    {
+      "op": "mouse_down",
+      "x": 8,
+      "y": 50
+    },
+    {
+      "op": "mouse_move",
+      "x": 60,
+      "y": 50
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 50
+    },
+    {
+      "op": "mouse_up",
+      "x": 120,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp1",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp2"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"t1\">One</div><div class=\"tab\" id=\"t2\">Two</div><div class=\"tab active\" id=\"t3\">Three</div></div>",
+        "<div id=\"panel\"><div class=\"box3\" id=\"b3\"><div class=\"line\" id=\"l3\">Charlie newest subtree</div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; background: #dddddd; }",
+        ".tab { width: 80px; height: 40px; background: #bbbbbb; }",
+        ".active { background: #4477cc; }",
+        "#panel { width: 400px; height: 100px; background: #ddeeaa; }",
+        ".box3 { width: 400px; height: 100px; background: #ddeeaa; }",
+        ".line { height: 24px; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp2",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp3"
+    },
+    {
+      "op": "mouse_move",
+      "x": 8,
+      "y": 50
+    },
+    {
+      "op": "mouse_down",
+      "x": 8,
+      "y": 50
+    },
+    {
+      "op": "mouse_move",
+      "x": 70,
+      "y": 50
+    },
+    {
+      "op": "mouse_move",
+      "x": 140,
+      "y": 50
+    },
+    {
+      "op": "mouse_up",
+      "x": 140,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp3",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

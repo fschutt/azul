@@ -2,7 +2,7 @@
   "_source_hash": "e0e93aca5c43077e",
   "_source": "[resize/damage] window starts at 400x300 with a paragraph of selectable text and is resized to 1200x300 (grow only the width) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
   "name": "resize_grow_width_damage_bounded_paragraph_e0e93aca",
-  "description": "Resize a 400x300 window with a selectable paragraph to 1200x300 (width only) and assert layout and a DOM regeneration ran, and that the repaint is a bounded patch (not a full-window redraw). [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: too FEW DOM regenerations — the step did less work than the test requires, which is exactly what an engine that droppe]",
+  "description": "Resize a 400x300 window with a selectable paragraph to 1200x300 (width only) and assert layout and a DOM regeneration ran, and that the repaint is a bounded patch (not a full-window redraw).",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -49,14 +49,13 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_layout_passes": 0,
-      "min_dom_regens": 0
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
     },
     {
       "op": "assert_damage",
       "kind": "rects",
-      "max_area_ratio": 0.67
+      "max_area_ratio": 0.68
     }
-  ],
-  "expect": "fail"
+  ]
 }

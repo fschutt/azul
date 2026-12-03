@@ -1,0 +1,112 @@
+{
+  "_source_hash": "4c4db91cabded0aa",
+  "_source": "[css/layout] mount a horizontally scrollable strip of 40 cells and change its flex-grow from 0 to 1 via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_grow_override_repaints_without_underpaint_scroll_strip_4c4db91c",
+  "description": "Mount a horizontally scrollable strip of 40 cells, change its flex-grow from 0 to 1 via set_node_css_override, and assert the change is repainted, damage covers every differing pixel and nothing stale is left on screen. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"strip\">",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "<div class=\"cell a\"></div>",
+        "<div class=\"cell b\"></div>",
+        "</div>",
+        "<div id=\"side\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: row; flex-grow: 0; width: 150px; height: 60px; overflow-x: auto; background: green; }",
+        "#side { width: 50px; height: 60px; background: orange; }",
+        ".cell { width: 20px; height: 40px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

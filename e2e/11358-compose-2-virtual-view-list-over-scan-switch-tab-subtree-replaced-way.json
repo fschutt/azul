@@ -2,7 +2,7 @@
   "_source_hash": "95bbabd9b750715f",
   "_source": "[compose/2] in one timeline, scroll a virtual-view list past its over-scan window, then switch a tab so a whole subtree is replaced, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "scroll_then_tab_switch_patches_only_virtual_view_list_95bbabd9",
-  "description": "Scroll a virtual-view list far past its over-scan window, then switch a tab so a whole panel subtree is replaced, and assert each repaint is an incremental patch and never a full redraw.",
+  "description": "Scroll a virtual-view list far past its over-scan window, then switch a tab so a whole panel subtree is replaced, and assert each repaint is an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -176,5 +176,6 @@
       "vs": "before_tab",
       "forbid_full": true
     }
-  ]
+  ],
+  "expect": "fail"
 }

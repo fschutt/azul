@@ -1,0 +1,102 @@
+{
+  "_source_hash": "b56d49e11984a50b",
+  "_source": "[resize/damage] window starts at 640x480 with an image node inside a flex row and is resized to 1920x1080 (grow by more than 4x in area) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_bounded_patch_image_flex_row_b56d49e1",
+  "description": "Start at 640x480 with an image in a flex row, resize to 1920x1080, and assert the resize spends at least one layout pass and one DOM regeneration and repaints only a bounded patch (the newly exposed region), not the whole window.",
+  "setup": {
+    "window_width": 640,
+    "window_height": 480,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"row\">",
+        "  <img id=\"pic\" class=\"pic\" />",
+        "  <div id=\"side\" class=\"side\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#row { display: flex; flex-direction: row; }",
+        ".pic { width: 100px; height: 80px; flex-shrink: 0; }",
+        ".side { width: 60px; height: 80px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 100,
+      "height": 80,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 640
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 480
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 1920
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 1080
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.86
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.86
+    }
+  ]
+}

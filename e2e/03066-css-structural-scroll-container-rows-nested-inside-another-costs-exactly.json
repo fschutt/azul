@@ -1,0 +1,137 @@
+{
+  "_source_hash": "aacba060b7c98fe2",
+  "_source": "[css/structural] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its display from block to none via set_node_css_override, assert the change costs exactly one layout pass and ZERO DOM regenerations — a CSS override re-lays-out, it does not re-run the layout callback",
+  "name": "css_display_none_nested_scroll_one_layout_no_regen_aacba060",
+  "description": "Mount a scroll container of 40 rows nested inside another scroll container of 40 rows, set the inner container's display from block to none via set_node_css_override, and assert exactly one layout pass and zero DOM regenerations.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"orow\">O1</div>",
+        "<div class=\"orow\">O2</div>",
+        "<div class=\"orow\">O3</div>",
+        "<div class=\"orow\">O4</div>",
+        "<div class=\"orow\">O5</div>",
+        "<div class=\"orow\">O6</div>",
+        "<div class=\"orow\">O7</div>",
+        "<div class=\"orow\">O8</div>",
+        "<div class=\"orow\">O9</div>",
+        "<div class=\"orow\">O10</div>",
+        "<div class=\"orow\">O11</div>",
+        "<div class=\"orow\">O12</div>",
+        "<div class=\"orow\">O13</div>",
+        "<div class=\"orow\">O14</div>",
+        "<div class=\"orow\">O15</div>",
+        "<div class=\"orow\">O16</div>",
+        "<div class=\"orow\">O17</div>",
+        "<div class=\"orow\">O18</div>",
+        "<div class=\"orow\">O19</div>",
+        "<div class=\"orow\">O20</div>",
+        "<div id=\"inner\">",
+        "<div class=\"irow\">I1</div>",
+        "<div class=\"irow\">I2</div>",
+        "<div class=\"irow\">I3</div>",
+        "<div class=\"irow\">I4</div>",
+        "<div class=\"irow\">I5</div>",
+        "<div class=\"irow\">I6</div>",
+        "<div class=\"irow\">I7</div>",
+        "<div class=\"irow\">I8</div>",
+        "<div class=\"irow\">I9</div>",
+        "<div class=\"irow\">I10</div>",
+        "<div class=\"irow\">I11</div>",
+        "<div class=\"irow\">I12</div>",
+        "<div class=\"irow\">I13</div>",
+        "<div class=\"irow\">I14</div>",
+        "<div class=\"irow\">I15</div>",
+        "<div class=\"irow\">I16</div>",
+        "<div class=\"irow\">I17</div>",
+        "<div class=\"irow\">I18</div>",
+        "<div class=\"irow\">I19</div>",
+        "<div class=\"irow\">I20</div>",
+        "<div class=\"irow\">I21</div>",
+        "<div class=\"irow\">I22</div>",
+        "<div class=\"irow\">I23</div>",
+        "<div class=\"irow\">I24</div>",
+        "<div class=\"irow\">I25</div>",
+        "<div class=\"irow\">I26</div>",
+        "<div class=\"irow\">I27</div>",
+        "<div class=\"irow\">I28</div>",
+        "<div class=\"irow\">I29</div>",
+        "<div class=\"irow\">I30</div>",
+        "<div class=\"irow\">I31</div>",
+        "<div class=\"irow\">I32</div>",
+        "<div class=\"irow\">I33</div>",
+        "<div class=\"irow\">I34</div>",
+        "<div class=\"irow\">I35</div>",
+        "<div class=\"irow\">I36</div>",
+        "<div class=\"irow\">I37</div>",
+        "<div class=\"irow\">I38</div>",
+        "<div class=\"irow\">I39</div>",
+        "<div class=\"irow\">I40</div>",
+        "</div>",
+        "<div class=\"orow\">O21</div>",
+        "<div class=\"orow\">O22</div>",
+        "<div class=\"orow\">O23</div>",
+        "<div class=\"orow\">O24</div>",
+        "<div class=\"orow\">O25</div>",
+        "<div class=\"orow\">O26</div>",
+        "<div class=\"orow\">O27</div>",
+        "<div class=\"orow\">O28</div>",
+        "<div class=\"orow\">O29</div>",
+        "<div class=\"orow\">O30</div>",
+        "<div class=\"orow\">O31</div>",
+        "<div class=\"orow\">O32</div>",
+        "<div class=\"orow\">O33</div>",
+        "<div class=\"orow\">O34</div>",
+        "<div class=\"orow\">O35</div>",
+        "<div class=\"orow\">O36</div>",
+        "<div class=\"orow\">O37</div>",
+        "<div class=\"orow\">O38</div>",
+        "<div class=\"orow\">O39</div>",
+        "<div class=\"orow\">O40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#inner { display: block; width: 300px; height: 150px; overflow: auto; background: lightblue; }",
+        ".orow { height: 24px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #eeeeee; }",
+        ".irow { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 12px; background: #88aaff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0
+    }
+  ]
+}

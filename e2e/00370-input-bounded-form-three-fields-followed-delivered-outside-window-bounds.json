@@ -1,0 +1,63 @@
+{
+  "_source_hash": "a32705ae36f2fec4",
+  "_source": "[input/bounded] mount a form with three focusable fields and a submit button and deliver a mouse_down on the node followed by a mouse_up delivered outside the window bounds to it, assert the work is EXACTLY what the event requires — exactly two event-processing passes, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "mouse_down_up_outside_window_work_bounded_form_a32705ae",
+  "description": "Mount a form with three focusable fields and a submit button, mouse_down on the button and mouse_up outside the window bounds, and assert exactly two event passes, zero DOM regenerations, at least one layout pass, and the recursion depth cap never tripped.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" class=\"f\" type=\"text\" />",
+        "  <input id=\"f2\" class=\"f\" type=\"text\" />",
+        "  <input id=\"f3\" class=\"f\" type=\"text\" />",
+        "  <button id=\"submit\" type=\"submit\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#form { display: block; margin: 0; padding: 0; width: 400px; }",
+        ".f { display: block; box-sizing: border-box; margin: 0; padding: 0; width: 200px; height: 40px; border-width: 1px; border-style: solid; border-color: gray; background: #eeeeee; }",
+        "#submit { display: block; box-sizing: border-box; margin: 0; padding: 0; width: 200px; height: 40px; border-width: 1px; border-style: solid; border-color: black; background: blue; }",
+        ".f:focus { border-width: 4px; border-color: red; }",
+        "#submit:active { border-width: 6px; border-color: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_down",
+      "x": 100,
+      "y": 140,
+      "button": "left"
+    },
+    {
+      "op": "mouse_up",
+      "x": -50,
+      "y": -50,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 2,
+      "exact_dom_regens": 0,
+      "min_relayouts": 1
+    }
+  ]
+}

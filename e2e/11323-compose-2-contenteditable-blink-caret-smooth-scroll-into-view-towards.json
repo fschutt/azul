@@ -2,7 +2,7 @@
   "_source_hash": "3fc3e18306d0442d",
   "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then start a smooth scroll_into_view towards an off-screen node, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "damage_buffer_matches_full_repaint_caret_blink_and_smooth_scroll_3fc3e183",
-  "description": "Focus a contenteditable node, blink its caret, then start a smooth scroll_into_view toward an off-screen node, and at each checkpoint assert the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure 2026-12-03: assert_damage_sound: assert_damage_sound: OVER-PAINT — the rects damage is far larger than the region that actually changed: expected area <= 4.00 x the changed]",
+  "description": "Focus a contenteditable node, blink its caret, then start a smooth scroll_into_view toward an off-screen node, and at each checkpoint assert the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -2,7 +2,7 @@
   "_source_hash": "5f7bd5ed21c63e08",
   "_source": "[scroll/smooth] perform a smooth animated scroll on a scroll container with a sticky header, assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset",
   "name": "smooth_scroll_offset_matches_render_sticky_header_5f7bd5ed",
-  "description": "Perform a smooth animated scroll on a scroll container with a sticky header, then assert the ScrollManager offset and the rendered content agree and no stale row is left at the old offset. [known failure 2026-12-03: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
+  "description": "Perform a smooth animated scroll on a scroll container with a sticky header, then assert the ScrollManager offset and the rendered content agree and no stale row is left at the old offset.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -133,6 +133,5 @@
       "vs": "before",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

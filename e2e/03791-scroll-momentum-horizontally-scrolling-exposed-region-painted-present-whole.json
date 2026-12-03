@@ -1,0 +1,132 @@
+{
+  "_source_hash": "a58c103faf1d165e",
+  "_source": "[scroll/momentum] perform a wheel scroll with momentum on a horizontally scrolling strip, assert the exposed strip is the only region PAINTED while the present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly",
+  "name": "wheel_momentum_damage_sound_horizontal_strip_a58c103f",
+  "description": "Wheel-scroll with momentum on a horizontally scrolling strip, assert only the exposed strip is painted, present damage covers the whole moved clip, and the damage-driven buffer matches a full repaint exactly. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"cell c1\"></div>",
+        "    <div class=\"cell c2\"></div>",
+        "    <div class=\"cell c3\"></div>",
+        "    <div class=\"cell c4\"></div>",
+        "    <div class=\"cell c5\"></div>",
+        "    <div class=\"cell c6\"></div>",
+        "    <div class=\"cell c7\"></div>",
+        "    <div class=\"cell c8\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 400px; height: 100px; overflow-x: scroll; overflow-y: hidden; background: #eeeeee; }",
+        ".cell { width: 100px; height: 100px; flex-shrink: 0; }",
+        ".c1 { background: red; }",
+        ".c2 { background: green; }",
+        ".c3 { background: blue; }",
+        ".c4 { background: orange; }",
+        ".c5 { background: purple; }",
+        ".c6 { background: teal; }",
+        ".c7 { background: brown; }",
+        ".c8 { background: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 200,
+      "y": 50,
+      "delta_x": -120,
+      "delta_y": 0
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before",
+      "which": "present"
+    }
+  ],
+  "expect": "fail"
+}

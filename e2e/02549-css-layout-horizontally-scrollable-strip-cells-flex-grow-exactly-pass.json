@@ -1,0 +1,97 @@
+{
+  "_source_hash": "371125da9c205c96",
+  "_source": "[css/layout] mount a horizontally scrollable strip of 40 cells and change its flex-grow from 0 to 1 via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "flex_grow_override_one_layout_pass_scroll_strip_371125da",
+  "description": "Mount a horizontally scrollable strip of 40 cells, change its flex-grow from 0 to 1 via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"row\">",
+        "<div id=\"strip\">",
+        "<div class=\"cell\">0</div>",
+        "<div class=\"cell\">1</div>",
+        "<div class=\"cell\">2</div>",
+        "<div class=\"cell\">3</div>",
+        "<div class=\"cell\">4</div>",
+        "<div class=\"cell\">5</div>",
+        "<div class=\"cell\">6</div>",
+        "<div class=\"cell\">7</div>",
+        "<div class=\"cell\">8</div>",
+        "<div class=\"cell\">9</div>",
+        "<div class=\"cell\">10</div>",
+        "<div class=\"cell\">11</div>",
+        "<div class=\"cell\">12</div>",
+        "<div class=\"cell\">13</div>",
+        "<div class=\"cell\">14</div>",
+        "<div class=\"cell\">15</div>",
+        "<div class=\"cell\">16</div>",
+        "<div class=\"cell\">17</div>",
+        "<div class=\"cell\">18</div>",
+        "<div class=\"cell\">19</div>",
+        "<div class=\"cell\">20</div>",
+        "<div class=\"cell\">21</div>",
+        "<div class=\"cell\">22</div>",
+        "<div class=\"cell\">23</div>",
+        "<div class=\"cell\">24</div>",
+        "<div class=\"cell\">25</div>",
+        "<div class=\"cell\">26</div>",
+        "<div class=\"cell\">27</div>",
+        "<div class=\"cell\">28</div>",
+        "<div class=\"cell\">29</div>",
+        "<div class=\"cell\">30</div>",
+        "<div class=\"cell\">31</div>",
+        "<div class=\"cell\">32</div>",
+        "<div class=\"cell\">33</div>",
+        "<div class=\"cell\">34</div>",
+        "<div class=\"cell\">35</div>",
+        "<div class=\"cell\">36</div>",
+        "<div class=\"cell\">37</div>",
+        "<div class=\"cell\">38</div>",
+        "<div class=\"cell\">39</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#row { display: flex; flex-direction: row; width: 400px; height: 100px; background: white; }",
+        "#strip { display: flex; flex-direction: row; flex-grow: 0; flex-shrink: 0; width: 200px; height: 80px; overflow-x: auto; overflow-y: hidden; background: gray; }",
+        ".cell { width: 40px; height: 60px; flex-shrink: 0; background: blue; font-family: \"Azul Mock Mono\"; font-size: 12px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

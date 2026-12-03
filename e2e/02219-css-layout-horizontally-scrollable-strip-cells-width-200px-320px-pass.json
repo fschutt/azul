@@ -1,0 +1,95 @@
+{
+  "_source_hash": "19ca70de0b79efbf",
+  "_source": "[css/layout] mount a horizontally scrollable strip of 40 cells and change its width from 200px to 320px via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "css_override_width_one_layout_pass_scroll_strip_19ca70de",
+  "description": "Mount a horizontally scrollable strip of 40 cells, change its width from 200px to 320px via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and zero event-processing passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 200px; height: 60px; overflow-x: scroll; overflow-y: hidden; background: gray; }",
+        ".cell { width: 50px; height: 40px; flex-shrink: 0; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "width",
+      "value": "320px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

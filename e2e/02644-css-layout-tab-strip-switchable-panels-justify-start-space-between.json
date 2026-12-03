@@ -1,0 +1,80 @@
+{
+  "_source_hash": "4afd33c123fbdd25",
+  "_source": "[css/layout] mount a tab strip with three switchable panels and change its justify-content from flex-start to space-between via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "justify_content_override_damage_sound_tab_strip_4afd33c1",
+  "description": "Mount a tab strip with three tabs and switchable panels, change the strip's justify-content from flex-start to space-between via set_node_css_override, and assert it is repainted, the damage covers every changed pixel and nothing stale is left on screen. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"t1\"></div>",
+        "    <div class=\"tab\" id=\"t2\"></div>",
+        "    <div class=\"tab\" id=\"t3\"></div>",
+        "  </div>",
+        "  <div id=\"panels\">",
+        "    <div class=\"panel\" id=\"p1\"></div>",
+        "    <div class=\"panel hidden\" id=\"p2\"></div>",
+        "    <div class=\"panel hidden\" id=\"p3\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; justify-content: flex-start; width: 400px; height: 40px; background: #dddddd; }",
+        "#t1 { width: 60px; height: 40px; background: red; }",
+        "#t2 { width: 60px; height: 40px; background: green; }",
+        "#t3 { width: 60px; height: 40px; background: blue; }",
+        "#panels { width: 400px; height: 200px; }",
+        "#p1 { width: 400px; height: 200px; background: orange; }",
+        ".hidden { display: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tabs",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

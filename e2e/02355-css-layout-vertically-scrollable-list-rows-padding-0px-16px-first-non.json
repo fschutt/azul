@@ -1,0 +1,121 @@
+{
+  "_source_hash": "ecf0b493d55ffc0a",
+  "_source": "[css/layout] mount a vertically scrollable list of 40 rows and change its padding from 0px to 16px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "padding_override_damages_then_settles_scroll_list_ecf0b493",
+  "description": "Mount a vertically scrollable list of 40 rows, change its padding from 0px to 16px via set_node_css_override, assert the change first produces a non-empty damage set and pixel change, and the window then settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row\" id=\"r1\"></div>",
+        "<div class=\"row\" id=\"r2\"></div>",
+        "<div class=\"row\" id=\"r3\"></div>",
+        "<div class=\"row\" id=\"r4\"></div>",
+        "<div class=\"row\" id=\"r5\"></div>",
+        "<div class=\"row\" id=\"r6\"></div>",
+        "<div class=\"row\" id=\"r7\"></div>",
+        "<div class=\"row\" id=\"r8\"></div>",
+        "<div class=\"row\" id=\"r9\"></div>",
+        "<div class=\"row\" id=\"r10\"></div>",
+        "<div class=\"row\" id=\"r11\"></div>",
+        "<div class=\"row\" id=\"r12\"></div>",
+        "<div class=\"row\" id=\"r13\"></div>",
+        "<div class=\"row\" id=\"r14\"></div>",
+        "<div class=\"row\" id=\"r15\"></div>",
+        "<div class=\"row\" id=\"r16\"></div>",
+        "<div class=\"row\" id=\"r17\"></div>",
+        "<div class=\"row\" id=\"r18\"></div>",
+        "<div class=\"row\" id=\"r19\"></div>",
+        "<div class=\"row\" id=\"r20\"></div>",
+        "<div class=\"row\" id=\"r21\"></div>",
+        "<div class=\"row\" id=\"r22\"></div>",
+        "<div class=\"row\" id=\"r23\"></div>",
+        "<div class=\"row\" id=\"r24\"></div>",
+        "<div class=\"row\" id=\"r25\"></div>",
+        "<div class=\"row\" id=\"r26\"></div>",
+        "<div class=\"row\" id=\"r27\"></div>",
+        "<div class=\"row\" id=\"r28\"></div>",
+        "<div class=\"row\" id=\"r29\"></div>",
+        "<div class=\"row\" id=\"r30\"></div>",
+        "<div class=\"row\" id=\"r31\"></div>",
+        "<div class=\"row\" id=\"r32\"></div>",
+        "<div class=\"row\" id=\"r33\"></div>",
+        "<div class=\"row\" id=\"r34\"></div>",
+        "<div class=\"row\" id=\"r35\"></div>",
+        "<div class=\"row\" id=\"r36\"></div>",
+        "<div class=\"row\" id=\"r37\"></div>",
+        "<div class=\"row\" id=\"r38\"></div>",
+        "<div class=\"row\" id=\"r39\"></div>",
+        "<div class=\"row\" id=\"r40\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 300px; height: 250px; overflow: auto; padding: 0px; background: green; display: flex; flex-direction: column; }",
+        ".row { height: 30px; flex-shrink: 0; background: blue; margin-bottom: 4px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "padding",
+      "value": "16px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

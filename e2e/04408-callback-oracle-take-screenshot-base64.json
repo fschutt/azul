@@ -1,0 +1,76 @@
+{
+  "_source_hash": "cf3c3398722d11da",
+  "_source": "[callback/oracle] call CallbackInfo::take_screenshot_base64 from an assertion callback and assert it renders a full repaint that is pixel-identical to the incremental buffer for the same frame",
+  "name": "take_screenshot_base64_matches_incremental_buffer_flex_row_cf3c3398",
+  "description": "Call CallbackInfo::take_screenshot_base64 after an incremental change and assert it returns a PNG data URI, and that a full repaint is pixel-identical to the incremental buffer for the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"row\">",
+        "    <div class=\"box\" id=\"a\"></div>",
+        "    <div class=\"box\" id=\"b\"></div>",
+        "    <div class=\"box\" id=\"c\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#row { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#b",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "take_screenshot_base64"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "contains": "data:image/png;base64,"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}
