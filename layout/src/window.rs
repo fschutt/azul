@@ -19929,7 +19929,7 @@ impl LayoutWindow {
         true
     }
 
-    /// Toggle `format` for the editing session in `target`'s host
+    /// Toggle `format` for the editing session whose caret `target` holds
     /// (`DefaultAction::ToggleTextFormat`, Ctrl/Cmd+B / I / U, or an app's
     /// B button through `CallbackInfo::toggle_text_format`). Returns whether
     /// anything changed.
@@ -19967,12 +19967,12 @@ impl LayoutWindow {
     }
 
     /// The formats the text typed next at the editing session's caret in
-    /// `target`'s host takes, OVER the block element's own style: the run
+    /// `target` takes, OVER the block element's own style: the run
     /// under the caret's, with the session's typing style (a format toggled
     /// at the caret, [`Self::toggle_text_format`]) on top. The caret's
     /// PENDING format - what a toolbar shows as pressed (Ctrl+B at a caret
     /// in plain text: bold; inside bold text: not bold). `None` without a
-    /// session of one caret (or a collapsed range) in the host, and over a
+    /// session of one caret (or a collapsed range) in `target`, and over a
     /// document selection.
     #[must_use]
     pub fn typing_formats(&self, target: DomNodeId) -> Option<azul_core::events::TextFormatSet> {
@@ -19986,13 +19986,16 @@ impl LayoutWindow {
         ))
     }
 
-    /// The editing session's caret in `target`'s host and the style the text
-    /// typed there goes into - the caret's run's, or, in a block with no
-    /// text yet, the one its first keystroke is seeded with - with the block
-    /// and its element: `(block, caret, style, element)`. `None` without a
-    /// session of one local caret (or a collapsed range) in the host, and
-    /// over a document selection. Shared by the format toggle and the
-    /// pending-format read, so the two agree on the run.
+    /// The editing session's caret in `target` and the style the text typed
+    /// there goes into - the caret's run's, or, in a block with no text yet,
+    /// the one its first keystroke is seeded with - with the block and its
+    /// element: `(block, caret, style, element)`. `target` is any node that
+    /// holds the caret: the editing host, the block, or a node of the block
+    /// around the text the caret is in (the span, the text itself - what a
+    /// hit test or a click names). `None` without a session of one local
+    /// caret (or a collapsed range) in `target`, and over a document
+    /// selection. Shared by the format toggle and the pending-format read, so
+    /// the two agree on the run.
     fn caret_run_style(
         &self,
         target: DomNodeId,
@@ -20003,10 +20006,7 @@ impl LayoutWindow {
         let target_node = target.node.into_crate_internal()?;
         let mc = self.text_edit_manager.multi_cursor.as_ref()?;
         let block = mc.block;
-        if mc.local_len() != 1
-            || block.dom() != target.dom
-            || !self.node_is_self_or_descendant(target.dom, block.first_node(), target_node)
-        {
+        if mc.local_len() != 1 || block.dom() != target.dom {
             return None;
         }
         let selection = mc.get_primary().map(|p| p.selection)?;
@@ -20016,6 +20016,18 @@ impl LayoutWindow {
             Selection::Cursor(c) => c,
             Selection::Range(r) => crate::text3::edit::collapsed_range_caret(&items, &r)?,
         };
+        // The caret is in `target` when `target` holds the block (the host and
+        // its ancestors, the block itself) or the text the caret is in. Only
+        // the first was asked: a node inside the block named the caret's own
+        // text and was told there was no caret.
+        let holds_caret =
+            self.node_is_self_or_descendant(target.dom, block.first_node(), target_node)
+                || self
+                    .caret_text_node(block, caret)
+                    .is_some_and(|text| self.node_is_self_or_descendant(target.dom, text, target_node));
+        if !holds_caret {
+            return None;
+        }
         let at = crate::block_content::BlockContent::past_generated(caret, generated);
         let style = if let Some(InlineContent::Text(run)) = items.get(at.cluster_id.source_run as usize) { run.style.clone() } else {
             let style_node = self.seed_style_node(block.dom(), element).unwrap_or(element);
