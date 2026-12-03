@@ -1883,6 +1883,18 @@ impl CallbackInfo {
         }
     }
 
+    /// Whether this callback has queued ANY change that nothing has applied yet.
+    ///
+    /// A scenario step is a callback of its own, and a shell applies the changes of one callback before the next event's callback runs: so
+    /// what a step queued must reach the window before the next step reads it. The runner yielded only for the relayout kinds
+    /// ([`Self::has_pending_relayout_change`]) and the next step read the state from before a `delete_node`, a `focus_node`, a `set_node_text`
+    /// (`text_input` found no focused node, `get_node_attribute` still answered for a deleted node). Not API: the runner's own bookkeeping.
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub(crate) fn has_pending_changes(&self) -> bool {
+        unsafe { (*self.changes).lock().is_ok_and(|changes| !changes.is_empty()) }
+    }
+
     // Modern Api (using CallbackChange transactions)
 
     /// Queues startup of an embedded HTTP server bound to localhost on `port`.

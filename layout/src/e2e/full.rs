@@ -16505,7 +16505,7 @@ fn resume_e2e_continuation_inner(
                             cont.step_idx = step_index + 1;
                             // What the command changed reaches the window
                             // before the next step reads it.
-                            if callback_info.has_pending_relayout_change() || step_needs_update {
+                            if callback_info.has_pending_changes() || step_needs_update {
                                 cont.app_data = app_data;
                                 if cont.current_test_failed && !continue_on_failure {
                                     // Let the runner finish the test on its
@@ -16541,7 +16541,7 @@ fn resume_e2e_continuation_inner(
                         // `tick_ms`, `wait_frame` — ran every following step
                         // against the state from before it, which is exactly the
                         // trap `has_pending_relayout_change` exists to avoid.
-                        if frame_barrier || callback_info.has_pending_relayout_change() {
+                        if frame_barrier || callback_info.has_pending_changes() {
                             // Yield: save progress and return
                             cont.current_step_results.push(E2eStepResult {
                                 step_index,
