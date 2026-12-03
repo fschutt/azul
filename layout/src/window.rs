@@ -9728,11 +9728,16 @@ impl LayoutWindow {
     /// [`Self::safe_area_moved_since_layout`].
     #[must_use]
     pub fn root_insets(&self, window_state: &FullWindowState) -> [f32; 4] {
-        if window_state.flags.extend_into_safe_area {
+        let mut insets = if window_state.flags.extend_into_safe_area {
             [0.0; 4]
         } else {
             Self::safe_area_px(&self.effective_safe_area_insets(window_state))
+        };
+        if window_state.flags.resize_by_keyboard {
+            // The keyboard covers the window from its bottom edge, the bar there with it: it replaces the bottom inset, it does not add to it.
+            insets[1] = insets[1].max(Self::keyboard_px(&self.safe_area_insets));
         }
+        insets
     }
 
     /// The safe-area insets a window in `window_state` stands on: those of the simulated device
