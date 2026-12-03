@@ -214,6 +214,11 @@ pub(crate) extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Up
     }
     // the links the system asks the app to open (one that started the app is delivered now)
     info.set_open_handler(data.clone(), crate::share::on_open);
+    // What this machine does with H.264, found now that the window is up: the codecs open from here,
+    // not from the library's constructor (`start_rooms`), where Android refuses them.
+    if let Some(mut s) = data.downcast_mut::<MeetState>() {
+        probe_now(&mut s);
+    }
     let get_time = info.get_system_time_fn();
     info.add_timer(
         TimerId::unique(),

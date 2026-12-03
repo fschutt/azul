@@ -1010,10 +1010,7 @@ impl MeetState {
             playout: None,
             play_audio: true,
             clock: std::time::Instant::now(),
-            video: VideoSupport {
-                encoder: Err(String::from("not probed")),
-                decodes_h264: false,
-            },
+            video: VideoSupport::not_probed(),
             video_out: BTreeMap::new(),
             pattern_video: false,
             camera_denied: false,
@@ -2960,7 +2957,9 @@ fn start_rooms(worker: String, from: &str) {
     // The rooms this device is in (their chats come back once its identity is loaded).
     me.index = files_root().map(store::load_index).unwrap_or_default();
     configure_audio(&mut me);
-    configure_video(&mut me, &probe_video());
+    // The H.264 probe opens codecs: it runs from the window's create callback (`startup`), not here,
+    // where Android runs the library's constructor (no context yet, the linker's lock held).
+    configure_video(&mut me, &VideoSupport::not_probed());
     configure_network(&mut me);
     apply_launch_args(&mut me);
     // No device opens here: the camera and the microphone open when the user turns one on or starts or
