@@ -1,0 +1,392 @@
+[
+  {
+    "name": "azsheets_chart_pane_desktop",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "description": "AzSheets on a desktop: the sidebar folded to the rail first (the quick access is the rail's), a range selected, the chart quick action of the rail opens the pane with the type options and the live preview (Insert disabled with its reason).",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-toggle"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "click",
+        "selector": "#__azsheets_grid"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "key_down",
+        "key": "Home",
+        "modifiers": {
+          "ctrl": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Home"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "key_down",
+        "key": "Down",
+        "modifiers": {
+          "shift": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Down"
+      },
+      {
+        "op": "key_down",
+        "key": "Down",
+        "modifiers": {
+          "shift": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Down"
+      },
+      {
+        "op": "key_down",
+        "key": "Down",
+        "modifiers": {
+          "shift": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Down"
+      },
+      {
+        "op": "key_down",
+        "key": "Down",
+        "modifiers": {
+          "shift": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Down"
+      },
+      {
+        "op": "key_down",
+        "key": "Down",
+        "modifiers": {
+          "shift": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Down"
+      },
+      {
+        "op": "key_down",
+        "key": "Right",
+        "modifiers": {
+          "shift": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Right"
+      },
+      {
+        "op": "key_down",
+        "key": "Right",
+        "modifiers": {
+          "shift": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Right"
+      },
+      {
+        "op": "key_down",
+        "key": "Right",
+        "modifiers": {
+          "shift": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Right"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-quick-button:last-child"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  },
+  {
+    "name": "azsheets_chart_pane_phone",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "description": "AzSheets on a Pixel 8: the same, the pane is the bottom pane.",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "click",
+        "selector": "#__azsheets_grid"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "key_down",
+        "key": "Home",
+        "modifiers": {
+          "ctrl": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Home"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "key_down",
+        "key": "Down",
+        "modifiers": {
+          "shift": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Down"
+      },
+      {
+        "op": "key_down",
+        "key": "Down",
+        "modifiers": {
+          "shift": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Down"
+      },
+      {
+        "op": "key_down",
+        "key": "Down",
+        "modifiers": {
+          "shift": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Down"
+      },
+      {
+        "op": "key_down",
+        "key": "Down",
+        "modifiers": {
+          "shift": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Down"
+      },
+      {
+        "op": "key_down",
+        "key": "Down",
+        "modifiers": {
+          "shift": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Down"
+      },
+      {
+        "op": "key_down",
+        "key": "Right",
+        "modifiers": {
+          "shift": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Right"
+      },
+      {
+        "op": "key_down",
+        "key": "Right",
+        "modifiers": {
+          "shift": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Right"
+      },
+      {
+        "op": "key_down",
+        "key": "Right",
+        "modifiers": {
+          "shift": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Right"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-quick-button:last-child"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

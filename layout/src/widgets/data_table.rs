@@ -2689,6 +2689,10 @@ pub(crate) struct DataTableResolved {
     pub geo: Geometry,
     /// `rows[i]` for `geo.rows[i]`.
     pub rows: Vec<ResolvedRow>,
+    /// The table node's shared data ([`TableShared`]), which the handlers of a ROW read: the rows are the DOM of the table's
+    /// `VirtualView`, so the table node is no parent of a row, and a row that drags out carries the table's state itself. `None` for
+    /// rows built outside a `VirtualView` (the handlers of the table node need none).
+    pub shared: Option<RefAny>,
 }
 
 /// The table as it is laid out now, and where its rows and columns sit: a table of at most
@@ -2727,7 +2731,12 @@ pub(crate) fn resolve(table: DataTable) -> DataTableResolved {
             ResolvedRow { row, cells }
         })
         .collect();
-    DataTableResolved { table, geo, rows }
+    DataTableResolved {
+        table,
+        geo,
+        rows,
+        shared: None,
+    }
 }
 
 impl DataTable {
@@ -2842,7 +2851,9 @@ extern "C" fn render_rows(mut data: RefAny, info: VirtualViewCallbackInfo) -> Vi
     let used = azul_core::geom::LogicalSize::new(table.viewport_width, table.viewport_height);
     let rect = LogicalRect::new(LogicalPosition::zero(), used);
     // The data callback runs with no borrow of the shared data held.
-    let resolved = resolve(table);
+    let mut resolved = resolve(table);
+    // A row that drags out reads the table's state from its own payload: the table node is no parent of a row.
+    resolved.shared = Some(data.clone());
     let (geo, view) = (resolved.geo.clone(), resolved.table.view.clone());
     let (width, height) = (resolved.table.viewport_width, resolved.table.viewport_height);
     let dom = {
@@ -2942,7 +2953,12 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
     let part = |base: &[CssPropertyWithConditions], skin: &[CssPropertyWithConditions]| {
         super::themes::decl::on_base(base, skin)
     };
-    let DataTableResolved { table, geo, rows } = resolved;
+    let DataTableResolved {
+        table,
+        geo,
+        rows,
+        shared,
+    } = resolved;
     let rows_draggable = table.rows_draggable;
     let view = &table.view;
     let columns = table.columns.as_slice();
@@ -3151,13 +3167,17 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
             row_cells,
         );
         if rows_draggable && row.is_some() {
-            row_dom = row_dom
-                .with_attribute(azul_core::dom::AttributeType::Draggable(true))
-                .with_callback(
+            row_dom = row_dom.with_attribute(azul_core::dom::AttributeType::Draggable(true));
+            if let Some(shared) = &shared {
+                row_dom = row_dom.with_callback(
                     EventFilter::Hover(HoverEventFilter::DragStart),
-                    RefAny::new(RowDrag { position: band.index }),
+                    RefAny::new(RowDrag {
+                        position: band.index,
+                        shared: shared.clone(),
+                    }),
                     on_row_drag_start as usize,
                 );
+            }
         }
         children.push(row_dom);
     }
@@ -4313,21 +4333,21 @@ extern "C" fn on_table_long_press(data: RefAny, info: CallbackInfo) -> Update {
     on_table_right_up(data, info)
 }
 
-/// A row's drag payload: where it is shown.
+/// A row's drag payload: where it is shown, and the table's shared data ([`TableShared`]) - the rows are the DOM of the table's
+/// `VirtualView`, so the table node is no parent of a row to read it from.
 struct RowDrag {
     position: u32,
+    shared: RefAny,
 }
 
 /// A drag out of a row: the selected rows go on the drag
 /// ([`DATA_TABLE_DRAG_MIME`]) and the app hears `DragStart` to add its own
-/// payload. The table's state is the table node's dataset (the row's
-/// parent).
+/// payload. The table's state is the shared data the row carries.
 extern "C" fn on_row_drag_start(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some(position) = data.downcast_ref::<RowDrag>().map(|d| d.position) else {
-        return Update::DoNothing;
-    };
-    let row_node = info.get_hit_node();
-    let Some(mut shared) = info.get_parent(row_node).and_then(|table| info.get_dataset(table)) else {
+    let Some((position, mut shared)) = data
+        .downcast_ref::<RowDrag>()
+        .map(|d| (d.position, d.shared.clone()))
+    else {
         return Update::DoNothing;
     };
     let Some((t, _)) = shared_of(&mut shared) else {

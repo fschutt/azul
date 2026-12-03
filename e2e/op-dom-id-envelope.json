@@ -18,20 +18,51 @@
         ".probe { color: black; }"
       ]
     },
-    { "op": "wait_frame" },
-
-    { "op": "list_doms" },
-
-    { "op": "assert_exists", "selector": ".probe" },
-    { "op": "assert_exists", "selector": ".probe", "dom_id": 0 },
-    { "op": "assert_node_count", "selector": ".probe", "expected": 1, "dom_id": 0 },
-
-    { "op": "assert_not_exists", "selector": ".probe", "dom_id": 7 },
-    { "op": "assert_node_count", "selector": ".probe", "expected": 0, "dom_id": 7 },
-
-    { "op": "assert_text", "selector": ".probe", "expected": "dom id probe", "dom_id": 0 },
-
-    { "op": "click", "selector": ".probe", "dom_id": 0 },
-    { "op": "wait_frame" }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "list_doms"
+    },
+    {
+      "op": "assert_exists",
+      "selector": ".probe"
+    },
+    {
+      "op": "assert_exists",
+      "selector": ".probe",
+      "dom_id": 0
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".probe",
+      "expected": 1,
+      "dom_id": 0
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": ".probe",
+      "dom_id": 7
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".probe",
+      "expected": 0,
+      "dom_id": 7
+    },
+    {
+      "op": "assert_text",
+      "selector": ".probe",
+      "expected": "dom id probe",
+      "dom_id": 0
+    },
+    {
+      "op": "click",
+      "selector": ".probe",
+      "dom_id": 0
+    },
+    {
+      "op": "wait_frame"
+    }
   ]
 }

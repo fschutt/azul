@@ -1356,7 +1356,9 @@ fn rows_dragged_out_carry_the_selected_rows_and_tell_the_app() {
     let up = drag_end(&t.clone().with_view(e.view)).expect("the release");
     assert_eq!(up.view.selection.len(), 1, "a release without a drag: that row alone");
 
-    let styled = StyledDom::create_from_dom(rows_of(t.with_theme(UiTheme::Flat)));
+    // the rows as the table's VirtualView renders them: a row carries the table's state itself (the table node is no parent of a row)
+    let shared = shared_of_table(t.with_theme(UiTheme::Flat));
+    let styled = StyledDom::create_from_dom(render_in(&shared, 600.0, 400.0));
     let rows = nodes_with(&styled, ROW_CLASS_NAME);
     let source = rows
         .iter()

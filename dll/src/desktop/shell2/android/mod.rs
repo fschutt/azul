@@ -868,6 +868,14 @@ pub fn android_main(app: AndroidApp) {
         {
             window.needs_rerender = true;
         }
+        // What another app asked this one to open (the intent that started the app, a share, "Open with"): the worker that
+        // copied the files woke this loop; the app's open handler runs here once it has one.
+        if !matches!(
+            crate::desktop::extra::open_files::pump(&mut window),
+            azul_core::events::ProcessEventResult::DoNothing
+        ) {
+            window.needs_rerender = true;
+        }
 
         // `<webview>`s: what the Java WebViews reported (their callbacks wake
         // this loop) runs the views' callbacks; the ops of the last frames go
@@ -1465,7 +1473,9 @@ fn apply_insets(window: &mut AndroidWindow, px: [i32; 5]) {
     window.bars.forget();
 
     if let Some(lw) = window.common.layout_window.as_mut() {
-        lw.safe_area_insets = insets;
+        // The one writer: it also tells the scroll manager where the keyboard's top edge is, and scrolls the focused field above a keyboard
+        // that comes up (the regeneration below repaints it).
+        lw.set_safe_area_insets(insets, azul_core::task::Instant::now(), false);
         log_info!(
             LogCategory::Window,
             "[Android] insets top={} bottom={} left={} right={} ime={} (physical px)",

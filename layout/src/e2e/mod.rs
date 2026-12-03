@@ -23,6 +23,18 @@
 mod full;
 pub use full::*;
 
+// NaN and infinity as JSON: the strings an op takes for them and a response
+// writes for them, since JSON itself has no way to spell them.
+mod float_words;
+
+// The float words in ops, in responses and in `assert_response`'s `finite`.
+#[cfg(test)]
+mod float_words_tests;
+
+// One op per `CallbackInfo` method, named like the method (generated ops.rs).
+mod callback_api;
+pub use callback_api::{CallbackApiOp, CALLBACK_API_OPS, NOT_AN_OP};
+
 // AzBuilder's document model (drag and drop, undo, convert-to-component,
 // template components, palette thumbnails) behind the `builder_*` ops.
 mod builder;
@@ -34,6 +46,19 @@ mod project;
 // AzBuilder's quick exports ("Compile CSS to…", "Subtree → code",
 // "Component → code") and what Export > Code writes.
 mod export;
+
+// The caps on what one test may make the harness allocate, write or wait for:
+// a value past one is refused by name, never clamped.
+pub mod limits;
+
+// A window, image, string or wait past its cap is refused; one at the cap is not.
+#[cfg(test)]
+mod limits_tests;
+
+// The input-method ops: a committed composition lands in the focused field,
+// a cancelled one leaves nothing, and hostile offsets reach the engine.
+#[cfg(test)]
+mod ime_ops_tests;
 
 
 // The renderer a host without one does not have, as bookkeeping: the fonts and
@@ -54,6 +79,10 @@ pub use mount_views::{
 // `biometric_prompt`): a scenario drives a protected secret's whole flow on any host.
 mod standin_ops;
 
+// The scripted gamepad backend (`gamepad_connect`, `gamepad_disconnect`, `gamepad_button`,
+// `gamepad_axis`): parks controller snapshots where the platform's backend does.
+mod gamepad_ops;
+
 mod runner;
 pub use runner::{run_e2e_test, run_e2e_test_with_settings};
 
@@ -66,6 +95,11 @@ pub use report::{load_e2e_tests, render_report, E2eVerdict};
 // through the real dispatcher on a headless window.
 #[cfg(test)]
 mod builder_tests;
+
+// The assertion table the test writers read, held to what each evaluator
+// accepts.
+#[cfg(test)]
+mod assertion_table_tests;
 
 // AzBuilder projects: a folder on disk (tree, read / write / rename / delete
 // confined to the root, save / load of the document, components and
@@ -171,6 +205,11 @@ mod key_names_tests;
 // a path of their answer.
 #[cfg(test)]
 mod app_commands_tests;
+
+// The share sheet and the open requests: `share` is checked against the limits and recorded, `assert_shared`
+// reads it back, `simulate_open` queues what the system would ask the app to open.
+#[cfg(test)]
+mod files_ops_tests;
 
 // The system-sound ops: a callback asks for sounds, the window's SoundManager records them, `assert_sound`
 // and `assert_no_sound` read the recording (run through the real dispatcher on a headless window).

@@ -1,0 +1,61 @@
+[
+  {
+    "name": "azul_widgets_a_keyboard_a_scenario_puts_up_does_not_cover_the_field_it_is_typed_in",
+    "description": "The same page on a desktop host, which has no soft keyboard: set_keyboard_inset puts one up as a phone's shell reports it (a height in px from the window's bottom edge). The 'Full name' field is at the lower edge of the window, a click focuses it, the keyboard comes up over it, and the field is scrolled above the keyboard's top edge; the keyboard going away leaves the page where it is.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "pending": "not run on a desktop host yet: the keyboard op and the reveal are tested in layout (keyboard_inset_ops_tests); the marker goes when the desktop e2e matrix has run this page green",
+    "steps": [
+      {
+        "op": "scroll_into_view",
+        "selector": "#form-full-name",
+        "block": "end",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#form-full-name"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "set_keyboard_inset",
+        "height": 336
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_above_keyboard"
+      },
+      {
+        "op": "assert_above_keyboard",
+        "selector": "#form-full-name"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "set_keyboard_inset",
+        "height": 0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#form-full-name"
+      }
+    ]
+  }
+]

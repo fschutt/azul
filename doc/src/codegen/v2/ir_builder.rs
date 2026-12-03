@@ -494,8 +494,8 @@ impl<'a> IRBuilder<'a> {
             // `azul_core::gl::GlContextPtr` / `core::prop_cache::CssPropertyCachePtr` for the
             // pattern (Vec/String use the equivalent `destructor` enum gate instead).
             eprintln!(
-                "\n[azul-doc] WARNING — {} non-Copy FFI type(s) own a heap resource (raw pointer \
-                 / Box) WITHOUT a `run_destructor`/`destructor` gate field and will DOUBLE-FREE \
+                "\n[azul-doc] warning — {} non-Copy FFI type(s) own a heap resource (raw pointer \
+                 / Box) without a `run_destructor`/`destructor` gate field and will double-FREE \
                  when nested in another Az wrapper and dropped by value:\n  - {}\nGate each one \
                  (ManuallyDrop + run_destructor, freeing only while run_destructor; see \
                  GlContextPtr), or mark it Copy if it owns nothing. See the comment in \

@@ -584,6 +584,34 @@ fn a_text_field_in_the_drawer_keeps_its_first_escape_and_the_second_closes_the_d
     assert_eq!(asked_states(&told), vec![SidebarState::Rail], "the second Escape: {}", told_text(&told));
 }
 
+#[test]
+fn the_expanded_sidebars_default_width_grows_with_the_text_size_and_keeps_the_pages_room() {
+    // 15 rem: 240 px at the default size, 312 at 1.3, and at twice the size 480 would be 48 % of a 1000 px window: the cap of 45 % holds
+    let steps = |scale: Option<f64>| {
+        let mut steps = vec![frame()];
+        if let Some(scale) = scale {
+            steps.push(serde_json::json!({ "op": "set_system_accessibility", "text_scale": scale }));
+            steps.push(frame());
+            steps.push(serde_json::json!({ "op": "wait_settled", "timeout_ms": 3000 }));
+        }
+        steps.push(serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-sidebar-expanded" }));
+        steps
+    };
+    let width_at = |name: &str, scale: Option<f64>| {
+        let steps = steps(scale);
+        let last = steps.len() - 1;
+        let (result, told) = run(name, (FormFactor::Desktop, SidebarState::Expanded), DESKTOP_WINDOW, &steps);
+        assert_passes(&result, &told);
+        laid_out_rect(&result, last).2
+    };
+    let normal = width_at("sidebar_width_1_0", None);
+    let larger = width_at("sidebar_width_1_3", Some(1.3));
+    let twice = width_at("sidebar_width_2_0", Some(2.0));
+    assert!((normal - 240.0).abs() < 1.0, "the default size: {normal}");
+    assert!((larger - 312.0).abs() < 2.0, "1.3 times the size: {larger}");
+    assert!((twice - 450.0).abs() < 1.0, "twice the size, held at 45 % of the window: {twice}");
+}
+
 /// `(scroll_y, max_scroll_y)` of the scroll container `node_id` in the response of the `get_scroll_states` step `step`.
 fn scroll_state_of(result: &E2eTestResult, step: usize, node_id: u64) -> (f64, f64) {
     let response = result.steps.get(step).and_then(|s| s.response.as_ref()).expect("the step has a response");

@@ -947,6 +947,12 @@ pub enum CallbackChange {
     /// This is automatically triggered after text input or cursor movement
     ScrollActiveCursorIntoView,
 
+    /// Report the on-screen keyboard's height (logical px, 0 for none): the debug op `set_keyboard_inset`.
+    ///
+    /// The window stores it as its keyboard inset and reveals the focused node above it, as for a phone's
+    /// shell (`LayoutWindow::set_keyboard_inset`).
+    SetKeyboardInset { height: f32 },
+
     // Create Text Input Event (for Debug API / Programmatic Text Input)
     /// Create a synthetic text input event
     ///
@@ -960,6 +966,26 @@ pub enum CallbackChange {
         /// The text to insert
         text: AzString,
     },
+
+    // Input-method composition (for Debug API / E2E scenarios). The three
+    // steps an IME client reports, applied through the same `LayoutWindow`
+    // calls the platform shells make, so a scenario composes the way a user
+    // with a Japanese or Chinese keyboard does.
+    /// Show `text` as the uncommitted composition (preedit) at the caret. The
+    /// first one opens the composition, later ones replace it; empty text
+    /// cancels. `cursor_begin` / `cursor_end` are byte offsets inside `text`.
+    ImePreedit {
+        text: AzString,
+        cursor_begin: i32,
+        cursor_end: i32,
+    },
+    /// End the composition by committing `text`: the preedit goes away and
+    /// `text` is inserted as typed text is.
+    ImeCommit {
+        text: AzString,
+    },
+    /// End the composition without inserting anything.
+    ImeCancel,
 
     // Wheel Input (for Debug API / E2E scenarios)
     /// Feed a raw wheel / axis delta at the current cursor position through
@@ -2174,7 +2200,8 @@ impl CallbackInfo {
         self.push_change(CallbackChange::SetLocale { locale });
     }
 
-    /// Looks up and formats Fluent message `message_id` with `args` in the window's active locale (returns `message_id` if missing).
+    /// Looks up and formats Fluent message `message_id` with `args` in the window's active locale: the app's message, else the engine's own
+    /// word for the id (the words of its widgets, `azul-<widget>-<what>`: English or German), else `message_id` itself.
     ///
     /// # Arguments
     ///
@@ -2193,10 +2220,19 @@ impl CallbackInfo {
         #[cfg(feature = "fluent")]
         {
             let window = self.get_layout_window();
+            let locale = window.active_language().id;
             if let Some(localizer) = window.fluent_localizer.as_ref() {
-                let locale = window.active_language().id;
                 let args = crate::fluent::extract_fluent_args(Some(&args));
-                return localizer.translate(locale, message_id, args);
+                return crate::fluent::translate_or_engine_word(
+                    localizer,
+                    locale.as_str(),
+                    message_id.as_str(),
+                    args,
+                );
+            }
+            // An app with no resources: the engine's word for the id, else the id.
+            if let Some(word) = crate::engine_words::engine_word(message_id.as_str(), locale.as_str()) {
+                return AzString::from(word);
             }
         }
         #[cfg(not(feature = "fluent"))]
@@ -3929,6 +3965,14 @@ impl CallbackInfo {
     /// Scrolls the focused text element's caret into the visible area of its scrollable ancestors.
     pub fn scroll_active_cursor_into_view(&mut self) {
         self.push_change(CallbackChange::ScrollActiveCursorIntoView);
+    }
+
+    /// Report the on-screen keyboard's height (logical px, 0 for none), applied after the callback returns.
+    ///
+    /// Not part of the API: only the e2e dispatcher puts a keyboard up on a window that has none.
+    #[cfg(feature = "e2e-server")]
+    pub(crate) fn report_keyboard_inset(&mut self, height: f32) {
+        self.push_change(CallbackChange::SetKeyboardInset { height });
     }
 
     /// Displays `menu` as a native or DOM popup menu using the position configured on `menu`.
@@ -6810,6 +6854,34 @@ impl CallbackInfo {
         }
     }
 
+    /// Hands files, a text or a link to another app through the system's share sheet.
+    ///
+    /// Android shows the chooser, iOS the activity view; with `request.open_with` the one file goes only to apps that can open it.
+    /// Call it from the callback of the person's tap. The answer is `Shown` when the sheet is up, `Unsupported` with the reason
+    /// where the platform has none, `Failed` when it could not be shown and `Refused` when the request is not valid (no item, too
+    /// many, a name or size over the limit). What the person then does in the sheet is not reported.
+    ///
+    /// Files are copied for the receiver under the names the request gives them; the copies are removed after a day.
+    pub fn share(&mut self, request: azul_core::share::ShareRequest) -> azul_core::share::ShareStatus {
+        self.get_layout_window().app_services.share.share(&request)
+    }
+
+    /// Returns a handle on the app's `Documents`: the files and folders the person owns, by locator.
+    ///
+    /// A locator is a path on a desktop, an Android `content://` URI or an iOS bookmarked folder. Failures say what to do next
+    /// (`Denied`: ask for the folder again, `NotFound`: forget it, `TimedOut`: retry). The handle is `Clone + Send + Sync`; every
+    /// call blocks until the platform answers, so take it here and call from a worker thread.
+    #[must_use]
+    pub fn documents(&self) -> crate::documents::Documents {
+        self.get_layout_window().app_services.documents.handle()
+    }
+
+    /// Returns whether this app can show a share sheet now; ask before a Share button is shown.
+    #[must_use]
+    pub fn can_share(&self) -> bool {
+        self.get_layout_window().app_services.share.can_share()
+    }
+
     /// Requests OS permission to post notifications; results arrive via `PermissionChanged` and `get_permission_status(Capability::Notifications)`.
     pub fn request_notification_permission(&mut self) {
         self.get_layout_window()
@@ -6895,6 +6967,32 @@ impl CallbackInfo {
                 refany: data,
                 callback: callback.into(),
             });
+    }
+
+    /// Installs the app's open handler, replacing any earlier one.
+    ///
+    /// `callback` runs with `data` whenever the system asks the app to open something: a file another app shared to it or opened
+    /// with it, a link of a scheme the app declared, or a shared text. Read what with `get_open_request`. A request that
+    /// arrives before the handler is installed (the one that started the app) is kept, at most 16, and delivered when the handler
+    /// is set. An app without a handler never hears of the requests; the types it opens are declared in `[[app.documents]]` of
+    /// `scripts/demo_apps.toml`.
+    pub fn set_open_handler<I: Into<CoreCallback>>(&self, data: RefAny, callback: I) {
+        self.get_layout_window()
+            .app_services
+            .open
+            .set_handler(azul_core::menu::CoreMenuCallback {
+                refany: data,
+                callback: callback.into(),
+            });
+    }
+
+    /// Returns what the system asks the app to open, inside the open handler; `None` in any other callback.
+    ///
+    /// The items are files (a working copy in the app's folder with the name, type and size the sender gave), links or texts;
+    /// `action` says what the sender wants done: `View`, `Edit` or `Send`.
+    #[must_use]
+    pub fn get_open_request(&self) -> Option<azul_core::open_files::OpenRequest> {
+        self.get_layout_window().app_services.open.current()
     }
 
     /// Returns the most recently observed `PermissionState` for `capability` (subscribed via probe nodes in the DOM).
@@ -9983,6 +10081,58 @@ mod autotest_generated {
             info.translate("greeting".into(), args())
         });
         assert_eq!(id.as_str(), "greeting");
+    }
+
+    /// `translate` says the engine's own word for an id that no message of the app defines (the words of its widgets: a
+    /// tooltip a callback shows), in the window's locale: German or English, with the app's resources and without any; an
+    /// id the app defines wins; an id nobody has a word for is answered by itself.
+    #[cfg(feature = "fluent")]
+    #[test]
+    fn translate_says_the_engines_word_for_an_id_no_message_defines() {
+        use azul_core::{
+            dom::FluentArgKVVec,
+            resources::AppConfig,
+            window::{AzStringPair, StringPairVec},
+        };
+        let none = || FluentArgKVVec::from_vec(vec![]);
+        let say = |lw: LayoutWindow, id: &str| {
+            with_info_on(lw, node0(), |info| info.translate(id.into(), none()))
+                .as_str()
+                .to_string()
+        };
+
+        // an app with no resources at all
+        let bare = |locale: &str| {
+            let mut lw =
+                LayoutWindow::new(FcFontCache::default()).expect("LayoutWindow::new failed");
+            let _ = lw.set_locale(locale);
+            lw
+        };
+        assert_eq!(say(bare("de-DE"), "azul-csd-close"), "Schlie\u{00DF}en");
+        assert_eq!(say(bare("en-US"), "azul-csd-close"), "Close");
+        assert_eq!(say(bare("de-DE"), "kit-nothing-says-this"), "kit-nothing-says-this");
+
+        // an app whose resources define another id, and one that defines this id
+        let with = |resources: &[(&str, &str)], locale: &str| {
+            let mut config = AppConfig::default();
+            config.fluent_locales = StringPairVec::from_vec(
+                resources
+                    .iter()
+                    .map(|(tag, source)| AzStringPair::create((*tag).into(), (*source).into()))
+                    .collect(),
+            );
+            let mut lw =
+                LayoutWindow::new(FcFontCache::default()).expect("LayoutWindow::new failed");
+            lw.set_app_localization(&config);
+            let _ = lw.set_locale(locale);
+            lw
+        };
+        let elsewhere = [("en", "greeting = Hello\n"), ("de", "greeting = Hallo\n")];
+        assert_eq!(say(with(&elsewhere, "de-DE"), "azul-csd-close"), "Schlie\u{00DF}en");
+        let own = [("en", "azul-csd-close = Shut\n"), ("de", "azul-csd-close = Zumachen\n")];
+        assert_eq!(say(with(&own, "de-DE"), "azul-csd-close"), "Zumachen");
+        assert_eq!(say(with(&own, "en-US"), "azul-csd-close"), "Shut");
+        assert_eq!(say(with(&own, "de-DE"), "azul-csd-minimize"), "Minimieren");
     }
 
     /// `DomNodeId` whose node component is `None` (the "no concrete node" case).

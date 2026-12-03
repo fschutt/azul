@@ -282,6 +282,11 @@ pub const MAX_QUICK_ACTIONS: usize = 12;
 pub const HANDLE_WIDTH: f32 = 16.0;
 /// The expanded sidebar's width on a desktop when the app asks for none.
 pub const EXPANDED_WIDTH_DEFAULT: f32 = 240.0;
+/// [`EXPANDED_WIDTH_DEFAULT`] in `rem` (16 px at the default text size): the width the app did not choose grows with the system's
+/// text size, so that the names do not truncate at twice the size.
+pub const EXPANDED_WIDTH_DEFAULT_REM: f32 = EXPANDED_WIDTH_DEFAULT / 16.0;
+/// The most of its frame (percent) a sidebar of the default width takes at a large text size: the page keeps its room.
+pub const EXPANDED_WIDTH_MAX_PERCENT: f32 = 45.0;
 /// The narrowest and the widest an expanded desktop sidebar is made.
 pub const EXPANDED_WIDTH_MIN: f32 = 160.0;
 pub const EXPANDED_WIDTH_MAX: f32 = 420.0;

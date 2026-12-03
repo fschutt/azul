@@ -53,6 +53,16 @@ const KEYFRAMES: &str = "\
 @keyframes azr-fade-out { from { opacity: 1; } to { opacity: 0; } }
 ";
 
+/// A picture that only decorates what is named around it (a page's picture: the live page has the words; a thumbnail: its item has the number; a
+/// cover: its tile has the title): a screen reader passes it by instead of finding an image with nothing said.
+#[must_use]
+pub fn decorative() -> AccessibilityInfo {
+    AccessibilityInfo {
+        role: AccessibilityRole::Nothing,
+        ..AccessibilityInfo::create_default()
+    }
+}
+
 /// One page: the paper, and on it the clip window over the reading column.
 fn page_frame(
     column: Dom,
@@ -93,10 +103,12 @@ fn page_picture(
     let height = geometry.text_height;
     #[allow(clippy::cast_precision_loss)]
     let (top, total) = (k as f32 * height, run.count as f32 * height);
-    let picture = Dom::create_image(run.image.clone()).with_css(format!(
-        "display: block; position: relative; top: -{top}px; width: {width}px; height: {total}px; \
-         flex-shrink: 0;"
-    ));
+    let picture = Dom::create_image(run.image.clone())
+        .with_css(format!(
+            "display: block; position: relative; top: -{top}px; width: {width}px; height: {total}px; \
+             flex-shrink: 0;"
+        ))
+        .with_accessibility_info(decorative());
     let clip = Dom::create_div()
         .with_class(ids::PAGE_CLIP_CLASS)
         .with_css(format!(
@@ -143,11 +155,14 @@ fn turn_zone(app: &RefAny, id: AzString, glyph: &str, cmd: Command) -> Dom {
              color: system:tertiary-text; cursor: pointer;",
             chrome::ARROW_PX
         ))
-        .with_accessibility_name(t(if matches!(cmd, Command::PrevPage) {
-            "azreader-previous-page"
-        } else {
-            "azreader-next-page"
-        }))
+        .with_accessibility_info(AccessibilityInfo::named(
+            label(if matches!(cmd, Command::PrevPage) {
+                "azreader-previous-page"
+            } else {
+                "azreader-next-page"
+            }),
+            AccessibilityRole::PushButton,
+        ))
         .with_child(Dom::create_span_with_text(glyph));
     zone.add_callback(
         EventFilter::Hover(HoverEventFilter::Click),
@@ -187,9 +202,10 @@ fn spread(
         .with_css(format!(
             "display: flex; flex-direction: row; align-items: flex-start; {motion}"
         ));
-    let drawn = st
-        .pictures_key()
-        .is_some_and(|key| key == st.pictures.key);
+    let drawn = chrome::page_as_picture(
+        st.screen_reader,
+        st.pictures_key().is_some_and(|key| key == st.pictures.key),
+    );
     for i in 0..geometry.per_view {
         let page = st.page + i;
         let picture = st.pictures.find(page).filter(|_| drawn);
@@ -283,6 +299,9 @@ pub fn pages(app: &RefAny, st: &AppState) -> Dom {
     if st.phone {
         area.add_child(tap_zones(app));
     }
+    if !st.notice.is_empty() {
+        area.add_child(notice_line(&st.notice));
+    }
     area.add_callback(
         EventFilter::Hover(HoverEventFilter::Scroll),
         app.clone(),
@@ -299,6 +318,19 @@ pub fn pages(app: &RefAny, st: &AppState) -> Dom {
         on_command,
     );
     area
+}
+
+/// What the app last said (a copy saved, a book left out, a copy that could not be made) as a line over the foot of the page, where the folio is (the
+/// library's screen has a line of its own under the shelves). It lies OVER the page, not under it: the area keeps its size, so the pages are not laid
+/// out again for a line that comes and goes. It comes after the tap zones of a phone, which it is over. The next move through the book takes it away.
+fn notice_line(notice: &str) -> Dom {
+    Dom::create_div()
+        .with_id(ids::NOTICE)
+        .with_css(
+            "position: absolute; left: 0px; right: 0px; bottom: 0px; padding: 8px 16px; font-size: 13px; overflow-wrap: anywhere; \
+             background: system:background; border-top: 1px solid system:separator; color: system:secondary-text;",
+        )
+        .with_child(Dom::create_span_with_text(notice))
 }
 
 /// The three zones over a phone's page: the left third turns back, the right third forward, the

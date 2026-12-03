@@ -90,11 +90,16 @@ impl<'a> RenderOptions<'a> {
 /// "Stone" theme is flora's own blue - or a theme's preview).
 pub const DOCUMENT_CONTENT: &str = "__azul-document-content";
 
-/// `dom` marked as the deck's content ([`DOCUMENT_CONTENT`]).
+/// `dom` marked as the deck's content ([`DOCUMENT_CONTENT`]) and left at the size the deck gives it: a slide is a canvas of a fixed size
+/// (its text boxes are laid out on it in px), so the system's text size, which is for the chrome around it, does not grow its text out of
+/// its boxes (`--azul-text-scale-max`: 1 caps the scale of the subtree; the thumbnails and the show draw the same slide).
 #[must_use]
 pub fn content(dom: Dom) -> Dom {
-    dom.with_class(AzString::from_const_str(DOCUMENT_CONTENT))
+    dom.with_class(AzString::from_const_str(DOCUMENT_CONTENT)).with_css(TEXT_SCALE_PIN)
 }
+
+/// The cap of the system's text size on a subtree (1: it does not grow).
+const TEXT_SCALE_PIN: &str = "--azul-text-scale-max: 1;";
 
 /// A linear progress `p` (0..1) with a smooth start and end (smoothstep).
 #[must_use]
@@ -705,7 +710,7 @@ pub fn morph_dom(deck: &Deck, from: &Slide, from_step: usize, to: &Slide, p: f32
             1.0 - e
         )));
     }
-    let shown_to = |j: usize| opts.step.map_or(true, |step| to.visible_at(&to.elements[j], step));
+    let shown_to = |j: usize| opts.step.is_none_or(|step| to.visible_at(&to.elements[j], step));
     let pairs: Vec<(usize, usize)> = morph_pairs(from, to)
         .into_iter()
         .filter(|&(i, j)| from.visible_at(&from.elements[i], from_step) && shown_to(j))

@@ -31,7 +31,10 @@
 //! `AZSHEETS_SHEETS <name>,..`.
 
 pub mod args;
+pub mod books;
+pub mod chart_data;
 pub mod conditional_panel;
+pub mod csv_tsv;
 pub mod engine;
 pub mod fake_engine;
 pub mod format_cells;
@@ -39,6 +42,7 @@ mod format_dialog;
 pub mod functions;
 pub mod ids;
 pub mod ironcalc_engine;
+pub mod limits;
 mod l10n;
 #[cfg(test)]
 mod l10n_tests;
@@ -47,6 +51,11 @@ pub mod ops;
 pub mod refs;
 pub mod sample;
 pub mod storage;
+mod ui_chart;
+mod ui_frame;
+mod ui_pane;
+mod ui_sheet;
+mod ui_sidebar;
 pub mod worker;
 
 use std::{
@@ -69,8 +78,8 @@ use azul::{
     },
     css::{FocusEventFilter, HoverEventFilter},
     dialog::{FileDialog, FileOpenResult},
-    dom::{AccessibilityInfo, AccessibilityRole, AccessibilityState, DomId, TabIndex, VirtualKeyCode},
-    option::{OptionColorU, OptionFileTypeList, OptionString},
+    dom::{AccessibilityInfo, AccessibilityRole, AccessibilityState, DomId, LifecycleEvent, TabIndex, VirtualKeyCode},
+    option::{OptionColorU, OptionFileTypeList, OptionLifecycleEvent, OptionString},
     pdf::Pdf,
     prelude::*,
     shells::{DocumentShell, ShellThemeAccent, ShellThemeScope},
@@ -82,9 +91,9 @@ use azul::{
         CloseGuardEvent, CloseGuardEventKind,
         CellGridCellKind, CellGridCellRef, CellGridCellStyle, CellGridEditMode, CellGridEvent,
         CellGridEventKind, CellGridHorizontalAlign, CellGridRange, CellGridSize,
-        CellGridVerticalAlign, CellGridView, OnTextInputReturn, Ribbon, RibbonAppButton,
+        CellGridVerticalAlign, CellGridView, OnTextInputReturn, Ribbon,
         RibbonGroup, RibbonItem, RibbonTab, SliderState, StatusBar,
-        FindReplaceDialog, StandardDialogEvent, StandardDialogEventKind, StatusBarSegment,
+        FindReplaceDialog, SidebarState, StandardDialogEvent, StandardDialogEventKind, StatusBarSegment,
         StatusBarZoom, TextInput, TextInputState,
         TextInputValid, Titlebar,
     },
@@ -92,6 +101,7 @@ use azul::{
 use azul_appkit::{
     l10n::{label, t, t_args, t_text, Arg, Phrase, Text},
     ribbon::{column, group, icon_button, large, row, small, toggle, RibbonCommand},
+    shell,
     ui as kit, AboutInfo, Shortcut,
 };
 use azul_storage::{local::LocalDrive, Drive};
@@ -128,10 +138,11 @@ pub const ABOUT: AboutInfo = AboutInfo {
 /// The keys AzSheets answers, as the settings page lists them (`Mod` = Cmd
 /// on macOS, Ctrl elsewhere). The window's and the grid's handlers are the
 /// ones that act; this table is what they do.
-pub const SHORTCUTS: [Shortcut; 23] = [
+pub const SHORTCUTS: [Shortcut; 24] = [
     Shortcut::new("azsheets-shortcuts-file", "Mod+S", "azsheets-shortcut-save"),
     Shortcut::new("azsheets-shortcuts-file", "Mod+O", "azsheets-open-workbook"),
     Shortcut::new("azsheets-shortcuts-file", "Mod+N", "azsheets-shortcut-new"),
+    Shortcut::new("azsheets-shortcuts-file", "Mod+W", "azsheets-shortcut-close-workbook"),
     Shortcut::new("azsheets-shortcuts-edit", "Mod+Z", "azsheets-undo"),
     Shortcut::new("azsheets-shortcuts-edit", "Mod+Y / Mod+Shift+Z", "azsheets-redo"),
     Shortcut::new("azsheets-shortcuts-edit", "Mod+C / Mod+X / Mod+V", "azsheets-shortcut-clipboard"),
@@ -337,14 +348,46 @@ pub struct AppState {
     pub cond: conditional_panel::CondDraft,
     /// The window is asking "save changes?" (the close guard).
     pub asking_close: bool,
-    /// The window closes once the save in flight is written.
+    /// The window closes once the saves in flight are written.
     pub close_after_save: bool,
+    /// The workbooks that are open but not on screen (`books.rs`: showing one swaps it with the fields above).
+    pub parked: Vec<books::Book>,
+    /// The ids of every open workbook in the sidebar's order, the one on screen included.
+    pub order: Vec<String>,
+    /// The collaboration icon of the workbook on screen (UI only: the sync kit does not exist).
+    pub collab: bool,
+    /// The last write of the workbook on screen failed.
+    pub save_failed: bool,
+    /// Writes of the workbook on screen on their way.
+    pub saving: usize,
+    /// The workbook on screen is blank: nothing typed in it, in no file. A new workbook replaces it.
+    pub blank: bool,
+    /// The number of the last message that changed the workbook on screen (a save covers the changes sent before it).
+    pub last_change: u64,
+    /// The sidebar: the 18 px rail, or the open drawer.
+    pub sidebar: SidebarState,
+    /// The form (phone or not) the sidebar's state was last decided for (`shell::follow_form_factor`).
+    pub form_seen: Option<bool>,
+    /// The system's text size as the last layout read it (1.0 is the normal size): the grid is a px grid and pins the system's size, so the
+    /// app gives it this as part of its zoom ([`AppState::grid_zoom`]).
+    pub text_scale: f32,
+    /// The last layout was a phone's.
+    pub phone: bool,
+    /// The workbook whose quick-action sheet is open (a long press on its row, on a phone).
+    pub sheet_book: Option<String>,
+    /// Save As renames, `(old id, new id)`, newest last: a reply that was on its way under the old id (`AppState::current_id`).
+    pub renamed: Vec<(String, String)>,
+    /// The size the person dragged the pane to (0: the default).
+    pub pane_size: f32,
+    /// What the person chose in the chart pane.
+    pub chart: ui_chart::ChartDraft,
 }
 
 impl AppState {
     /// A fresh state for the data folder `data_root`, nothing open yet.
     #[must_use]
     pub fn new(data_root: PathBuf) -> Self {
+        let id = storage::new_id();
         Self {
             engine: None,
             seq: 0,
@@ -357,7 +400,7 @@ impl AppState {
             zoom: 100,
             show_headers: true,
             doc: DocInfo {
-                id: storage::new_id(),
+                id: id.clone(),
                 title: model::next_book_title(&[]),
                 dirty: false,
             },
@@ -384,6 +427,21 @@ impl AppState {
             cond: conditional_panel::CondDraft::default(),
             asking_close: false,
             close_after_save: false,
+            parked: Vec::new(),
+            order: vec![id],
+            collab: false,
+            save_failed: false,
+            saving: 0,
+            blank: true,
+            last_change: 0,
+            sidebar: SidebarState::Rail,
+            form_seen: None,
+            text_scale: 1.0,
+            phone: false,
+            sheet_book: None,
+            renamed: Vec::new(),
+            pane_size: 0.0,
+            chart: ui_chart::ChartDraft::default(),
         }
     }
 
@@ -410,12 +468,20 @@ impl AppState {
             .collect()
     }
 
+    /// The zoom the grid is laid out at: the person's own (the status bar's slider) times the system's text size, so that the rows, the
+    /// columns and the glyphs of a grid that pins the system's size grow together for a user with a large text size.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn grid_zoom(&self) -> f32 {
+        self.zoom.max(10) as f32 / 100.0 * self.text_scale.clamp(0.5, 3.0)
+    }
+
     /// Rows and columns the grid shows at once (an estimate from the
     /// window and the default sizes; the overscan covers the rest).
     #[must_use]
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     pub fn window_cells(&self) -> (i32, i32) {
-        let zoom = self.zoom.max(10) as f32 / 100.0;
+        let zoom = self.grid_zoom();
         let rows = ((self.window.1 - CHROME_HEIGHT).max(100.0) / (20.0 * zoom)).ceil();
         let columns = (self.window.0.max(200.0) / (64.0 * zoom)).ceil();
         (rows as i32, columns as i32)
@@ -506,8 +572,19 @@ pub fn a1_area(area: CellArea) -> String {
     format!("{first}:{last}")
 }
 
-/// What the name box names: "B7", "B3:D6", "Sheet2!A1" (`sheets` resolves
-/// the sheet name) - the sheet and the 0-based range.
+/// The selected range as the File band says it: "B3 - D9" ("B7" for one cell).
+#[must_use]
+pub fn range_text(area: CellArea) -> String {
+    let first = a1(CellAddr::new(area.sheet, area.row, area.column));
+    if area.width <= 1 && area.height <= 1 {
+        return first;
+    }
+    let last = a1(CellAddr::new(area.sheet, area.last_row(), area.last_column()));
+    format!("{first} - {last}")
+}
+
+/// What the name box names: "B7", "B3:D6", "B3 - D6", "Sheet2!A1" (`sheets`
+/// resolves the sheet name) - the sheet and the 0-based range.
 #[must_use]
 pub fn parse_reference(text: &str, sheets: &[SheetInfo], current: u32) -> Option<(u32, CellGridRange)> {
     let text = text.trim();
@@ -522,9 +599,12 @@ pub fn parse_reference(text: &str, sheets: &[SheetInfo], current: u32) -> Option
         None => (current, text),
     };
     let cell = |t: &str| CellGrid::parse_cell_label(AzString::from(t)).into_option();
+    // the band says a range as "B3 - D9": the dash (or an en dash) between the corners is the colon
+    let normalised = range.replace(" - ", ":").replace('\u{2013}', ":");
+    let range = normalised.trim();
     let range = match range.split_once(':') {
         Some((a, b)) => {
-            let (a, b) = (cell(a)?, cell(b)?);
+            let (a, b) = (cell(a.trim())?, cell(b.trim())?);
             CellGridRange {
                 first: CellGridCellRef {
                     row: a.row.min(b.row),
@@ -544,9 +624,17 @@ pub fn parse_reference(text: &str, sheets: &[SheetInfo], current: u32) -> Option
     Some((sheet, range))
 }
 
+/// Where a defined name points: `='Budget'!$B$3:$B$9` or `=Budget!$B$3` is the sheet and the 0-based range; `None` for a formula
+/// that is no plain reference (a constant, a calculation).
+#[must_use]
+pub fn name_target(formula: &str, sheets: &[SheetInfo], current: u32) -> Option<(u32, CellGridRange)> {
+    let text = formula.trim().trim_start_matches('=').replace('$', "");
+    parse_reference(&text, sheets, current)
+}
+
 /// An engine colour ("#RRGGBB") as the grid's.
 fn color_of(hex: &Option<String>) -> OptionColorU {
-    hex.as_deref().map_or(OptionColorU::None, |h| ColorU::parse_hex(h))
+    hex.as_deref().map_or(OptionColorU::None, ColorU::parse_hex)
 }
 
 /// An engine style in the grid's terms.
@@ -619,6 +707,8 @@ enum Post {
 struct WaitInit {
     rx: Option<Receiver<Reply>>,
     post: Option<Post>,
+    /// The file id of the workbook the message was for.
+    book: String,
 }
 
 /// A reply on its way to the UI, taken out once; `io` is what the post
@@ -626,6 +716,8 @@ struct WaitInit {
 struct ReplyMsg {
     reply: Option<Reply>,
     io: Option<Result<String, Text>>,
+    /// The file id of the workbook the reply is for.
+    book: String,
 }
 
 /// A name usable as a file name: letters, digits, '-' and '_'; the rest
@@ -679,8 +771,8 @@ fn run_post(post: Post, reply: &Reply) -> Option<Result<String, Text>> {
 extern "C" fn wait_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
     let taken = init
         .downcast_mut::<WaitInit>()
-        .and_then(|mut w| Some((w.rx.take()?, w.post.take().unwrap_or(Post::None))));
-    let Some((rx, post)) = taken else {
+        .and_then(|mut w| Some((w.rx.take()?, w.post.take().unwrap_or(Post::None), w.book.clone())));
+    let Some((rx, post, book)) = taken else {
         return;
     };
     let Ok(reply) = rx.recv() else {
@@ -692,6 +784,7 @@ extern "C" fn wait_thread(mut init: RefAny, mut sender: ThreadSender, _receiver:
         RefAny::new(ReplyMsg {
             reply: Some(reply),
             io,
+            book,
         }),
     )));
 }
@@ -731,6 +824,7 @@ fn send(
             RefAny::new(WaitInit {
                 rx: Some(rx),
                 post: Some(post),
+                book: s.doc.id.clone(),
             }),
             app.clone(),
             wait_thread,
@@ -740,11 +834,33 @@ fn send(
 
 /// `send` for a command with no extras and no post step.
 fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, command: Command) {
+    // what is typed or pasted into a cell is held to the limits, and the status bar says so
+    let (command, cut) = limits::capped(command);
+    if let Some(cut) = cut {
+        s.message = t_args(cut.key(), &[("max", Arg::from(cut.max()))]);
+    }
     let changes = !matches!(command, Command::Fetch | Command::Save | Command::ExportCsv { .. });
     if changes {
-        s.doc.dirty = true;
+        send_changing(info, app, s, command, Pending::Other, Post::None);
+    } else {
+        send(info, app, s, command, Pending::Other, Post::None);
     }
-    send(info, app, s, command, Pending::Other, Post::None);
+}
+
+/// Whether a workbook still has unwritten changes after the save whose message was number `save_seq` was written: the save covers the
+/// changes sent before it, not the ones sent after it (`last_change` is the number of the last message that changed the workbook).
+#[must_use]
+pub const fn dirty_after_save(last_change: u64, save_seq: u64) -> bool {
+    last_change > save_seq
+}
+
+/// `send` for a command that changes the workbook: it has unwritten changes from now, nothing typed in it is blank any more, and a
+/// save sent before this message does not cover it (`AppState::last_change`).
+fn send_changing(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, command: Command, pending: Pending, post: Post) {
+    s.doc.dirty = true;
+    s.blank = false;
+    send(info, app, s, command, pending, post);
+    s.last_change = s.seq;
 }
 
 /// Fetches the window again if the snapshot does not hold it (a scroll, a
@@ -805,6 +921,8 @@ fn apply_reply(
 ) {
     s.in_flight = s.in_flight.saturating_sub(1);
     let pending = s.pending.remove(&reply.seq).unwrap_or(Pending::Other);
+    // a write that came back with no outcome at all (the engine could not make the file) is a failed write too
+    let write_without_outcome = matches!(pending, Pending::Saved) && io.is_none();
     println!(
         "AZSHEETS_REPLY {} {}",
         reply.seq,
@@ -817,27 +935,39 @@ fn apply_reply(
     match io {
         Some(Ok(text)) => match pending {
             Pending::Saved => {
-                s.doc.dirty = false;
+                s.saving = s.saving.saturating_sub(1);
+                s.save_failed = false;
+                // the write covers the changes sent before it, not the ones sent after it
+                s.doc.dirty = dirty_after_save(s.last_change, reply.seq);
                 s.message = t_args("azsheets-saved", &[("title", Arg::from(&s.doc.title))]);
                 println!("AZSHEETS_SAVED {text}");
-                if s.close_after_save {
-                    // "Save" in the close question: written, now the window goes.
+                if s.close_after_save && s.saving_total() == 0 {
+                    // "Save" in the close question: every workbook is written, now the window goes.
                     s.close_after_save = false;
                     info.close_window();
                 }
             }
             Pending::Exported => {
-                s.message = t_args("azsheets-exported-to", &[("path", Arg::from(&text))]);
+                s.message = share_out(info, s, &text);
                 println!("AZSHEETS_EXPORTED {text}");
             }
             _ => {}
         },
         Some(Err(e)) => {
+            if matches!(pending, Pending::Saved) {
+                s.saving = s.saving.saturating_sub(1);
+                s.save_failed = true;
+            }
             // A failed save keeps the window (and the work) open.
             s.close_after_save = false;
             s.message = t_text(&e);
         }
         None => {}
+    }
+    if write_without_outcome {
+        s.saving = s.saving.saturating_sub(1);
+        s.save_failed = true;
+        s.close_after_save = false;
     }
     match &pending {
         Pending::Find => match reply.found {
@@ -905,15 +1035,23 @@ fn apply_reply(
 extern "C" fn on_reply(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
     let taken = msg
         .downcast_mut::<ReplyMsg>()
-        .and_then(|mut m| Some((m.reply.take()?, m.io.take())));
-    let Some((reply, io)) = taken else {
+        .and_then(|mut m| Some((m.reply.take()?, m.io.take(), m.book.clone())));
+    let Some((reply, io, book)) = taken else {
         return Update::DoNothing;
     };
     let handle = app.clone();
     let Some(mut guard) = app.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
-    apply_reply(&mut info, &handle, &mut *guard, reply, io);
+    let s = &mut *guard;
+    let book = s.current_id(&book);
+    if s.is_open(&book) {
+        // a workbook that is not on screen is on screen for the moment its reply is applied
+        s.with_book(&book, |s| apply_reply(&mut info, &handle, s, reply, io));
+    } else if let Some(Err(e)) = io {
+        // the workbook was closed while its message was on the way; a write that went wrong still says so
+        s.message = t_text(&e);
+    }
     Update::RefreshDom
 }
 
@@ -928,6 +1066,8 @@ enum Job {
     /// An `.xlsx` the user picked from anywhere on disk (outside the data
     /// tree: read once, saved into the tree like any workbook).
     Import { path: PathBuf },
+    /// A CSV file the user picked from anywhere on disk: read, its delimiter found, turned into the table the engine pastes.
+    ImportCsv { path: PathBuf },
     /// Bytes to `key` in the data tree (the PDF export).
     Write { drive: Arc<dyn Drive>, key: String, bytes: Vec<u8> },
 }
@@ -938,6 +1078,8 @@ enum JobDone {
     /// (id, bytes, sidecar, imported?)
     Loaded(Result<(String, Vec<u8>, Sidecar, bool), Text>),
     Wrote(Result<String, Text>),
+    /// (id, the table, the title): a CSV file read.
+    LoadedCsv(Result<(String, csv_tsv::Parsed, String), Text>),
 }
 
 struct JobInit {
@@ -972,6 +1114,31 @@ fn run_job(job: Job) -> JobDone {
                             .arg("path", path.display().to_string())
                             .arg("why", e.to_string()),
                     )
+                }),
+        ),
+        Job::ImportCsv { path } => JobDone::LoadedCsv(
+            std::fs::read(&path)
+                .map_err(|e| {
+                    Text::from(
+                        Phrase::new("azsheets-read-failed")
+                            .arg("path", path.display().to_string())
+                            .arg("why", e.to_string()),
+                    )
+                })
+                .and_then(|bytes| {
+                    csv_tsv::to_tsv(&String::from_utf8_lossy(&bytes)).map_err(|why| {
+                        Text::from(
+                            Phrase::new("azsheets-read-failed")
+                                .arg("path", path.display().to_string())
+                                .arg("why", why),
+                        )
+                    })
+                })
+                .map(|parsed| {
+                    let title = path
+                        .file_stem()
+                        .map_or_else(|| String::from("Imported"), |s| s.to_string_lossy().into_owned());
+                    (storage::new_id(), parsed, title)
                 }),
         ),
         Job::Write { drive, key, bytes } => JobDone::Wrote(
@@ -1015,9 +1182,12 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
     let s = &mut *guard;
     match done {
         JobDone::Listed(Ok(list)) => s.workbooks = list,
-        JobDone::Listed(Err(e)) | JobDone::Wrote(Err(e)) | JobDone::Loaded(Err(e)) => s.message = t_text(&e),
+        JobDone::Listed(Err(e)) | JobDone::Wrote(Err(e)) | JobDone::Loaded(Err(e)) | JobDone::LoadedCsv(Err(e)) => {
+            s.message = t_text(&e);
+        }
+        JobDone::LoadedCsv(Ok((id, parsed, title))) => open_csv(&mut info, &handle, s, id, parsed, title),
         JobDone::Wrote(Ok(path)) => {
-            s.message = t_args("azsheets-exported-to", &[("path", Arg::from(&path))]);
+            s.message = share_out(&mut info, s, &path);
             println!("AZSHEETS_EXPORTED {path}");
         }
         JobDone::Loaded(Ok((id, bytes, sidecar, imported))) => {
@@ -1038,6 +1208,19 @@ fn open_bytes(
     sidecar: Sidecar,
     imported: bool,
 ) {
+    if s.is_open(&id) {
+        // the same file twice: the one that is open is shown
+        switch_book(info, app, s, &id);
+        return;
+    }
+    if !s.make_room(&id, spawn_book_engine) {
+        return;
+    }
+    s.blank = false;
+    s.last_change = 0;
+    s.save_failed = false;
+    s.saving = 0;
+    s.collab = false;
     s.doc = DocInfo {
         id: id.clone(),
         title: if sidecar.title.is_empty() {
@@ -1064,6 +1247,44 @@ fn open_bytes(
     );
 }
 
+/// Shows a CSV file as a new workbook: the engine starts an empty one and the table is pasted at A1 (a workbook nobody saved yet).
+fn open_csv(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: String, parsed: csv_tsv::Parsed, title: String) {
+    if !s.make_room(&id, spawn_book_engine) {
+        return;
+    }
+    s.blank = false;
+    s.last_change = 0;
+    s.save_failed = false;
+    s.saving = 0;
+    s.collab = false;
+    s.doc = DocInfo {
+        id,
+        title: title.clone(),
+        dirty: true,
+    };
+    s.sheet = 0;
+    s.view = CellGridView::create();
+    s.zoom = 100;
+    s.screen = Screen::Workbook;
+    s.panel = Panel::None;
+    send(info, app, s, Command::New { name: title }, Pending::Other, Post::None);
+    let cut = (parsed.cut_rows, parsed.cut_columns);
+    let command = Command::Paste {
+        at: CellAddr::new(0, 1, 1),
+        tsv: parsed.tsv,
+    };
+    send_changing(info, app, s, command, Pending::Other, Post::None);
+    if cut != (0, 0) {
+        s.message = t_args(
+            "azsheets-csv-cut",
+            &[
+                ("rows", Arg::from(csv_tsv::MAX_ROWS)),
+                ("columns", Arg::from(csv_tsv::MAX_COLUMNS)),
+            ],
+        );
+    }
+}
+
 /// The sidecar of the workbook on screen.
 fn sidecar_of(s: &AppState) -> Sidecar {
     let at = s.active();
@@ -1087,7 +1308,80 @@ fn save(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
         id: s.doc.id.clone(),
         sidecar: sidecar_of(s),
     };
+    let before = s.in_flight;
     send(info, app, s, Command::Save, Pending::Saved, post);
+    if s.in_flight > before {
+        s.saving += 1;
+    }
+}
+
+/// Writes every open workbook that has changes (the app is leaving the foreground, or the window's close question was answered Save).
+fn save_all(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
+    for id in s.dirty_ids() {
+        s.with_book(&id, |s| save(info, app, s));
+    }
+}
+
+/// The engine of a workbook opened beside the others: its own thread.
+fn spawn_book_engine() -> std::io::Result<Sender<EngineMsg>> {
+    worker::spawn_engine(make_engine)
+}
+
+/// Shows the open workbook `id` (the one on screen is parked in its place).
+fn switch_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str) {
+    s.screen = Screen::Workbook;
+    s.sheet_book = None;
+    if s.show_book(id) {
+        // the window may have changed size while it was parked
+        fetch_if_needed(info, app, s);
+    }
+}
+
+/// Closes workbook `id`: written first when it has changes (the write goes on after the workbook is gone), then the one that slid
+/// into its place is shown. The only open workbook is replaced by a new blank one.
+fn close_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str) {
+    s.sheet_book = None;
+    if !s.is_open(id) {
+        return;
+    }
+    if s.dirty_ids().iter().any(|dirty| dirty == id) {
+        s.with_book(id, |s| save(info, app, s));
+    }
+    if s.open_count() == 1 {
+        if s.blank {
+            // nothing to close: it is the empty workbook already
+            return;
+        }
+        new_workbook(info, app, s, false);
+    }
+    s.drop_book(id);
+    s.screen = Screen::Workbook;
+}
+
+/// The biggest `.xlsx` AzSheets reads to open it: the file is a zip of XML, which unpacks to many times its size.
+const OPEN_CAP_BYTES: u64 = 32 << 20;
+
+/// The ONE function of AzSheets for a file that comes from outside the data tree (the Open dialog's pick, the command line; the file
+/// the system hands to the app, when that API is on master): refused with a sentence above the cap, else read on a worker thread and
+/// saved into the tree like any workbook.
+fn open_external(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, path: PathBuf) {
+    if let Some(sentence) = azul_appkit::share::open_refusal_at(&path, OPEN_CAP_BYTES) {
+        s.message = sentence;
+        return;
+    }
+    s.message = t_args("azsheets-opening-path", &[("path", Arg::from(path.display().to_string()))]);
+    let job = if csv_tsv::is_csv(&path) {
+        Job::ImportCsv { path }
+    } else {
+        Job::Import { path }
+    };
+    spawn_job(info, app, job);
+}
+
+/// The ONE function of AzSheets for a file that goes out: what the person is told once the export is written into the data tree's
+/// exports folder (`path`); the platform's share sheet takes the place of the sentence in `azul_appkit::share::share_out`.
+fn share_out(info: &mut CallbackInfo, s: &AppState, path: &str) -> String {
+    azul_appkit::share::share_out(info, path, &s.doc.title)
 }
 
 // ==== The grid's data and looks ====
@@ -1176,7 +1470,7 @@ fn grid(s: &AppState, app: &RefAny) -> Dom {
     .with_accessibility_name(AzString::from(name))
     .with_view(s.view.clone())
     .with_viewport(s.window.0, (s.window.1 - CHROME_HEIGHT).max(120.0))
-    .with_zoom(s.zoom as f32 / 100.0)
+    .with_zoom(s.grid_zoom())
     .with_default_sizes(column_default, row_default)
     .with_column_widths(size_overrides(&snap.column_widths, column_default))
     .with_row_heights(size_overrides(&snap.row_heights, row_default))
@@ -1191,7 +1485,9 @@ fn grid(s: &AppState, app: &RefAny) -> Dom {
         u32::try_from(snap.extent.0).unwrap_or(0),
         u32::try_from(snap.extent.1).unwrap_or(0),
     )
-    .with_show_grid_lines(snap.grid_lines)
+    // no lines: a dot where the corners of the cells would be (the workbook's gridlines setting turns the dots on or off)
+    .with_show_grid_lines(false)
+    .with_grid_dots(snap.grid_lines)
     .with_show_headers(s.show_headers)
     .with_data_source(source.clone(), cell_data as CellGridDataSourceCallbackType)
     .with_style_source(source, cell_look as CellGridStyleSourceCallbackType)
@@ -1286,6 +1582,14 @@ pub enum Action {
     Save,
     ExportCsv,
     ExportPdf,
+    /// The tick of the File band: enter what is typed in the formula field.
+    CommitEdit,
+    /// The cross of the File band: give up what is typed.
+    CancelEdit,
+    /// The dots of the File band: the File pages (the backstage).
+    FilePages,
+    /// The chart pane's Export as PDF: the chart of the selected range on a page.
+    ExportChartPdf,
 }
 
 /// A ribbon button's click data.
@@ -1317,7 +1621,7 @@ fn tab(name: &str, groups: Vec<RibbonGroup>) -> RibbonTab {
     RibbonTab::create(label(name)).with_groups(groups)
 }
 
-fn ribbon(s: &AppState, app: &RefAny) -> Dom {
+fn ribbon(s: &AppState, app: &RefAny, strip: &shell::Strip) -> Dom {
     let style = s
         .cache
         .cell(s.active().row, s.active().column)
@@ -1563,16 +1867,27 @@ fn ribbon(s: &AppState, app: &RefAny) -> Dom {
             ),
         ],
     );
-    Ribbon::create(vec![home, insert, formulas, data, view])
-        .with_app_button(
-            RibbonAppButton::create(label("azsheets-tab-file"))
-                .with_on_click(app.clone(), on_file as ButtonOnClickCallbackType),
-        )
-        .with_active_tab(s.ribbon_tab)
-        .with_on_tab_click(app.clone(), on_ribbon_tab as RibbonOnTabClickCallbackType)
-        // No title row over the ribbon: its tabs are the title bar.
-        .with_tabs_in_titlebar(kit::tabs_in_titlebar())
-        .dom_desktop()
+    // File (tab 0) is the selected range and the formula in two rows, with the editing buttons; the other tabs are the bands
+    let file = RibbonTab::create(label("azsheets-tab-file"))
+        .with_icon("folder")
+        .with_location(band(s, app, strip.phone));
+    let tabs = vec![
+        file,
+        home.with_icon("home"),
+        insert.with_icon("add_circle"),
+        formulas.with_icon("functions"),
+        data.with_icon("table_chart"),
+        view.with_icon("visibility"),
+    ];
+    let active = s.ribbon_tab.min(tabs.len() - 1);
+    shell::dress_ribbon(
+        Ribbon::create(tabs)
+            .with_active_tab(active)
+            .with_on_tab_click(app.clone(), on_ribbon_tab as RibbonOnTabClickCallbackType),
+        strip,
+    )
+    .dom_desktop()
+    .with_id(ids::RIBBON)
 }
 
 // ==== The formula bar ====
@@ -1611,90 +1926,131 @@ struct SuggestionRef {
     name: &'static str,
 }
 
-fn formula_bar(s: &AppState, app: &RefAny) -> Dom {
+/// The File tab's band (tab 0): the selected range and the formula in two rows on top of each other, with the editing buttons: `fx`
+/// opens the functions pane, the tick enters what is typed, the cross gives it up, the sigma sums, the dots open the File pages.
+fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
     let at = s.active();
-    let name = s.name_box.clone().unwrap_or_else(|| {
-        let r = s.current_area();
-        if r.width > 1 || r.height > 1 {
-            a1_area(r)
-        } else {
-            a1(at)
-        }
-    });
+    let range = s.name_box.clone().unwrap_or_else(|| range_text(s.current_area()));
     let formula = if s.view.edit_mode == CellGridEditMode::None {
         s.cache.input(at.row, at.column)
     } else {
         s.view.edit_text.as_str().to_string()
     };
-    // A fixed-width box around the field: the field's own (inline) style
-    // makes it grow, which beats a sheet on its root - it took half the bar.
-    let name_box = Dom::create_div()
-        .with_css("display: flex; flex-direction: row; width: 110px; flex-grow: 0; flex-shrink: 0; margin-right: 6px;")
-        .with_child(
-            field(app, Field::NameBox, &name, "azsheets-name-box")
-                .with_accessibility_name(label("azsheets-name-box"))
-                .dom()
-                .with_id(ids::NAME_BOX),
-        );
+    let icon = |name: &str, key: &str, action: Action| {
+        Button::create(AzString::from(""))
+            .with_icon(AzString::from(name))
+            .with_on_click(action_ref(app, action), on_action as ButtonOnClickCallbackType)
+            .dom()
+            .with_accessibility_name(label(key))
+            .with_css("flex-grow: 0; flex-shrink: 0; margin-left: 4px;")
+    };
     let fx = Button::create(AzString::from("fx"))
-        .with_on_click(
-            RefAny::new(ActionRef {
-                app: app.clone(),
-                action: Action::InsertFunction,
-            }),
-            on_action as ButtonOnClickCallbackType,
-        )
+        .with_on_click(action_ref(app, Action::InsertFunction), on_action as ButtonOnClickCallbackType)
         .dom()
-        .with_css("flex-grow: 0; margin-right: 6px;");
+        .with_accessibility_name(label("azsheets-insert-function"))
+        .with_css("flex-grow: 0; flex-shrink: 0; margin-left: 4px;");
+    // A fixed-width box around the name box on a desktop: the field's own (inline) style makes it grow, which beats a sheet on its
+    // root. A phone's grows to the room the buttons leave.
+    let name_box_box = if phone {
+        "flex-grow: 1; min-width: 0px;"
+    } else {
+        "width: 180px; flex-grow: 0; flex-shrink: 0;"
+    };
+    // a touch screen's fields and buttons are 48 px tall: two rows must still fit the band, so a phone keeps its padding tight
+    let (padding, gap) = if phone { ("2px 8px", "0px") } else { ("6px 12px", "6px") };
+    let mut top = Dom::create_div().with_css(format!(
+        "display: flex; flex-direction: row; align-items: center; flex-grow: 0; min-width: 0px; margin-bottom: {gap};"
+    ));
+    if !phone {
+        top.add_child(
+            Dom::create_p_with_text(label("azsheets-range"))
+                .with_css("margin: 0px 8px 0px 0px; flex-grow: 0; flex-shrink: 0; font-size: 0.8rem;"),
+        );
+    }
+    top.add_child(
+        Dom::create_div()
+            .with_css(format!("display: flex; flex-direction: row; min-width: 0px; {name_box_box}"))
+            .with_child(
+                field(app, Field::NameBox, &range, "azsheets-name-box")
+                    .with_accessibility_name(label("azsheets-name-box"))
+                    .dom()
+                    .with_id(ids::NAME_BOX),
+            ),
+    );
+    top.add_child(fx);
+    top.add_child(icon("check", "azsheets-enter-edit", Action::CommitEdit));
+    top.add_child(icon("close", "azsheets-cancel-edit", Action::CancelEdit));
+    top.add_child(icon("functions", "azsheets-autosum", Action::AutoSum));
+    top.add_child(icon("more_horiz", "azsheets-file-pages", Action::FilePages));
     let input = field(app, Field::Formula, &formula, "")
         .with_accessibility_name(label("azsheets-formula-bar"))
         .dom()
         .with_id(ids::FORMULA)
         .with_css("flex-grow: 1; min-width: 0px;");
-    let bar = Dom::create_div()
-        .with_id(ids::FORMULA_ROW)
-        .with_css(
-            "display: flex; flex-direction: row; align-items: center; flex-grow: 0; padding: 4px \
-             8px; border-bottom: 1px solid rgba(128, 128, 128, 0.35); @theme(flora) { \
-             border-bottom: 1px solid system:separator; }",
-        )
-        .with_child(name_box)
-        .with_child(fx)
+    let bottom = Dom::create_div()
+        .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 0; min-width: 0px;")
         .with_child(input);
-    let mut column = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 0;")
-        .with_child(bar);
-    // Autocomplete: the functions whose name starts with what is typed.
-    if s.view.edit_mode != CellGridEditMode::None {
-        let text = s.view.edit_text.as_str();
-        if let Some((_, prefix)) = functions::typed_name(text, s.view.edit_cursor as usize) {
-            let found = functions::by_prefix(&prefix, SUGGESTIONS);
-            if !found.is_empty() {
-                let mut row = Dom::create_div()
-                    .with_id(ids::SUGGESTIONS)
-                    .with_css(
-                        "display: flex; flex-direction: row; align-items: center; flex-grow: 0; \
-                         padding: 2px 8px; font-size: 12px;",
-                    );
-                for f in found {
-                    row.add_child(
-                        Button::with_type(AzString::from(f.signature()), azul::widgets::ButtonType::Link)
-                            .with_on_click(
-                                RefAny::new(SuggestionRef {
-                                    app: app.clone(),
-                                    name: f.name,
-                                }),
-                                on_suggestion as ButtonOnClickCallbackType,
-                            )
-                            .dom()
-                            .with_css("margin-right: 8px;"),
-                    );
-                }
-                column.add_child(row);
-            }
-        }
+    Dom::create_div()
+        .with_id(ids::FORMULA_ROW)
+        .with_css(format!(
+            "display: flex; flex-direction: column; justify-content: center; flex-grow: 1; min-width: 0px; \
+             padding: {padding}; box-sizing: border-box;"
+        ))
+        .with_child(top)
+        .with_child(bottom)
+}
+
+/// The functions whose name starts with what is typed in the cell (the autocomplete), as a row of links above the grid; `None`
+/// while nothing is typed or nothing matches.
+fn suggestions(s: &AppState, app: &RefAny) -> Option<Dom> {
+    if s.view.edit_mode == CellGridEditMode::None {
+        return None;
     }
-    column
+    let text = s.view.edit_text.as_str();
+    let (_, prefix) = functions::typed_name(text, s.view.edit_cursor as usize)?;
+    let found = functions::by_prefix(&prefix, SUGGESTIONS);
+    if found.is_empty() {
+        return None;
+    }
+    let mut row = Dom::create_div().with_id(ids::SUGGESTIONS).with_css(
+        "display: flex; flex-direction: row; align-items: center; flex-grow: 0; padding: 2px 8px; font-size: 0.8rem; \
+         overflow-x: auto;",
+    );
+    for f in found {
+        row.add_child(
+            Button::with_type(AzString::from(f.signature()), azul::widgets::ButtonType::Link)
+                .with_on_click(
+                    RefAny::new(SuggestionRef {
+                        app: app.clone(),
+                        name: f.name,
+                    }),
+                    on_suggestion as ButtonOnClickCallbackType,
+                )
+                .dom()
+                .with_css("margin-right: 8px;"),
+        );
+    }
+    Some(row)
+}
+
+/// The workbook's body: the autocomplete row while a formula is typed, the grid, the sheet tabs, the Format Cells dialog while open.
+fn workbook_body(s: &AppState, app: &RefAny) -> Dom {
+    let mut document = Dom::create_div()
+        .with_id(ids::WORKBOOK)
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;");
+    if let Some(row) = suggestions(s, app) {
+        document.add_child(row);
+    }
+    document.add_child(
+        Dom::create_div()
+            .with_css("display: flex; flex-direction: row; flex-grow: 1; min-height: 0px;")
+            .with_child(grid(s, app)),
+    );
+    document.add_child(sheet_tabs(s, app));
+    if let Some(d) = &s.format {
+        document.add_child(format_dialog::dialog(d, app));
+    }
+    document
 }
 
 // ==== The sheet tabs ====
@@ -1715,9 +2071,9 @@ fn sheet_tabs(s: &AppState, app: &RefAny) -> Dom {
             "display: flex; flex-direction: row; align-items: stretch; flex-grow: 0; padding: 0px 8px 2px 8px; \
              border-top: 1px solid rgba(128, 128, 128, 0.35); @theme(flora) { border-top: 1px solid \
              system:separator; }",
-        )
-        .with_accessibility_info(AccessibilityInfo::named(label("azsheets-sheets"), AccessibilityRole::PageTabList));
-    // An icon-only button, named for assistive technology ("New sheet").
+        );
+    // An icon-only button, named for assistive technology ("New sheet"): not a tab, so it stands outside the tab list (a list that holds
+    // a button besides its active tab is two Tab stops).
     row.add_child(
         Button::create(AzString::from(""))
             .with_icon(AzString::from("add"))
@@ -1726,6 +2082,9 @@ fn sheet_tabs(s: &AppState, app: &RefAny) -> Dom {
             .with_accessibility_name(label("azsheets-new-sheet"))
             .with_css("flex-grow: 0; margin: 2px 6px 0px 0px;"),
     );
+    let mut tabs = Dom::create_div()
+        .with_css("display: flex; flex-direction: row; align-items: stretch; flex-grow: 0;")
+        .with_accessibility_info(AccessibilityInfo::named(label("azsheets-sheets"), AccessibilityRole::PageTabList));
     for (i, info) in s.cache.snapshot.sheets.iter().enumerate() {
         let sheet = u32::try_from(i).unwrap_or(0);
         if info.hidden {
@@ -1733,7 +2092,7 @@ fn sheet_tabs(s: &AppState, app: &RefAny) -> Dom {
         }
         if let Some((renaming, text)) = &s.renaming {
             if *renaming == sheet {
-                row.add_child(
+                tabs.add_child(
                     field(app, Field::Rename, text, "azsheets-sheet-name")
                         .with_accessibility_name(label("azsheets-sheet-name"))
                         .dom()
@@ -1777,7 +2136,7 @@ fn sheet_tabs(s: &AppState, app: &RefAny) -> Dom {
         } else {
             AccessibilityStateVec::from_vec(Vec::new())
         };
-        row.add_child(
+        tabs.add_child(
             Dom::create_div()
                 .with_id(ids::sheet_tab(sheet))
                 .with_css(format!(
@@ -1795,6 +2154,7 @@ fn sheet_tabs(s: &AppState, app: &RefAny) -> Dom {
                 .with_callback(EventFilter::Focus(FocusEventFilter::VirtualKeyDown), data, on_tab_key),
         );
     }
+    row.add_child(tabs);
     row
 }
 
@@ -1865,35 +2225,20 @@ struct NameRef {
     index: usize,
 }
 
-fn panel(s: &AppState, app: &RefAny) -> Option<Dom> {
-    let frame = |title: &str| {
+/// What the pane that opens on demand holds: its title (a key) and its content. `None` while no panel is asked for.
+fn panel_content(s: &AppState, app: &RefAny) -> Option<(&'static str, Dom)> {
+    let body = || {
         Dom::create_div()
             .with_id(ids::SIDE_PANEL)
-            .with_css(
-                "display: flex; flex-direction: column; flex-grow: 0; width: 280px; padding: 8px; \
-                 border-left: 1px solid rgba(128, 128, 128, 0.35); overflow-y: auto; \
-                 @theme(flora) { border-left: 1px solid system:separator; }",
-            )
-            // The panel's title: flora's label under flora (capitals in the label ink).
-            .with_child(Dom::create_p_with_text(label(title)).with_css(
-                "font-weight: 600; margin: 4px 0px 8px 0px; @theme(flora) { font-size: 11px; \
-                 font-weight: bold; text-transform: uppercase; letter-spacing: 0.12em; color: \
-                 system:secondary-text; }",
-            ))
-    };
-    let close = || {
-        Button::create(label("azsheets-close"))
-            .with_on_click(app.clone(), on_panel_close as ButtonOnClickCallbackType)
-            .dom()
-            .with_css("flex-grow: 0; margin-top: 8px;")
+            .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; padding: 8px; overflow-y: auto;")
     };
     // A key said, plain words (a name and its formula) as they are.
-    let line = |text: &str| Dom::create_p_with_text(label(text)).with_css("font-size: 12px; margin: 2px 0px;");
+    let line = |text: &str| Dom::create_p_with_text(label(text)).with_css("font-size: 0.8rem; margin: 2px 0px;");
     match s.panel {
         Panel::None => None,
-        Panel::Conditional => Some(conditional_panel::panel(s, app)),
+        Panel::Conditional => Some(("azsheets-conditional-formatting", conditional_panel::panel(s, app))),
         Panel::Functions => {
-            let mut p = frame("azsheets-insert-function");
+            let mut p = body();
             for category in functions::Category::ALL {
                 p.add_child(line(category.label()).with_css("font-weight: 600; margin-top: 6px;"));
                 for f in functions::in_category(category) {
@@ -1910,10 +2255,10 @@ fn panel(s: &AppState, app: &RefAny) -> Option<Dom> {
                     );
                 }
             }
-            Some(p.with_child(close()))
+            Some(("azsheets-insert-function", p))
         }
         Panel::Names => {
-            let mut p = frame("azsheets-name-manager");
+            let mut p = body();
             if s.cache.snapshot.names.is_empty() {
                 p.add_child(line("azsheets-no-names"));
             }
@@ -1931,11 +2276,10 @@ fn panel(s: &AppState, app: &RefAny) -> Option<Dom> {
                         .dom(),
                 );
             }
-            Some(p.with_child(close()))
+            Some(("azsheets-name-manager", p))
         }
         Panel::Find => {
-            // The standard Find / Replace dialog (DEDUP_OFFICE D12): its
-            // fields, options and buttons report to on_find_event.
+            // The standard Find / Replace dialog (DEDUP_OFFICE D12): its fields, options and buttons report to on_find_event.
             let mut dialog = FindReplaceDialog::create(AzString::from(s.find.as_str()))
                 .with_options(s.find_opts.match_case, s.find_opts.whole_word)
                 .with_status(AzString::from(s.find_status.as_str()))
@@ -1944,13 +2288,9 @@ fn panel(s: &AppState, app: &RefAny) -> Option<Dom> {
                 dialog = dialog.with_replace(AzString::from(s.replace.as_str()));
             }
             let title = if s.show_replace { "azsheets-find-replace" } else { "azsheets-find" };
-            Some(frame(title).with_child(dialog.dom().with_id(ids::FIND)))
+            Some((title, body().with_child(dialog.dom().with_id(ids::FIND))))
         }
-        Panel::Chart => {
-            let mut p = frame("azsheets-charts");
-            p.add_child(line("azsheets-charts-later"));
-            Some(p.with_child(close()))
-        }
+        Panel::Chart => Some(("azsheets-charts", ui_chart::content(s, app))),
     }
 }
 
@@ -2070,7 +2410,7 @@ fn backstage(s: &AppState, app: &RefAny) -> Dom {
             pane.add_child(line("azsheets-close-pane"));
             pane.add_child(
                 Button::create(label("azsheets-close-workbook"))
-                    .with_on_click(app.clone(), on_new_blank as ButtonOnClickCallbackType)
+                    .with_on_click(app.clone(), on_close_workbook as ButtonOnClickCallbackType)
                     .dom()
                     .with_css("flex-grow: 0; margin: 4px 0px; width: 220px;"),
             );
@@ -2124,59 +2464,64 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let _mode = info.get_mode();
     let window = (info.get_window_width(), info.get_window_height());
     let app = data.clone();
+    // The engine's one rule for a phone's layout, asked while the DOM is built (a resize across 600 dp builds it again).
+    let phone = shell::is_phone();
+    // The system's text size (asking declares that this layout depends on it: it runs again when the user changes it).
+    let text_scale = info.get_accessibility_preferences().text_scale.into_option().unwrap_or(1.0);
+    // What the grid has room for is the window less the sidebar (the rail on a phone, the open sidebar on a desktop).
+    let beside_sidebar = data.downcast_ref::<AppState>().map(|s| {
+        let sidebar = ui_sidebar::sidebar(&s, &app, &info);
+        (window.0 - sidebar.column().in_frame(window.0)).max(200.0)
+    });
     if let Some(mut s) = data.downcast_mut::<AppState>() {
         if window.0 > 0.0 && window.1 > 0.0 {
-            s.window = window;
+            s.window = (beside_sidebar.unwrap_or(window.0), window.1);
         }
+        s.phone = phone;
+        s.text_scale = text_scale;
+        // The sidebar is the rail on a phone and open on a desktop, from the first layout and whenever the window crosses between the two.
+        let s = &mut *s;
+        shell::follow_form_factor(&mut s.form_seen, &mut s.sidebar, phone);
     }
     let Some(guard) = data.downcast_ref::<AppState>() else {
         return Dom::create_body();
     };
     let s = &*guard;
-    let settings = s.kit.as_ref().filter(|k| kit::settings_open(k));
-    let shell = if let Some(kit_ref) = settings {
+    let settings = s.kit.as_ref().filter(|&k| kit::settings_open(k));
+    let content = if let Some(kit_ref) = settings {
         // File > Options, Mod+,: appkit's settings page (Outlook's Options dialog) - General
         // (the app theme and the mode, applied at once), Data, the shortcuts, About - one page
         // for every Azlin app; OK / Cancel return to the workbook.
-        DocumentShell::create(
-            Dom::create_div()
-                .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-                .with_child(kit::settings_page(kit_ref, Vec::new())),
-        )
-        .office_shell()
-        .with_title_row(title_row(s))
-    } else if s.screen == Screen::Backstage {
-        DocumentShell::create(Dom::create_div())
+        shell::clear_of_bars(
+            DocumentShell::create(
+                Dom::create_div()
+                    .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
+                    .with_child(kit::settings_page(kit_ref, Vec::new())),
+            )
             .office_shell()
             .with_title_row(title_row(s))
-            .with_backstage(backstage(s, &app))
+            .dom(),
+            &info,
+        )
+    } else if s.screen == Screen::Backstage {
+        shell::clear_of_bars(
+            DocumentShell::create(Dom::create_div())
+                .office_shell()
+                .with_title_row(title_row(s))
+                .with_backstage(backstage(s, &app))
+                .dom(),
+            &info,
+        )
     } else {
-        let mut middle = Dom::create_div()
-            .with_css("display: flex; flex-direction: row; flex-grow: 1; min-height: 0px;")
-            .with_child(grid(s, &app));
-        if let Some(p) = panel(s, &app) {
-            middle.add_child(p);
-        }
-        let mut document = Dom::create_div()
-            .with_id(ids::WORKBOOK)
-            .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-            .with_child(formula_bar(s, &app))
-            .with_child(middle)
-            .with_child(sheet_tabs(s, &app));
-        if let Some(d) = &s.format {
-            document.add_child(format_dialog::dialog(d, &app));
-        }
-        // No title row: the ribbon's tabs are the title bar.
-        DocumentShell::create(document)
-            .office_shell()
-            .with_ribbon(ribbon(s, &app))
-            .with_status_bar(status_bar(s, &app))
+        // The frame: the sidebar, the ribbon (the tabs are the title bar; on a phone they stand in the status bar's band beside the
+        // camera), the grid, the status bar, the pane that opens on demand.
+        ui_frame::workbook_frame(s, &app, &info, phone)
     };
     // "Save changes?" before the window closes with unsaved work: the close
-    // request is held while the workbook is dirty (the standard question
+    // request is held while a workbook is dirty (the standard question
     // over the window, the answer in on_close_guard).
-    let guarded = kit::close_guard(shell.dom(), &s.doc.title)
-        .with_dirty(s.doc.dirty)
+    let guarded = kit::close_guard(content, &s.doc.title)
+        .with_dirty(s.any_dirty())
         .with_asking(s.asking_close)
         .with_on_event(app.clone(), on_close_guard as CloseGuardOnEventCallbackType)
         .dom();
@@ -2203,12 +2548,19 @@ extern "C" fn on_close_guard(mut data: RefAny, mut info: CallbackInfo, event: Cl
         CloseGuardEventKind::Save => {
             s.asking_close = false;
             s.close_after_save = true;
-            save(info, app, s);
+            save_all(info, app, s);
+            // nothing could be sent (the engine is gone): the window stays, the message says why
+            if s.saving_total() == 0 {
+                s.close_after_save = false;
+            }
         }
         CloseGuardEventKind::Discard => {
             // The guard closes the window itself.
             s.asking_close = false;
             s.doc.dirty = false;
+            for book in &mut s.parked {
+                book.doc.dirty = false;
+            }
         }
         CloseGuardEventKind::Cancel => s.asking_close = false,
     })
@@ -2224,7 +2576,7 @@ fn with_app(
     let Some(mut guard) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
-    f(info, &app, &mut *guard);
+    f(info, &app, &mut guard);
     Update::RefreshDom
 }
 
@@ -2280,7 +2632,7 @@ fn data_area(s: &AppState) -> (CellArea, bool) {
         && (region.column..=region.last_column()).all(|c| {
             s.cache
                 .cell(region.row, c)
-                .map_or(true, |v| v.kind == ValueKind::Text || v.kind == ValueKind::Empty)
+                .is_none_or(|v| v.kind == ValueKind::Text || v.kind == ValueKind::Empty)
         });
     (region, header)
 }
@@ -2672,8 +3024,7 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
         Action::Filter | Action::ClearFilter => {
             let (data, _) = data_area(s);
             let keep = (action == Action::Filter).then(|| s.cache.shown(at.row, at.column));
-            s.doc.dirty = true;
-            send(
+            send_changing(
                 info,
                 app,
                 s,
@@ -2688,8 +3039,7 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
         }
         Action::RemoveDuplicates => {
             let (data, has_header) = data_area(s);
-            s.doc.dirty = true;
-            send(
+            send_changing(
                 info,
                 app,
                 s,
@@ -2711,6 +3061,14 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
             let areas = s.areas();
             run(info, app, s, Command::ClearFormats { areas });
         }
+        Action::CommitEdit => {
+            if s.view.edit_mode != CellGridEditMode::None {
+                commit_formula(info, app, s, true);
+            }
+        }
+        Action::CancelEdit => cancel_edit(s),
+        Action::FilePages => backstage_pane(info, app, s, 0),
+        Action::ExportChartPdf => export_chart_pdf(info, app, s),
         Action::Chart => s.panel = Panel::Chart,
         Action::InsertFunction => s.panel = Panel::Functions,
         Action::NameManager => s.panel = Panel::Names,
@@ -2821,11 +3179,35 @@ fn export_pdf(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
     );
 }
 
-extern "C" fn on_file(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_app(&mut data, &mut info, |_, _, s| {
-        s.screen = Screen::Backstage;
-        s.backstage_pane = 0;
-    })
+/// The chart of the selected range (what the chart pane previews) as a one-page PDF, written to `exports/<title>-chart.pdf` from a
+/// worker thread and handed to the person by `share_out`.
+fn export_chart_pdf(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
+    let data = chart_data::from_range(&s.cache, s.current_area());
+    if data.series.is_empty() {
+        s.message = t("azsheets-chart-nothing-to-export");
+        return;
+    }
+    let doc = Dom::create_body()
+        .with_css("margin: 0px; padding: 48px; background: white; color: black; font-family: sans-serif;")
+        .with_child(
+            Dom::create_p_with_text(AzString::from(s.doc.title.as_str()))
+                .with_css("font-size: 16px; font-weight: bold; margin: 0px 0px 12px 0px;"),
+        )
+        .with_child(ui_chart::chart_dom(s.chart.chart_kind(), &data, 640.0, 400.0));
+    let bytes = Pdf::create().from_dom_in_callback(*info, doc, 794.0, 1123.0).as_ref().to_vec();
+    if bytes.is_empty() {
+        s.message = t("azsheets-pdf-empty");
+        return;
+    }
+    spawn_job(
+        info,
+        app,
+        Job::Write {
+            drive: Arc::clone(&s.drive),
+            key: storage::export_key(&format!("{}-chart", safe_name(&s.doc.title)), "pdf"),
+            bytes,
+        },
+    );
 }
 
 extern "C" fn on_ribbon_tab(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
@@ -2869,6 +3251,13 @@ extern "C" fn on_field_text(mut data: RefAny, mut info: CallbackInfo, state: Tex
         }
     });
     text_return(if rebuild { Update::RefreshDom } else { Update::DoNothing })
+}
+
+/// Gives up the edit in progress (Escape in the formula field, the cross of the File band).
+fn cancel_edit(s: &mut AppState) {
+    s.view.edit_mode = CellGridEditMode::None;
+    s.view.edit_text = AzString::from("");
+    s.view.edit_cursor = 0;
 }
 
 /// Commits the edit in progress at the active cell and moves on (Enter in
@@ -2943,11 +3332,7 @@ extern "C" fn on_field_key(mut data: RefAny, mut info: CallbackInfo, state: Text
             s.name_box = None;
         }
         (Field::NameBox, _) => s.name_box = None,
-        (Field::Formula, Some(VirtualKeyCode::Escape)) => {
-            s.view.edit_mode = CellGridEditMode::None;
-            s.view.edit_text = AzString::from("");
-            s.view.edit_cursor = 0;
-        }
+        (Field::Formula, Some(VirtualKeyCode::Escape)) => cancel_edit(s),
         (Field::Formula, Some(VirtualKeyCode::Tab)) => commit_formula(info, app, s, false),
         (Field::Formula, _) => commit_formula(info, app, s, true),
         (Field::Rename, Some(VirtualKeyCode::Return)) => {
@@ -3174,26 +3559,24 @@ extern "C" fn on_find_event(mut data: RefAny, mut info: CallbackInfo, event: Sta
             StandardDialogEventKind::Replace if !needle.is_empty() => {
                 let at = s.active();
                 let replacement = s.replace.clone();
-                s.doc.dirty = true;
                 let command = Command::Replace {
                     at,
                     needle,
                     replacement,
                     opts,
                 };
-                send(info, app, s, command, Pending::Find, Post::None);
+                send_changing(info, app, s, command, Pending::Find, Post::None);
             }
             StandardDialogEventKind::ReplaceAll if !needle.is_empty() => {
                 let sheet = s.sheet;
                 let replacement = s.replace.clone();
-                s.doc.dirty = true;
                 let command = Command::ReplaceAll {
                     sheet,
                     needle,
                     replacement,
                     opts,
                 };
-                send(info, app, s, command, Pending::Replaced, Post::None);
+                send_changing(info, app, s, command, Pending::Replaced, Post::None);
             }
             StandardDialogEventKind::Cancel => s.panel = Panel::None,
             _ => {}
@@ -3212,14 +3595,25 @@ extern "C" fn on_backstage_back(mut data: RefAny, mut info: CallbackInfo) -> Upd
 
 /// A new workbook (blank or the sample) under a fresh id.
 fn new_workbook(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, sample: bool) {
-    let taken: Vec<String> = s.workbooks.iter().map(|(_, c)| c.title.clone()).collect();
+    let mut taken: Vec<String> = s.workbooks.iter().map(|(_, c)| c.title.clone()).collect();
+    taken.extend(s.doc_rows().into_iter().map(|row| row.name));
     let title = if sample {
         String::from("Budget 2027")
     } else {
         model::next_book_title(&taken)
     };
+    let id = storage::new_id();
+    if !s.make_room(&id, spawn_book_engine) {
+        s.screen = Screen::Workbook;
+        return;
+    }
+    s.blank = !sample;
+    s.last_change = 0;
+    s.save_failed = false;
+    s.saving = 0;
+    s.collab = false;
     s.doc = DocInfo {
-        id: storage::new_id(),
+        id,
         title: title.clone(),
         dirty: sample,
     };
@@ -3235,6 +3629,13 @@ fn new_workbook(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, sample:
     send(info, app, s, command, Pending::Other, Post::None);
 }
 
+extern "C" fn on_close_workbook(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_app(&mut data, &mut info, |info, app, s| {
+        let id = s.doc.id.clone();
+        close_book(info, app, s, &id);
+    })
+}
+
 extern "C" fn on_new_blank(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_app(&mut data, &mut info, |info, app, s| new_workbook(info, app, s, false))
 }
@@ -3245,7 +3646,7 @@ extern "C" fn on_new_sample(mut data: RefAny, mut info: CallbackInfo) -> Update 
 
 extern "C" fn on_save_as(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_app(&mut data, &mut info, |info, app, s| {
-        s.doc.id = storage::new_id();
+        s.rename_shown(&storage::new_id());
         s.doc.title = t_args("azsheets-copy-title", &[("title", Arg::from(&s.doc.title))]);
         save(info, app, s);
         s.screen = Screen::Workbook;
@@ -3258,6 +3659,10 @@ extern "C" fn on_open_entry(mut data: RefAny, mut info: CallbackInfo) -> Update 
     };
     with_app(&mut app, &mut info, |info, app, s| {
         if let Some((id, _)) = s.workbooks.get(index).cloned() {
+            if s.is_open(&id) {
+                switch_book(info, app, s, &id);
+                return;
+            }
             s.message = t("azsheets-opening");
             spawn_job(
                 info,
@@ -3290,10 +3695,7 @@ extern "C" fn on_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny
         return Update::DoNothing; // cancelled
     };
     let path = PathBuf::from(path.as_string().as_str());
-    with_app(&mut data, &mut info, |info, app, s| {
-        s.message = t_args("azsheets-opening-path", &[("path", Arg::from(path.display().to_string()))]);
-        spawn_job(info, app, Job::Import { path });
-    })
+    with_app(&mut data, &mut info, |info, app, s| open_external(info, app, s, path))
 }
 
 /// The shortcuts no widget takes (the grid has its own keys).
@@ -3301,7 +3703,7 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
     // The kit's settings page covers the workbook: its keys (Escape = Cancel, F1), and no
     // workbook key acts under it.
     let kit_ref = data.downcast_ref::<AppState>().and_then(|s| s.kit.clone());
-    if let Some(kit_ref) = kit_ref.filter(|k| kit::settings_open(k)) {
+    if let Some(kit_ref) = kit_ref.filter(kit::settings_open) {
         return kit::handle_key(&kit_ref, &mut info).unwrap_or(Update::DoNothing);
     }
     let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
@@ -3331,6 +3733,11 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
         Some(VirtualKeyCode::N) if command => {
             with_app(&mut data, &mut info, |info, app, s| new_workbook(info, app, s, false))
         }
+        // Close the workbook on screen (written first when it has changes); the one that slid into its place is shown.
+        Some(VirtualKeyCode::W) if command => with_app(&mut data, &mut info, |info, app, s| {
+            let id = s.doc.id.clone();
+            close_book(info, app, s, &id);
+        }),
         // Excel's sheet keys: the next / previous visible sheet.
         Some(key @ (VirtualKeyCode::PageDown | VirtualKeyCode::PageUp)) if command => {
             with_app(&mut data, &mut info, |info, app, s| {
@@ -3373,6 +3780,26 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
     }
 }
 
+/// What the system hands to the app (`CallbackInfo::set_open_handler`): every file of the request opens like a file the person picked
+/// ([`open_external`]: capped, read on a worker thread, then a workbook of its own); one that did not arrive says why.
+extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(request) = info.get_open_request().into_option() else {
+        return Update::DoNothing;
+    };
+    let arrived = azul_appkit::share::arrived_files(&request);
+    if arrived.is_empty() {
+        return Update::DoNothing;
+    }
+    with_app(&mut data, &mut info, move |info, app, s| {
+        for file in arrived {
+            match file {
+                azul_appkit::share::Arrived::File { path, .. } => open_external(info, app, s, path),
+                azul_appkit::share::Arrived::Failed { sentence } => s.message = sentence,
+            }
+        }
+    })
+}
+
 /// The window is up: act on the command line (and start appkit's `--shot`).
 extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_app(&mut data, &mut info, |info, app, s| {
@@ -3380,8 +3807,12 @@ extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
             kit::on_window_created(&kit_ref, info);
         }
         let args = s.args.take().unwrap_or_default();
+        // the app's life: what is open is written when the app leaves the foreground
+        info.set_lifecycle_handler(app.clone(), on_lifecycle);
+        // what the system hands to the app (a file shared to it, "Open with"): the files open like a file the person picked
+        info.set_open_handler(app.clone(), on_open);
         if let Some(path) = args.open.clone() {
-            spawn_job(info, app, Job::Import { path });
+            open_external(info, app, s, path);
         } else if args.sample() {
             new_workbook(info, app, s, true);
         } else {
@@ -3396,6 +3827,19 @@ extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
         }
         println!("AZSHEETS_READY {}", s.data_root.display());
     })
+}
+
+/// The app's life (`CallbackInfo::set_lifecycle_handler`): a phone ends a background process without another word, so every open
+/// workbook with changes is written when the app leaves the foreground, and once more when it is about to end.
+extern "C" fn on_lifecycle(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let leaving = matches!(
+        info.get_lifecycle_event(),
+        OptionLifecycleEvent::Some(LifecycleEvent::Paused | LifecycleEvent::WillTerminate)
+    );
+    if !leaving {
+        return Update::DoNothing;
+    }
+    with_app(&mut data, &mut info, save_all)
 }
 
 // ==== Entry ====
@@ -3441,6 +3885,19 @@ pub fn start(args: Args) {
     let window = kit::window_options(&kit_ref, layout, (1280.0, 800.0), (720.0, 480.0), startup);
     App::create(RefAny::new(state), config).run(window);
 }
+
+/// The Android entry: the activity loads the library, which starts the app (a phone has no command line).
+#[cfg(target_os = "android")]
+#[ctor::ctor]
+fn azul_android_init() {
+    if let Ok(args) = Args::parse(std::iter::empty::<String>()) {
+        start(args);
+    }
+}
+
+#[cfg(test)]
+#[path = "lib_test.rs"]
+mod lib_test;
 
 #[cfg(test)]
 mod tests {

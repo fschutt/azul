@@ -19,39 +19,130 @@
         "#thumb { width: 16px; height: 16px; flex-grow: 0; border-radius: 8px; background: #0d6efd; margin-left: 0px; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-    { "op": "get_dom_tree" },
-    { "op": "assert_exists", "selector": "#thumb" },
-
-    { "op": "reset_frame_counters" },
-    { "op": "snapshot_frame", "as": "thumb_at_0" },
-    { "op": "set_node_css_override", "node_id": 4, "property": "margin-left", "value": "40px" },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-    { "op": "get_frame_report" },
-    { "op": "assert_changed", "vs": "thumb_at_0", "min_damage_rects": 1 },
-    { "op": "assert_damage_sound", "vs": "thumb_at_0", "forbid_full": true, "pixel_identity": true },
-
-    { "op": "reset_frame_counters" },
-    { "op": "snapshot_frame", "as": "thumb_at_40" },
-    { "op": "set_node_css_override", "node_id": 4, "property": "margin-left", "value": "80px" },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-    { "op": "get_frame_report" },
-    { "op": "assert_changed", "vs": "thumb_at_40", "min_damage_rects": 1 },
-    { "op": "assert_damage_sound", "vs": "thumb_at_40", "forbid_full": true, "pixel_identity": true },
-
-    { "op": "reset_frame_counters" },
-    { "op": "snapshot_frame", "as": "thumb_at_80" },
-    { "op": "set_node_css_override", "node_id": 4, "property": "margin-left", "value": "92px" },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-    { "op": "get_frame_report" },
-    { "op": "assert_changed", "vs": "thumb_at_80", "min_damage_rects": 1 },
-    { "op": "assert_damage_sound", "vs": "thumb_at_80", "forbid_full": true, "pixel_identity": true },
-    { "op": "capture_damage_png", "path": "target/e2e/bug_slider_thumb_trail.png" },
-
-    { "op": "assert_work_bounded", "max_relayouts": 6, "max_dom_regens": 2 }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "get_dom_tree"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#thumb"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "thumb_at_0"
+    },
+    {
+      "op": "set_node_css_override",
+      "node_id": 4,
+      "property": "margin-left",
+      "value": "40px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "get_frame_report"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "thumb_at_0",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "thumb_at_0",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "thumb_at_40"
+    },
+    {
+      "op": "set_node_css_override",
+      "node_id": 4,
+      "property": "margin-left",
+      "value": "80px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "get_frame_report"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "thumb_at_40",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "thumb_at_40",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "thumb_at_80"
+    },
+    {
+      "op": "set_node_css_override",
+      "node_id": 4,
+      "property": "margin-left",
+      "value": "92px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "get_frame_report"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "thumb_at_80",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "thumb_at_80",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "capture_damage_png",
+      "path": "target/e2e/bug_slider_thumb_trail.png"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 6,
+      "max_dom_regens": 2
+    }
   ]
 }

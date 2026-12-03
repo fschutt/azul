@@ -72,6 +72,16 @@
         "timeout_ms": 3000
       },
       {
+        "op": "scroll_into_view",
+        "selector": "#sidebar-demo-frame",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
         "op": "assert_layout",
         "selector": ".__azul-native-sidebar-row",
         "property": "height",
@@ -87,6 +97,16 @@
       },
       {
         "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#sidebar-demo-frame",
+        "block": "center",
+        "behavior": "instant"
       },
       {
         "op": "wait_settled",
@@ -146,6 +166,16 @@
         "timeout_ms": 3000
       },
       {
+        "op": "scroll_into_view",
+        "selector": "#sidebar-demo-frame",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
         "op": "assert_layout",
         "selector": ".__azul-native-sidebar-rail",
         "property": "width",
@@ -161,6 +191,16 @@
       },
       {
         "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#sidebar-demo-frame",
+        "block": "center",
+        "behavior": "instant"
       },
       {
         "op": "wait_settled",
@@ -265,6 +305,16 @@
         "timeout_ms": 3000
       },
       {
+        "op": "scroll_into_view",
+        "selector": "#sidebar-demo-frame",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
         "op": "assert_layout",
         "selector": ".__azul-native-preview-header",
         "property": "height",
@@ -309,6 +359,16 @@
       },
       {
         "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#sidebar-demo-frame",
+        "block": "center",
+        "behavior": "instant"
       },
       {
         "op": "wait_settled",

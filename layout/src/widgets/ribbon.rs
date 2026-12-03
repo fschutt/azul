@@ -3848,6 +3848,16 @@ impl Ribbon {
     /// no theme follows the app theme - the look of the theme the DOM is
     /// built for (`UiTheme::current()`), built once.
     fn themed(mut self, mode: RibbonChromeMode) -> Dom {
+        // A window of compact height (a phone held sideways) starts with the window's tab content folded
+        // ([`crate::tab_fold`]), and the band is the vertical chrome that takes the height: a ribbon shows the
+        // chevron that unfolds it whether the app asked for one or not (a band the app made its own, hidden
+        // behind its backstage, stays its own).
+        if !self.content_toggle
+            && self.style.content_style.is_none()
+            && crate::widgets::tabs::compact_height_build()
+        {
+            self.content_toggle = true;
+        }
         self.apply_button_face();
         let view = RevealView::of(&self.reveal, self.active_tab);
         let theme = crate::widgets::themes::theme_blocks::live_theme(self.theme);
@@ -4445,13 +4455,12 @@ impl Ribbon {
                 .with_tab_index(TabIndex::Auto)
                 .with_accessibility_info(AccessibilityInfo {
                     role: AccessibilityRole::PushButton,
-                    accessibility_name: OptionString::Some(AzString::from_const_str(
-                        if view.locked {
-                            "Close the tab content"
-                        } else {
-                            "Keep the tab content open"
-                        },
-                    )),
+                    // A KEY of the engine's words (`engine_words`): the accessibility tree says it in the window's language.
+                    accessibility_name: OptionString::Some(AzString::tr(if view.locked {
+                        "azul-ribbon-reveal-close"
+                    } else {
+                        "azul-ribbon-reveal-keep"
+                    })),
                     ..Default::default()
                 });
             chevron = chevron.with_callbacks(

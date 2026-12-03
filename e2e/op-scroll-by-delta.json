@@ -29,16 +29,41 @@
         ".row { width: 100%; height: 50px; background: blue; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-
-    { "op": "assert_exists", "selector": "#scroller" },
-    { "op": "assert_node_count", "selector": ".row", "expected": 10 },
-
-    { "op": "scroll_node_by", "selector": "#scroller", "delta_x": 0, "delta_y": 120 },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-
-    { "op": "assert_scroll", "selector": "#scroller", "x": 0, "y": 120, "tolerance": 1.0 }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#scroller"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".row",
+      "expected": 10
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#scroller",
+      "delta_x": 0,
+      "delta_y": 120
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "x": 0,
+      "y": 120,
+      "tolerance": 1.0
+    }
   ]
 }

@@ -491,8 +491,8 @@ impl Drop for AudioSink {
 }
 
 /// Register the platform microphone-capture backend with the layout seam, once.
-/// Called from the per-frame layout pass (like `sensors::ensure_started`) so
-/// `MicrophoneWidget` captures real audio where a backend exists (ALSA on
+/// Called by `App::run` with the App's services (`extra::ensure_platform_backends`), before the
+/// first window, so `MicrophoneWidget` captures real audio where a backend exists (ALSA on
 /// Linux); a no-op everywhere else (the widget keeps its test tone).
 pub fn ensure_mic_backend() {
     #[cfg(target_os = "linux")]

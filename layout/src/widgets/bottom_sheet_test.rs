@@ -104,6 +104,29 @@ fn the_root_holds_the_grip_then_the_content_and_wears_its_detents_class() {
     }
 }
 
+/// The pill is what a person sees of the grip: `background: currentColor` was no colour the CSS parser knows, the declaration was dropped and
+/// the grip band was empty. The node is not enough: its parsed declarations carry the fill (a plain colour of the shorthand lands in
+/// `background-color`: the system's text colour), and the opacity.
+#[test]
+fn the_pill_of_the_grip_has_a_background_the_css_parser_knows() {
+    use azul_css::props::{basic::color::SystemColorRef, style::StyleBackgroundContent};
+    let dom = sheet().dom();
+    let pill = first(&dom, BOTTOM_SHEET_PILL_CLASS).expect("the grip has its pill");
+    let props: Vec<&CssProperty> = pill.root.style.iter_inline_properties().map(|(property, _)| property).collect();
+    let filled = props.iter().any(|property| match property {
+        CssProperty::BackgroundColor(fill) => matches!(
+            fill.get_property(),
+            Some(StyleBackgroundContent::SystemColor(SystemColorRef::Text))
+        ),
+        _ => false,
+    });
+    assert!(filled, "the pill carries no parsed background in the system's text colour: {props:?}");
+    assert!(
+        props.iter().any(|property| property.get_type() == CssPropertyType::Opacity),
+        "the pill's opacity is parsed: {props:?}"
+    );
+}
+
 #[test]
 fn the_app_s_content_is_inside_the_scrolling_part() {
     let dom = sheet().dom();

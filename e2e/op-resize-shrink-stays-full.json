@@ -23,28 +23,82 @@
         ".box  { width: 60px; height: 40px; background: blue; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 120 },
-    { "op": "assert_exists", "selector": ".bar" },
-
-    { "op": "reset_frame_counters" },
-    { "op": "snapshot_frame", "as": "before_shrink" },
-    { "op": "resize", "width": 500, "height": 600 },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 120 },
-    { "op": "get_frame_report" },
-
-    { "op": "assert_damage", "which": "paint", "kind": "rects" },
-    { "op": "assert_damage_sound", "vs": "before_shrink", "pixel_identity": true, "max_overpaint_ratio": 2000 },
-
-    { "op": "reset_frame_counters" },
-    { "op": "snapshot_frame", "as": "before_mixed" },
-    { "op": "resize", "width": 700, "height": 400 },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 120 },
-    { "op": "get_frame_report" },
-
-    { "op": "assert_damage", "which": "paint", "kind": "rects" },
-    { "op": "assert_damage_sound", "vs": "before_mixed", "pixel_identity": true, "max_overpaint_ratio": 2000 }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 120
+    },
+    {
+      "op": "assert_exists",
+      "selector": ".bar"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_shrink"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 120
+    },
+    {
+      "op": "get_frame_report"
+    },
+    {
+      "op": "assert_damage",
+      "which": "paint",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before_shrink",
+      "pixel_identity": true,
+      "max_overpaint_ratio": 2000
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_mixed"
+    },
+    {
+      "op": "resize",
+      "width": 700,
+      "height": 400
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 120
+    },
+    {
+      "op": "get_frame_report"
+    },
+    {
+      "op": "assert_damage",
+      "which": "paint",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before_mixed",
+      "pixel_identity": true,
+      "max_overpaint_ratio": 2000
+    }
   ]
 }

@@ -1584,6 +1584,20 @@ pub(crate) fn phone_build() -> bool {
         && azul_core::callbacks::build_window_width_less_than(PHONE_MAX_WIDTH).unwrap_or(false)
 }
 
+/// Whether the DOM being built is for a window of COMPACT HEIGHT: a touch platform (or, on a host with none, a window that sits
+/// on a simulated phone) and a window shorter than [`crate::tab_fold::COMPACT_HEIGHT_MAX`] (480 dp, Material's compact height): a
+/// phone held sideways. The SECOND axis of the phone's rule, next to [`phone_build`]'s width: a landscape phone (865 x 411 dp)
+/// keeps the desktop forms (it is wider than tall: a preview on the right), but the vertical chrome of those forms takes most of
+/// its height, so a widget draws its compact form (a location bar's crumbs row without the big directory name) and the window's
+/// tab content starts folded ([`crate::tab_fold`]: the engine folds it, a ribbon shows the chevron that unfolds it). Asked
+/// through the recorded size queries, so a rotation across the height builds the DOM again.
+pub(crate) fn compact_height_build() -> bool {
+    (cfg!(any(target_os = "android", target_os = "ios"))
+        || azul_core::callbacks::build_window_simulates_phone())
+        && azul_core::callbacks::build_window_height_less_than(crate::tab_fold::COMPACT_HEIGHT_MAX)
+            .unwrap_or(false)
+}
+
 /// Content displayed inside phone tab pills (`TabHeader::with_labels`, `Ribbon::with_labels`).
 ///
 /// - Applies only to `TabStyle::TouchPills` (including `Auto` on phones); desktop pills always show text.

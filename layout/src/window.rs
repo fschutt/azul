@@ -5499,7 +5499,7 @@ impl LayoutWindow {
         // happened to rebuild it.
         #[cfg(feature = "a11y")]
         if result.is_ok() {
-            self.update_a11y_tree();
+            self.update_a11y_tree_after_layout(window_state);
         }
 
         // Every layout pass ends here — full rebuild, pre-cascade relayout,
@@ -9728,11 +9728,16 @@ impl LayoutWindow {
     /// [`Self::safe_area_moved_since_layout`].
     #[must_use]
     pub fn root_insets(&self, window_state: &FullWindowState) -> [f32; 4] {
-        if window_state.flags.extend_into_safe_area {
+        let mut insets = if window_state.flags.extend_into_safe_area {
             [0.0; 4]
         } else {
             Self::safe_area_px(&self.effective_safe_area_insets(window_state))
+        };
+        if window_state.flags.resize_by_keyboard {
+            // The keyboard covers the window from its bottom edge, the bar there with it: it replaces the bottom inset, it does not add to it.
+            insets[1] = insets[1].max(Self::keyboard_px(&self.safe_area_insets));
         }
+        insets
     }
 
     /// The safe-area insets a window in `window_state` stands on: those of the simulated device
@@ -9762,6 +9767,126 @@ impl LayoutWindow {
             );
         }
         insets
+    }
+
+    /// How much of the window the on-screen keyboard covers, in logical px (0 while none is up).
+    fn keyboard_px(insets: &azul_css::system::SafeAreaInsets) -> f32 {
+        insets
+            .keyboard
+            .into_option()
+            .and_then(|p| p.to_pixels_absolute().into_option())
+            .unwrap_or(0.0)
+            .max(0.0)
+    }
+
+    /// The window-space y of the on-screen keyboard's top edge (logical px), `None` while none is up.
+    ///
+    /// The keyboard covers the window from its bottom edge, so the edge is the window's height less
+    /// the keyboard's. The height is the one of the last layout pass, read at every reveal: a rotation
+    /// changes it without a word to the insets.
+    #[must_use]
+    pub fn keyboard_top_edge(&self) -> Option<f32> {
+        let keyboard = Self::keyboard_px(&self.safe_area_insets);
+        (keyboard > 0.0)
+            .then_some((self.current_window_state.size.dimensions.height - keyboard).max(0.0))
+    }
+
+    /// Where the viewport of the scroll box `node` of `dom` starts on the window and how high it is (logical px), for the keyboard's cut.
+    ///
+    /// `scrollport` is the box's scrollport in its dom. In the window's own dom that is its place less the scroll of the boxes above
+    /// it; in a nested dom the box is taken where it is drawn and lifted through the `VirtualView` that mounts the dom. `None` when
+    /// that cannot be told.
+    fn scroll_box_viewport_on_window(&self, dom: DomId, node: NodeId, scrollport: LogicalRect) -> Option<(f32, f32)> {
+        if dom == DomId::ROOT_ID {
+            let outside = self.scroll_manager.ancestor_scroll_offset(dom, node).y;
+            return Some((scrollport.origin.y - outside, scrollport.size.height));
+        }
+        let drawn = self.get_node_laid_out_bounds_on_screen(DomNodeId {
+            dom,
+            node: NodeHierarchyItemId::from_crate_internal(Some(node)),
+        })?;
+        let window = crate::headless::nested_dom_rect_to_window(
+            &self.layout_results,
+            dom,
+            drawn,
+            &|d, n| self.scroll_manager.get_current_offset(d, n),
+            &|d, n| self.painted_transform_of(d, n),
+        )?;
+        Some((window.origin.y, window.size.height))
+    }
+
+    /// Store the insets a shell reports; the ONE writer of [`Self::safe_area_insets`] for a shell.
+    ///
+    /// When the keyboard comes up or changes height and a node is focused, that node is scrolled
+    /// into the part of the window the keyboard does not cover. The keyboard overlays the window and
+    /// is no part of any scroll container, so a field in the lower half of a scrolling page was
+    /// covered by it and nothing moved. The reveal is the focus path's (`nearest`); a keyboard that
+    /// goes away asks for none. Returns whether a scroll container is to move. A desktop has no
+    /// keyboard inset and never scrolls here.
+    ///
+    /// `animate` is how the page follows. `false` for a shell that reports every frame of the
+    /// keyboard's animation (Android's `onApplyWindowInsets` does): the page moves in step with the
+    /// keyboard. `true` for one that reports the final frame once, when the animation starts (iOS's
+    /// `UIKeyboardWillChangeFrameNotification`): the page glides to its place on the scroll physics,
+    /// as the caret does, unless the system's animations are off.
+    pub fn set_safe_area_insets(
+        &mut self,
+        insets: azul_css::system::SafeAreaInsets,
+        now: Instant,
+        animate: bool,
+    ) -> bool {
+        let before = Self::keyboard_px(&self.safe_area_insets);
+        self.safe_area_insets = insets;
+        let keyboard = Self::keyboard_px(&insets);
+        self.scroll_manager.set_covered_below(self.keyboard_top_edge());
+        if keyboard <= 0.0 || (keyboard - before).abs() < f32::EPSILON {
+            return false;
+        }
+        let Some(focused) = self.focus_manager.get_focused_node().copied() else {
+            return false;
+        };
+        let options = crate::managers::scroll_into_view::ScrollIntoViewOptions {
+            behavior: crate::managers::scroll_into_view::ScrollIntoViewBehavior::Instant,
+            ..crate::managers::scroll_into_view::ScrollIntoViewOptions::nearest()
+        };
+        if !(animate && self.effective_system_animations().caret_scroll_glide) {
+            return !self.scroll_node_into_view(focused, options, now).is_empty();
+        }
+        // The glide: where the reveal would leave each container (worked out on a copy, clamped to what the
+        // content allows), handed to the scroll physics as the absolute targets to seek.
+        let adjustments = self.scroll_into_view_dry_run_clamped(focused, options, now.clone());
+        for adjustment in &adjustments {
+            let (dom_id, node_id) = (adjustment.scroll_container_dom_id, adjustment.scroll_container_node_id);
+            let at = self.scroll_manager.get_current_offset(dom_id, node_id).unwrap_or_default();
+            self.scroll_manager.scroll_input_queue.push(crate::managers::scroll_state::ScrollInput {
+                dom_id,
+                node_id,
+                delta: LogicalPosition {
+                    x: at.x + adjustment.delta.x,
+                    y: at.y + adjustment.delta.y,
+                },
+                timestamp: now.clone(),
+                source: crate::managers::scroll_state::ScrollInputSource::AnimateTo,
+                device: crate::managers::scroll_state::ScrollInputDevice::Keyboard,
+            });
+        }
+        !adjustments.is_empty()
+    }
+
+    /// [`Self::set_safe_area_insets`] with only the keyboard's height replaced: the debug op `set_keyboard_inset`.
+    ///
+    /// The bars stay as they are. A keyboard that covers nothing is stored as `None`, not `Some(0)`: the
+    /// field's own docs tell "no keyboard" from "a keyboard covering nothing".
+    pub fn set_keyboard_inset(&mut self, height: f32, now: Instant, animate: bool) -> bool {
+        let mut insets = self.safe_area_insets;
+        insets.keyboard = if height.is_finite() && height > 0.0 {
+            azul_css::props::basic::pixel::OptionPixelValue::Some(
+                azul_css::props::basic::pixel::PixelValue::px(height),
+            )
+        } else {
+            azul_css::props::basic::pixel::OptionPixelValue::None
+        };
+        self.set_safe_area_insets(insets, now, animate)
     }
 
     /// How this window presents the windows an app and its widgets ask for
@@ -9878,7 +10003,13 @@ impl LayoutWindow {
         full: &LogicalRect,
         insets: &azul_css::system::SafeAreaInsets,
     ) -> LogicalRect {
-        let [top, bottom, left, right] = Self::safe_area_px(insets);
+        Self::inset_by_px(full, Self::safe_area_px(insets))
+    }
+
+    /// `full` shrunk by `[top, bottom, left, right]` logical px, as [`Self::inset_by_safe_area`] does for
+    /// the safe area: the root layout takes [`Self::root_insets`] from the window with it.
+    #[must_use]
+    pub const fn inset_by_px(full: &LogicalRect, [top, bottom, left, right]: [f32; 4]) -> LogicalRect {
         LogicalRect {
             origin: LogicalPosition {
                 x: full.origin.x + left,
@@ -10339,11 +10470,8 @@ impl LayoutWindow {
                 origin: LogicalPosition::zero(),
                 size: window_state.size.dimensions,
             };
-            if root_insets == [0.0; 4] {
-                full
-            } else {
-                Self::inset_by_safe_area(&full, &self.effective_safe_area_insets(window_state))
-            }
+            // Exactly what `root_insets` says, the on-screen keyboard of a window that resizes by it included.
+            Self::inset_by_px(&full, root_insets)
         };
         // The canvas background is painted under the WHOLE window, safe area
         // included (CSS 2.2 §14.2 - the inset moves where the root is laid
@@ -16881,6 +17009,7 @@ impl LayoutWindow {
         // immutably while `scroll_manager` is borrowed mutably below.
         let hops = self.nested_dom_hops();
         let hop = move |d: DomId| hops.get(&d).copied();
+        self.scroll_manager.set_covered_below(self.keyboard_top_edge());
         crate::managers::scroll_into_view::scroll_node_into_view(
             node_id,
             &self.layout_results,
@@ -16904,6 +17033,7 @@ impl LayoutWindow {
         let hops = self.nested_dom_hops();
         let hop = move |d: DomId| hops.get(&d).copied();
         let mut scroll_manager = self.scroll_manager.clone();
+        scroll_manager.set_covered_below(self.keyboard_top_edge());
         crate::managers::scroll_into_view::scroll_node_into_view(
             node_id,
             &self.layout_results,
@@ -16928,6 +17058,7 @@ impl LayoutWindow {
         let hops = self.nested_dom_hops();
         let hop = move |d: DomId| hops.get(&d).copied();
         let mut scroll_manager = self.scroll_manager.clone();
+        scroll_manager.set_covered_below(self.keyboard_top_edge());
         let mut adjustments = crate::managers::scroll_into_view::scroll_node_into_view(
             node_id,
             &self.layout_results,
@@ -24170,7 +24301,23 @@ impl LayoutWindow {
             self.a11y_manager.stale = true;
             return;
         }
-        self.update_a11y_tree_now();
+        self.update_a11y_tree_now(None);
+    }
+
+    /// The pass a LAYOUT ends with ([`Self::update_a11y_tree`]), built from the window state that layout was MADE with
+    /// (`window_state`, what the layout read: the size, the density, the title), not from [`Self::current_window_state`]:
+    /// a shell syncs that copy only after the layout call returns, so at the end of a layout it still holds the state of the
+    /// pass before. The first layout of a window made with the density the system reported (2.625 on a Pixel 8) was
+    /// published at the density the window had before it (1.0): every bound of the tree in dp instead of px, until the next
+    /// layout happened to repair it (WP-E1's E16: an `AzReader` whose library screen has no second layout kept dp bounds for a
+    /// screen reader).
+    #[cfg(feature = "a11y")]
+    fn update_a11y_tree_after_layout(&mut self, window_state: &FullWindowState) {
+        if self.a11y_manager.on_demand {
+            self.a11y_manager.stale = true;
+            return;
+        }
+        self.update_a11y_tree_now(Some(window_state));
     }
 
     /// "Is an update pending" for a shell that builds the tree on demand
@@ -24206,18 +24353,20 @@ impl LayoutWindow {
     pub fn a11y_update_on_demand(&mut self, full: bool) -> accesskit::TreeUpdate {
         if self.a11y_manager.stale || self.a11y_manager.retained.nodes.is_empty() {
             self.a11y_manager.stale = false;
-            self.update_a11y_tree_now();
+            self.update_a11y_tree_now(None);
         }
         self.a11y_manager.hand_to_adapter(full)
     }
 
-    /// The accessibility pass itself ([`Self::update_a11y_tree`]).
+    /// The accessibility pass itself ([`Self::update_a11y_tree`]): the tree is read in `made_with`, the window state of the layout
+    /// it follows ([`Self::update_a11y_tree_after_layout`]), else in the window's own state.
     #[cfg(feature = "a11y")]
-    fn update_a11y_tree_now(&mut self) {
+    fn update_a11y_tree_now(&mut self, made_with: Option<&FullWindowState>) {
         let _p = crate::probe::Probe::span("a11y_update_tree");
         self.a11y_tree_updates = self.a11y_tree_updates.saturating_add(1);
         // This pass builds the bounds from the offsets as they are now.
         self.a11y_manager.scroll_fingerprint = self.scroll_manager.offsets_fingerprint();
+        let state = made_with.unwrap_or(&self.current_window_state);
         // The selection on the node a screen reader reads it on - the
         // session's editing host - in that node's text, every paragraph of it
         // (`accessible_selection`).
@@ -24283,15 +24432,10 @@ impl LayoutWindow {
         let inputs = crate::managers::a11y::A11yTreeInputs {
             layout_results: &self.layout_results,
             scroll_manager: &self.scroll_manager,
-            window_title: &self.current_window_state.title,
-            window_size: self.current_window_state.size.dimensions,
+            window_title: &state.title,
+            window_size: state.size.dimensions,
             focused_node: self.focus_manager.get_focused_node().copied(),
-            hidpi_factor: self
-                .current_window_state
-                .size
-                .get_hidpi_factor()
-                .inner
-                .get(),
+            hidpi_factor: state.size.get_hidpi_factor().inner.get(),
             dirty_text_overrides: &dirty_text_overrides,
             cursor_info: cursor_a11y_info,
             nested_dom_hosts: &nested_dom_hosts,
@@ -25846,7 +25990,8 @@ impl LayoutWindow {
             padding_box
         };
 
-        // Calculate visible area (container rect adjusted by scroll offset)
+        // Calculate visible area (container rect adjusted by scroll offset), less what the on-screen keyboard
+        // covers: a caret that follows typing stays above it, as a field revealed by the focus does.
         let visible_area = LogicalRect::new(
             LogicalPosition::new(
                 container_rect.origin.x + scroll_state.current_offset.x,
@@ -25854,6 +25999,16 @@ impl LayoutWindow {
             ),
             container_rect.size,
         );
+        let visible_area = self
+            .scroll_box_viewport_on_window(scroll_container.dom, scrollable_node_internal, container_rect)
+            .map_or(visible_area, |(top, height)| {
+                crate::managers::scroll_into_view::visible_rect_above_the_keyboard(
+                    visible_area,
+                    top,
+                    height,
+                    self.keyboard_top_edge(),
+                )
+            });
 
         // WHAT to reveal. A range is shown whole while it fits the
         // scrollport (with the reveal padding on both sides); a wider one
@@ -27259,9 +27414,8 @@ impl LayoutWindow {
     pub fn relocalize_laid_out_text(&mut self) -> bool {
         #[cfg(feature = "fluent")]
         {
-            let Some(localizer) = self.fluent_localizer.clone() else {
-                return false;
-            };
+            // A window with no resources of its own still says the engine's words.
+            let localizer = self.fluent_localizer.clone().unwrap_or_default();
             let language = self.active_language();
             let mut changed_doms = Vec::new();
             for (dom_id, layout_result) in self.layout_results.iter_mut() {
@@ -27524,10 +27678,20 @@ impl LayoutWindow {
             }
         }
         #[cfg(feature = "fluent")]
-        if let Some(localizer) = self.fluent_localizer.as_ref() {
+        {
             // The app's `set_locale` choice, else the system language.
             let language = self.active_language();
-            translate_texts_in_dom(&mut dom, localizer, language.id.as_str());
+            match self.fluent_localizer.as_ref() {
+                Some(localizer) => translate_texts_in_dom(&mut dom, localizer, language.id.as_str()),
+                // An app with no resources still hears the engine's own words (a widget declares a key,
+                // `crate::engine_words`): the pass runs with a localizer that has no message and says those keys
+                // alone; every other key stays what it is.
+                None => translate_texts_in_dom(
+                    &mut dom,
+                    &FluentLocalizerHandle::default(),
+                    language.id.as_str(),
+                ),
+            }
         }
         // A flora SPIN (`flora:green`, ...) is flora in another accent stone:
         // the base ramp's colours of the built DOM become the spin's - the
@@ -31421,7 +31585,13 @@ impl LayoutWindow {
         // CRITICAL: Regenerate the display list after updating the inline layout.
         // Without this, the old display list (with old text glyphs) is sent to WebRender,
         // so the screen still shows the old text even though the layout tree is updated.
-        self.regenerate_display_list_for_dom(dom_id);
+        //
+        // Only the boxes the edit can have repainted are painted again; every other box's run is copied from the
+        // list before (E78: the whole list is 4 us a node of the page).
+        match self.boxes_an_edit_can_repaint(dom_id, ifc_layout_index) {
+            Some(repaint) => self.regenerate_display_list_repainting(dom_id, &repaint),
+            None => self.regenerate_display_list_for_dom(dom_id),
+        }
         true
     }
 
@@ -31511,6 +31681,45 @@ impl LayoutWindow {
         }
         // The node's text: the reshape puts the generated items back in front.
         content.split_off(generated)
+    }
+
+    /// An input method's preedit, as every shell's IME client sets it: the
+    /// manager records it (the first opens the composition, later ones update
+    /// it) and the edited node is reshaped with the preedit spliced in at the
+    /// caret. Empty text cancels the composition, as AppKit's empty
+    /// `setMarkedText:` does. The offsets are bytes inside `text`, stored as
+    /// given: an IME can send any, so the readers must cope.
+    pub fn ime_set_preedit(&mut self, text: String, cursor_begin: i32, cursor_end: i32) {
+        if text.is_empty() {
+            self.ime_cancel();
+            return;
+        }
+        self.text_edit_manager
+            .set_preedit(text, cursor_begin, cursor_end);
+        let editing = self
+            .text_edit_manager
+            .get_editing_dom_id()
+            .zip(self.text_edit_manager.get_editing_node_id());
+        if let Some((dom_id, node_id)) = editing {
+            self.apply_preedit_to_text_cache(dom_id, node_id);
+        }
+    }
+
+    /// An input method commits `text`: the composition ends with `text` as its
+    /// data and the composed glyphs are taken out again, so the caller can
+    /// insert `text` through the typed-text path (`CreateTextInput`) without
+    /// it landing beside them. Returns whether there is text to insert.
+    pub fn ime_commit(&mut self, text: &str) -> bool {
+        self.text_edit_manager.commit_composition(text.to_string());
+        self.end_preedit_shaping();
+        !text.is_empty()
+    }
+
+    /// An input method cancels its composition: the preedit and its glyphs
+    /// go away and nothing is inserted.
+    pub fn ime_cancel(&mut self) {
+        self.text_edit_manager.clear_preedit();
+        self.end_preedit_shaping();
     }
 
     pub fn apply_preedit_to_text_cache(&mut self, dom_id: DomId, node_id: NodeId) {
@@ -32244,7 +32453,120 @@ impl LayoutWindow {
     /// This method creates a temporary `LayoutContext` from the existing `LayoutWindow` state
     /// and calls `generate_display_list` on the already-computed layout tree and positions.
     pub fn regenerate_display_list_for_dom(&mut self, dom_id: DomId) {
-        use crate::solver3::{display_list::generate_display_list, LayoutContext};
+        self.regenerate_display_list(dom_id, None);
+    }
+
+    /// [`Self::regenerate_display_list_for_dom`] that paints only the boxes of `repaint` anew.
+    ///
+    /// For a change known to have repainted those boxes and no others: the layout tree, the positions and the
+    /// sizes are what the list before was built from, but for the boxes named. Every other box's run is COPIED
+    /// from the list before, as a layout pass patches a text edit (`solver3::display_list::PatchState`). That
+    /// saves 4 us a node of the page on every step of text editing (E78: the page of `AzWidgets`, 2,702 nodes,
+    /// 10.8 ms for the whole list).
+    ///
+    /// Builds the whole list, as [`Self::regenerate_display_list_for_dom`] does, when there is no list to copy
+    /// from (the list before has no per-box runs: a page slice, a list from before the tagging) or patching is off.
+    pub fn regenerate_display_list_repainting(
+        &mut self,
+        dom_id: DomId,
+        repaint: &BTreeSet<usize>,
+    ) {
+        self.regenerate_display_list(dom_id, Some(repaint));
+    }
+
+    /// The layout boxes an edit of the inline content of the box `ifc_layout_index` can have repainted: the box, everything
+    /// laid out inside it (an atomic inline moves on its lines) and the boxes around it up to the root (their scrollbars
+    /// follow what is inside, their backgrounds are painted to a size an edit that changed it re-lays out afterwards).
+    /// `None` when the tree is not there to ask.
+    fn boxes_an_edit_can_repaint(
+        &self,
+        dom_id: DomId,
+        ifc_layout_index: usize,
+    ) -> Option<BTreeSet<usize>> {
+        let tree = &self.layout_results.get(&dom_id)?.layout_tree;
+        let mut boxes = BTreeSet::new();
+        // The boxes around: a parent chain is at most as long as the tree; the bound keeps a corrupt one from looping.
+        let mut around = Some(ifc_layout_index);
+        let mut guard = 0usize;
+        while let Some(index) = around {
+            if !boxes.insert(index) || guard > tree.nodes.len() {
+                break;
+            }
+            guard += 1;
+            around = tree.get(LayoutNodeId::new(index)).and_then(|node| node.parent);
+        }
+        // The boxes inside, depth first.
+        let mut inside = tree.children(ifc_layout_index).to_vec();
+        while let Some(index) = inside.pop() {
+            if boxes.insert(index) {
+                inside.extend_from_slice(tree.children(index));
+            }
+        }
+        Some(boxes)
+    }
+
+    /// [`Self::regenerate_display_list_unchecked`], and under `AZ_PATCH_VERIFY` a check of the contract of the patch: a list
+    /// that copied the runs of the boxes it did not repaint is the list a build of the whole page makes from the same layout.
+    /// (The e2e suites and the headless widget tests turn the check on: every edit they type is compared.)
+    fn regenerate_display_list(
+        &mut self,
+        dom_id: DomId,
+        repaint: Option<&BTreeSet<usize>>,
+    ) {
+        let patched = self.regenerate_display_list_unchecked(dom_id, repaint);
+        // A caret or selection tween builds its frames at the time of the build: two builds are two times.
+        #[cfg(feature = "std")]
+        if patched && self.settings.window.patch_verify && !self.text_edit_manager.tween.is_active() {
+            let items_of = |window: &Self| -> Vec<String> {
+                window
+                    .layout_results
+                    .get(&dom_id)
+                    .map(|result| result.display_list.items.iter().map(|item| format!("{item:?}")).collect())
+                    .unwrap_or_default()
+            };
+            let patched_items = items_of(self);
+            // The whole list stays installed: it is the reference. The check does not count as a build.
+            let rebuilds = self.frame_report.dl_rebuilds;
+            self.regenerate_display_list_unchecked(dom_id, None);
+            self.frame_report.dl_rebuilds = rebuilds;
+            let whole = items_of(self);
+            let mismatches: Vec<String> = patched_items
+                .iter()
+                .zip(whole.iter())
+                .enumerate()
+                .filter(|(_, (left, right))| left != right)
+                .take(20)
+                .map(|(index, (left, right))| {
+                    let clip = |text: &str| text.chars().take(240).collect::<String>();
+                    format!("#{index}: patched {} | wholesale {}", clip(left), clip(right))
+                })
+                .collect();
+            assert!(
+                patched_items.len() == whole.len() && mismatches.is_empty(),
+                "AZ_PATCH_VERIFY: the display list of an edit, which painted {} boxes and copied the runs of the others, differs from \
+                 the wholesale build of the same layout results (items {} against {}):\n{}",
+                repaint.map_or(0, BTreeSet::len),
+                patched_items.len(),
+                whole.len(),
+                mismatches.join("\n")
+            );
+        }
+    }
+
+    /// The body of [`Self::regenerate_display_list_for_dom`] and [`Self::regenerate_display_list_repainting`]: `repaint`
+    /// `None` paints every box, `Some` the boxes it names and copies the run of every other.
+    ///
+    /// Answers whether the list was built from the list before (some runs copied): `false` for a build of the whole list,
+    /// which is what a build without a list to copy from, or with patching off, is.
+    fn regenerate_display_list_unchecked(
+        &mut self,
+        dom_id: DomId,
+        repaint: Option<&BTreeSet<usize>>,
+    ) -> bool {
+        use crate::solver3::{
+            display_list::{generate_display_list_impl, PatchState},
+            LayoutContext,
+        };
 
         self.frame_report.dl_rebuilds = self.frame_report.dl_rebuilds.saturating_add(1);
         // Every FULL display-list regeneration, visible as a phase: during a
@@ -32297,7 +32619,7 @@ impl LayoutWindow {
 
         // Get all the data we need from the layout result
         let Some(layout_result) = self.layout_results.get(&dom_id) else {
-            return;
+            return false;
         };
 
         let tree = &layout_result.layout_tree;
@@ -32398,7 +32720,26 @@ impl LayoutWindow {
         // Generate the new display list from the existing layout tree. The SVG masks the
         // document's earlier builds drew are lent to this one and taken back after it.
         *ctx.pass_memo.svg_masks.borrow_mut() = std::mem::take(&mut self.layout_cache.svg_masks);
-        let new_display_list = generate_display_list(
+        // The boxes a change did not repaint keep the run they had in the list before: the tree, the positions and
+        // the sizes are the ones that list was built from.
+        let patch = repaint
+            .filter(|_| self.layout_cache.display_list_options.patching)
+            .and_then(|repaint| {
+                let sizes: Vec<Option<LogicalSize>> =
+                    tree.nodes.iter().map(|node| node.used_size).collect();
+                PatchState::build(
+                    &layout_result.display_list,
+                    calculated_positions,
+                    calculated_positions,
+                    &sizes,
+                    &sizes,
+                    repaint,
+                    false,
+                    self.layout_cache.display_list_options.moved_runs,
+                )
+            });
+        let patched = patch.is_some();
+        let new_display_list = generate_display_list_impl(
             &mut ctx,
             tree,
             calculated_positions,
@@ -32408,7 +32749,13 @@ impl LayoutWindow {
             &self.renderer_resources,
             self.id_namespace,
             dom_id,
+            patch,
         );
+        // What a patched build copied and what it painted (`LayoutWindow::display_list_patch_counters`); a build of
+        // the whole list counts nothing.
+        self.layout_cache
+            .display_list_patch_counters
+            .add(&core::mem::take(&mut ctx.pass_memo.patch_counters));
         // The key population the list binds, taken while the cache is still
         // borrowed (the tween pass below needs `self` mutably).
         let gpu_fingerprint = gpu_cache.dl_emission_fingerprint();
@@ -32554,6 +32901,7 @@ impl LayoutWindow {
             }
             Err(_e) => {}
         }
+        patched
     }
 
     /// The content-box width a fresh layout gives the box of the inline

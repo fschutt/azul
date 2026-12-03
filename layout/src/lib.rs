@@ -256,7 +256,7 @@ pub mod appenv;
 pub mod data_uri;
 /// The words of the engine's own widgets (the names of the window controls) in English and German, said when the app's
 /// resources have no message for the key.
-#[cfg(feature = "a11y")]
+#[cfg(any(feature = "a11y", feature = "fluent"))]
 pub(crate) mod engine_words;
 /// Built-in system dialogs (`SysDialogType`): report-a-problem, update
 /// checker with Markdown changelog, crash reporter. ALWAYS CPU-rendered.
@@ -390,6 +390,28 @@ pub use fluent::{
     FluentLocalizerHandle, FluentSyntaxCheckResult, FluentZipLoadResult,
     TranslationCompletenessReport,
 };
+
+/// MIME types and file-name extensions, both ways (what a share tells a receiver a file is, what a file dialog filters by).
+pub mod mime;
+/// What an Android intent asks of the app (files to copy, links, texts, what the sender wants done), decided without the platform.
+pub mod open_intent;
+/// `Documents`: files and folders the user owns, by locator, with typed failures (a path, an Android tree, an iOS bookmarked folder).
+#[cfg(feature = "text_layout")]
+pub mod documents;
+/// Requests that wait for the platform to answer (a picker on the screen, an export waiting for its place), parked under an id in the
+/// App's own registry instead of in process-wide statics.
+#[cfg(feature = "text_layout")]
+pub mod request_registry;
+/// The folders a person granted that the app keeps itself, as bookmarks (iOS): a small file of its own, written whole and renamed over.
+#[cfg(feature = "text_layout")]
+pub mod places_store;
+/// What Android's storage framework says, in the engine's words: a provider's rows, flags and exceptions as `Documents` entries and
+/// errors (the pure half of the phone's backend, which `azul-dll` completes with the JNI calls).
+#[cfg(feature = "text_layout")]
+pub mod documents_saf;
+/// The folder the working copies of what the system opened the app with live in, and the limits of making them.
+#[cfg(feature = "text_layout")]
+pub mod open_inbox;
 
 /// File system operations (C-compatible wrappers for `std::fs`).
 // Scoped (was crate-wide): `///` doc comments before `impl_vec!`/`impl_option!`
@@ -674,6 +696,9 @@ pub mod window;
 /// Window state types (keyboard, mouse, DPI, focus).
 #[cfg(feature = "text_layout")]
 pub mod window_state;
+/// The window's tab content (a ribbon's band) folds away by itself in a window of compact height (a phone held sideways).
+#[cfg(feature = "text_layout")]
+pub mod tab_fold;
 /// XML and XHTML parsing for declarative UI definitions.
 #[cfg(feature = "xml")]
 // Scoped (was crate-wide): incremental parser-state assignments.
