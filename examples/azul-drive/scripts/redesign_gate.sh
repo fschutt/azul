@@ -17,7 +17,7 @@
 #   tests       the tests of AzDrive's lib (all of them; AZDRIVE_TEST_FILTER narrows), linked against the libazul of the bindings (a debug build-dll)
 #   scenarios   examples/azul-drive/e2e/redesign*.json (examples/azul-drive/scripts/e2e_redesign.sh), the pictures in
 #               demo-out/azdrive-shots; redesign_diag*.json assert nothing and print what the windows hold
-#   py          the older Python battery (scripts/azdrive_e2e.py: file operations, search, sync ...) over the QA build; AZDRIVE_PY_ARGS
+#   py          the older Python battery (scripts/azdrive_e2e.py, steps 1 to 17: file operations, layouts, sorts, panes ...) over the QA build; AZDRIVE_PY_ARGS
 #               hands it switches (--skip 1,1c ...); its log and pictures are in demo-out/azdrive-py
 #   widget      the widget side of this branch (the additions to layout/src/widgets/sidebar.rs): SIDEBAR's `tests` (the family's tests of azul-layout by
 #               name, sidebar-tests.txt) and `clippy` (the CI's clippy line of azul-layout, -D warnings) steps of scripts/ci/sidebar_gate.sh
